@@ -159,7 +159,7 @@ internal class EventValidationEmitter {
         // The lifecycle DTOs expose legacy JsonElement members, but the log contract still has a closed enum.
         source.Line("        if (${string.Join(" || ", tags)}) && data.ValueKind == JsonValueKind.Object &&")
         source.Line("           data.TryGetProperty(\"contextTier\", out let tier) && tier.ValueKind != JsonValueKind.Null &&")
-        source.Line("           !(tier.ValueKind == JsonValueKind.String && (tier.GetString() is \"default\" or \"long_context\")) {")
+        source.Line("           !(ContractValidation.ReadString(tier) is \"default\" or \"long_context\") {")
         source.Line("            return Wrap(\"Invalid enum value at 'data.contextTier'.\")")
         source.Line("        }")
     }
@@ -410,7 +410,7 @@ internal class EventValidationEmitter {
 
     private func LiteralPredicate(literal JsonElement, expr string) string {
         return switch literal.ValueKind {
-            case JsonValueKind.String: "$expr.ValueKind == JsonValueKind.String && $expr.GetString() == ${Quote(literal.GetString()!!)}"
+            case JsonValueKind.String: "ContractValidation.ReadString($expr) == ${Quote(literal.GetString()!!)}"
             case JsonValueKind.True: "$expr.ValueKind == JsonValueKind.True"
             case JsonValueKind.False: "$expr.ValueKind == JsonValueKind.False"
             case JsonValueKind.Null: "$expr.ValueKind == JsonValueKind.Null"
@@ -426,7 +426,8 @@ internal class EventValidationEmitter {
         let max = if maxLen.ValueKind == JsonValueKind.Number && maxLen.TryGetInt32(out let upper) { upper } else { -1 }
         if min <= 0 && max < 0 { return }
         source.Line("        if value.ValueKind == JsonValueKind.String {")
-        source.Line("            let length = ContractValidation.CodePointLength(value.GetString()!!)")
+        source.Line("            guard let text = ContractValidation.ReadString(value) else { return \"Invalid string at '\" + path + \"'.\" }")
+        source.Line("            let length = ContractValidation.CodePointLength(text)")
         if min > 0 {
             let n = min.ToString(CultureInfo.InvariantCulture)
             source.Line("            if length < $n { return \"String shorter than $n at '\" + path + \"'.\" }")

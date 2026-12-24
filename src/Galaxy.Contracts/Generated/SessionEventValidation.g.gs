@@ -63,7 +63,7 @@ public shared class SessionEventRecordValidator {
     private func ValidatePayloadCore(tag string, data JsonElement, publicDelivery bool) SessionEventValidationResult {
         if (tag == "session.start" || tag == "session.resume") && data.ValueKind == JsonValueKind.Object &&
            data.TryGetProperty("contextTier", out let tier) && tier.ValueKind != JsonValueKind.Null &&
-           !(tier.ValueKind == JsonValueKind.String && (tier.GetString() is "default" or "long_context")) {
+           !(ContractValidation.ReadString(tier) is "default" or "long_context") {
             return Wrap("Invalid enum value at 'data.contextTier'.")
         }
         return switch tag {
@@ -563,7 +563,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_3(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "turnStart") || (value.ValueKind == JsonValueKind.String && value.GetString() == "toolFollowUp") || (value.ValueKind == JsonValueKind.String && value.GetString() == "continuation") || (value.ValueKind == JsonValueKind.String && value.GetString() == "subagent")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "turnStart") || (ContractValidation.ReadString(value) == "toolFollowUp") || (ContractValidation.ReadString(value) == "continuation") || (ContractValidation.ReadString(value) == "subagent")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -575,7 +575,8 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_5(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if value.ValueKind == JsonValueKind.String {
-            let length = ContractValidation.CodePointLength(value.GetString()!!)
+            guard let text = ContractValidation.ReadString(value) else { return "Invalid string at '" + path + "'." }
+            let length = ContractValidation.CodePointLength(text)
             if length < 1 { return "String shorter than 1 at '" + path + "'." }
         }
         return nil
@@ -583,14 +584,15 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_6(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "image") || (value.ValueKind == JsonValueKind.String && value.GetString() == "resource")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "image") || (ContractValidation.ReadString(value) == "resource")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_7(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if value.ValueKind == JsonValueKind.String {
-            let length = ContractValidation.CodePointLength(value.GetString()!!)
+            guard let text = ContractValidation.ReadString(value) else { return "Invalid string at '" + path + "'." }
+            let length = ContractValidation.CodePointLength(text)
             if length < 1 { return "String shorter than 1 at '" + path + "'." }
         }
         return nil
@@ -636,7 +638,8 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_16(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if value.ValueKind == JsonValueKind.String {
-            let length = ContractValidation.CodePointLength(value.GetString()!!)
+            guard let text = ContractValidation.ReadString(value) else { return "Invalid string at '" + path + "'." }
+            let length = ContractValidation.CodePointLength(text)
             if length < 1 { return "String shorter than 1 at '" + path + "'." }
         }
         return nil
@@ -644,19 +647,19 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_17(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "recovering") || (value.ValueKind == JsonValueKind.String && value.GetString() == "awaiting_approval") || (value.ValueKind == JsonValueKind.String && value.GetString() == "resolved") || (value.ValueKind == JsonValueKind.String && value.GetString() == "blocked")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "recovering") || (ContractValidation.ReadString(value) == "awaiting_approval") || (ContractValidation.ReadString(value) == "resolved") || (ContractValidation.ReadString(value) == "blocked")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_18(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "ask") || (value.ValueKind == JsonValueKind.String && value.GetString() == "fail")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "ask") || (ContractValidation.ReadString(value) == "fail")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_19(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "permission_required") || (value.ValueKind == JsonValueKind.String && value.GetString() == "repeated_attempt") || (value.ValueKind == JsonValueKind.String && value.GetString() == "attempts_exhausted") || (value.ValueKind == JsonValueKind.String && value.GetString() == "permission_approved") || (value.ValueKind == JsonValueKind.String && value.GetString() == "permission_denied") || (value.ValueKind == JsonValueKind.String && value.GetString() == "responder_unavailable") || (value.ValueKind == JsonValueKind.String && value.GetString() == "equivalent_alternative_succeeded")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "permission_required") || (ContractValidation.ReadString(value) == "repeated_attempt") || (ContractValidation.ReadString(value) == "attempts_exhausted") || (ContractValidation.ReadString(value) == "permission_approved") || (ContractValidation.ReadString(value) == "permission_denied") || (ContractValidation.ReadString(value) == "responder_unavailable") || (ContractValidation.ReadString(value) == "equivalent_alternative_succeeded")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -688,7 +691,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_24(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "completed") || (value.ValueKind == JsonValueKind.String && value.GetString() == "aborted") || (value.ValueKind == JsonValueKind.String && value.GetString() == "failed") || (value.ValueKind == JsonValueKind.String && value.GetString() == "halted") || (value.ValueKind == JsonValueKind.String && value.GetString() == "interrupted") || (value.ValueKind == JsonValueKind.String && value.GetString() == "closed")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "completed") || (ContractValidation.ReadString(value) == "aborted") || (ContractValidation.ReadString(value) == "failed") || (ContractValidation.ReadString(value) == "halted") || (ContractValidation.ReadString(value) == "interrupted") || (ContractValidation.ReadString(value) == "closed")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -699,7 +702,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_26(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "message") || (value.ValueKind == JsonValueKind.String && value.GetString() == "messages") || (value.ValueKind == JsonValueKind.String && value.GetString() == "notification") || (value.ValueKind == JsonValueKind.String && value.GetString() == "continuation") || (value.ValueKind == JsonValueKind.String && value.GetString() == "resume_pending") || (value.ValueKind == JsonValueKind.String && value.GetString() == "recovery")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "message") || (ContractValidation.ReadString(value) == "messages") || (ContractValidation.ReadString(value) == "notification") || (ContractValidation.ReadString(value) == "continuation") || (ContractValidation.ReadString(value) == "resume_pending") || (ContractValidation.ReadString(value) == "recovery")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -732,7 +735,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_33(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "system") || (value.ValueKind == JsonValueKind.String && value.GetString() == "developer")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "system") || (ContractValidation.ReadString(value) == "developer")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -819,13 +822,13 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_42(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "idle") || (value.ValueKind == JsonValueKind.String && value.GetString() == "steering") || (value.ValueKind == JsonValueKind.String && value.GetString() == "queued")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "idle") || (ContractValidation.ReadString(value) == "steering") || (ContractValidation.ReadString(value) == "queued")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_43(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "interactive") || (value.ValueKind == JsonValueKind.String && value.GetString() == "plan") || (value.ValueKind == JsonValueKind.String && value.GetString() == "autopilot") || (value.ValueKind == JsonValueKind.String && value.GetString() == "shell")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "interactive") || (ContractValidation.ReadString(value) == "plan") || (ContractValidation.ReadString(value) == "autopilot") || (ContractValidation.ReadString(value) == "shell")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1363,7 +1366,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_74(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "interactive") || (value.ValueKind == JsonValueKind.String && value.GetString() == "plan") || (value.ValueKind == JsonValueKind.String && value.GetString() == "autopilot")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "interactive") || (ContractValidation.ReadString(value) == "plan") || (ContractValidation.ReadString(value) == "autopilot")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1417,13 +1420,13 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_78(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "none") || (value.ValueKind == JsonValueKind.String && value.GetString() == "concise") || (value.ValueKind == JsonValueKind.String && value.GetString() == "detailed")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "none") || (ContractValidation.ReadString(value) == "concise") || (ContractValidation.ReadString(value) == "detailed")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_79(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "low") || (value.ValueKind == JsonValueKind.String && value.GetString() == "medium") || (value.ValueKind == JsonValueKind.String && value.GetString() == "high")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "low") || (ContractValidation.ReadString(value) == "medium") || (ContractValidation.ReadString(value) == "high")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1434,13 +1437,13 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_81(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "interactive") || (value.ValueKind == JsonValueKind.String && value.GetString() == "plan") || (value.ValueKind == JsonValueKind.String && value.GetString() == "autopilot")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "interactive") || (ContractValidation.ReadString(value) == "plan") || (ContractValidation.ReadString(value) == "autopilot")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_82(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "routine") || (value.ValueKind == JsonValueKind.String && value.GetString() == "error")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "routine") || (ContractValidation.ReadString(value) == "error")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1520,13 +1523,13 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_90(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "none") || (value.ValueKind == JsonValueKind.String && value.GetString() == "concise") || (value.ValueKind == JsonValueKind.String && value.GetString() == "detailed")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "none") || (ContractValidation.ReadString(value) == "concise") || (ContractValidation.ReadString(value) == "detailed")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_91(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "low") || (value.ValueKind == JsonValueKind.String && value.GetString() == "medium") || (value.ValueKind == JsonValueKind.String && value.GetString() == "high")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "low") || (ContractValidation.ReadString(value) == "medium") || (ContractValidation.ReadString(value) == "high")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1597,7 +1600,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_97(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "function") || (value.ValueKind == JsonValueKind.String && value.GetString() == "custom")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "function") || (ContractValidation.ReadString(value) == "custom")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1637,13 +1640,13 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_102(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "initial") || (value.ValueKind == JsonValueKind.String && value.GetString() == "retry") || (value.ValueKind == JsonValueKind.String && value.GetString() == "alternative")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "initial") || (ContractValidation.ReadString(value) == "retry") || (ContractValidation.ReadString(value) == "alternative")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_103(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "deferred") || (value.ValueKind == JsonValueKind.String && value.GetString() == "prompted") || (value.ValueKind == JsonValueKind.String && value.GetString() == "approved") || (value.ValueKind == JsonValueKind.String && value.GetString() == "denied") || (value.ValueKind == JsonValueKind.String && value.GetString() == "blocked") || (value.ValueKind == JsonValueKind.String && value.GetString() == "succeeded")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "deferred") || (ContractValidation.ReadString(value) == "prompted") || (ContractValidation.ReadString(value) == "approved") || (ContractValidation.ReadString(value) == "denied") || (ContractValidation.ReadString(value) == "blocked") || (ContractValidation.ReadString(value) == "succeeded")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1915,7 +1918,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_145(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((value.ValueKind == JsonValueKind.String && value.GetString() == "github") || (value.ValueKind == JsonValueKind.String && value.GetString() == "ado")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "github") || (ContractValidation.ReadString(value) == "ado")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -2494,7 +2497,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_179(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "file") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "file") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
@@ -2510,7 +2513,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_182(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "directory") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
@@ -2526,73 +2529,73 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_185(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "selection") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_186(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_reference") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_reference") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_187(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_commit") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_commit") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_188(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_release") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_release") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_189(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_actions_job") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_actions_job") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_190(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_repository") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_repository") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_191(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_file_diff") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_file_diff") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_192(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_tree_comparison") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_tree_comparison") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_193(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_url") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_url") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_194(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_file") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_file") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_195(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "github_snippet") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_snippet") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_196(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "blob") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "blob") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
@@ -2608,31 +2611,31 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_199(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "extension_context") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_200(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "session_reference") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "session_reference") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_201(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "directory") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_202(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "selection") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_203(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "extension_context") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
@@ -2759,13 +2762,13 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_210(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "directory") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_211(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "selection") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
@@ -2786,7 +2789,7 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_213(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(value.ValueKind == JsonValueKind.String && value.GetString() == "extension_context") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 

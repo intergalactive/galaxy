@@ -467,9 +467,15 @@ public class ConversationProjectionTests {
             "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":{\"content\":\"hello\",\"attachments\":[" +
             "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Legacy\",\"capturedAt\":$timestamp," +
             "\"galaxyAttachmentShape\":$shape,\"omittedReason\":\"size_exceeded\"}]}}"
-        let result = EventEnvelopeReader().ClassifyDurable(JsonElement.Parse(wire), 0)
+        let record = JsonElement.Parse(wire)
+        let result = EventEnvelopeReader().ClassifyDurable(record, 0)
         Assert.Equal(RecordClassification.Keep, result.Classification)
         Assert.Equal(shape, result.Envelope!!.Data.GetProperty("attachments")[0].GetProperty("galaxyAttachmentShape").GetRawText())
+        let projected = Externalizer().History(result.Envelope!!)!!
+        let publicWire = ContractWire.ReplacePropertyRaw(record, "data", projected.Data)
+        let publicResult = EventEnvelopeReader().Classify(publicWire, 0)
+        Assert.Equal(RecordClassification.Keep, publicResult.Classification)
+        Assert.Equal(timestamp, publicResult.Envelope!!.Data.GetProperty("attachments")[0].GetProperty("capturedAt").GetRawText())
         let replay = ConversationReducer.Apply(ConversationProjection.Empty, result.Envelope!!)
         let text = Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value
         Assert.Contains("extensionId=\"ext\" title=\"Legacy\" capturedAt=\"$renderedTimestamp\"><placeholder reason=\"size_exceeded\"/>", text)

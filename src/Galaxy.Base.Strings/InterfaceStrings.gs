@@ -13,6 +13,8 @@ public shared class StringKeys {
     public let S05_007 string = "S05-007"
     public let S05_033 string = "S05-033"
     public let S06_087 string = "S06-087"
+    public let S06_090 string = "S06-090"
+    public let S06_091 string = "S06-091"
     public let S07_001 string = "S07-001"
     public let S08_001 string = "S08-001"
     public let S08_012 string = "S08-012"
@@ -141,6 +143,8 @@ public shared class InterfaceStrings {
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},
             "", []SlotBinding{SlotBinding("status", "status")}),
+        StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
+        StringEntry.Literal(StringKeys.S06_091, "Stream event exceeded the 4 MiB limit."),
         StringEntry(StringKeys.S07_001,
             "Please create a detailed summary of the conversation so far. The history is being compacted{contract}",
             " and earlier conversation history will be dropped from this point, leaving only your summary to continue from."),

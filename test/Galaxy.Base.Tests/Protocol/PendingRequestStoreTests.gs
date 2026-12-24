@@ -42,7 +42,7 @@ public class PendingRequestStoreTests {
 
     @Fact
     public async func FirstValidAnswerWins() Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
         let plan = request.Plan
         Assert.Equal(4, plan.RequestId.Version)
@@ -70,8 +70,8 @@ public class PendingRequestStoreTests {
     }
 
     @Fact
-    public func OpensForTheSameToolCallHaveDistinctIdsAndRequestedEvents() {
-        using let store = PendingRequestStore()
+    public async func OpensForTheSameToolCallHaveDistinctIdsAndRequestedEvents() Task {
+        await using let store = PendingRequestStore()
         let first = store.Open(External, "tool-call", payload)
         let second = store.Open(External, "tool-call", payload)
 
@@ -88,9 +88,9 @@ public class PendingRequestStoreTests {
 
     @Fact
     public async func LateAnswerForCancelledRequestDoesNotSettleReopenedRequest() Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let oldRequest = store.Open(External, "tool-call", payload)
-        let _ = store.DrainForAbort(External)
+        let _ = await store.DrainForAbortAsync(External)
         let newRequest = store.Open(External, "tool-call", payload)
 
         Assert.Equal(PendingRequestAnswer.NotPending, store.TryAnswer(AnswerMethod, oldRequest.Plan.RequestId, answer))
@@ -103,10 +103,10 @@ public class PendingRequestStoreTests {
     }
 
     @Fact
-    public func DeepArgumentsSurviveInRequestEventAndListing() {
+    public async func DeepArgumentsSurviveInRequestEventAndListing() Task {
         let nested = String('[', 70) + "42" + String(']', 70)
         let deepPayload = JsonElement.Parse("{\"arguments\":$nested}", JsonDocumentOptions{MaxDepth: 1000})
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", deepPayload)
 
         Assert.Equal(nested, request.Plan.Event.Data.GetProperty("arguments").GetRawText())
@@ -117,10 +117,10 @@ public class PendingRequestStoreTests {
     @InlineData("")
     @InlineData(",\"\\u005f_galaxyPrivate\":true")
     @InlineData(",\"\\u005f_galaxyPrivate\\uD800\":true")
-    public func RequestEventPreservesRawMembersThroughLiveProjection(privateMember string) {
+    public async func RequestEventPreservesRawMembersThroughLiveProjection(privateMember string) Task {
         let members = "\"\\uD800\" : {\"number\":1e+2},\"\\u0061\":\"\\uDC00\""
         let raw = "{\"request\\u0049d\":\"spoof\",\"toolCall\\u0049d\":\"spoof\"," + members + privateMember + "}"
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", JsonElement.Parse(raw))
 
         let publicMembers = "{\"requestId\":\"" + request.Plan.RequestId.ToString() + "\",\"toolCallId\":\"tool-call\"," + members
@@ -145,28 +145,46 @@ public class PendingRequestStoreTests {
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
         let raw = "{\"\\uD800\":{\"value\":\"pending-value-canary\"},\"__galaxyPrivate\\uD800\":true}"
-        let plan = route.PendingRequests.Store.Open(External, "tool-call", JsonElement.Parse(raw)).Plan
+        let store = route.PendingRequests.Store
+        let pending = store.Open(External, "tool-call", JsonElement.Parse(raw))
 
-        let record = await route.Events.EmitAsync(session.PublicId, EventEmission(plan.Event.Type, plan.Event.Data),
-            CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
+        let record = await route.PublishPendingRequestAsync(External, pending.Plan, CancellationToken.None)
+            .WaitAsync(TestLiveness.Watchdog)
         let projected = Assert.IsType[SessionEventEnvelope](route.Events.ExternalizeLive(record))
         Assert.Equal("external_tool.requested", projected.Type)
         Assert.Contains("\"\\uD800\":{\"value\":\"" + RedactionFilter.Marker + "\"}", projected.Data.GetRawText())
         Assert.DoesNotContain("pending-value-canary", projected.Data.GetRawText())
         Assert.DoesNotContain("__galaxy", projected.Data.GetRawText())
+    }
 
+    @Fact
+    public async func FailedPublicationCancelsOnlyItsOwnRequest() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
         using let nameSecret = process.Redaction.Register("pending-name-canary")
-        let bad = route.PendingRequests.Store.Open(External, "tool-call",
-            JsonElement.Parse("{\"\\uD800\\u0070ending-name-canary\":0}")).Plan
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let route = session.Route!!
+        let store = route.PendingRequests.Store
+        let pending = store.Open(External, "tool-call", payload)
+        let _ = await route.PublishPendingRequestAsync(External, pending.Plan, CancellationToken.None)
+        let bad = store.Open(External, "tool-call", JsonElement.Parse("{\"\\uD800\\u0070ending-name-canary\":0}"))
+        Assert.False(await store.CancelAsync("unknown-kind", bad.Plan.RequestId, "Wrong kind"))
         await Assert.ThrowsAsync[EventEmissionException](async () -> {
-            let _ = await route.Events.EmitAsync(session.PublicId, EventEmission(bad.Event.Type, bad.Event.Data),
-                CancellationToken.None)
+            let _ = await route.PublishPendingRequestAsync(External, bad.Plan, CancellationToken.None)
         })
+        let cancelled = await bad.Response.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal("Requested event publication failed", cancelled.CancellationReason)
+        Assert.Equal(bad.Plan.RequestId, cancelled.Event.Data.GetProperty("requestId").GetGuid())
+        Assert.Equal(PendingRequestAnswer.NotPending, store.TryAnswer(AnswerMethod, bad.Plan.RequestId, answer))
+        Assert.Equal(pending.Plan.RequestId, Assert.Single(store.ListPending(External)).RequestId)
+        Assert.False(pending.Response.IsCompleted)
+        Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, pending.Plan.RequestId, answer))
+        Assert.Null((await pending.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
     }
 
     @Fact
     public async func ExplicitNullSettlesButMissingResultDoesNot() Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
         let id = request.Plan.RequestId
         Assert.Equal(PendingRequestAnswer.Invalid, store.TryAnswer(AnswerMethod, id, JsonElement.Parse("{}")))
@@ -186,7 +204,7 @@ public class PendingRequestStoreTests {
     @InlineData("{\"error\":\"failed\",\"\\uD800\":0}", nil)
     @InlineData("{\"result\":{\"textResultForLlm\":\"old\",\"textResultForLlm\":\"ok\",\"\\uD800longUnrelatedName\":0}}", "ok")
     public async func UndecodableMemberNamesDoNotPreventAnswerSettlement(raw string, expectedNestedText string?) Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
         let id = request.Plan.RequestId
 
@@ -264,7 +282,7 @@ public class PendingRequestStoreTests {
     }
 
     @Fact
-    public async func CloseBudgetStartsWhilePendingWaiterDispatcherIsBlocked() Task {
+    public async func CloseNotifiesOtherWaitersWhileOneDispatcherIsBlocked() Task {
         let clock = ManualTimeProvider()
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
@@ -272,6 +290,7 @@ public class PendingRequestStoreTests {
         let route = session.Route!!
         let store = route.PendingRequests.Store
         let request = store.Open(External, "tool-call", payload)
+        let other = store.Open(External, "other-tool-call", payload)
         let scheduler = BlockingScheduler()
         let resumed = request.Response.ContinueWith[int32](
             _ -> 1, CancellationToken.None,
@@ -283,6 +302,7 @@ public class PendingRequestStoreTests {
             let closing = await starting.WaitAsync(TestLiveness.Watchdog)
             Assert.Empty(store.ListPending(External))
             Assert.Throws[ObjectDisposedException](() -> { let _ = store.Open(External, "late", payload) })
+            Assert.Equal("Session closed", (await other.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
             Assert.False(session.CloseCompletion.IsCompleted)
             clock.Advance(budget + TimeSpan.FromTicks(1))
             await Assert.ThrowsAsync[TimeoutException](() -> closing.WaitAsync(TestLiveness.Watchdog))
@@ -298,21 +318,21 @@ public class PendingRequestStoreTests {
 
     @Fact
     public async func BulkDrainRemovesEveryRequestBeforeNotifyingWaiters() Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let first = store.Open(External, "first", payload)
         let second = store.Open(External, "second", payload)
         let visible = first.Response.ContinueWith[int32](
             _ -> store.ListPending(External).Count, CancellationToken.None,
             TaskContinuationOptions.None, ImmediateScheduler())
 
-        Assert.Equal(2, store.DrainForAbort(External))
+        Assert.Equal(2, await store.DrainForAbortAsync(External))
         Assert.Equal(0, await visible.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal("Session aborted", (await second.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
     }
 
     @Fact
     public async func ConnectionLossCancelsOnlyItsRequests() Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let gone = store.Open(External, "first", payload, true, PendingRequestResponder(1U, "direct"))
         let remaining = store.Open(External, "second", payload, true, PendingRequestResponder(2U))
         let owned = store.Open(External, "third", payload, responder: PendingRequestResponder(1U))
@@ -321,9 +341,9 @@ public class PendingRequestStoreTests {
         Assert.True(store.ListPending(External)[0].HasDirectResponder)
         Assert.False(store.ListPending(External)[2].HasDirectResponder)
 
-        Assert.Equal(2, store.CancelConnection(1U, "Connection lost"))
+        Assert.Equal(2, await store.CancelConnectionAsync(1U, "Connection lost"))
         Assert.False(direct.Response.IsCompleted)
-        Assert.Equal(1, store.CancelResponder(PendingRequestResponder(2U, "direct"), "Responder lost"))
+        Assert.Equal(1, await store.CancelResponderAsync(PendingRequestResponder(2U, "direct"), "Responder lost"))
 
         Assert.Equal("Connection lost", (await gone.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
         Assert.Equal("Connection lost", (await owned.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
@@ -346,7 +366,7 @@ public class PendingRequestStoreTests {
 
     @Fact
     public async func DrainWinsAgainstUncommittedAnswerAndLeavesOtherKindsOpen() Task {
-        using let store = PendingRequestStore()
+        await using let store = PendingRequestStore()
         let validating = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         store.RegisterKind(PendingRequestKind("test-kind", "test.requested", "test.completed", "test.answer", (response JsonElement) -> {
@@ -361,7 +381,7 @@ public class PendingRequestStoreTests {
             store.TryAnswer("test.answer", first.Plan.RequestId, answer))
         try {
             await validating.Task.WaitAsync(TestLiveness.Watchdog)
-            Assert.Equal(2, store.DrainForAbort("test-kind"))
+            Assert.Equal(2, await store.DrainForAbortAsync("test-kind"))
         } finally {
             release.TrySetResult()
         }
@@ -375,7 +395,7 @@ public class PendingRequestStoreTests {
         Assert.Empty(store.ListPending("test-kind"))
         Assert.False(other.Response.IsCompleted)
         Assert.Equal(other.Plan.RequestId, Assert.Single(store.ListPending(External)).RequestId)
-        Assert.Equal(1, store.CancelDescendant("child", "Parent aborted"))
+        Assert.Equal(1, await store.CancelDescendantAsync("child", "Parent aborted"))
         Assert.Equal("Parent aborted", (await other.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
     }
 

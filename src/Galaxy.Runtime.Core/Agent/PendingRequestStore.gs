@@ -20,7 +20,7 @@ internal data class PendingRequestInfo(RequestId Guid, ToolCallId string?, Paylo
 
 internal enum PendingRequestAnswer { Accepted, NotPending, Invalid }
 
-internal sealed class PendingRequestStore : IDisposable {
+internal sealed class PendingRequestStore : IAsyncDisposable {
     private class KindState(Kind PendingRequestKind) {
         internal let Entries Dictionary[Guid, LinkedListNode[Entry]] = Dictionary[Guid, LinkedListNode[Entry]]()
         internal let Order LinkedList[Entry] = LinkedList[Entry]()
@@ -135,22 +135,32 @@ internal sealed class PendingRequestStore : IDisposable {
         return PendingRequestAnswer.Accepted
     }
 
-    internal func CancelResponder(responder PendingRequestResponder, reason string) int32 ->
+    internal async func CancelAsync(kind string, id Guid, reason string) Task[bool] {
+        var entry Entry
+        lock gate {
+            if !kinds.TryGetValue(kind, out let state) || !state.Entries.TryGetValue(id, out let node) { return false }
+            entry = RemoveLocked(state, node)
+        }
+        await QueueCancellation(entry, reason).ConfigureAwait(false)
+        return true
+    }
+
+    internal func CancelResponderAsync(responder PendingRequestResponder, reason string) Task[int32] ->
         CancelMatching(entry -> if let attached = entry.Responder {
             attached.ConnectionId == responder.ConnectionId &&
                 String.Equals(attached.ResponderId, responder.ResponderId, StringComparison.Ordinal)
         } else { false }, reason)
 
-    internal func CancelConnection(connectionId uint32, reason string) int32 ->
+    internal func CancelConnectionAsync(connectionId uint32, reason string) Task[int32] ->
         CancelMatching(entry -> entry.Responder?.ConnectionId == connectionId, reason)
 
     // The caller supplies descendant identities; the store does not own the session tree.
-    internal func CancelDescendant(ownerSessionId string, reason string) int32 ->
+    internal func CancelDescendantAsync(ownerSessionId string, reason string) Task[int32] ->
         CancelMatching(entry -> entry.OwnerSessionId == ownerSessionId, reason)
 
-    internal func DrainForAbort(kind string) int32 -> Drain(kind, InterfaceStrings.Format("S05-033"))
+    internal func DrainForAbortAsync(kind string) Task[int32] -> DrainAsync(kind, InterfaceStrings.Format("S05-033"))
 
-    internal func Drain(kind string, reason string) int32 {
+    internal func DrainAsync(kind string, reason string) Task[int32] {
         let removed = List[Entry]()
         lock gate {
             RemoveMatchingLocked(kinds[kind], _ -> true, removed)
@@ -158,7 +168,7 @@ internal sealed class PendingRequestStore : IDisposable {
         return CompleteCancelled(removed, reason)
     }
 
-    private func CancelMatching(matches Func[Entry, bool], reason string) int32 {
+    private func CancelMatching(matches Func[Entry, bool], reason string) Task[int32] {
         let removed = List[Entry]()
         lock gate {
             for state in kinds.Values { RemoveMatchingLocked(state, matches, removed) }
@@ -186,12 +196,17 @@ internal sealed class PendingRequestStore : IDisposable {
         entry.Response.SetResult(PendingRequestCompletion(answer, reason, entry.CompletedEvent))
     }
 
-    private func CompleteCancelled(removed List[Entry], reason string) int32 {
-        for entry in removed { Complete(entry, nil, reason) }
+    private func QueueCancellation(entry Entry, reason string) Task ->
+        Task.Run(() -> Complete(entry, nil, reason))
+
+    private async func CompleteCancelled(removed List[Entry], reason string) Task[int32] {
+        let notifications = [removed.Count]Task
+        for i in 0 ... removed.Count { notifications[i] = QueueCancellation(removed[i], reason) }
+        await Task.WhenAll(notifications).ConfigureAwait(false)
         return removed.Count
     }
 
-    internal func SealForClose() Action {
+    internal func SealForClose() Func[Task] {
         let removed = List[Entry]()
         lock gate {
             if !disposed {
@@ -199,10 +214,10 @@ internal sealed class PendingRequestStore : IDisposable {
                 for state in kinds.Values { RemoveMatchingLocked(state, _ -> true, removed) }
             }
         }
-        return () -> { let _ = CompleteCancelled(removed, "Session closed") }
+        return () -> CompleteCancelled(removed, "Session closed")
     }
 
-    public func Dispose() { SealForClose().Invoke() }
+    public func DisposeAsync() ValueTask -> ValueTask(SealForClose().Invoke())
 }
 
 internal shared class ExternalToolPendingRequest {

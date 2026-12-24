@@ -147,6 +147,15 @@ internal sealed class LiveSession : IDisposable {
     internal prop TurnDriver TurnLoopDriver -> QueueAndTurn.Driver
     internal prop Phase LiveSessionPhase -> LifecycleFlags.Phase
 
+    internal async func PublishPendingRequestAsync(kind string, plan PendingRequestPlan, token CancellationToken) Task[RecordedSessionEvent] {
+        try {
+            return await Events.EmitAsync(Key.Id, EventEmission(plan.Event.Type, plan.Event.Data), token).ConfigureAwait(false)
+        } catch {
+            let _ = await PendingRequests.Store.CancelAsync(kind, plan.RequestId, "Requested event publication failed").ConfigureAwait(false)
+            rethrow
+        }
+    }
+
     // Routing counters are protected by the registry map lock, not the state lock.
     internal var ActiveReferences int32
     internal var Retentions int32

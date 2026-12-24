@@ -298,8 +298,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private async func FinishCloseAsync(route LiveSession?, completion Task, notifyWaiters Action) Task {
-        notifyWaiters()
+    private async func FinishCloseAsync(route LiveSession?, completion Task, notifyWaiters Func[Task]) Task {
+        await notifyWaiters().ConfigureAwait(false)
         let _ = WorkerJoinReachedForTest?.TrySetResult()
         await completion.ConfigureAwait(false)
         if route == nil {

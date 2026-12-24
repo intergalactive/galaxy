@@ -17,7 +17,7 @@ even when answers race with abort or responder loss.
   `session.tools.handlePendingToolCall`.
 - Every `Open` allocates a fresh UUID v4 and returns the plan
   `{requestId, event: {type, data}}` with a one-shot response. The caller
-  publishes the requested event exactly once and attaches exactly one waiter,
+  publishes the requested event exactly once through the route and attaches exactly one waiter,
   even if an answer arrived before it began waiting. The caller publishes the
   completion event from the response, which includes the original request ID.
   Listing takes a per-kind snapshot in insertion order. A linked list and an
@@ -27,6 +27,8 @@ even when answers race with abort or responder loss.
   Live projection preserves those raw members and strips only top-level fields
   whose names start with `__galaxy`, even when the suffix cannot be decoded.
   Event redaction checks opaque names and redacts their values before projection.
+  If publication fails, the route cancels only that request by kind and ID
+  and propagates the publication failure.
 - Validation and answer normalization run outside the store lock. Removal
   under the lock decides settlement. Answers, cancellation, and drain notify
   waiters only after releasing the lock and removing all matching entries.
@@ -39,10 +41,11 @@ even when answers race with abort or responder loss.
 - No request timer is started. Explicit responder and connection loss cancel
   only matching requests, including broadcast tools that depend on the owning
   connection. Abort drains the selected kind with `Session aborted`; session
-  close seals and detaches the store, then the tracked teardown notifies its
-  waiters before joining owned tasks. The descendant
-  cancellation hook takes an owner session ID from the caller without resolving
-  the session tree itself.
+  close seals and detaches the store. Bulk cancellation schedules each
+  notification independently. The tracked teardown waits for those notifications
+  before joining owned tasks and retiring the route, even if the caller's close
+  budget expires first. The descendant cancellation hook takes an owner session
+  ID from the caller without resolving the session tree itself.
 - A retry or re-request after resume is a new open, even for the same tool
   call. It has a new ID, requested event, and waiter. An answer naming the
   older ID cannot settle the new request

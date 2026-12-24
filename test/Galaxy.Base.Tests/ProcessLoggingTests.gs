@@ -579,8 +579,9 @@ public class ProcessLoggingTests {
         using let opened = ProcessLogDirectory(dir.Path)
         let lockPath = Path.Combine(dir.Path, ".galaxy-log.lock")
         using let held = opened.OpenLock()
+        let canonical = CanonicalPath(lockPath)
         let descriptor = Assert.Single(Directory.GetFileSystemEntries("/proc/self/fd")
-            .Where(entry -> FileInfo(entry).LinkTarget == lockPath))
+            .Where(entry -> FileInfo(entry).LinkTarget == canonical))
         let fd = DuplicateCloseOnExec(Int32.Parse(Path.GetFileName(descriptor)), 1030, 0) // F_DUPFD_CLOEXEC
         Assert.True(fd >= 0, "Could not duplicate the log lock descriptor.")
         using let duplicate = SafeFileHandle(IntPtr(fd), true)
@@ -737,6 +738,23 @@ public class ProcessLoggingTests {
     shared {
         @DllImport("libc", EntryPoint: "fcntl")
         private func DuplicateCloseOnExec(fd int32, command int32, minimum int32) int32;
+
+        @DllImport("libc", EntryPoint: "realpath")
+        private func RealPath(path string, resolved IntPtr) IntPtr;
+
+        @DllImport("libc", EntryPoint: "free")
+        private func FreeNative(pointer IntPtr);
+
+        // procfs reports descriptor targets with every symlink resolved, so a TMPDIR behind a symlink must be resolved too.
+        private func CanonicalPath(path string) string {
+            let resolved = RealPath(path, IntPtr.Zero)
+            Assert.True(resolved != IntPtr.Zero, "Could not resolve the log lock path.")
+            try {
+                return Marshal.PtrToStringUTF8(resolved)!!
+            } finally {
+                FreeNative(resolved)
+            }
+        }
     }
 }
 

@@ -38,9 +38,14 @@ This extends [ADR-0098](0098-live-session-state-and-lifecycle.md).
   after the outer host construction succeeds. Keep the event core in memory;
   no event writer or session directory is created. Do not assign or advertise
   a local context if the session directory is disabled.
-- For a wire create, the creating connection's new event subscription stays
-  provisional until its own response is enqueued, for both new sessions and
-  live adoption. If the response cannot be published, discard that attachment.
+- Apply the creating connection's event filters when installing its new
+  subscription, including live adoption. Protocol §§10.3–10.4 filter by
+  recipient and order the initial live events after a successful create reply.
+  Overlapping creates on one connection for one session claim the same attachment
+  and share its live-event backlog, not their dispatch-token notification
+  queues. The first successfully enqueued reply opens that backlog; discard
+  the attachment only if all claims fail. An already committed attachment
+  is not gated again or reconfigured by a duplicate create.
 
 ## Consequences
 

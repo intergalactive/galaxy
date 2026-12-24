@@ -183,7 +183,7 @@ internal shared class SessionCreate {
                 lock engine.SessionGate { engine.RequireSessionLocked(creator) }
             }
             if let descriptor = engine.AdoptCreatedSession(id, connection, trust, token,
-                if creator == nil { nil } else { policy }, dispatch) { return descriptor }
+                if creator == nil { nil } else { policy }, options, dispatch) { return descriptor }
             let _ = host.CreateSession(connection, settings, operation, token)
             return settings.Descriptor
         }, token)

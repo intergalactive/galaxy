@@ -296,9 +296,10 @@ public class SessionKernelTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func WireCreateReplyPrecedesSessionEvents(adopt bool) Task {
+    @InlineData(false, true)
+    @InlineData(true, true)
+    @InlineData(true, false)
+    public async func WireCreateReplyPrecedesFilteredSessionEvents(adopt bool, includeChildDeltas bool) Task {
         let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
@@ -320,7 +321,8 @@ public class SessionKernelTests {
         let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
             engine.Clock, () -> {}, CancellationToken.None)
         try {
-            let _ = await pipe.Writer.WriteAsync(CreateRequest(name)).AsTask().WaitAsync(watchdog)
+            let _ = await pipe.Writer.WriteAsync(CreateRequest(name, includeChildDeltas: includeChildDeltas))
+                .AsTask().WaitAsync(watchdog)
             await beforeReply.Task.WaitAsync(watchdog)
             let session = Assert.IsType[SessionScope](engine.FindSession(name))
             if adopt { Assert.Same(existing, session) }
@@ -336,6 +338,16 @@ public class SessionKernelTests {
                 AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "session.start")
             }
             AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.before_reply")
+            let _ = await session.Route!!.Events.EmitAsync(name,
+                EventEmission("assistant.message_delta", JsonElement.Parse("{}"), Ephemeral: true, AgentId: "child"),
+                CancellationToken.None).WaitAsync(watchdog)
+            let _ = await session.Route!!.Events.EmitAsync(name, EventEmission("fixture.after_reply", JsonElement.Parse("{}")),
+                CancellationToken.None).WaitAsync(watchdog)
+            AssertSessionEvent(await observerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "assistant.message_delta")
+            if includeChildDeltas {
+                AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "assistant.message_delta")
+            }
+            AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.after_reply")
         } finally {
             releaseReply.TrySetResult()
             pipe.Writer.Complete()
@@ -386,6 +398,64 @@ public class SessionKernelTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OverlappingWireCreatesCommitOnAnySuccessfulReply(rejectFirst bool) Task {
+        let beforeFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let beforeSecond = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseSecond = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (request, _) -> {
+            if request.Message.Id.GetInt32() == 1 {
+                beforeFirst.SetResult()
+                return releaseFirst.Task
+            }
+            beforeSecond.SetResult()
+            return releaseSecond.Task
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), ManualTimeProvider(),
+            requestHooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let codec = NdjsonCodec(Pipe().Reader)
+        let output = connection.StartWriter(codec, CaptureFrames(replies), UnexpectedWriterFailure)
+        // Reject one publication without closing the writer shared by the connection's live events and second reply.
+        let rejected = OutboundFrameWriter(connection.Tasks, codec, CaptureFrames(replies), UnexpectedWriterFailure)
+        Assert.True(rejected.Complete())
+        let name = "overlapping-create"
+        let first = engine.Requests.Start(connection, Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name))), rejected)
+        try {
+            await beforeFirst.Task.WaitAsync(watchdog)
+            let session = Assert.IsType[SessionScope](engine.FindSession(name))
+            let secondRequest = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name, id: 2)))
+            let second = engine.Requests.Start(connection, secondRequest, output)
+            await beforeSecond.Task.WaitAsync(watchdog)
+            if rejectFirst {
+                releaseFirst.SetResult()
+                await first.Completion.WaitAsync(watchdog)
+                Assert.True(connection.HasOwningAttachment(session))
+            }
+            releaseSecond.SetResult()
+            await second.Completion.WaitAsync(watchdog)
+            let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(name, AssertCreateReply(reply, expectedId: 2).GetProperty("sessionId").GetString())
+            AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "session.start")
+            if !rejectFirst {
+                Assert.False(first.IsCompleted)
+                releaseFirst.SetResult()
+                await first.Completion.WaitAsync(watchdog)
+            }
+            Assert.True(connection.HasOwningAttachment(session))
+            let _ = await session.Route!!.Events.EmitAsync(name, EventEmission("fixture.after_rejection", JsonElement.Parse("{}")),
+                CancellationToken.None).WaitAsync(watchdog)
+            AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.after_rejection")
+        } finally {
+            releaseFirst.TrySetResult()
+            releaseSecond.TrySetResult()
+        }
+    }
+
     private async func SendCreateAsync(writer PipeWriter, replies ChannelReader[JsonElement], name string) Task[JsonElement] {
         let _ = await writer.WriteAsync(CreateRequest(name)).AsTask().WaitAsync(watchdog)
         let result = AssertCreateReply(await replies.ReadAsync().AsTask().WaitAsync(watchdog))
@@ -393,17 +463,20 @@ public class SessionKernelTests {
         return result
     }
 
-    private func CreateRequest(name string) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]}}\n"))
+    private func CreateRequest(name string, id int32 = 1, includeChildDeltas bool = true) ReadOnlyMemory[uint8] {
+        let filter = if includeChildDeltas { "" } else { ",\"includeSubAgentStreamingEvents\":false" }
+        return ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]$filter}}\n"))
+    }
 
     private func CaptureFrames(frames Channel[JsonElement]) IOutboundFrameSink ->
         InProcessFrameSink(frame -> { let _ = frames.Writer.TryWrite(JsonElement.Parse(frame.Span)) })
 
     private func UnexpectedWriterFailure(error Exception) { throw InvalidOperationException("Writer failed.", error) }
 
-    private func AssertCreateReply(reply JsonElement) JsonElement {
+    private func AssertCreateReply(reply JsonElement, expectedId int32 = 1) JsonElement {
         Assert.True(reply.TryGetProperty("id", out let id), "Expected the create reply first, got: ${reply.GetRawText()}")
-        Assert.Equal(1, id.GetInt32())
+        Assert.Equal(expectedId, id.GetInt32())
         return reply.GetProperty("result")
     }
 

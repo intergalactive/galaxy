@@ -405,9 +405,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
             if start != nil && construction != nil { construction.ConfigureStart(start) }
             if owner != nil && !owner.IsDirect {
-                let _ = owner.AddAttachmentLocked(staged, false, constructing: true, dispatch: dispatch,
-                    streaming: EventEmissionFields.BooleanOption(sessionOptions, "streaming", false),
-                    includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(sessionOptions, "includeSubAgentStreamingEvents", true))
+                owner.AddCreatedAttachmentLocked(staged, sessionOptions, dispatch, constructing: true)
             }
             Routes.Activate(route.Key, start, caller)
         }
@@ -430,7 +428,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
-                                     ceiling SessionToolPolicy?, dispatch RequestDispatch?) JsonElement? {
+                                     ceiling SessionToolPolicy?, options JsonElement, dispatch RequestDispatch?) JsonElement? {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)
@@ -441,7 +439,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
             }
             let descriptor = route.Metadata.Descriptor
-            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, dispatch) }
+            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, options, dispatch) }
             return if descriptor.ValueKind == JsonValueKind.Undefined { SessionCreatePlan.Describe(route) } else { descriptor }
         }
     }

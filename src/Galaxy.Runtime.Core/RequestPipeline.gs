@@ -62,7 +62,7 @@ internal class RequestDispatch {
             pending = eventGates.ToArray()
             eventGates.Clear()
         }
-        for attachment in pending { attachment.Dispose() }
+        for attachment in pending { attachment.Connection.DiscardAttachmentClaim(attachment, this) }
     }
 
     internal func NotifyAfterResponse(method string, parameters JsonElement) {
@@ -116,10 +116,7 @@ internal class RequestDispatch {
                 lock connection.Engine.SessionGate {
                     enqueued = publish(body, error == nil ? notifications : nil, nil)
                     if enqueued && error == nil {
-                        for attachment in eventGates {
-                            attachment.CommitGate = nil
-                            attachment.Session.EventDelivery.RoutingChangedLocked()
-                        }
+                        for attachment in eventGates { attachment.CommitClaimLocked(this) }
                         eventGates.Clear()
                     }
                 }

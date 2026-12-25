@@ -600,51 +600,107 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData(true, "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role.", true, 2)
-    @InlineData(true, "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role.", false, 2)
-    @InlineData(true, "messages[0].content: Expected a text block.", true, 1)
-    @InlineData(true, "messages[1].content[0].input: Unexpected role \"system\"", true, 1)
-    @InlineData(true, "messages[0]: Unexpected role \"system\"", true, 1)
-    @InlineData(false, "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role.", true, 1)
-    public async func InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce(inlineSystem bool, message string,
-                                                                                retrySucceeds bool, expectedAttempts int32) Task {
+    @InlineData("success")
+    @InlineData("repeat")
+    @InlineData("cancel")
+    @InlineData("veto")
+    @InlineData("credits")
+    @InlineData("budget")
+    @InlineData("delay-cap")
+    public async func InlineSystemRejectionUsesTurnRetryPolicy(mode string) Task {
+        let placement = "MESSAGES[1].ROLE and messages.3: Unexpected role \"system\"."
+        let message = if mode == "credits" { "credit balance is too low; " + placement } else { placement }
         let error = RenderPlacementError(message)
         let handler = CaptureHandler(script: (attempt int32) -> {
-            let success = attempt == 2 && retrySucceeds
+            let success = attempt >= 3 || (attempt == 2 && mode == "success")
             let response = HttpResponseMessage(if success { HttpStatusCode.OK } else { HttpStatusCode.BadRequest })
             response.Content = StringContent(if success { "{}" } else { error })
+            if mode != "repeat" {
+                let _ = response.Headers.TryAddWithoutValidation("Retry-After", "999")
+                let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", if mode == "delay-cap" { "181000" } else { "200" })
+            }
+            if mode == "veto" { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "False") }
             return response
         })
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
-        let supports = if inlineSystem { "true" } else { "false" }
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
-            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"mid_conversation_system_messages\":$supports}}")})
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"mid_conversation_system_messages\":true}}")})
         let request = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"system\",\"content\":\"first\"}," +
-            "{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"adjacent\"}," +
+            "{\"role\":\"developer\",\"content\":\"second\"}," +
             "{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":\"third\"}]}")
         let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
             _kind -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent),
             _ -> request, SuccessfulReader())
-        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
-        Assert.Equal(expectedAttempts, handler.Attempts)
-        let first = JsonElement.Parse(handler.Requests[0].Body)
-        Assert.Equal(inlineSystem, AnthropicRequest.HasInlineSystem(first))
-        if expectedAttempts == 2 {
-            let retry = JsonElement.Parse(handler.Requests[1].Body)
-            Assert.False(AnthropicRequest.HasInlineSystem(retry))
-            Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
-                "{\"type\":\"text\",\"text\":\"third\"}]", retry.GetProperty("system").GetRawText())
-            Assert.Equal("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}," +
-                "{\"type\":\"text\",\"text\":\"two\"}]}]", retry.GetProperty("messages").GetRawText())
-            Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
-            if retrySucceeds {
-                let _ = Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
-                return
-            }
+        let clock = PlacementRetryClock()
+        using let cancellation = SessionTurnCancellation()
+        let sessionKey = RegistryKey.Issue("placement")
+        using let events = SessionEventCore(sessionKey, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: mode != "budget"))
+        using let run = cancellation.BeginRun()
+        let pending = driver.RunAsync(work, run)
+        let limit = TimeSpan.FromSeconds(15)
+        let retries = mode is ("success" or "repeat" or "cancel")
+        if retries {
+            let delay = await clock.Armed.Task.WaitAsync(limit)
+            if mode == "repeat" { Assert.InRange(delay.TotalMilliseconds, 400.0, 600.0) }
+            else { Assert.Equal(TimeSpan.FromSeconds(1), delay) }
+            clock.Advance(delay - TimeSpan.FromMilliseconds(1))
+            Assert.Equal(1, handler.Attempts)
+            if mode == "cancel" { await cancellation.AbortAsync() }
+            else { clock.Advance(TimeSpan.FromMilliseconds(1)) }
         }
-        let failure = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
-        Assert.Contains(message, failure.Message)
+        let result = await pending.WaitAsync(limit)
+        let first = JsonElement.Parse(handler.Requests[0].Body)
+        Assert.Equal([]int32{1, 3}, AnthropicRequest.InlineSystemIndices(first))
+        if !retries || mode == "cancel" {
+            Assert.Equal(1, handler.Attempts)
+            Assert.Equal(retries, clock.Armed.Task.IsCompleted)
+            let failed = Assert.IsType[RunResult.Failed](result)
+            if mode == "budget" { Assert.IsType[FailedRun.RetriesExhausted](failed.Failure) }
+            else if mode == "cancel" { Assert.IsType[FailedRun.AbortedRun](failed.Failure) }
+            else { Assert.IsType[FailedRun.RawApiFailure](failed.Failure) }
+            return
+        }
+        Assert.Equal(2, handler.Attempts)
+        let retry = JsonElement.Parse(handler.Requests[1].Body)
+        Assert.Empty(AnthropicRequest.InlineSystemIndices(retry))
+        Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
+            "{\"type\":\"text\",\"text\":\"third\"}]", retry.GetProperty("system").GetRawText())
+        Assert.Equal("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}," +
+            "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"}]}]",
+            retry.GetProperty("messages").GetRawText())
+        Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
+        if mode == "repeat" {
+            let failed = Assert.IsType[RunResult.Failed](result)
+            let failure = Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
+            Assert.Contains(message, failed.Message)
+            Assert.Equal(handler.Requests[1].Headers["x-request-id"],
+                Assert.IsType[AttemptOutcome.ApiError](failure.LastAttempt).LastRequestId)
+        } else {
+            Assert.IsType[RunResult.Completed](result)
+            Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(limit))
+            Assert.Equal(3, handler.Attempts)
+            Assert.Equal(handler.Requests[0].Body, handler.Requests[2].Body)
+        }
+    }
+
+    private sealed class PlacementRetryClock : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        internal let Armed TaskCompletionSource[TimeSpan] = TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            let _ = Armed.TrySetResult(dueTime)
+            return timer
+        }
     }
 
     private func RenderPlacementError(message string) string ->

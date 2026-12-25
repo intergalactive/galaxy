@@ -202,7 +202,7 @@ internal class CanonicalMessageJson {
             ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"))
 
         private func ReadFile(value JsonElement) FilePart ->
-            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ReadString(value, "title"),
+            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ProjectionField.Text(value, "title"),
                 ProjectionField.Flag(value, "citations") ?? ProjectionField.Flag(ProjectionField.Member(value, "citations"), "enabled"))
 
         private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool) {

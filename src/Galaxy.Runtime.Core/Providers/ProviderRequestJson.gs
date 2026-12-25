@@ -11,7 +11,8 @@ import System.Text.Json
 
 internal class ProviderRequestJson {
     shared {
-        internal func Serialize(body JsonElement, stream bool? = nil, modelVisible bool = false) []uint8 {
+        internal func Serialize(body JsonElement, stream bool? = nil, modelVisible bool = false,
+                                messagesWire bool = false) []uint8 {
             let visible = if modelVisible { ModelVisibleJson.WithoutPrivateMembers(body) } else { body }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
@@ -24,7 +25,7 @@ internal class ProviderRequestJson {
                     if name == "tools" { WriteNormalizedToolTokens(writer, Encoding.UTF8.GetBytes(property.Value.GetRawText())) }
                     else if modelVisible && name is ("messages" or "input") &&
                             property.Value.ValueKind == JsonValueKind.Array {
-                        WriteModelMessages(writer, property.Value)
+                        WriteModelMessages(writer, property.Value, stripFileControls: !messagesWire)
                     }
                     else if name is ("messages" or "input" or "system" or "instructions" or "metadata" or
                                      "text" or "output_config" or "response_format") ||
@@ -41,17 +42,69 @@ internal class ProviderRequestJson {
             return buffer.WrittenSpan.ToArray()
         }
 
-        private func WriteModelMessages(writer Utf8JsonWriter, messages JsonElement) {
+        private func WriteModelMessages(writer Utf8JsonWriter, messages JsonElement, stripFileControls bool) {
             for message in messages.EnumerateArray() {
-                if !IsReasoningBoundary(message) { continue }
+                if !IsReasoningBoundary(message) && !(stripFileControls && HasFileControls(message)) { continue }
                 writer.WriteStartArray()
                 for item in messages.EnumerateArray() {
-                    if !IsReasoningBoundary(item) { ModelVisibleJson.Write(writer, item, stripPrivate: false) }
+                    if IsReasoningBoundary(item) { continue }
+                    if stripFileControls && HasFileControls(item) { WriteModelMessage(writer, item) }
+                    else { ModelVisibleJson.Write(writer, item, stripPrivate: false) }
                 }
                 writer.WriteEndArray()
                 return
             }
             ModelVisibleJson.Write(writer, messages, stripPrivate: false)
+        }
+
+        private func HasFileControls(message JsonElement) bool {
+            let content = ProjectionField.Member(message, "content")
+            if content.ValueKind != JsonValueKind.Array { return false }
+            for part in content.EnumerateArray() {
+                if ProjectionField.Text(part, "type") != "file" { continue }
+                for field in part.EnumerateObject() {
+                    if field.NameEquals("file") && field.Value.ValueKind == JsonValueKind.Object &&
+                        (field.Value.TryGetProperty("title", out _) || field.Value.TryGetProperty("citations", out _)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        private func WriteModelMessage(writer Utf8JsonWriter, message JsonElement) {
+            writer.WriteStartObject()
+            for field in message.EnumerateObject() {
+                if field.NameEquals("content") && field.Value.ValueKind == JsonValueKind.Array {
+                    writer.WriteStartArray("content")
+                    for part in field.Value.EnumerateArray() { WriteWirePart(writer, part) }
+                    writer.WriteEndArray()
+                } else { CopyRaw(writer, field) }
+            }
+            writer.WriteEndObject()
+        }
+
+        private func WriteWirePart(writer Utf8JsonWriter, part JsonElement) {
+            if ProjectionField.Text(part, "type") != "file" {
+                ModelVisibleJson.Write(writer, part, stripPrivate: false)
+                return
+            }
+            writer.WriteStartObject()
+            for field in part.EnumerateObject() {
+                if field.NameEquals("file") && field.Value.ValueKind == JsonValueKind.Object {
+                    writer.WriteStartObject("file")
+                    for member in field.Value.EnumerateObject() {
+                        if !member.NameEquals("title") && !member.NameEquals("citations") { CopyRaw(writer, member) }
+                    }
+                    writer.WriteEndObject()
+                } else { CopyRaw(writer, field) }
+            }
+            writer.WriteEndObject()
+        }
+
+        private func CopyRaw(writer Utf8JsonWriter, field JsonProperty) {
+            writer.WritePropertyName(field.Name)
+            ModelVisibleJson.Write(writer, field.Value, stripPrivate: false)
         }
 
         private func IsReasoningBoundary(message JsonElement) bool ->

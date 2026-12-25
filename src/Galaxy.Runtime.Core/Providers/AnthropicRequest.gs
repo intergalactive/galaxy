@@ -11,8 +11,12 @@ import System.Text.RegularExpressions
 import System.Text.Json
 
 internal shared class AnthropicRequest {
-    private let messagePath Regex = Regex("\\bmessages(?:\\[(\\d+)\\]|\\.(\\d+))((?:\\.[A-Za-z_]+|\\[\\d+\\])*)",
-        RegexOptions.CultureInvariant)
+    private let locationStart Regex = Regex(
+        "\\b(?:[a-z_]\\w*(?=\\s*\\[|\\.[0-9])|messages(?=\\s*(?:\\.(?=\\S|\\s*[0-9])|/)|['\"]\\s*\\]\\s*[.\\[]))",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+    private let instructionLocation Regex = Regex(
+        "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
 
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
@@ -79,27 +83,37 @@ internal shared class AnthropicRequest {
         let indices = List[int32]()
         var index = 0
         for message in messages.EnumerateArray() {
-            if ProjectionField.Text(message, "role") == MessageRole.System { indices.Add(index) }
+            if IsInlineInstruction(message) { indices.Add(index) }
             index += 1
         }
         return indices.ToArray()
+    }
+
+    private func IsInlineInstruction(message JsonElement) bool {
+        if ProjectionField.Text(message, "role") != MessageRole.System || message.TryGetProperty("output_config", out _) {
+            return false
+        }
+        let content = ProjectionField.Member(message, "content")
+        if content.ValueKind != JsonValueKind.Array || content.GetArrayLength() == 0 { return false }
+        for block in content.EnumerateArray() {
+            if ProjectionField.Text(block, "type") != "text" || ProjectionField.Text(block, "text") == nil { return false }
+        }
+        return true
     }
 
     internal func RejectsInlineSystem(error WireError, systemIndices ([]int32)?) bool {
         if systemIndices == nil || systemIndices.Length == 0 || error.Status != 400 || error.Type != "invalid_request_error" { return false }
         guard let details = error.Error else { return false }
         guard let message = ProjectionField.Text(details, "message") else { return false }
-        if Mentions(message, "system messages are not allowed in the messages array") ||
-            Mentions(message, "system messages in the messages array are not supported") {
-            return true
-        }
-        if !Mentions(message, "unexpected role \"system\"") { return false }
-        let paths = messagePath.Matches(message)
-        if paths.Count == 0 { return Mentions(message, "input message role") }
-        // Every named path must be a top-level role of an emitted system turn; nested paths are other validation errors.
-        for path in paths {
-            let suffix = path.Groups[3].Value
-            if suffix.Length != 0 && suffix != ".role" { return false }
+        let explicitRejection = Mentions(message, "system messages are not allowed in the messages array") ||
+            Mentions(message, "system messages in the messages array are not supported")
+        if !explicitRejection && !Mentions(message, "unexpected role \"system\"") { return false }
+        let locations = locationStart.Matches(message)
+        if locations.Count == 0 { return explicitRejection || Mentions(message, "input message role") }
+        // Validate at every candidate start, including malformed paths rather than accepting a valid prefix.
+        for location in locations {
+            let path = instructionLocation.Match(message, location.Index)
+            if !path.Success { return false }
             let digits = if path.Groups[1].Success { path.Groups[1].Value } else { path.Groups[2].Value }
             if !int32.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out let index) ||
                 Array.IndexOf(systemIndices, index) < 0 {

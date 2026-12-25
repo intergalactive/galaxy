@@ -25,6 +25,24 @@ public shared class RetryDelay {
                            maximum TimeSpan, budget TimeSpan, sample float64 = 0) TimeSpan? {
         CheckSample(sample)
         var ticks float64
+        if !TryReadRetryAfter(milliseconds, retryAfter, clock, out ticks) { return nil }
+        if ticks == 0 && status == 429 { ticks = MinimumZeroRateLimitSeconds * TimeSpan.TicksPerSecond }
+        if ticks > maximum.Ticks || ticks > budget.Ticks || ticks > schedulerMaximum.Ticks { return nil }
+        let delay = Capped(ticks * (1 + 0.2 * sample), maximum)
+        return if delay > budget || delay > schedulerMaximum { nil } else { delay }
+    }
+
+    public func ApiBackoff(milliseconds string?, retryAfter string?, retry int32, clock TimeProvider,
+                           maximum TimeSpan, sample float64) TimeSpan? {
+        CheckSample(sample)
+        if !TryReadRetryAfter(milliseconds, retryAfter, clock, out let ticks) {
+            return Exponential(retry, TimeSpan.FromMilliseconds(500), maximum, sample)
+        }
+        if ticks > maximum.Ticks || ticks > schedulerMaximum.Ticks { return nil }
+        return Capped(Math.Max(TimeSpan.TicksPerSecond, ticks * (1 + 0.2 * sample)), maximum)
+    }
+
+    private func TryReadRetryAfter(milliseconds string?, retryAfter string?, clock TimeProvider, out ticks float64) bool {
         if Number(milliseconds, out let ms) {
             ticks = ms * TimeSpan.TicksPerMillisecond
         } else if Number(retryAfter, out let seconds) {
@@ -32,11 +50,11 @@ public shared class RetryDelay {
         } else if retryAfter != nil && RetryConditionHeaderValue.TryParse(retryAfter, out let condition) &&
             condition.Date.HasValue {
             ticks = Math.Max(0, (condition.Date.Value - clock.GetUtcNow()).Ticks)
-        } else { return nil }
-        if ticks == 0 && status == 429 { ticks = MinimumZeroRateLimitSeconds * TimeSpan.TicksPerSecond }
-        if ticks > maximum.Ticks || ticks > budget.Ticks || ticks > schedulerMaximum.Ticks { return nil }
-        let delay = Capped(ticks * (1 + 0.2 * sample), maximum)
-        return if delay > budget || delay > schedulerMaximum { nil } else { delay }
+        } else {
+            ticks = 0
+            return false
+        }
+        return true
     }
 
     private func Number(text string?, out value float64) bool ->

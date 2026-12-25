@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
@@ -7,6 +8,35 @@ import System.Text.Json
 import Xunit
 
 public class AnthropicRequestTests {
+    @Theory
+    @InlineData("System messages are not allowed in the messages array.", true)
+    @InlineData("MEsSages.1.ROLE and MESSAGES[4]: SYSTEM MESSAGES IN THE MESSAGES ARRAY ARE NOT SUPPORTED", true)
+    @InlineData("Unexpected role \"SYSTEM\" in input message role.", true)
+    @InlineData("messages[4].role: Unexpected role \"system\".", true)
+    @InlineData("messages[1].role and messages[0]: system messages are not allowed in the messages array", false)
+    @InlineData("messages[1] and MESSAGES.2.ROLE: system messages in the messages array are not supported", false)
+    @InlineData("messages[1] and messages[3]: unexpected role \"system\"", false)
+    @InlineData("messages[1].content[0].input: unexpected role \"system\" in input message role", false)
+    @InlineData("messages.1.role2: unexpected role \"system\"", false)
+    @InlineData("messages[1].role[any]: system messages are not allowed in the messages array", false)
+    @InlineData("messages[1].role and messages[x]: unexpected role \"system\" in input message role", false)
+    @InlineData("messages[1].role and tools[0]: system messages are not allowed in the messages array", false)
+    @InlineData("body.messages[1].role: unexpected role \"system\"", false)
+    @InlineData("/messages/1/role: unexpected role \"system\" in input message role", false)
+    @InlineData("messages[1]/role: system messages in the messages array are not supported", false)
+    @InlineData("Unexpected role \"system\" while reading the tools.", false)
+    @InlineData("Could not read the system parameter.", false)
+    public func InlineRejectionRequiresEveryLocationToNameAnInstruction(message string, rejected bool) {
+        let wire = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[]}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"tool_removal\",\"tool\":{\"name\":\"x\"}}]}," +
+            "{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"low\"}}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}]}")
+        let indices = AnthropicRequest.InlineSystemIndices(wire)
+        let body = "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
+        Assert.Equal(rejected, AnthropicRequest.RejectsInlineSystem(WireError(400, nil, body), indices))
+    }
+
     @Theory
     @InlineData("{\"supports\":{\"mid_conversation_system_messages\":true}}", true, true)
     @InlineData("{\"supports\":{\"midConversationSystemMessages\":true}}", true, true)
@@ -77,6 +107,51 @@ public class AnthropicRequestTests {
             "{\"type\":\"text\",\"text\":\"kept\"}," +
             "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"eA==\"}}," +
             pdf + ",{\"type\":\"tool_reference\",\"tool_name\":\"found\"}]}]}]", body.GetProperty("messages"))
+    }
+
+    @Theory
+    @InlineData("user")
+    @InlineData("tool")
+    public func PdfTitleAndCitationControlsHaveExactMessagesShapes(role string) {
+        let file = "{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\""
+        let body = Convert("{\"role\":\"$role\",\"tool_call_id\":\"id\",\"content\":[" +
+            file + ",\"title\":\"Override\",\"citations\":true}}," +
+            file + ",\"title\":\"\",\"citations\":{\"enabled\":true}}}," +
+            file + ",\"title\":17,\"citations\":false}}," +
+            file + ",\"title\":\"No citations\",\"citations\":{\"enabled\":false}}}," +
+            file + ",\"citations\":\"true\"}}," +
+            file + ",\"citations\":{\"enabled\":\"true\"}}}]}",
+            pdfAllowed: true)
+        let doc = "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"YQ==\"}"
+        let expected = "[" +
+            doc + ",\"title\":\"Override\",\"citations\":{\"enabled\":true}}," +
+            doc + ",\"citations\":{\"enabled\":true}}," +
+            doc + ",\"title\":\"a.pdf\"}," +
+            doc + ",\"title\":\"No citations\"}," +
+            doc + ",\"title\":\"a.pdf\"}," +
+            doc + ",\"title\":\"a.pdf\"}]"
+        let content = body.GetProperty("messages")[0].GetProperty("content")
+        if role == "tool" {
+            AssertJson("[{\"type\":\"tool_result\",\"tool_use_id\":\"id\",\"content\":" + expected + "}]", content)
+        } else { AssertJson(expected, content) }
+    }
+
+    @Theory
+    @InlineData("messages")
+    @InlineData("input")
+    public func PassThroughWiresOmitOnlyCanonicalFileControls(key string) {
+        let file = "{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\"," +
+            "\"caption\":{\"title\":\"nested\",\"citations\":true},\"citation\":true,\"Title\":\"case-sensitive\""
+        let part = "{\"type\":\"file\",\"title\":\"part title\",\"citations\":[\"part\"],\"file\":" + file
+        let text = "{\"type\":\"text\",\"text\":\"kept\",\"file\":{\"title\":\"opaque\",\"citations\":true}}"
+        let suffix = "]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"content\":[" + part +
+            "}}]}],\"metadata\":{\"title\":\"keep\",\"citations\":false}}"
+        let source = JsonElement.Parse("{\"$key\":[{\"role\":\"user\",\"content\":[" + part +
+            ",\"title\":\"Messages title\",\"citations\":true}}," + text +
+            " ]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"content\":[" + part +
+            ",\"title\":\"\",\"citations\":{\"enabled\":true}}}]}],\"metadata\":{\"title\":\"keep\",\"citations\":false}}")
+        let expected = "{\"$key\":[{\"role\":\"user\",\"content\":[" + part + "}}," + text + suffix
+        AssertJson(expected, JsonElement.Parse(ProviderRequestJson.Serialize(source, modelVisible: true)))
     }
 
     @Theory

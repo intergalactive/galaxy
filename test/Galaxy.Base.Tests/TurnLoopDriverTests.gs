@@ -396,7 +396,7 @@ public class TurnLoopDriverTests {
         internal init() {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true)
-            Driver = TurnLoopDriver(Events, Cancellation)
+            Driver = TurnLoopDriver(Events, Cancellation, Clock)
         }
 
         public func Dispose() {

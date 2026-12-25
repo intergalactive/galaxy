@@ -17,16 +17,22 @@ blocks, and uses the user role for tool results.
   every later instruction directly follows an emitted user or tool turn.
   Otherwise hoist all instructions in their original order. If a Messages
   endpoint rejects an actual inline instruction, retry once with all
-  instructions hoisted. Until the rejection signal is specified
-  ([question #426](https://github.com/intergalactive/galaxy/issues/426)), require
-  HTTP 400, an `invalid_request_error`, and an explicit diagnostic about
-  system messages not being accepted in conversation.
+  instructions hoisted on the outgoing copy for that logical call. Require
+  HTTP 400, an `invalid_request_error`, and an explicit placement diagnostic
+  ([decision #426](https://github.com/intergalactive/galaxy/issues/426)).
+  Every location in the diagnostic must name an emitted inline instruction
+  or its top-level `role`, using the post-merge indexes. Tool and effort
+  updates are not instructions. The turn loop owns the retry delay, vetoes,
+  budget and cancellation; hoisting does not earn recovery credit or change
+  future calls.
 - Translate ordered parts without fetching URLs. Omit empty text parts from
   user turns, including the placeholder before an attachment-only prompt.
   Allow PDFs in tool results
   only when the planned route lists their MIME type. Default the document
-  title to its filename, allow an explicit `file.title`, and emit citations
-  only when enabled on the file ([question #421](https://github.com/intergalactive/galaxy/issues/421)).
+  title to its filename. A string `file.title` overrides it, with an empty
+  string suppressing the title. Emit citations only for `file.citations: true`
+  or `{enabled: true}`. Keep both controls canonical, but omit them on other
+  wires ([decision #421](https://github.com/intergalactive/galaxy/issues/421)).
   Use S06-084 and S06-085 when an attachment cannot be represented.
 - Merge adjacent user turns only within the same tool-result category.
   With cache control off, join plain text with three line feeds. Keep blocks

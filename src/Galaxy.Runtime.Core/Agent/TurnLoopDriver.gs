@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
@@ -41,7 +42,7 @@ internal abstract class QueueDrainResult {
     }
 }
 
-internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation) {
+internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -152,7 +153,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
         await EmitAsync(writer, start, work.AgentId).ConfigureAwait(false)
         try {
-            let pending = RetryLoopAsync(work, context, cancellation)
+            let pending = RetryLoopAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
                 let reporting = EmitFailureAsync(writer, work, failed)
@@ -167,8 +168,36 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func RetryLoopAsync(work TurnRunWork, context TurnAttemptContext,
-                                     cancellation RunCancellation) Task[RetryResult] {
-        let attempt = await AttemptAsync(work, context, cancellation).ConfigureAwait(false)
+                                     cancellation RunCancellation, writer SessionEventCore.RunWriter) Task[RetryResult] {
+        var current = context
+        var budget = TurnRetryBudget()
+        for {
+            let pending = AttemptAsync(work, current, cancellation)
+            let attempt = await pending.ConfigureAwait(false)
+            if !cancellation.MainToken.IsCancellationRequested && current.AllowInlineSystem &&
+                attempt.Result.Outcome is AttemptOutcome.ApiError api &&
+                attempt.Result.InlineInstructionRejection is WireError rejection &&
+                PlacementRetryDelay(current.Config, budget, rejection) is TimeSpan delay {
+                let next = budget.TryRetry(current.Config, delay.TotalSeconds, processorRecovery: false)
+                if current.Continuation.RetryBudgetRemaining && next != nil {
+                    let retry = WaitForRetryAsync(work, current, cancellation, writer, delay)
+                    await retry.ConfigureAwait(false)
+                    if !cancellation.MainToken.IsCancellationRequested {
+                        budget = next.Value
+                        current = current with { AllowInlineSystem = false }
+                        continue
+                    }
+                }
+                if !cancellation.MainToken.IsCancellationRequested {
+                    return RetryResult.Failed(AttemptResults.Exhaust(api, budget.Retries, TimeSpan.Zero),
+                        api.Message, attempt.Result.Continuation)
+                }
+            }
+            return FinishRetry(current, cancellation, attempt)
+        }
+    }
+
+    private func FinishRetry(context TurnAttemptContext, cancellation RunCancellation, attempt AttemptResult) RetryResult {
         let state = attempt.Result.Continuation
         let observed = attempt.Result.Outcome
         let outcome = if cancellation.MainToken.IsCancellationRequested && !(observed is AttemptOutcome.UserAbort) {
@@ -186,6 +215,48 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 FailedRun.InternalRunError(error), error.Message, state)
             default: RetryResult.Succeeded(outcome, state)
         }
+    }
+
+    private func PlacementRetryDelay(config TurnLoopConfig, budget TurnRetryBudget, error WireError) TimeSpan? {
+        let headers = if error.Headers == nil { nil } else { ResponseMetadata(error.Headers) }
+        let message = ProjectionField.Text(error.Error ?? default(JsonElement), "message") ?? ""
+        if let policy = headers?.Get("x-should-retry") {
+            for value in policy.Split(',') {
+                if string.Equals(value.Trim(), "false", StringComparison.OrdinalIgnoreCase) { return nil }
+            }
+        }
+        if message.Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase) ||
+            message.StartsWith("You have reached your specified", StringComparison.OrdinalIgnoreCase) { return nil }
+        let maximum = TimeSpan.FromSeconds(config.RateLimitRetryPolicy.MaxRetryAfterSeconds)
+        return RetryDelay.ApiBackoff(headers?.Get("retry-after-ms"), headers?.Get("retry-after"), int32(budget.Retries),
+            clock, maximum, Random.Shared.NextDouble())
+    }
+
+    private async func WaitForRetryAsync(work TurnRunWork, context TurnAttemptContext, cancellation RunCancellation,
+                                        writer SessionEventCore.RunWriter, delay TimeSpan) Task {
+        let started = clock.GetTimestamp()
+        try {
+            let sleep = RetryDelay.SleepAsync(delay, clock, cancellation.MainToken)
+            await sleep.ConfigureAwait(false)
+        } catch (OperationCanceledException) {
+            if !cancellation.MainToken.IsCancellationRequested { rethrow }
+            let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+            fields.Add("activity", EventEmissionFields.StringValue("retry_backoff"))
+            let elapsed = clock.GetElapsedTime(started).TotalMilliseconds.ToString(CultureInfo.InvariantCulture)
+            fields.Add("elapsedMs", JsonElement.Parse(elapsed))
+            fields.Add("turn", EventEmissionFields.StringValue(context.TurnId))
+            if let model = context.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
+            let emission = writer.EmitAsync(EventEmission("agent.interrupted", EventEmissionFields.Payload(fields), AgentId: work.AgentId))
+            await emission.ConfigureAwait(false)
+            return
+        }
+        if cancellation.MainToken.IsCancellationRequested { return }
+        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        fields.Add("turnId", EventEmissionFields.StringValue(context.TurnId))
+        fields.Add("reason", EventEmissionFields.StringValue("api_error"))
+        if let model = context.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
+        let emission = writer.EmitAsync(EventEmission("assistant.turn_retry", EventEmissionFields.Payload(fields), AgentId: work.AgentId))
+        await emission.ConfigureAwait(false)
     }
 
     private async func AttemptAsync(work TurnRunWork, context TurnAttemptContext,

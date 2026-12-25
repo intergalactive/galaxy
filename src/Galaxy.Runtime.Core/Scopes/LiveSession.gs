@@ -184,7 +184,7 @@ internal sealed class LiveSession : IDisposable {
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
             beginSetup: session.TurnCancellation.BeginSetup)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer)
+            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock), queue, drainer)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)
     }

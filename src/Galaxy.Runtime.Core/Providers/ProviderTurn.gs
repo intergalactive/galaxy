@@ -71,7 +71,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
 
     internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool,
                                    effort CatalogEffort? = nil, summary ReasoningSummary? = nil) []uint8 ->
-        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch, effort, summary, true), modelVisible: true)
+        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch, effort, summary, true),
+            modelVisible: true, messagesWire: Route.ClientKind == ClientKind.Anthropic)
 
     internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]? = nil,
                                  allowedTools IReadOnlySet[string]? = nil,
@@ -110,8 +111,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             defaults, wireHeaders.ToArray(), requestId)
         let metadata = ProviderAttemptMetadata(callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
-        return ProviderAttempt(metadata, target, endpoint.Method, headers, ProviderRequestJson.Serialize(wire, stream, modelVisible: true),
-            SendAsync, inlineSystem)
+        let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true, messagesWire: Route.ClientKind == ClientKind.Anthropic)
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, SendAsync, inlineSystem)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,

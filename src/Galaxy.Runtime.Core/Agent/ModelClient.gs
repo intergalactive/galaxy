@@ -14,9 +14,10 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
-                                       Conversation SessionEventCore.RunConversation? = nil)
+                                       Conversation SessionEventCore.RunConversation? = nil, AllowInlineSystem bool = true)
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
-                                       Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false)
+                                       Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false,
+                                       InlineInstructionRejection WireError? = nil)
 
 internal interface IModelClient {
     func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
@@ -37,17 +38,12 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
             let canonicalRequest = WithConversation(request(context), context.Conversation)
-            let attempt = turn.PrepareAttempt(canonicalRequest)
+            let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(canonicalRequest).BaseCount
             let pending = SendAsync(turn, attempt, count, context, onChunk, httpToken)
-            if let result = await pending.ConfigureAwait(false) { return result }
-            httpToken.ThrowIfCancellationRequested()
-            let hoisted = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: false)
-            let retry = SendAsync(turn, hoisted, count, context, onChunk, httpToken)
-            let result = await retry.ConfigureAwait(false)
-            return result!!
+            return await pending.ConfigureAwait(false)
         } catch (error ProviderHttpConfigurationException) {
             return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
         } catch (error SseLimitException) {
@@ -65,19 +61,19 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
     }
 
-    // A nil result requests a retry after the rejected response has been disposed.
     private async func SendAsync(turn ProviderTurn, attempt ProviderAttempt, count TokenCount, context TurnAttemptContext,
-                                onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult?] {
+                                onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
         let pendingResponse = attempt.OpenAsync(httpToken)
         using let response = await pendingResponse.ConfigureAwait(false)
         if response.Status < 200 || response.Status >= 300 {
             let pendingError = response.ReadWireErrorAsync(httpToken)
             let error = await pendingError.ConfigureAwait(false)
-            if AnthropicRequest.RejectsInlineSystem(error, attempt.InlineSystemIndices) { return nil }
+            let placement = if AnthropicRequest.RejectsInlineSystem(error, attempt.InlineSystemIndices) { error } else { nil }
             let status = response.Status.ToString(CultureInfo.InvariantCulture)
             let payload = JsonElement.Parse("{\"status\":$status}")
             return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
-                error.RequestId ?? attempt.Metadata.RequestId, error.Message), context.Continuation)
+                error.RequestId ?? attempt.Metadata.RequestId, error.Message), context.Continuation,
+                InlineInstructionRejection: placement)
         }
         let pendingResult = reader.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken)
         let result = await pendingResult.ConfigureAwait(false)

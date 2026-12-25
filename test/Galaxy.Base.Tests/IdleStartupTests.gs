@@ -15,16 +15,38 @@ import Xunit
 public class IdleStartupTests {
     @Fact
     public async func IdleStdioDoesNotOpenSocketsSpawnChildrenOrScanLaunchDirectories() Task {
-        using let work = TestTempDirectory("idle-start")
-        let data = WrapperArgumentTests.PrivateDataDirectory(work)
-        let probes = Path.Combine(work.Path, "unrelated")
+        using let fixture = TestTempDirectory("idle-start")
+        if !OperatingSystem.IsLinux() {
+            await AssertIdleStdioAsync(fixture.Path)
+            return
+        }
+
+        // inotify reports reads by any process. Keep recursive walkers from discovering the watched paths.
+        let boundary = fixture.ChildPath("launch")
+        let unlistable = UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let ownerOnly = unlistable | UnixFileMode.UserRead
+        let _ = Directory.CreateDirectory(boundary, unlistable)
+        try {
+            File.SetUnixFileMode(boundary, unlistable)
+            let work = Path.Combine(boundary, "work")
+            let _ = Directory.CreateDirectory(work, ownerOnly)
+            File.SetUnixFileMode(work, ownerOnly)
+            await AssertIdleStdioAsync(work)
+        } finally {
+            File.SetUnixFileMode(boundary, ownerOnly)
+        }
+    }
+
+    private async func AssertIdleStdioAsync(work string) Task {
+        let data = WrapperArgumentTests.PrivateDataDirectory(Path.Combine(work, "data"))
+        let probes = Path.Combine(work, "unrelated")
         let _ = Directory.CreateDirectory(probes)
         File.WriteAllText(Path.Combine(probes, "canary"), "not startup configuration")
-        using let scans = OperatingSystem.IsLinux() ? DirectoryReadProbe([]string{work.Path, data, probes}) : nil
+        using let scans = OperatingSystem.IsLinux() ? DirectoryReadProbe([]string{work, data, probes}) : nil
         using let timeout = CancellationTokenSource(TestLiveness.Watchdog)
         let token = timeout.Token
         let info = ProcessStartInfo{
-            FileName: RepoPaths.ResolveDotnetPath(), WorkingDirectory: work.Path, UseShellExecute: false,
+            FileName: RepoPaths.ResolveDotnetPath(), WorkingDirectory: work, UseShellExecute: false,
             RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
         }
         for arg in []string{ClockHookTests.FixtureDll("galaxy-runtime"), "--stdio", "--framing", "ndjson",

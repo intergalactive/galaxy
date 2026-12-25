@@ -598,8 +598,10 @@ public class WrapperArgumentTests {
     private func WrapperDll() string -> typeof(WrapperCommand).Assembly.Location
 
     shared {
-        internal func PrivateDataDirectory(temp TestTempDirectory) string {
-            let dir = Directory.CreateDirectory(temp.ChildPath("data"))
+        internal func PrivateDataDirectory(temp TestTempDirectory) string -> PrivateDataDirectory(temp.ChildPath("data"))
+
+        internal func PrivateDataDirectory(path string) string {
+            let dir = Directory.CreateDirectory(path)
             if OperatingSystem.IsWindows() {
                 using let user = WindowsIdentity.GetCurrent()
                 let security = DirectorySecurity()

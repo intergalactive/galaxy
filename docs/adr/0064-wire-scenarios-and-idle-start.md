@@ -60,11 +60,12 @@ observed child was usable, not just stuck before startup.
 | macOS | Inspect open socket descriptors with `lsof` and parent PIDs with `ps`. |
 | Windows | Inspect PID-owned TCP/UDP endpoints with `netstat` and query direct child processes through CIM. The endpoint table is not a raw handle census and does not expose unbound sockets. |
 
-Linux inotify does not identify which process read a directory. Place the
-watched fixture behind a non-listable parent so incidental recursive
-traversals (such as Git status with a temporary directory in the checkout)
-cannot discover the watched paths. The wrapper receives the exact paths, and
-the probe still rejects reads of all three watched directories.
+Linux inotify does not identify which process read a directory. Keep watched
+fixtures outside the checkout, resolving symlinks before accepting a temporary
+directory and falling back to an external system temporary directory if
+needed. Also place the idle fixture behind a non-listable parent to reduce
+incidental traversal by unprivileged processes. The wrapper receives the exact
+paths, and the probe still rejects reads of all three watched directories.
 
 On all three OSes, the compiled-code guard disallows directory enumeration
 in the standalone wrapper, runtime core and base configuration namespace.

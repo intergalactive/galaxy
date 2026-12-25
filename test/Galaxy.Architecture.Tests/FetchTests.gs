@@ -748,7 +748,61 @@ public class FetchTests {
         }
     }
 
-    private async func WithLoopbackTlsCertificateAsync(test Func[X509Certificate2, string, Task]) Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func MacTlsRejectsTrustedCertificateWithWrongOriginOrProxyName(viaProxy bool) Task {
+        if !OperatingSystem.IsMacOS() { return }
+        // A proxy must match its own endpoint even when the certificate matches the tunnel target.
+        await WithLoopbackTlsCertificateAsync(async (cert, bundle) -> {
+            using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            let token = watchdog.Token
+            for name in []string{"localhost", "127.0.0.1"} {
+                let matches = name == "localhost"
+                using let listener = Listen()
+                let endpoint = Uri("https://$name:${IPEndPoint(listener.LocalEndpoint).Port}/")
+                let target = if viaProxy { Uri("https://origin.invalid/") } else { endpoint }
+                using let fetch = EngineFetch(LaunchConfiguration(offline: !viaProxy), TimeProvider.System,
+                    key -> if key == "SSL_CERT_FILE" { bundle }
+                        else if viaProxy && key == "HTTPS_PROXY" { endpoint.AbsoluteUri } else { nil },
+                    _ -> {}, resolve: (_, _) -> { throw InvalidOperationException("Unexpected DNS lookup.") },
+                    dial: DialLoopbackAsync)
+                var requestLine string? = nil
+                let reply = if viaProxy {
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else { Ok }
+                let peer = ServeAsync(listener, []string{reply}, token, certificate: cert, observe: lines -> {
+                    if lines.Length != 0 { requestLine = lines[0] }
+                })
+                let request = FetchRequest(target)
+                if matches && !viaProxy {
+                    Assert.Equal(200, (await fetch.SendAsync(request, token)).Status)
+                } else {
+                    let error = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.SendAsync(request, token))
+                    if matches {
+                        Assert.Equal(HttpRequestError.ProxyTunnelError, error.HttpRequestError)
+                        Assert.Equal(HttpStatusCode.BadGateway, error.StatusCode)
+                    } else {
+                        Assert.Equal(HttpRequestError.SecureConnectionError, error.HttpRequestError)
+                        let certificateError = if viaProxy {
+                            Assert.IsType[HttpRequestException](error.InnerException).InnerException
+                        } else { error.InnerException }
+                        let rejected = Assert.IsType[AuthenticationException](certificateError)
+                        Assert.Equal("The macOS TLS peer certificate was rejected.", rejected.Message)
+                    }
+                }
+                try { await peer }
+                catch (AuthenticationException) when (!matches) {}
+                catch (IOException) when (!matches) {}
+                if matches {
+                    Assert.Equal(if viaProxy { "CONNECT origin.invalid:443 HTTP/1.1" } else { "GET / HTTP/1.1" }, requestLine)
+                } else { Assert.Null(requestLine) }
+            }
+        }, extraDnsName: "origin.invalid")
+    }
+
+    private async func WithLoopbackTlsCertificateAsync(test Func[X509Certificate2, string, Task],
+                                                       extraDnsName string? = nil) Task {
         using let key = ECDsa.Create(ECCurve.NamedCurves.nistP256)
         using let leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
         let now = DateTimeOffset.UtcNow
@@ -759,6 +813,7 @@ public class FetchTests {
         let req = CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256)
         let san = SubjectAlternativeNameBuilder()
         san.AddDnsName("localhost")
+        if extraDnsName != nil { san.AddDnsName(extraDnsName) }
         req.CertificateExtensions.Add(san.Build())
         using let issued = req.Create(root, now.AddHours(-1), now.AddDays(1), []uint8{1})
         using let cert = issued.CopyWithPrivateKey(leafKey)

@@ -613,6 +613,10 @@ internal class SessionEventCore : IDisposable {
             Set(fields, "reasoningEffortManaged", model.ReasoningEffortManaged)
             Set(fields, "contextTierManaged", model.ContextTierManaged)
             Set(fields, "sessionWasActive", model.SessionWasActive)
+            Set(fields, "reasoningEffort", model.ReasoningEffort)
+            Set(fields, "reasoningSummary", model.ReasoningSummary)
+            Set(fields, "verbosity", model.Verbosity)
+            if model.ContextTier.ValueKind != JsonValueKind.Undefined { fields["contextTier"] = model.ContextTier }
         }
         return (emission with { Data = EventEmissionFields.Payload(fields) }, controls)
     }

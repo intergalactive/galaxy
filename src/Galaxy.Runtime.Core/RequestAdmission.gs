@@ -43,8 +43,8 @@ internal shared class RequestAdmission {
         if connection.PassesShutdownTokenGate { nil } else { AuthenticationRequired() }
 
     internal func CheckAccess(connection ConnectionScope, route NativeContractRoute?) RequestErrorEnvelope? {
-        // The generated noExtension flag is retained; extension admission belongs to its owning slice.
-        if route?.Access.LocalAuthority == true && !connection.HasLocalAuthority {
+        if route != nil && ((route.Access.LocalAuthority && !connection.HasLocalAuthority) ||
+                           (route.Access.NoExtension && connection.IsExtension)) {
             let method = route.WireName
             return RequestErrorEnvelope(RequestErrorCode.LocalAuthorityRequired,
                 InterfaceStrings.Format("S02-018", []StringSlot{StringSlot("method", method)}),

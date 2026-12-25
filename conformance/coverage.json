@@ -1,4 +1,11 @@
 {
+  "01-U001@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding"
+  ],
+  "01-U025@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
+  ],
   "01-U027@P03": [
     "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.OldestDeadlineStopsYoungerHandoffsMidBatch",
     "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
@@ -101,6 +108,11 @@
   "04a-U009": [
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
+  ],
+  "04a-U011": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
   ],
   "05a-U004": [
     "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.FifoPrependBatchAndPausesPreserveOneItemPerRun",
@@ -503,7 +515,7 @@
     "xunit:Galaxy.Base.Tests.ToolResultTests.OnlyRejectedHaltsAfterPhase"
   ],
   "08a-U011": [
-    "xunit:Galaxy.Architecture.Tests.ToolPlanningTests.FixtureGateIsAbsentFromProductAndSessionCreate",
+    "xunit:Galaxy.Architecture.Tests.ToolPlanningTests.FixtureGateIsAbsentFromProduct",
     "xunit:Galaxy.Base.Tests.ToolResultTests.PermissionBuildersCarryKindSpecificFields",
     "xunit:Galaxy.Base.Tests.ToolResultTests.WriteWithoutGateDoesNotDispatch"
   ],

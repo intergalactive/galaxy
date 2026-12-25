@@ -148,7 +148,10 @@ public class StringEntry {
             let start = pattern.IndexOf(marker, StringComparison.Ordinal)
             if start < 0 { throw ArgumentException("$id: missing optional segment.", nameof(segment)) }
             let entry = StringEntry(id, pattern, bindings: bindings)
-            let declared = bindings.ToDictionary(binding -> binding.Spelling, StringComparer.Ordinal)
+            let declared = Dictionary[string, SlotBinding](StringComparer.Ordinal)
+            for binding in bindings {
+                declared.Add(binding.Spelling, binding)
+            }
             entry.templates[0] = StringTemplate(pattern.Remove(start, marker.Length), declared)
             entry.templates.Add(StringTemplate(pattern.Remove(start, marker.Length).Insert(start, segment), declared))
             return entry

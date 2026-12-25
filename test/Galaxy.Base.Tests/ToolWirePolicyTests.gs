@@ -326,8 +326,8 @@ public class ToolWirePolicyTests {
     public func DropsAnthropicSignaturesForOpenAiWithoutMovingNativeBlocks() {
         let message = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"assistant\",\"reasoning_opaque\":\"opaque\"," +
             "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\",\"signature\":\"sig\"}]}}"))
-        Assert.Null(ReasoningReplay.NativeEnvelope(message, ReasoningFamily.OpenAiResponses, nil, nil))
-        Assert.Same(message.ReasoningBlocks, ReasoningReplay.NativeEnvelope(message, ReasoningFamily.AnthropicMessages, nil, nil))
+        Assert.Null(ReasoningReplay.NativeEnvelope(message, ReasoningFamily.OpenAiResponses, nil))
+        Assert.Same(message.ReasoningBlocks, ReasoningReplay.NativeEnvelope(message, ReasoningFamily.AnthropicMessages, nil))
     }
 
     @Fact

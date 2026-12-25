@@ -17,6 +17,18 @@
     "xunit:Galaxy.Base.Tests.RecordingReaderTests.LoadsImmutableRecordingWithDefaultsAndTypedReplies",
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   ],
+  "02-U015": [
+    "sessions-002",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRetryCodesReplaceEngineSettings",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.EmptyCreateIdMintsUuidV4AndReportsElicitation",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.HostFailureAfterOpenDoesNotPublishTheReservation",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.SupervisedConnectionCanCreateItsOwnSession"
+  ],
+  "02-U028": [
+    "sessions-002",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.WireCreateReplyPrecedesFilteredSessionEvents"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
@@ -61,6 +73,10 @@
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.ScratchEventsNeverLeaveTheCoreOrBecomeParents",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnlistedDurableEventDoesNotBecomeAPublicParent",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnlistedEventsAreNotPublic"
+  ],
+  "03-U040": [
+    "sessions-002",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart"
   ],
   "03-U047": [
     "EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"

@@ -73,6 +73,14 @@ internal sealed class ProviderRegistry : IDisposable {
     internal func ListModels(includeHidden bool = false) ImmutableArray[CataloguedProviderModel] ->
         CollectModels(picker: true, includeHidden: includeHidden)
 
+    internal func UnreachableProviders() ImmutableArray[string] {
+        let result = ImmutableArray.CreateBuilder[string]()
+        for provider in ordered {
+            if admission?.RefusedHost(provider.ResolveBaseUrl()) != nil { result.Add(provider.Key.Id) }
+        }
+        return result.ToImmutable()
+    }
+
     private func CollectModels(picker bool, includeHidden bool = false) ImmutableArray[CataloguedProviderModel] {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
         let models = ImmutableArray.CreateBuilder[CataloguedProviderModel]()

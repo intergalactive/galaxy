@@ -78,6 +78,14 @@
       "xunit:Galaxy.Base.Tests.RecordingReaderTests.LoadsImmutableRecordingWithDefaultsAndTypedReplies",
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
     ],
+    "02-U015": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRetryCodesReplaceEngineSettings",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.EmptyCreateIdMintsUuidV4AndReportsElicitation",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.HostFailureAfterOpenDoesNotPublishTheReservation",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.SupervisedConnectionCanCreateItsOwnSession"
+    ],
+    "02-U028": ["xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.WireCreateReplyPrecedesFilteredSessionEvents"],
     "02-U046": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"],
     "02-U047": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"],
     "02-U048": [
@@ -96,6 +104,7 @@
     "03-U021": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
     ],
+    "03-U040": ["xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart"],
     "03-U047": ["EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"],
     "03-U049": [
       "EventEmissionTests.PreprocessingKeepsPrivateControlsOutOfSnapshotsAndUsesSessionSelection",

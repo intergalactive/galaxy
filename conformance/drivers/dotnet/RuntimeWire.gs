@@ -54,7 +54,7 @@ internal class RuntimeWire : IAsyncDisposable, IOutboundFrameSink, INativeHandle
             entered.SetResult()
             return release.Task.WaitAsync(requestToken)
         }}
-        if mode == "features" {
+        if mode is "features" or "runtime" {
             engine = RuntimeHost.Process.OpenEngine(launch, clock: clock, requestHooks: hooks)
         } else {
             let seams = SeamRegistry()

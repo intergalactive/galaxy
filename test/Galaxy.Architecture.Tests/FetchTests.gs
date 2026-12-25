@@ -15,7 +15,6 @@ import System.Net
 import System.Net.Http
 import System.Net.Security
 import System.Net.Sockets
-import System.Runtime.InteropServices
 import System.Security.Authentication
 import System.Security.Cryptography
 import System.Security.Cryptography.X509Certificates
@@ -507,20 +506,21 @@ public class FetchTests {
     @InlineData(true)
     public async func MacTlsDoesNotFetchAMissingIssuerBeforeValidation(offline bool) Task {
         if !OperatingSystem.IsMacOS() { return }
-        if !offline { await ProbeIssuerFetchAsync(true, false) }
-        await ProbeIssuerFetchAsync(false, offline)
+        await ProbeIssuerFetchAsync(offline)
     }
 
     @Fact
     public async func MacTlsUsesBundleIntermediateWhenPeerSendsOnlyLeaf() Task {
         if !OperatingSystem.IsMacOS() { return }
-        await ProbeIssuerFetchAsync(false, true, bundleIntermediate: true)
+        await ProbeIssuerFetchAsync(true, bundleIntermediate: true)
     }
 
-    private async func ProbeIssuerFetchAsync(allowFetch bool, offline bool, bundleIntermediate bool = false) Task {
+    private async func ProbeIssuerFetchAsync(offline bool, bundleIntermediate bool = false) Task {
         using let aia = Listen()
         using let listener = Listen()
         let issuerPath = "/issuer-${Guid.NewGuid():N}.cer"
+        let controlPath = "/control-${Guid.NewGuid():N}.cer"
+        let origin = "http://127.0.0.1:${IPEndPoint(aia.LocalEndpoint).Port}"
         using let rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
         using let issuerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
         using let leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
@@ -539,49 +539,46 @@ public class FetchTests {
         san.AddDnsName("localhost")
         server.CertificateExtensions.Add(san.Build())
         server.CertificateExtensions.Add(X509AuthorityInformationAccessExtension(nil,
-            []string{"http://127.0.0.1:${IPEndPoint(aia.LocalEndpoint).Port}$issuerPath"}))
+            []string{origin + issuerPath}))
         using let issued = server.Create(issuer, now.AddHours(-1), now.AddHours(1), []uint8{2})
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(25))
         let observed = List[string]()
-        let responder = ServeIssuerAsync(aia, issuer.RawData, observed, watchdog.Token)
+        let issuerDer = issuer.RawData
+        let responder = ServeIssuerAsync(aia, issuerDer, observed, watchdog.Token)
         try {
-            if allowFetch {
-                let leafDer = issued.RawData
-                let rootDer = root.RawData
-                let evaluation = Task.Run(() -> MacIssuerTrustControl.Evaluate(leafDer, rootDer))
-                Assert.True(await evaluation.WaitAsync(watchdog.Token), "The fetch-enabled issuer control did not build its chain.")
-            } else {
-                using let certificate = issued.CopyWithPrivateKey(leafKey)
-                let bundle = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
-                File.WriteAllText(bundle, (if bundleIntermediate { issuer.ExportCertificatePem() + "\n" } else { "" }) +
-                    root.ExportCertificatePem())
-                try {
-                    using let fetch = EngineFetch(LaunchConfiguration(offline: offline), TimeProvider.System,
-                        key -> if key == "SSL_CERT_FILE" { bundle } else { nil }, _ -> {}, dial: DialLoopbackAsync)
-                    let peer = ServeLeafAsync(listener, certificate, Ok, watchdog.Token)
-                    let request = fetch.SendAsync(FetchRequest(LocalUrl(listener, "https")), watchdog.Token)
-                    if bundleIntermediate {
-                        await Task.WhenAll(peer, request)
-                        Assert.Equal(200, (await request).Status)
-                    } else {
-                        let failure = await Assert.ThrowsAsync[HttpRequestException](() -> request)
-                        Assert.Equal(HttpRequestError.SecureConnectionError, failure.HttpRequestError)
-                        let rejected = Assert.IsType[AuthenticationException](failure.InnerException)
-                        Assert.Equal("The macOS TLS peer certificate was rejected.", rejected.Message)
-                        try { await peer }
-                        catch (AuthenticationException) {}
-                        catch (IOException) {}
-                    }
-                } finally {
-                    File.Delete(bundle)
+            // Apple permits but does not guarantee a fetch. Prove the listener sees a real
+            // issuer download without touching the leaf's unique AIA URL.
+            using let control = HttpClient(SocketsHttpHandler{UseProxy: false})
+            Assert.Equal(issuerDer, await control.GetByteArrayAsync(origin + controlPath, watchdog.Token))
+            using let certificate = issued.CopyWithPrivateKey(leafKey)
+            let bundle = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
+            File.WriteAllText(bundle, (if bundleIntermediate { issuer.ExportCertificatePem() + "\n" } else { "" }) +
+                root.ExportCertificatePem())
+            try {
+                using let fetch = EngineFetch(LaunchConfiguration(offline: offline), TimeProvider.System,
+                    key -> if key == "SSL_CERT_FILE" { bundle } else { nil }, _ -> {}, dial: DialLoopbackAsync)
+                let peer = ServeLeafAsync(listener, certificate, Ok, watchdog.Token)
+                let request = fetch.SendAsync(FetchRequest(LocalUrl(listener, "https")), watchdog.Token)
+                if bundleIntermediate {
+                    await Task.WhenAll(peer, request)
+                    Assert.Equal(200, (await request).Status)
+                } else {
+                    let failure = await Assert.ThrowsAsync[HttpRequestException](() -> request)
+                    Assert.Equal(HttpRequestError.SecureConnectionError, failure.HttpRequestError)
+                    let rejected = Assert.IsType[AuthenticationException](failure.InnerException)
+                    Assert.Equal("The macOS TLS peer certificate was rejected.", rejected.Message)
+                    try { await peer }
+                    catch (AuthenticationException) {}
+                    catch (IOException) {}
                 }
+            } finally {
+                File.Delete(bundle)
             }
         } finally {
             watchdog.Cancel()
             await responder
         }
-        if allowFetch { Assert.Contains(observed, request -> request.StartsWith("GET $issuerPath ", StringComparison.Ordinal)) }
-        else { Assert.Empty(observed) }
+        Assert.StartsWith("GET $controlPath ", Assert.Single(observed))
     }
 
     private async func ServeIssuerAsync(listener TcpListener, issuer []uint8, observed List[string],
@@ -804,47 +801,6 @@ public class FetchTests {
         using let stream = SslStream(network)
         await stream.AuthenticateAsServerAsync(SslServerAuthenticationOptions{ServerCertificateContext: context}, token)
         await ReplyAsync(stream, reply, token, nil, nil)
-    }
-
-    private shared class MacIssuerTrustControl {
-        internal func Evaluate(leafDer []uint8, rootDer []uint8) bool {
-            // Native trust takes certificate handles, not the identity handles .NET exposes for private-key pairs.
-            using let leaf = X509CertificateLoader.LoadCertificate(leafDer)
-            using let root = X509CertificateLoader.LoadCertificate(rootDer)
-            let policy = SecPolicyCreateSSL(1, IntPtr.Zero)
-            Assert.NotEqual(IntPtr.Zero, policy)
-            let anchors = CFArrayCreate(IntPtr.Zero, []nint{root.Handle}, 1, IntPtr.Zero)
-            var trust = IntPtr.Zero
-            try {
-                Assert.NotEqual(IntPtr.Zero, anchors)
-                Assert.Equal(0, SecTrustCreateWithCertificates(leaf.Handle, policy, out trust))
-                Assert.NotEqual(IntPtr.Zero, trust)
-                Assert.Equal(0, SecTrustSetAnchorCertificates(trust, anchors))
-                Assert.Equal(0, SecTrustSetNetworkFetchAllowed(trust, 1))
-                return SecTrustEvaluateWithError(trust, IntPtr.Zero) != 0
-            } finally {
-                if trust != IntPtr.Zero { CFRelease(trust) }
-                if anchors != IntPtr.Zero { CFRelease(anchors) }
-                CFRelease(policy)
-                GC.KeepAlive(leaf)
-                GC.KeepAlive(root)
-            }
-        }
-
-        @DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        private func CFArrayCreate(allocator nint, values []nint, count nint, callbacks nint) nint;
-        @DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        private func CFRelease(handle nint);
-        @DllImport("/System/Library/Frameworks/Security.framework/Security")
-        private func SecPolicyCreateSSL(server uint8, hostname nint) nint;
-        @DllImport("/System/Library/Frameworks/Security.framework/Security")
-        private func SecTrustCreateWithCertificates(certificate nint, policy nint, out trust nint) int32;
-        @DllImport("/System/Library/Frameworks/Security.framework/Security")
-        private func SecTrustSetAnchorCertificates(trust nint, anchors nint) int32;
-        @DllImport("/System/Library/Frameworks/Security.framework/Security")
-        private func SecTrustSetNetworkFetchAllowed(trust nint, allowed uint8) int32;
-        @DllImport("/System/Library/Frameworks/Security.framework/Security")
-        private func SecTrustEvaluateWithError(trust nint, error nint) uint8;
     }
 
     @Fact

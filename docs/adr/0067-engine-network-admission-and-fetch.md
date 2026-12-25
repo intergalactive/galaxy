@@ -114,6 +114,15 @@ continue. The accepted path is then checked for revocation without network
 access. Intermediates from the configured bundle are added to the handshake
 trust so that this check can still use available stapled evidence.
 
+The macOS issuer test checks that validation rejects a missing intermediate
+without requesting it, whether or not the engine is offline. A separate URL
+on the same listener verifies that a real issuer download is recorded.
+[Security.framework permits, but does not guarantee, issuer retrieval][apple-fetch]
+when fetching is enabled, so the control does not depend on a native trust
+evaluation completing the chain.
+
+[apple-fetch]: https://github.com/apple-oss-distributions/Security/blob/main/trust/headers/SecTrust.h
+
 The adapter still uses .NET for HTTP/1.1 framing, pooling and CONNECT. The
 macOS TLS layer runs over the already-admitted TCP or CONNECT stream; it has
 no dial or resolver of its own. For a response delimited by connection close,

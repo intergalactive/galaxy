@@ -145,9 +145,9 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
             case "input_json_delta" when block.Kind is ("tool_use" or "server_tool_use") {
                 let part = block.AppendInput(delta.GetProperty("partial_json"))
                 block.HasInputDelta = true
-                if let call = block.Tool {
+                if block.ToolId is string id && id != "" {
                     return []StreamingChunk{chunks.Build(true, toolCallDeltas: []ToolCallDelta{
-                        ToolCallDelta(call.Id, part, call.Input.Name, StreamToolType.Function)
+                        ToolCallDelta(id, part, block.ToolName, StreamToolType.Function)
                     })}
                 }
             }
@@ -157,18 +157,6 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
     private func CloseBlock(block AnthropicStreamBlock) IReadOnlyList[StreamingChunk] {
         block.Closed = true
-        if let tool = block.Tool {
-            block.MissingInput = block.Input.Length == 0 && (block.InitialInput == nil ||
-                (block.InitialInput?.ValueKind == JsonValueKind.Object && block.InitialInput?.GetPropertyCount() == 0))
-            let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
-            let checked = ToolArguments.Check(tool with { Input = FunctionInput(tool.Input.Name, raw) }, ClientKind.Anthropic)
-            block.Checked = checked
-        } else if block.Kind == "server_tool_use" && block.HasInputDelta {
-            let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
-            if checked.Failure == nil && checked.Call.Input is FunctionInput function {
-                block.ServerInput = function.Arguments
-            }
-        }
         let tail = block.FlushText()
         if block.Kind == "text" && tail != "" {
             return []StreamingChunk{Visible(tail, false, false)}
@@ -226,19 +214,15 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal let InitialInput JsonElement? = AnthropicResponse.FindProperty(raw, "input")
     internal let Input StringBuilder = StringBuilder()
     internal let Citations List[JsonElement] = List[JsonElement]()
-    internal let Tool ToolCall? = if AnthropicResponse.StringValue(raw, "type") == "tool_use" {
-        let id = AnthropicResponse.StringValue(raw, "id") ?? throw JsonException("Invalid Anthropic tool call ID.")
-        let name = AnthropicResponse.StringValue(raw, "name") ?? throw JsonException("Invalid Anthropic tool name.")
-        ToolCall(id, FunctionInput(name, "{}"))
-    } else { nil }
-    internal var Checked CheckedToolCall?
-    internal var ServerInput string?
+    internal prop ToolId string? -> if Kind == "tool_use" { AnthropicResponse.StringValue(Raw, "id") } else { nil }
+    internal prop ToolName string? -> AnthropicResponse.StringValue(Raw, "name")
+    internal prop MissingInput bool -> Input.Length == 0 && (InitialInput == nil ||
+        (InitialInput?.ValueKind == JsonValueKind.Object && InitialInput?.GetPropertyCount() == 0))
     internal var Signature StringBuilder?
     internal var Changed bool
     internal var HasInputDelta bool
     internal var Closed bool
     internal var Unclosed bool
-    internal var MissingInput bool
     internal var ShowingThinking bool
     internal var Interruption bool
     private var pendingText char = '\0'

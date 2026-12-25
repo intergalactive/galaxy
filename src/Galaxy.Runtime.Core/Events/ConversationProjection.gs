@@ -65,12 +65,16 @@ internal class ConversationReducer {
     shared {
         internal func Replay(events IEnumerable[SessionEventEnvelope]) ConversationProjection {
             var state = ConversationProjection.Empty
-            for envelope in events { state = Apply(state, envelope, replay: true) }
+            let replay = ReplayToolIntake()
+            for envelope in events {
+                replay.ObserveTurn(envelope)
+                state = Apply(state, envelope, replay: replay)
+            }
             return state
         }
 
         internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
-                            rejectRenderedAttachments bool = false, replay bool = false) ConversationProjection {
+                            rejectRenderedAttachments bool = false, replay ReplayToolIntake? = nil) ConversationProjection {
             if envelope.Ephemeral == true { return state }
             let data = envelope.Data
             if envelope.Type == "session.binary_asset" {
@@ -105,8 +109,8 @@ internal class ConversationReducer {
                     if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
                     else { state }
                 case "assistant.message": Assistant(state, data, replay)
-                case "tool.execution_complete": CompleteTool(state, data)
-                case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
+                case "tool.execution_complete": CompleteTool(state, data, replay)
+                case "session.resume" when replay != nil && ProjectionField.Flag(data, "sessionWasActive") != true &&
                     ProjectionField.Flag(data, "continuePendingWork") != true:
                     state with { ChatMessages = ModelConversation.RepairToolPairs(state.ChatMessages, replayPlaceholders: true).Messages }
                 case "session.info":
@@ -176,19 +180,20 @@ internal class ConversationReducer {
             return state with { SystemContextMessages = state.SystemContextMessages.SetItem(SystemContextSlot(role!!, name), message) }
         }
 
-        private func Assistant(state ConversationProjection, data JsonElement, replay bool) ConversationProjection {
-            guard let rawText = ProjectionField.Text(data, "content") else { return state }
+        private func Assistant(state ConversationProjection, data JsonElement, replay ReplayToolIntake?) ConversationProjection {
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
+            let requests = ProjectionField.Items(data, "toolRequests")
+            if replay?.RejectAssistant(data, requests) == true { return state }
+            guard let rawText = ProjectionField.Text(data, "content") else { return state }
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.PendingToolCalls
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
-                for request in ProjectionField.Items(data, "toolRequests") {
+                for request in requests {
                     let id = ProjectionField.Text(request, "toolCallId")
                     if string.IsNullOrEmpty(id) {
-                        if replay { return state }
                         throw JsonException("Assistant tool call requires a non-empty ID.")
                     }
                     let details = if calls.Count < metadata.Count { metadata[calls.Count] } else { default(JsonElement) }
@@ -196,6 +201,7 @@ internal class ConversationReducer {
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     if call.Caller == nil {
+                        replay?.Issue(call, ProjectionField.Text(data, "turnId"))
                         let prior = index.GetValueOrDefault(id)
                         let pending = prior ?? ImmutableList[ToolCall].Empty
                         index = index.SetItem(id, pending.Add(call))
@@ -269,7 +275,7 @@ internal class ConversationReducer {
             return ToolCall(id, input, caller, PrecomputedFailure: failure)
         }
 
-        private func CompleteTool(state ConversationProjection, data JsonElement) ConversationProjection {
+        private func CompleteTool(state ConversationProjection, data JsonElement, replay ReplayToolIntake?) ConversationProjection {
             if !string.IsNullOrEmpty(ProjectionField.Text(data, "programToolCallId")) { return state }
             guard let id = ProjectionField.Text(data, "toolCallId") else { return state }
             if ProjectionField.Flag(data, "isUserRequested") == true {
@@ -279,12 +285,15 @@ internal class ConversationReducer {
             }
             if state.PendingToolCalls.TryGetValue(id, out let pending) {
                 let success = ProjectionField.Flag(data, "success") == true
+                let turnId = ProjectionField.Text(data, "turnId")
                 // The tool phase emits precomputed failures before executable results.
-                let match = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success)
-                if success && match < 0 { return state }
-                let occurrence = Math.Max(0, match)
+                var occurrence = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success &&
+                    replay?.CanMatch(call, turnId) != false)
+                if !success && occurrence < 0 { occurrence = pending.FindIndex(call -> replay?.CanMatch(call, turnId) != false) }
+                if occurrence < 0 { return state }
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
                     ToolCallId: id, PairedCall: pending[occurrence])
+                replay?.Complete(pending[occurrence])
                 let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
                 let remaining = pending.RemoveAt(occurrence)
                 let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }

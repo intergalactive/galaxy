@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -11,22 +12,26 @@ internal data class AnthropicStreamResult(WireResponse JsonElement, Completion C
                                          ToolChecks IReadOnlyList[CheckedToolCall], RunnableTools IReadOnlyList[ToolCall],
                                          ToolFailures IReadOnlyList[CanonicalMessage])
 
+internal sealed class MissingToolCallIdException : JsonException(InterfaceStrings.Format(StringKeys.S05_034)) {}
+
 internal class AnthropicResponse {
     shared {
         private const SalvagedIds string = "galaxy_salvaged_tool_input_ids"
+        private const InvalidToolName string = "invalid_tool_call"
         // The response object, content array, and content block wrap the tool input.
         private const ResponseNesting int32 = Limits.MaxJsonNestingDepth + 3
 
         internal func Normalize(message JsonElement, blocks IReadOnlyList[AnthropicStreamBlock],
                                 usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
                                 stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?) AnthropicStreamResult {
+            var terminal AnthropicStreamBlock? = nil
+            for block in blocks {
+                if block.Kind == "tool_use" && string.IsNullOrEmpty(block.ToolId) { throw MissingToolCallIdException() }
+                if !block.Interruption { terminal = block }
+            }
             let reason = if let value = stopReason { value.GetString() } else { nil }
             let finish = FinishReason(reason)
             let atLimit = finish == "length"
-            var terminal AnthropicStreamBlock? = nil
-            for block in blocks {
-                if !block.Interruption { terminal = block }
-            }
             let salvagedIds = List[string]()
             let text = StringBuilder()
             let reasoning = StringBuilder()
@@ -39,8 +44,23 @@ internal class AnthropicResponse {
             let failures = List[CanonicalMessage]()
             var native = false
             for block in blocks {
-                var call = block.Checked
-                let wireBlock = WriteBlock(block, call)
+                var call CheckedToolCall? = nil
+                var serverInput string? = nil
+                var repairName = false
+                if let id = block.ToolId {
+                    let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
+                    let name = block.ToolName
+                    repairName = string.IsNullOrEmpty(name)
+                    let tool = if repairName {
+                        ToolCall(id, FunctionInput(InvalidToolName, "{}"), PrecomputedFailure:
+                            InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", raw)}))
+                    } else { ToolCall(id, FunctionInput(name!!, raw)) }
+                    call = ToolArguments.Check(tool, ClientKind.Anthropic)
+                } else if block.Kind == "server_tool_use" && block.HasInputDelta {
+                    let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
+                    if checked.Failure == nil && checked.Call.Input is FunctionInput function { serverInput = function.Arguments }
+                }
+                let wireBlock = WriteBlock(block, (call?.Call.Input as FunctionInput)?.Arguments ?? serverInput)
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
@@ -49,7 +69,9 @@ internal class AnthropicResponse {
                     if incomplete { salvagedIds.Add(call.Call.Id) }
                     if atLimit && incomplete {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
-                        canonicalBlock = WriteBlock(block, call)
+                    }
+                    if (atLimit && incomplete) || repairName {
+                        canonicalBlock = WriteBlock(block, (call.Call.Input as FunctionInput)?.Arguments, repairName)
                     }
                     checks.Add(call)
                     calls.Add(call.Call)
@@ -248,8 +270,7 @@ internal class AnthropicResponse {
             return if (write ?? 0L) > 0L { "5m" } else { nil }
         }
 
-        private func WriteBlock(block AnthropicStreamBlock, call CheckedToolCall?) JsonElement {
-            let arguments = (call?.Call.Input as FunctionInput)?.Arguments ?? block.ServerInput
+        private func WriteBlock(block AnthropicStreamBlock, arguments string?, repairName bool = false) JsonElement {
             if !block.Changed && arguments == nil { return block.Raw }
             let output = StringBuilder("{")
             let textKey = if block.Kind == "thinking" { "thinking" } else { "text" }
@@ -259,6 +280,7 @@ internal class AnthropicResponse {
             let signature = if let escaped = block.Signature { "\"" + escaped.ToString() + "\"" } else { nil }
             var textWritten = false
             var inputWritten = false
+            var nameWritten = false
             var signatureWritten = false
             var citations JsonElement? = nil
             for property in block.Raw.EnumerateObject() {
@@ -268,6 +290,9 @@ internal class AnthropicResponse {
                 } else if arguments != nil && IsBlockMember(property, "input") {
                     AppendBlockItem(output, "\"input\":" + arguments)
                     inputWritten = true
+                } else if repairName && IsBlockMember(property, "name") {
+                    AppendBlockItem(output, "\"name\":\"" + InvalidToolName + "\"")
+                    nameWritten = true
                 } else if signature != nil && IsBlockMember(property, "signature") {
                     AppendBlockItem(output, "\"signature\":" + signature)
                     signatureWritten = true
@@ -282,6 +307,7 @@ internal class AnthropicResponse {
                 AppendBlockItem(output, "\"" + textKey + "\":" + text)
             }
             if arguments != nil && !inputWritten { AppendBlockItem(output, "\"input\":" + arguments) }
+            if repairName && !nameWritten { AppendBlockItem(output, "\"name\":\"" + InvalidToolName + "\"") }
             if signature != nil && !signatureWritten { AppendBlockItem(output, "\"signature\":" + signature) }
             if block.Citations.Count != 0 {
                 let items = StringBuilder("[")

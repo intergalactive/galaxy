@@ -457,15 +457,31 @@ public class AnthropicStreamTests {
         Assert.Contains(diagnostic, error.Message)
     }
 
-    @Fact
-    public func MaxTokensWithoutMessageStopDoesNotComplete() {
+    @Theory
+    @InlineData("\"id\":\"t\",")
+    @InlineData("\"id\":\"\",")
+    @InlineData("")
+    public func MaxTokensWithoutMessageStopDoesNotComplete(idField string) {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)
-        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{\"path\":\"test\"}}}")
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\"," +
+            idField + "\"name\":\"read\",\"input\":{\"path\":\"test\"}}}")
         let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
         Assert.Empty(Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}"))
         let error = Assert.Throws[JsonException](func() { let _ = reducer.Finish() })
         Assert.Contains("missing message_stop", error.Message)
+    }
+
+    @Fact
+    public func ToolWithIdButNoNameIsRepairable() {
+        let result = FinishToolInput("{\"type\":\"tool_use\",\"id\":\"t\"}", "{\"path\":\"test\"}")
+        let call = Assert.Single(result.Completion.Choices[0].Message.ToolCalls!!)
+        Assert.Equal("t", call.Id)
+        Assert.Equal("invalid_tool_call", call.Input.Name)
+        Assert.Empty(result.RunnableTools)
+        Assert.Equal("t", Assert.Single(result.ToolFailures).ToolCallId)
+        Assert.Equal("invalid_tool_call",
+            Assert.Single(result.Completion.Choices[0].Message.ReasoningBlocks!!.OrderedBlocks!!).GetProperty("name").GetString())
     }
 
     @Theory

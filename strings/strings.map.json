@@ -449,6 +449,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
+  "S05-034": {
+    "sliceId": "P03.42",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "FinalizedMissingToolIdFailsBeforeAppendOrDispatch"
+  },
   "S06-003": {
     "sliceId": "P08.51",
     "testAssembly": "Galaxy.StringCatalog.Tests",

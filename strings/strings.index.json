@@ -1881,6 +1881,15 @@
       ]
     },
     {
+      "id": "S05-034",
+      "slots": {},
+      "parts": [
+        {
+          "text": "The model returned a tool call without an id."
+        }
+      ]
+    },
+    {
       "id": "S06-001",
       "slots": {},
       "parts": [

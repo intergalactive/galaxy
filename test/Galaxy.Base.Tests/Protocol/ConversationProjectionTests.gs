@@ -385,6 +385,35 @@ public class ConversationProjectionTests {
         Assert.Equal("later", Assert.IsType[TextContent](Assert.Single(replayed.ChatMessages).Content).Value)
     }
 
+    @Theory
+    @InlineData("\"toolCallId\":\"\",")
+    @InlineData("")
+    public func ReplayDoesNotGiveSkippedToolResultsToOtherOccurrences(idField string) {
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"old\"}"),
+            ReplayEvent("assistant.message", "{\"content\":\"older\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"old\"}"),
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"bad\"}"),
+            ReplayEvent("assistant.message", "{\"content\":\"skip this\",\"toolRequests\":[" +
+                "{\"toolCallId\":\"x\",\"name\":\"read\"},{" + idField + "\"name\":\"write\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"bad\",\"success\":true}"),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"bad\"}"),
+            ReplayEvent("assistant.message", "{\"turnId\":\"new\",\"content\":\"later\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"ambiguous\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"bad\",\"success\":false}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"new\",\"success\":true,\"result\":{\"content\":\"later result\"}}")
+        })
+        Assert.Equal(3, state.ChatMessages.Count)
+        Assert.Equal("older", Assert.IsType[TextContent](state.ChatMessages[0].Content).Value)
+        Assert.Equal("later", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal("later result", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+        Assert.Same(Assert.Single(state.ChatMessages[1].ToolCalls!!), state.ChatMessages[2].PairedCall)
+        Assert.Same(Assert.Single(state.ChatMessages[0].ToolCalls!!), Assert.Single(state.PendingToolCalls["x"]))
+    }
+
+    private func ReplayEvent(kind string, data string) SessionEventEnvelope ->
+        SessionEventEnvelope{Type: kind, Data: JsonElement.Parse(data)}
+
     @Fact
     public async func LiveIntakeAndReplayRecoverMissingToolNameWithRawArguments() Task {
         let data = "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"arguments\":{ \"q\": 1e0 }}]}"

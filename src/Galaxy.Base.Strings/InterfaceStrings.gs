@@ -13,6 +13,7 @@ public shared class StringKeys {
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
     public let S05_033 string = "S05-033"
+    public let S05_034 string = "S05-034"
     public let S06_087 string = "S06-087"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
@@ -169,6 +170,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
+        StringEntry.Literal(StringKeys.S05_034, "The model returned a tool call without an id."),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},

@@ -27,8 +27,16 @@ the projected message. The request mapping does not define that comparison.
   projected history, including when rebuilding from events.
 - When the wire requires consecutive assistant turns to merge, rebuild each
   signed turn in the merge from canonical text and calls. Preserve their
-  order without moving signed blocks into the new message, whether or not
-  cache control is on.
+  order without moving signed blocks into the new message. With manual
+  thinking enabled, do not rebuild a signed tool turn: move its complete
+  run of matching results before intervening plain assistant text on the
+  outgoing copy, as in canonical tool-pair repair, when a following user turn
+  keeps the moved text from becoming a trailing assistant prefill. This
+  preserves the original signed turn and puts its results immediately after
+  it. If a required merge would still absorb a signed tool turn, or pair
+  repair has already left trailing plain assistant text after its results,
+  fail with a non-retryable configuration error before sending. Do not
+  disable manual thinking to make the request sendable.
 - Convert canonical client tools to Messages definitions. A free-form tool
   becomes a function with one required string `input` (S08-050). The converter
   does not create hosted tools or a server-side tool-search definition.

@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
 import Galaxy.Base.Network
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
@@ -25,9 +26,12 @@ internal shared class AnthropicRequest {
         let system = List[JsonElement]()
         let turns = List[AnthropicTurn]()
         let tools = ToolDefinitions(request)
+        let manualThinking = !options.AnthropicThinkingDisabled &&
+            ProjectionField.Text(ProjectionField.Member(request, "thinking"), "type") == "enabled"
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
             let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
             let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
             let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
             for candidate in candidates {
@@ -35,7 +39,14 @@ internal shared class AnthropicRequest {
                     if candidate.LeadingInstruction || !inlineSystem { system.AddRange(candidate.Blocks) }
                     else { turns.Add(candidate) }
                 } else if !candidate.Compaction || !AppendCompaction(turns, candidate.Blocks) {
-                    AddTurn(turns, candidate, cache)
+                    AddTurn(turns, candidate, cache, manualThinking)
+                }
+            }
+            if manualThinking && turns.Count >= 3 {
+                let last = turns.Count - 1
+                if IsPlainAssistant(turns[last]) && turns[last - 1].ToolResults && HasSignedToolCall(turns[last - 2]) {
+                    throw ProviderHttpConfigurationException(
+                        "Anthropic manual thinking cannot continue: plain assistant text after a signed tool result would prefill the response.")
                 }
             }
         }
@@ -391,11 +402,70 @@ internal shared class AnthropicRequest {
         return true
     }
 
-    private func AddTurn(turns List[AnthropicTurn], current AnthropicTurn, cache bool) {
+    private func RestoreSignedToolResultBoundaries(turns List[AnthropicTurn]) {
+        for i in 0 ... turns.Count {
+            let signed = turns[i]
+            if !HasSignedToolCall(signed) ||
+                ProjectionField.Text(signed.Blocks[0], "type") is not ("thinking" or "redacted_thinking") { continue }
+            let textStart = i + 1
+            var resultStart = textStart
+            while resultStart < turns.Count && IsPlainAssistant(turns[resultStart]) { resultStart++ }
+            if resultStart == textStart { continue }
+
+            let pending = HashSet[string](StringComparer.Ordinal)
+            var unique = true
+            for block in signed.Blocks {
+                if ProjectionField.Text(block, "type") == "tool_use" {
+                    let id = ProjectionField.Text(block, "id")
+                    if id == nil || !pending.Add(id) {
+                        unique = false
+                        break
+                    }
+                }
+            }
+            if !unique { continue }
+            var end = resultStart
+            while pending.Count != 0 && end < turns.Count && turns[end].ToolResults {
+                let id = ProjectionField.Text(turns[end].Blocks[0], "tool_use_id")
+                if id == nil || !pending.Remove(id) { break }
+                end++
+            }
+            if pending.Count == 0 && end > resultStart && end < turns.Count &&
+                turns[end].Role == MessageRole.User && !turns[end].ToolResults {
+                // Only move a complete run of matching results, as in canonical tool-pair repair.
+                // A following user message keeps the relocated text from becoming an assistant prefill.
+                let results = turns.GetRange(resultStart, end - resultStart)
+                turns.RemoveRange(resultStart, results.Count)
+                turns.InsertRange(textStart, results)
+            }
+        }
+    }
+
+    private func IsPlainAssistant(turn AnthropicTurn) bool {
+        if turn.Role != MessageRole.Assistant || turn.UnsignedBlocks != nil { return false }
+        for block in turn.Blocks {
+            if PlainText(block) == nil { return false }
+        }
+        return true
+    }
+
+    private func HasSignedToolCall(turn AnthropicTurn) bool {
+        if turn.UnsignedBlocks == nil { return false }
+        for block in turn.Blocks {
+            if ProjectionField.Text(block, "type") == "tool_use" { return true }
+        }
+        return false
+    }
+
+    private func AddTurn(turns List[AnthropicTurn], current AnthropicTurn, cache bool, manualThinking bool) {
         if turns.Count != 0 {
             let last = turns.Count - 1
             let previous = turns[last]
             if previous.Role == current.Role && previous.ToolResults == current.ToolResults {
+                if manualThinking && (HasSignedToolCall(previous) || HasSignedToolCall(current)) {
+                    throw ProviderHttpConfigurationException(
+                        "Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay.")
+                }
                 // A signed block belongs to its original message, not to a merged turn.
                 let leftBlocks = previous.UnsignedBlocks ?? previous.Blocks
                 let rightBlocks = current.UnsignedBlocks ?? current.Blocks

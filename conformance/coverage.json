@@ -274,7 +274,8 @@
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.MergedAssistantTurnsRebuildWithoutMessageBoundThinking",
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolOnlyReplayPreservesHostedBlocksWithEmptyOrNullText",
     "xunit:Galaxy.Base.Tests.AnthropicStreamTests.RebuiltAssistantMessageReplaysRecordedThinkingOnLaterRequests",
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FilteredMessagesAttemptReplaysNativeThinkingBytes"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FilteredMessagesAttemptReplaysNativeThinkingBytes",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally"
   ],
   "06-1-U045": [
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.CompactionAppendsInsideOnlyTheTrailingResult",

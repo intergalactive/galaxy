@@ -140,7 +140,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, capabilities,
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
             if anthropic { reasoning.Anthropic } else { nil }, Route.ToolResultDocumentTypes,
-            AnthropicCacheControl: if anthropic { true } else { nil }))
+            AnthropicCacheControl: if anthropic { true } else { nil },
+            AnthropicThinkingDisabled: anthropic && disablesThinking))
         let prepared = if chat {
                            ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
                        } else if anthropic && disablesThinking {

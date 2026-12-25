@@ -603,6 +603,59 @@ public class ProviderDispatchTests {
         Assert.Equal(block, sent.GetProperty("messages")[0].GetProperty("content")[0].GetRawText())
     }
 
+    @Theory
+    @InlineData(true, true)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally(signedFirst bool, nextUser bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let signed = "{\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+            "\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let plain = "{\"role\":\"assistant\",\"content\":\"plain reply\"}"
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let history = if signedFirst { "$signed,$plain,$result" } else { "$plain,$signed,$result" }
+        let next = if nextUser { ",{\"role\":\"user\",\"content\":\"continue\"}" } else { "" }
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"read\"},$history$next],\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let makeTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if !signedFirst || !nextUser {
+            let client = ProviderModelClient(_ -> makeTurn(), _ -> request, FailingReader())
+            let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal("Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay.",
+                outcome.Message)
+            Assert.Equal(0, handler.Attempts)
+            if signedFirst {
+                let repaired = JsonElement.Parse(request.GetRawText().Replace("$signed,$plain,$result", "$signed,$result,$plain"))
+                let projected = ProviderModelClient(_ -> makeTurn(), _ -> repaired, FailingReader())
+                let attempt = await projected.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+                let prefill = Assert.IsType[AttemptOutcome.NonRetryableError](attempt.Outcome)
+                Assert.Contains("would prefill the response", prefill.Message)
+                Assert.Equal(0, handler.Attempts)
+            }
+            return
+        }
+        using let turn = makeTurn()
+        using let response = await turn.PrepareAttempt(request).OpenAsync(CancellationToken.None)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        let messages = sent.GetProperty("messages")
+        Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        Assert.Equal(5, messages.GetArrayLength())
+        Assert.Equal("[$thinking,$tool]", messages[1].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", messages[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+        Assert.Equal("plain reply", messages[3].GetProperty("content")[0].GetProperty("text").GetString())
+        Assert.Equal("user", messages[4].GetProperty("role").GetString())
+    }
+
     @Fact
     public async func AnthropicAttemptSendsOpaqueSystemBlockBytesUnchanged() Task {
         let handler = CaptureHandler()

@@ -10,7 +10,7 @@ internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool?
                                   Id string? = nil, Timestamp string? = nil, ParentId string? = nil,
                                   HasParent bool = false)
 
-internal data class PendingMessageChange[T](Result T, Apply Action? = nil)
+internal data class PendingMessageChange[T](Result T, Apply Action? = nil, SuppressPreview bool = false)
 
 internal class EventEmissionException(message string, cause Exception? = nil) : ArgumentException(message, cause) {}
 
@@ -18,7 +18,9 @@ internal data class UserMessageControls(ContinuationCount JsonElement, Continuat
                                         OriginatingMessageId string?)
 
 internal data class EventModelSelection(Model string?, ProviderId string?, ReasoningEffortModel string?,
-                                        ReasoningEffortManaged bool?, ContextTierManaged bool?, SessionWasActive bool?)
+                                        ReasoningEffortManaged bool?, ContextTierManaged bool?, SessionWasActive bool?,
+                                        ReasoningEffort string? = nil, ReasoningSummary string? = nil,
+                                        Verbosity string? = nil, ContextTier JsonElement = default(JsonElement))
 
 internal shared class EventEmissionFields {
     private data class DurabilityRule(Type string, Field string?, Category string?, Ephemeral bool)

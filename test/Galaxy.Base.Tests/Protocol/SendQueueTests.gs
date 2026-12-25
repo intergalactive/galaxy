@@ -6,6 +6,8 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
+import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
@@ -204,6 +206,54 @@ public class SendQueueTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func AdmittedDirectoryWithNullDisplayNamePassesBothDurableValidators(withOpaqueAssetId bool) {
+        let extra = if withOpaqueAssetId { ",\"assetId\":42" } else { "" }
+        let admitted = SendRequests.AdmitAttachments(
+            Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"displayName\":null$extra}]"), nil)
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("content", admitted.Message.Prompt)
+        admitted.Message.WriteAttachmentData(writer)
+        writer.WriteEndObject()
+        writer.Flush()
+        let data = JsonElement.Parse(buffer.ToArray())
+        Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let directory = data.GetProperty("attachments")[0]
+        Assert.Equal(JsonValueKind.Null, directory.GetProperty("displayName").ValueKind)
+        if withOpaqueAssetId { Assert.Equal(42, directory.GetProperty("assetId").GetInt32()) }
+        Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
+
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
+        let source = JsonElement.Parse(File.ReadAllText(path))
+        let payload = source.GetProperty("events").GetProperty("user.message").GetRawText()
+        let schema = JsonSchema.FromText("{\"$$schema\":" + source.GetProperty("$$schema").GetRawText() +
+            ",\"definitions\":" + source.GetProperty("definitions").GetRawText() + "," + payload.Substring(1),
+            BuildOptions{SchemaRegistry: SchemaRegistry()})
+        Assert.True(schema.Evaluate(data).IsValid)
+        if withOpaqueAssetId {
+            let unmarked = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[" + directory.GetRawText() + "]}")
+            Assert.False(SessionEventRecordValidator.ValidatePayload("user.message", unmarked).IsValid)
+            Assert.False(schema.Evaluate(unmarked).IsValid)
+        }
+    }
+
+    @Fact
+    public func AdmissionPreservesOpaqueTokensWhenMarkingAndAddingLabels() {
+        let directory = "{\"type\":\"directory\", \"path\":\"dir\", \"opaque\":\"\\ud800\"}"
+        let reference = "{\"type\":\"session_reference\",\"sessionId\":\"named\",\"opaque\":{\"text\":\"\\ud800\", \"number\":1e+2}}"
+        let request = Single("\"attachments\":[$directory,$reference]")
+        let admitted = SendRequests.AdmitAttachments(request, _ -> "Original name")
+        Assert.Equal(1, admitted.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let attachments = admitted.ParamsJson.GetProperty("attachments")
+        Assert.Equal(directory, attachments[0].GetRawText())
+        Assert.Equal(JsonElement.Parse(reference).GetProperty("opaque").GetRawText(), attachments[1].GetProperty("opaque").GetRawText())
+        Assert.Equal("Original name", attachments[1].GetProperty("label").GetString())
+    }
+
     @Fact
     public func CallerCannotProvideReservedAttachmentMetadata() {
         let error = Assert.Throws[StructuredRequestException](() -> {
@@ -343,15 +393,19 @@ public class SendQueueTests {
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, true)
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, false)
-        Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+        let paused = await fixture.Queue.TryStartFifoItemAsync()
+        Assert.True(paused.PauseBlocked)
+        Assert.Null(paused.Work)
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.Budget, false)
         for next in []FifoItem{batch, first, empty} {
-            let work = (await fixture.Queue.TryStartFifoItemAsync())!!
+            let work = (await fixture.Queue.TryStartFifoItemAsync()).Work!!
             Assert.Same(next, work.Item)
-            Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+            Assert.Null((await fixture.Queue.TryStartFifoItemAsync()).Work)
             Assert.True(await fixture.Queue.FinishFifoItemAsync(next.Order))
         }
-        Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+        let drained = await fixture.Queue.TryStartFifoItemAsync()
+        Assert.False(drained.PauseBlocked)
+        Assert.Null(drained.Work)
     }
 
     @Theory
@@ -368,7 +422,7 @@ public class SendQueueTests {
         let _ = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
             "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"next\"}]}")))
 
-        let item = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync())!!.Item)
+        let item = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync()).Work!!.Item)
         Assert.Equal(empty, item.IsContinuation)
         Assert.Equal("first", item.TurnRequestHeaders!!["x-turn"])
         Assert.Equal(JsonValueKind.False, item.TurnResponseFormat!!.GetProperty("jsonSchema").ValueKind)
@@ -379,7 +433,7 @@ public class SendQueueTests {
         Assert.Equal("turn", item.TurnClientTurnId)
         Assert.True(await fixture.Queue.FinishFifoItemAsync(item.Order))
 
-        let next = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync())!!.Item)
+        let next = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync()).Work!!.Item)
         Assert.Equal("next", next.Primary!!.Options.Prompt)
         Assert.Null(next.TurnRequestHeaders)
         Assert.Null(next.TurnResponseFormat)

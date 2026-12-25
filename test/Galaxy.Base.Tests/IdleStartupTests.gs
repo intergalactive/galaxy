@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Processes
 import Galaxy.Testing.Common
 import System
 import System.ComponentModel
@@ -15,16 +16,38 @@ import Xunit
 public class IdleStartupTests {
     @Fact
     public async func IdleStdioDoesNotOpenSocketsSpawnChildrenOrScanLaunchDirectories() Task {
-        using let work = TestTempDirectory("idle-start")
-        let data = WrapperArgumentTests.PrivateDataDirectory(work)
-        let probes = Path.Combine(work.Path, "unrelated")
+        using let fixture = CreateFixture("idle-start")
+        if !OperatingSystem.IsLinux() {
+            await AssertIdleStdioAsync(fixture.Path)
+            return
+        }
+
+        // Shield the external fixture from unprivileged recursive walkers.
+        let boundary = fixture.ChildPath("launch")
+        let unlistable = UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let ownerOnly = unlistable | UnixFileMode.UserRead
+        let _ = Directory.CreateDirectory(boundary, unlistable)
+        try {
+            File.SetUnixFileMode(boundary, unlistable)
+            let work = Path.Combine(boundary, "work")
+            let _ = Directory.CreateDirectory(work, ownerOnly)
+            File.SetUnixFileMode(work, ownerOnly)
+            await AssertIdleStdioAsync(work)
+        } finally {
+            File.SetUnixFileMode(boundary, ownerOnly)
+        }
+    }
+
+    private async func AssertIdleStdioAsync(work string) Task {
+        let data = WrapperArgumentTests.PrivateDataDirectory(Path.Combine(work, "data"))
+        let probes = Path.Combine(work, "unrelated")
         let _ = Directory.CreateDirectory(probes)
         File.WriteAllText(Path.Combine(probes, "canary"), "not startup configuration")
-        using let scans = OperatingSystem.IsLinux() ? DirectoryReadProbe([]string{work.Path, data, probes}) : nil
+        using let scans = OperatingSystem.IsLinux() ? DirectoryReadProbe([]string{work, data, probes}) : nil
         using let timeout = CancellationTokenSource(TestLiveness.Watchdog)
         let token = timeout.Token
         let info = ProcessStartInfo{
-            FileName: RepoPaths.ResolveDotnetPath(), WorkingDirectory: work.Path, UseShellExecute: false,
+            FileName: RepoPaths.ResolveDotnetPath(), WorkingDirectory: work, UseShellExecute: false,
             RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
         }
         for arg in []string{ClockHookTests.FixtureDll("galaxy-runtime"), "--stdio", "--framing", "ndjson",
@@ -68,7 +91,7 @@ public class IdleStartupTests {
     @Fact
     public func DirectoryReadProbeIgnoresFileReadsButRejectsListings() {
         if !OperatingSystem.IsLinux() { return }
-        using let work = TestTempDirectory("idle-directory-probe")
+        using let work = CreateFixture("idle-directory-probe")
         let settings = work.ChildPath("settings.json")
         File.WriteAllText(settings, "{}")
         using let scans = DirectoryReadProbe([]string{work.Path})
@@ -81,15 +104,63 @@ public class IdleStartupTests {
         Assert.Contains("Unexpected directory access", error.Message, StringComparison.Ordinal)
     }
 
+    @Fact
+    public func LinuxDirectoryProbeUsesExternalTempParentWhenConfiguredTempIsInCheckout() {
+        if !OperatingSystem.IsLinux() { return }
+        using let scratch = TestTempDirectory("idle-fixture-roots")
+        let root = ResolveLinuxPath(scratch.Path)!!
+        let checkout = Directory.CreateDirectory(Path.Combine(root, "checkout")).FullName
+        let inside = Directory.CreateDirectory(Path.Combine(checkout, "temp")).FullName
+        let outside = Directory.CreateDirectory(Path.Combine(root, "checkout-temp")).FullName
+        let alias = Directory.CreateSymbolicLink(Path.Combine(root, "alias"), checkout).FullName
+
+        using let fixture = CreateLinuxFixture("idle-start", alias,
+            []string{checkout, inside, Path.Combine(alias, "temp"), outside})
+        Assert.Equal(outside, Directory.GetParent(fixture.Path)!!.FullName)
+    }
+
+    private func CreateFixture(prefix string) TestTempDirectory {
+        if !OperatingSystem.IsLinux() { return TestTempDirectory(prefix) }
+        return CreateLinuxFixture(prefix, RepoPaths.FindRepoRoot(), []string{Path.GetTempPath(), "/tmp", "/dev/shm"})
+    }
+
+    private func CreateLinuxFixture(prefix string, repoRoot string, candidates []string) TestTempDirectory {
+        guard let checkout = ResolveLinuxPath(repoRoot) else {
+            throw IOException("Cannot resolve the checkout root '$repoRoot'.")
+        }
+        let checkoutPrefix = if Path.EndsInDirectorySeparator(checkout) { checkout } else { checkout + "/" }
+        var creationError Exception? = nil
+        for candidate in candidates {
+            guard let parent = ResolveLinuxPath(candidate) else { continue }
+            if parent == checkout || parent.StartsWith(checkoutPrefix, StringComparison.Ordinal) ||
+                !Directory.Exists(parent) { continue }
+            try { return TestTempDirectory(prefix, parent) }
+            catch (error Exception) when (error is IOException or UnauthorizedAccessException) { creationError = error }
+        }
+        throw IOException("Cannot create a directory probe fixture outside the checkout '$checkout'.", creationError)
+    }
+
+    shared {
+        private func ResolveLinuxPath(path string) string? {
+            let result = RealPath(path, IntPtr.Zero)
+            if result == IntPtr.Zero { return nil }
+            try { return Marshal.PtrToStringUTF8(result) }
+            finally { FreeNative(result) }
+        }
+
+        @DllImport("libc", EntryPoint: "realpath")
+        private func RealPath(path string, resolved IntPtr) IntPtr;
+        @DllImport("libc", EntryPoint: "free")
+        private func FreeNative(pointer IntPtr);
+    }
+
     private func CheckLinux(pid int32) {
         for path in Directory.EnumerateFileSystemEntries("/proc/$pid/fd") {
             let target = FileInfo(path).LinkTarget
             Assert.False(target?.StartsWith("socket:[", StringComparison.Ordinal) == true, "Unexpected socket: $path -> $target")
         }
-        for thread in Directory.EnumerateDirectories("/proc/$pid/task") {
-            try { Assert.True(string.IsNullOrWhiteSpace(File.ReadAllText(Path.Combine(thread, "children"))), "Child of $thread") }
-            catch (FileNotFoundException) when (!Directory.Exists(thread)) {}
-            catch (DirectoryNotFoundException) when (!Directory.Exists(thread)) {}
+        for thread in LinuxProcfs.ReadTaskDirectories("/proc/$pid/task") {
+            Assert.True(string.IsNullOrWhiteSpace(LinuxProcfs.ReadThreadChildren(thread)), "Child of $thread")
         }
     }
 

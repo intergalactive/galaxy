@@ -268,14 +268,15 @@ public class EnvironmentKnobRegistryTests {
         }
     }
 
-    @OsFact(TestOs.Unix, "Checks native getenv and child inheritance independently of the managed snapshot.")
-    public async func UnixStartupSettingsReachManagedNativeAndGrandchildEnvironments() Task {
+    @OsFact(TestOs.Unix, "Verifies a native child receives startup overrides without mutating its parent.")
+    public async func UnixStartupSettingsReachTheSupervisorEnvironment() Task {
         using let temp = TestTempDirectory("startup-environment-probe")
         File.WriteAllText(temp.ChildPath("settings.json"),
             "{\"proxyUrl\":\"http://proxy.test:8080\",\"proxyKerberosServicePrincipal\":\"HTTP@proxy.test\"}")
         let options = ProbeOptions("startup-environment")
         options.ArgumentList.Add(temp.Path)
         options.Environment["https_proxy"] = " \t"
+        options.Environment["GALAXY_STARTUP_UNRELATED"] = "inherited"
         await RunProbeAsync(options, "startup-environment")
     }
 

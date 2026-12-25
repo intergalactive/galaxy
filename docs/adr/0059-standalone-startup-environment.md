@@ -5,9 +5,9 @@
 
 ## Context
 
-The [standalone executable](0052-standalone-stdio-executable.md) must prepare
-its environment before host startup snapshots it and before starting
-children. Embedded callers retain control of their own environment.
+The [standalone executable](0052-standalone-stdio-executable.md) must resolve
+startup settings for host and child consumers. Embedded callers retain control
+of their own environment.
 
 ## Decision
 
@@ -21,13 +21,17 @@ children. Embedded callers retain control of their own environment.
   `GALAXY_PROXY_KERBEROS_SPN` suppresses the saved SPN; no other spelling is
   defined on case-sensitive platforms. Startup reads these names through the
   operational knob registry, without proxy normalization or case fallback.
-- Validate the entire typed change set before applying it, removing names
-  before setting values. Update both the managed and Unix native process
-  environments. Hand off S01-025 to a background stderr writer only after
-  applying a saved proxy. Neither a blocked sink nor a sink failure holds
-  up startup or process exit.
-  If environment application fails, emit S01-009 with an S01-028 reason and
-  exit 1 before starting the host. Do not include an exception or an
+- Validate the entire typed change set, then pass an explicit overlay to the
+  host's initial and live proxy reads and to the containment supervisor launch.
+  Removals mask inherited values; assignments win over removals of the same
+  name. Only the supervisor's launch constructs its inherited environment and
+  applies the overlay. The supervisor gets `TMPDIR` and any proxy or SPN
+  overrides through its explicit child environment, so no native `setenv` is
+  needed. Driver environments still come from the execution request.
+- Hand off S01-025 to a background stderr writer only after resolving a saved
+  proxy. Neither a blocked sink nor a sink failure holds up startup or process
+  exit. If startup setting preparation fails, emit S01-009 with an S01-028
+  reason and exit 1 before starting the host. Do not include an exception or an
   environment value in the error.
 
 ## Choices within the spec
@@ -42,21 +46,32 @@ children. Embedded callers retain control of their own environment.
   pinned parent on Unix. On Windows, obtain the current path from the
   metadata handle, open it with delete access without following a final
   reparse point, and verify that both handles identify the same directory
-  before requesting deletion. The exported `TMPDIR` remains a
-  path; its integrity relies on the validated data directory's privacy and
-  the path continuing to name that directory. The exported path has the same
-  integrity as the validated data-directory path, which launch checks already
-  rely on.
+  before requesting deletion. The supervisor's `TMPDIR` remains a path;
+  its integrity relies on the validated data directory's privacy and the path
+  continuing to name that directory. Unix containment sockets keep their
+  separately chosen directory to avoid the socket path-length limit.
 - Display only a parsed proxy origin with userinfo masked; omit the path,
   query and fragment, and redact the entire value when it cannot be parsed
   safely. Preserve the original value in the environment. Treat blank saved
   strings as absent; only the HTTP(S) proxy variables have a blank-removal rule.
-- Use the generic resolution rejection for directory creation or OS
-  environment write failures, without exposing OS error text. A write
-  failure exits without starting a host or attempting rollback.
+- Use the generic resolution rejection for directory creation failures, without
+  exposing OS error text.
 
 ## Consequences
 
-Standalone children inherit the same proxy settings and private `TMPDIR` as
-the host. Schema-only and embedded launches are unchanged. This step does not
-perform proxy authentication or grant sandbox permissions itself.
+Standalone startup does not mutate the host process environment or warm the
+managed environment cache on Unix NativeAOT. The `linux-x64` publish smoke
+uses an out-of-band native write to an unrelated inherited logging knob: if
+startup had already copied the environment, the host would not enable file
+logging. The smoke also checks the effective proxy and private directory
+lifecycle. In the same CI step, a NativeAOT build with the non-shipping test
+hooks checks a separate inherited canary after the host has initialized, then
+launches containment through that host and checks the real supervisor's
+`TMPDIR`, proxy and SPN environment. A negative run deliberately warms the
+managed cache between the early read and host initialization and must fail the
+late check. On timeout, the smoke stops the separately tracked supervisor and
+bounds the stderr drain. The diagnostic publish directory is removed even if
+publishing or verification fails.
+
+Schema-only and embedded launches are unchanged. This step does not perform
+proxy authentication or grant sandbox permissions itself.

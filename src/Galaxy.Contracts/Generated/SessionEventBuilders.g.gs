@@ -7068,6 +7068,11 @@ public partial class UserMessageEventBuilder : SessionEventBuilder {
         return WithCodeContext(if builder == nil { nil } else { builder.Build() })
     }
 
+    public func WithGalaxyAttachmentShapes(value int64?) UserMessageEventBuilder {
+        data.GalaxyAttachmentShapes = value
+        return this
+    }
+
     public func BuildData() UserMessageData {
         if !hasContent {
             throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "user.message" + "'.")

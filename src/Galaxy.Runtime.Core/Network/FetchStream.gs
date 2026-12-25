@@ -9,7 +9,8 @@ import System.Threading.Tasks
 
 internal sealed class FetchBodyLimitException() : HttpRequestException("HTTP response body limit exceeded.")
 
-internal sealed class FetchStream(url Uri, response HttpResponseMessage, body Stream, lease FetchClientPool.Lease) : IDisposable {
+internal sealed class FetchStream(url Uri, response HttpResponseMessage, body Stream, lease FetchClientPool.Lease,
+                                  sendCompleted Action? = nil) : IDisposable {
     internal let Url Uri = url
     internal let Status int32 = int32(response.StatusCode)
     internal let StatusText string = response.ReasonPhrase ?? ""
@@ -26,6 +27,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     private var owner CancellationToken
     private var shutdown CancellationToken
     private var untrack Action[FetchStream]? = nil
+    private var completeSend Action? = sendCompleted
     private var registration FetchCancellation.Registration? = nil
     private var readMs int32 = 700000
     private var limit int64? = nil
@@ -58,6 +60,10 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
 
     internal func CloseOnCancellation() {
         let _ = lifetimeToken.UnsafeRegister(_ -> Cancel(), nil)
+    }
+
+    internal func CompleteSend() {
+        Interlocked.Exchange(ref completeSend, nil)?.Invoke()
     }
 
     private func Cancel() {
@@ -133,7 +139,8 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
         if Interlocked.Exchange(ref closed, 1) != 0 { return }
         try { response.Dispose() }
         finally {
-            lease.Dispose()
+            try { lease.Dispose() }
+            finally { CompleteSend() }
         }
     }
 

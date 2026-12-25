@@ -24,11 +24,12 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
             EnvironmentKnobRegistry.ThinkingDisplayUpdatesName}
 
         internal func Capture(registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string],
-                              windows bool) (EnvironmentSnapshot, FetchProxyEnvironment) {
+                              windows bool, startup IReadOnlyDictionary[string, string?]? = nil)
+                             (EnvironmentSnapshot, FetchProxyEnvironment) {
             var proxyValues Dictionary[string, string?]?
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
                 proxyValues = FetchProxyEnvironment.CaptureConfirmed(
-                    key -> EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows))
+                    key -> ReadProxy(key, registry, overrides, windows, startup))
             }
             let snapshot = EnvironmentSnapshot.Capture(names, key ->
                 if FetchProxyEnvironment.IsKey(key) { if proxyValues == nil { nil } else { proxyValues[key] } }
@@ -36,11 +37,21 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
             return (snapshot, FetchProxyEnvironment.FromConfirmed(proxyValues))
         }
 
-        internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool) FetchProxyEnvironment {
+        internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool,
+                                       startup IReadOnlyDictionary[string, string?]? = nil) FetchProxyEnvironment {
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
                 return FetchProxyEnvironment.FromConfirmed(FetchProxyEnvironment.CaptureConfirmed(
-                    key -> EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows)))
+                    key -> ReadProxy(key, registry, nil, windows, startup)))
             }
+        }
+
+        private func ReadProxy(key string, registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string]?,
+                               windows bool, startup IReadOnlyDictionary[string, string?]?) string? {
+            if startup != nil && startup.TryGetValue(key, out let value) {
+                return EnvironmentSnapshot.ReadInherited(key, _ -> value, windows)
+            }
+            return if overrides == nil { EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows) }
+                   else { EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows) }
         }
 
         private func ReadRegistered(registry EnvironmentKnobRegistry, key string) string? {

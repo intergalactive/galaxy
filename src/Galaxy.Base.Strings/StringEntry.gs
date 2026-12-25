@@ -142,6 +142,20 @@ public class StringEntry {
         public func Alias(id string, target string, line int32 = 0) StringEntry -> StringEntry(id, target, line)
         public func Literal(id string, text string) StringEntry ->
             StringEntry(id, []string{text}, "", Array.Empty[SlotBinding]())
+
+        internal func OptionalSegment(id string, pattern string, segment string, bindings []SlotBinding) StringEntry {
+            let marker = "[$segment]"
+            let start = pattern.IndexOf(marker, StringComparison.Ordinal)
+            if start < 0 { throw ArgumentException("$id: missing optional segment.", nameof(segment)) }
+            let entry = StringEntry(id, pattern, bindings: bindings)
+            let declared = Dictionary[string, SlotBinding](StringComparer.Ordinal)
+            for binding in bindings {
+                declared.Add(binding.Spelling, binding)
+            }
+            entry.templates[0] = StringTemplate(pattern.Remove(start, marker.Length), declared)
+            entry.templates.Add(StringTemplate(pattern.Remove(start, marker.Length).Insert(start, segment), declared))
+            return entry
+        }
     }
 
     internal func SelectLine(id string, line int32) StringEntry {

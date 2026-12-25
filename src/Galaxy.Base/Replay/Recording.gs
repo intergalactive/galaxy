@@ -16,8 +16,10 @@ internal enum RecordedRole { System, User, Assistant, Tool }
 internal enum RecordedFinishReason { Stop, Length, ToolCalls }
 internal data class RecordedMessage(Role RecordedRole, Content string, ToolCalls ImmutableArray[RecordedToolCall],
                                     ToolCallId string?, Reasoning string?, FinishReason RecordedFinishReason,
-                                    Usage RecordedUsage?, Stamps RecordedStamps?)
-internal data class RecordedToolCall(Id string, Name string, Arguments string)
+                                    Usage RecordedUsage?, Stamps RecordedStamps?, RelocatedToolImage bool,
+                                    ToolInterrupted bool?)
+internal enum RecordedToolCallKind { Function, Custom }
+internal data class RecordedToolCall(Id string, Name string, Kind RecordedToolCallKind, Payload string)
 internal data class RecordedUsage(InputTokens int64, OutputTokens int64, CacheReadTokens int64, CacheWriteTokens int64,
                                   ReasoningTokens int64, CostUsd float64?)
 internal data class RecordedStamps(System string?, Tools string?, Injected string?, Options string?,

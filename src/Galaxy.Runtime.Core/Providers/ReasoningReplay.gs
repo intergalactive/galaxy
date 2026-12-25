@@ -3,9 +3,9 @@ package Galaxy.Runtime.Core.Providers
 internal class ReasoningReplay {
     shared {
         internal func NativeEnvelope(message CanonicalMessage, destinationFamily string,
-                                     sourceProviderType string?, destinationProviderType string?) ReasoningEnvelope? {
+                                     destinationProviderType string?) ReasoningEnvelope? {
             let envelope = message.ReasoningBlocks
-            return if envelope != nil && envelope.CanReplayTo(destinationFamily, sourceProviderType, destinationProviderType) {
+            return if envelope != nil && envelope.CanReplayTo(destinationFamily, destinationProviderType) {
                 envelope
             } else { nil }
         }

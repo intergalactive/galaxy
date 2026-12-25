@@ -244,7 +244,7 @@ public class EventSubscriptionTests {
         using let lifetime = feed
         let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             using let cancellation = SessionTurnCancellation()
-            let driver = TurnLoopDriver(core, cancellation)
+            let driver = TurnLoopDriver(core, cancellation, clock)
             let model = ScriptedModelClient(clock, []ModelScript{
                 ModelScript(AttemptOutcome.ContinuationAdded(nil)),
                 ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))

@@ -2,6 +2,7 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
@@ -120,7 +121,10 @@ public class NamedProviderTests {
             let message = record.Payload.GetProperty("message").GetString()!!
             if message.StartsWith("Skipped provider", StringComparison.Ordinal) { warnings.Add(message) }
         }
-        Assert.Equal("Skipped provider \"gated\": the $type provider type is off (feature flag $flag).", Assert.Single(warnings))
+        let expected = InterfaceStrings.Format(if type == "github-copilot" { StringKeys.S06_024 } else { StringKeys.S06_062 },
+            []StringSlot{StringSlot("name value", "gated")})
+        Assert.Equal("Skipped provider \"gated\": the $type provider type is off (feature flag $flag).", expected)
+        Assert.Equal(expected, Assert.Single(warnings))
         Assert.Empty(session.Providers.ListModels())
     }
 

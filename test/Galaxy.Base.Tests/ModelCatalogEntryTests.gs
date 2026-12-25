@@ -48,6 +48,30 @@ public class ModelCatalogEntryTests {
     }
 
     @Theory
+    @InlineData("0", "0", nil)
+    @InlineData("null", "\"unusable\"", nil)
+    @InlineData("-1", "105000", 105000L)
+    @InlineData("96000", "120000", 96000L)
+    @InlineData("120000", "96000", 120000L)
+    public func CopilotTierHintsPreserveOrdinaryCatalogData(capability string, billing string, expected int64?) {
+        let response = JsonElement.Parse("[{\"id\":\"fixture\",\"name\":\"Fixture\"," +
+            "\"capabilities\":{\"limits\":{\"max_prompt_tokens\":64000,\"max_output_tokens\":16000," +
+            "\"max_long_context_prompt_tokens\":" + capability + "}}," +
+            "\"billing\":{\"multiplier\":2,\"token_prices\":{\"long_context\":{\"max_prompt_tokens\":" +
+            billing + "}}}}]")
+        let copilot = Assert.Single(ModelCatalogEntryReader.ReadList(response, ProviderType.GitHubCopilot))
+        Assert.Equal(64000L, copilot.Capabilities!!.Limits!!.MaxPromptTokens)
+        Assert.Equal(16000L, copilot.Capabilities!!.Limits!!.MaxOutputTokens)
+        Assert.Equal(2.0, copilot.Billing!!.Multiplier)
+        Assert.Equal(expected, copilot.CatalogLongContextPromptTokens)
+        Assert.True(copilot.SupportedContextTiers.IsDefaultOrEmpty)
+
+        let openAi = Assert.Single(ModelCatalogEntryReader.ReadList(response, ProviderType.OpenAi))
+        Assert.Null(openAi.Billing)
+        Assert.Null(openAi.CatalogLongContextPromptTokens)
+    }
+
+    @Theory
     @InlineData("gpt-oss:20b", nil, nil, "gpt-oss:20b", nil, 131072L, 131072L, 117964L, "o-series-text", false, nil)
     @InlineData("gpt-unlisted", nil, nil, "gpt-unlisted", nil, 200000L, nil, nil, "local", false, "small")
     @InlineData("configured", "gpt-6.1-sol", "provider-native", "configured", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")

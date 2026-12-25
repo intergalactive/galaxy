@@ -7,7 +7,7 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal shared class AnthropicAssistant {
-    internal func Blocks(message JsonElement, text List[JsonElement]) List[JsonElement] {
+    internal func Blocks(message JsonElement, text List[JsonElement]) (List[JsonElement], List[JsonElement]?) {
         let calls = List[JsonElement]()
         var matchable = true
         for call in ProjectionField.Items(message, "tool_calls") {
@@ -21,7 +21,10 @@ internal shared class AnthropicAssistant {
             let ordered = ProjectionField.Member(envelope, "orderedBlocks")
             if matchable && ordered.ValueKind == JsonValueKind.Array && Matches(ordered, text, calls) {
                 blocks.AddRange(ordered.EnumerateArray())
-                return blocks
+                for block in blocks {
+                    if ValidThinking(block) { return (blocks, CanonicalBlocks(text, calls)) }
+                }
+                return (blocks, nil)
             }
             let thinking = if ordered.ValueKind == JsonValueKind.Array { ordered }
                            else { ProjectionField.Member(envelope, "blocks") }
@@ -32,6 +35,14 @@ internal shared class AnthropicAssistant {
                 }
             }
         }
+        let canonical = CanonicalBlocks(text, calls)
+        if blocks.Count == 0 { return (canonical, nil) }
+        blocks.AddRange(canonical)
+        return (blocks, canonical)
+    }
+
+    private func CanonicalBlocks(text List[JsonElement], calls List[JsonElement]) List[JsonElement] {
+        let blocks = List[JsonElement](text.Count + calls.Count)
         for block in text {
             let trimmed = ProjectionField.Text(block, "text")?.TrimEnd()
             if !string.IsNullOrEmpty(trimmed) {

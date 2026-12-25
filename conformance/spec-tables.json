@@ -256,6 +256,8 @@
     ],
     "06-1-U044": [
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AssistantReplayRequiresMatchingOrderedContent",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.MergedAssistantTurnsRebuildWithoutMessageBoundThinking",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolOnlyReplayPreservesHostedBlocksWithEmptyOrNullText",
       "xunit:Galaxy.Base.Tests.AnthropicStreamTests.RebuiltAssistantMessageReplaysRecordedThinkingOnLaterRequests",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FilteredMessagesAttemptReplaysNativeThinkingBytes"
     ],

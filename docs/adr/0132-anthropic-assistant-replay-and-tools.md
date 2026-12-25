@@ -15,8 +15,9 @@ the projected message. The request mapping does not define that comparison.
 - Replay native `orderedBlocks` verbatim only if their text and client tool-use
   blocks match the canonical sequence: text in order, then calls in order.
   Compare untrimmed text, tool IDs, names, and JSON inputs. Native thinking and
-  server blocks do not count as canonical text or calls. If the projection loses
-  a text boundary or an interleaving, do not guess it.
+  server blocks do not count as canonical text or calls. An empty canonical
+  content string is equivalent to null. If the projection loses a text
+  boundary or an interleaving, do not guess it.
 - On a mismatch, retain only the valid leading run of thinking blocks from
   the ordered sequence, or from `blocks` when there is no ordered sequence.
   Then write canonical text with trailing whitespace removed and canonical
@@ -24,6 +25,10 @@ the projected message. The request mapping does not define that comparison.
   treat an opaque string as an Anthropic signature. A model-change event that
   explicitly invalidates reasoning drops provider-bound envelopes from the
   projected history, including when rebuilding from events.
+- When the wire requires consecutive assistant turns to merge, rebuild each
+  signed turn in the merge from canonical text and calls. Preserve their
+  order without moving signed blocks into the new message, whether or not
+  cache control is on.
 - Convert canonical client tools to Messages definitions. A free-form tool
   becomes a function with one required string `input` (S08-050). The converter
   does not create hosted tools or a server-side tool-search definition.
@@ -41,3 +46,8 @@ Signed blocks that qualify for replay retain their original JSON bytes.
 Changes to canonical text or tool inputs cannot silently reintroduce stale
 client content. An explicit false parallel-tool hint applies only to `auto`,
 `any`, or a named `tool`, and only when the wire body has tools.
+
+## Open questions
+
+- [#510](https://github.com/intergalactive/galaxy/issues/510) tracks defining
+  when `orderedBlocks` still matches the canonical message.

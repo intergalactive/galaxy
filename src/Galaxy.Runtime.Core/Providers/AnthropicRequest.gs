@@ -157,10 +157,11 @@ internal shared class AnthropicRequest {
                 }
             } else {
                 let parts = ContentBlocks(content, role, documents)
-                let blocks = if role == MessageRole.Assistant { AnthropicAssistant.Blocks(message, parts) } else { parts }
+                let (blocks, unsigned) = if role == MessageRole.Assistant { AnthropicAssistant.Blocks(message, parts) }
+                                         else { (parts, nil) }
                 if blocks.Count != 0 {
                     let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
-                    candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction))
+                    candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction, UnsignedBlocks: unsigned))
                     leading = false
                 }
             }
@@ -236,7 +237,9 @@ internal shared class AnthropicRequest {
     private func ContentBlocks(content JsonElement, role string, documents IReadOnlySet[string]?) List[JsonElement] {
         let blocks = List[JsonElement]()
         if content.ValueKind == JsonValueKind.String {
-            if role != MessageRole.User || !content.ValueEquals("") { blocks.Add(TextBlock(content)) }
+            if role is not (MessageRole.User or MessageRole.Assistant) || !content.ValueEquals("") {
+                blocks.Add(TextBlock(content))
+            }
         } else if content.ValueKind == JsonValueKind.Array {
             for part in content.EnumerateArray() {
                 switch ProjectionField.Text(part, "type") {
@@ -390,17 +393,25 @@ internal shared class AnthropicRequest {
 
     private func AddTurn(turns List[AnthropicTurn], current AnthropicTurn, cache bool) {
         if turns.Count != 0 {
-            let previous = turns[turns.Count - 1]
+            let last = turns.Count - 1
+            let previous = turns[last]
             if previous.Role == current.Role && previous.ToolResults == current.ToolResults {
-                if !cache && previous.Blocks.Count == 1 && current.Blocks.Count == 1 {
-                    let left = PlainText(previous.Blocks[0])
-                    let right = PlainText(current.Blocks[0])
+                // A signed block belongs to its original message, not to a merged turn.
+                let leftBlocks = previous.UnsignedBlocks ?? previous.Blocks
+                let rightBlocks = current.UnsignedBlocks ?? current.Blocks
+                if previous.UnsignedBlocks != nil {
+                    turns[last] = previous with { Blocks = leftBlocks, UnsignedBlocks = nil }
+                }
+                if !cache && leftBlocks.Count == 1 && rightBlocks.Count == 1 {
+                    let left = PlainText(leftBlocks[0])
+                    let right = PlainText(rightBlocks[0])
                     if left != nil && right != nil {
-                        previous.Blocks[0] = TextBlock(StringValue(left + "\n\n\n" + right))
+                        leftBlocks[0] = TextBlock(StringValue(left + "\n\n\n" + right))
                         return
                     }
                 }
-                previous.Blocks.AddRange(current.Blocks)
+                leftBlocks.AddRange(rightBlocks)
+                if leftBlocks.Count == 0 { turns.RemoveAt(last) }
                 return
             }
         }
@@ -453,5 +464,6 @@ internal shared class AnthropicRequest {
     }
 
     private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false,
-                                     LeadingInstruction bool = false, Compaction bool = false)
+                                     LeadingInstruction bool = false, Compaction bool = false,
+                                     UnsignedBlocks List[JsonElement]? = nil)
 }

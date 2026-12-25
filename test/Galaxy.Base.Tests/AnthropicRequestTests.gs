@@ -307,6 +307,49 @@ public class AnthropicRequestTests {
         }
     }
 
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public func MergedAssistantTurnsRebuildWithoutMessageBoundThinking(cache bool, signedFirst bool) {
+        let thinking = "{\"type\":\"thinking\",\"thinking\":\"analysis\",\"signature\":\"sig\"}," +
+            "{\"type\":\"redacted_thinking\",\"data\":\"redacted\"}"
+        let visible = "{\"type\":\"text\",\"text\":\"read next  \"}"
+        let call = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let signed = "{\"role\":\"assistant\",\"content\":\"read next  \"," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[$thinking]," +
+            "\"orderedBlocks\":[$thinking,$visible,$call]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let plain = "{\"role\":\"assistant\",\"content\":\"plain reply\"}"
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let history = if signedFirst { "$signed,$plain,$result" } else { "$plain,$signed,$result" }
+        let turns = Convert(history, cache: cache).GetProperty("messages")
+        Assert.Equal(2, turns.GetArrayLength())
+        let text = "{\"type\":\"text\",\"text\":\"plain reply\"}"
+        let rebuilt = "{\"type\":\"text\",\"text\":\"read next\"},$call"
+        let expected = if signedFirst { "[$rebuilt,$text]" } else { "[$text,$rebuilt]" }
+        Assert.Equal(expected, turns[0].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", turns[1].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+    }
+
+    @Theory
+    @InlineData("null")
+    @InlineData("\"\"")
+    public func ToolOnlyReplayPreservesHostedBlocksWithEmptyOrNullText(content string) {
+        let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\", \"signature\":\"s\\/\" }"
+        let server = "{ \"type\":\"server_tool_use\", \"id\":\"srv_1\", \"name\":\"web_search\", \"input\":{} }"
+        let call = "{ \"type\":\"tool_use\", \"id\":\"call_read\", \"name\":\"read\", \"input\":{} }"
+        let ordered = "$thinking,$server,$call"
+        let message = "{\"role\":\"assistant\",\"content\":$content,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+            "\"blocks\":[$thinking],\"orderedBlocks\":[$ordered]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let body = Convert(message)
+        let bytes = ProviderRequestJson.Serialize(body, stream: true, modelVisible: true, messagesWire: true)
+        let turn = Assert.Single(JsonElement.Parse(bytes).GetProperty("messages").EnumerateArray())
+        Assert.Equal("[$ordered]", turn.GetProperty("content").GetRawText())
+    }
+
     private func Convert(messages string, supports string = "{}", cache bool = false,
                          pdfAllowed bool = true, extra string = "") JsonElement {
         let source = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[$messages]$extra}")

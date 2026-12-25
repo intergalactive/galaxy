@@ -134,8 +134,9 @@ internal class SessionEventCore : IDisposable {
             }
         }
 
-        internal func WriteModelMessages(writer Utf8JsonWriter, requestOnly IReadOnlyList[CanonicalMessage]? = nil) ->
-            ModelConversation.Write(writer, core.ReadConversation(), requestOnly)
+        internal func WriteModelMessages(writer Utf8JsonWriter, requestOnly IReadOnlyList[CanonicalMessage]? = nil,
+                                         options HistoryPreparationOptions? = nil) ->
+            ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options)
 
         public func Dispose() {
             lock core.publicationLock {

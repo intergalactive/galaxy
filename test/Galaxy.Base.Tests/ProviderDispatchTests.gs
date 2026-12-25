@@ -891,8 +891,6 @@ public class ProviderDispatchTests {
         let key = Key(provider)
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
         let converter = RecordingConverter()
-        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
-            _ -> converter, userAgent: fixtureAgent)
         let session = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
@@ -908,23 +906,59 @@ public class ProviderDispatchTests {
         using let admitted = core.AdmitRun()!!
         using let conversation = admitted.BeginConversation()
         let option = "{ \"nested\" : [\"\\udc00\", 3.00], \"deep\" : $opaque }"
-        let input = ProviderModelClient.WithConversation(JsonElement.Parse("{\"opaqueOption\":$option}",
-            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}), conversation)
-        let attempt = turn.PrepareAttempt(input)
-        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let input = JsonElement.Parse("{\"opaqueOption\":$option}", JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> converter, userAgent: fixtureAgent), _ -> input, FixtureStreamReader())
+        let context = ModelContext() with { Conversation = conversation }
+        let _ = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
         let canonical = converter.LastRequest.GetProperty("messages")
+        let assistant = canonical[canonical.GetArrayLength() - 1]
         if provider == "anthropic" {
             let marker = canonical[0]
             Assert.Equal(MessageRole.ResponsesReasoningBoundary, marker.GetProperty("role").GetString())
             Assert.Equal("medium", marker.GetProperty("responsesReasoning").GetProperty("effort").GetString())
-        }
-        Assert.Equal(shape, canonical[canonical.GetArrayLength() - 1].GetProperty("reasoningBlocks").GetRawText())
+            Assert.Equal(shape, assistant.GetProperty("reasoningBlocks").GetRawText())
+        } else { Assert.False(assistant.TryGetProperty("reasoningBlocks", out _)) }
         let body = JsonElement.Parse(Assert.Single(handler.Requests).Body, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         let output = Assert.Single(body.GetProperty("messages").EnumerateArray())
         Assert.Equal("assistant", output.GetProperty("role").GetString())
         Assert.False(output.TryGetProperty("reasoningBlocks", out _))
         Assert.Equal(option, body.GetProperty("opaqueOption").GetRawText())
         Assert.True(body.GetProperty("stream").GetBoolean())
+    }
+
+    @Fact
+    public async func PreparedAnthropicRequestKeepsCacheMarkersAndPlacesInstructionsAfterFiltering() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"mid_conversation_system_messages\":true,\"vision\":true}}")})
+        let marker = "{\"type\":\"ephemeral\"}"
+        let request = JsonElement.Parse("{\"messages\":[" +
+            "{\"role\":\"user\",\"content\":[]}," +
+            "{\"role\":\"developer\",\"content\":\"leading\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\",\"cache_control\":" + marker + "}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AA==\"},\"cache_control\":" + marker + "}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"fixture.pdf\",\"file_data\":\"data:application/pdf;base64,AA==\"}," +
+            "\"cache_control\":" + marker + "}]}," +
+            "{\"role\":\"developer\",\"content\":\"inline\"}]}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent),
+            _ -> request, FixtureStreamReader())
+        let _ = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.Equal("leading", body.GetProperty("system")[0].GetProperty("text").GetString())
+        let messages = body.GetProperty("messages")
+        Assert.Equal(2, messages.GetArrayLength())
+        let parts = messages[0].GetProperty("content")
+        Assert.Equal(3, parts.GetArrayLength())
+        for part in parts.EnumerateArray() {
+            Assert.Equal("ephemeral", part.GetProperty("cache_control").GetProperty("type").GetString())
+        }
+        Assert.Equal("system", messages[1].GetProperty("role").GetString())
+        Assert.Equal("inline", messages[1].GetProperty("content")[0].GetProperty("text").GetString())
     }
 
     @Theory
@@ -1778,7 +1812,7 @@ public class ProviderDispatchTests {
         return ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
             DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
             ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
-            replay: false)
+            replay: false, historyOptions: config.HistoryOptions(client, model, policy, registry.FindProviderType))
     }
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->

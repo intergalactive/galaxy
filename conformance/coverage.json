@@ -158,6 +158,8 @@
     "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome"
   ],
   "05a-U022": [
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.RequestSynthesizesDanglingResultWithoutChangingTheEventLog",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProgramOwnedCallsDoNotTakeNativeResultsAndKeepTheirCaller",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairDropsUiOnlyCallsAndResultsButKeepsRealText",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts"
@@ -258,11 +260,23 @@
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.LoopbackOpenAiNeedsNoCredential",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
   ],
+  "06-1-U017": [
+    "xunit:Galaxy.Base.Tests.CanonicalConversationTests.CoalescingAdoptsAReasoningAliasUntilAnAliasConflicts",
+    "xunit:Galaxy.Base.Tests.CanonicalConversationTests.CoalescingKeepsOneSidedUsageAndCitationsButSplitsOnDifferentValues",
+    "xunit:Galaxy.Base.Tests.CanonicalConversationTests.RequestCoalescingPreservesOpaqueCitations",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.AnthropicRequestPreservesPdfTitleAndCitations",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.ExplicitAssistantMessagesPreserveCitationArrays",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.GeminiReplayUsesTheRecordedTypeNotTheReconfiguredProvider",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.ProjectsCompatibleReasoningAndSanitizesOnlySchemaNodes",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.ResponsesSanitizesFlatFunctionParametersWithoutTouchingOtherTools"
+  ],
   "06-1-U042": [
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedLeadingUserDoesNotEndInstructionPrefix",
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedUserDoesNotAuthorizeAnInlineInstruction",
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing",
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionUsesTurnRetryPolicy"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionUsesTurnRetryPolicy",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.PreparedAnthropicRequestKeepsCacheMarkersAndPlacesInstructionsAfterFiltering"
   ],
   "06-1-U043": [
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AttachmentOnlyUserTurnOmitsEmptyText",
@@ -523,6 +537,11 @@
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.ServedWindowCanOnlyReduceTheDefaultPromptBudget"
   ],
+  "06-4-U022": [
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.NonVisionReplacesEveryUserImageAndAppendsOneToolNotice",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.NonVisionToolResultKeepsAnExistingNoticeBeforeTrailingText",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.VisionCapCountsImagesAcrossUserAndToolMessages"
+  ],
   "06-4-U025": [
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
@@ -767,6 +786,11 @@
   "18-U005": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"
   ],
+  "18-U010": [
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.PlacesInstructionsForDestinationWithoutRewritingHistory",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.RequestSynthesizesDanglingResultWithoutChangingTheEventLog"
+  ],
   "18-U016": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesOmitPrivateAttribution",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesPreserveNativeToolInputWhileStrippingEnvelopeMetadata",
@@ -787,6 +811,10 @@
   "18-U057": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures"
+  ],
+  "18-U059": [
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence",
+    "xunit:Galaxy.Base.Tests.HistoryPreparationTests.RequestSynthesizesDanglingResultWithoutChangingTheEventLog"
   ],
   "19-U003@P03": [
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",

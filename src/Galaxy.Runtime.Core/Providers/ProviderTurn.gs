@@ -34,12 +34,13 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
 internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, maxOutputTokens float64?,
                                    converter IProviderConverter, client ProviderHttpClient, provider ProviderInstance,
                                    endpoint DispatchEndpoint, userAgent ProviderUserAgent, policy ResolvedModelPolicy,
-                                   estimator ModelTokenEstimator, replay bool) : IDisposable {
+                                   estimator ModelTokenEstimator, replay bool, historyOptions HistoryPreparationOptions) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
     internal let Converter IProviderConverter = converter
     internal let Policy ResolvedModelPolicy = policy
+    internal let HistoryOptions HistoryPreparationOptions = historyOptions
     internal prop Origin ProviderOrigin -> provider.Configuration.Origin
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client

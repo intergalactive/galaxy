@@ -113,6 +113,26 @@ internal sealed class ProviderConfiguration : IDisposable {
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
             toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
 
+    internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
+                                 sourceProviderType Func[string, string?]) HistoryPreparationOptions {
+        let declaration = ReasoningPolicy.Capability(modelCapabilities, "vision")
+        let vision = switch declaration.ValueKind {
+            case JsonValueKind.True: true
+            case JsonValueKind.False: false
+            default: CatalogSupportsVision(model.BehaviorId)
+        }
+        return HistoryPreparationOptions(wire, Type, model.WireModel, vision,
+            policy.Capabilities.CustomTools && wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses),
+            policy.Capabilities.ToolCallIds, sourceProviderType)
+    }
+
+    private func CatalogSupportsVision(behaviorId string) bool {
+        let (row, _) = ModelCatalog.BuiltIn.FindBehaviorMatch(behaviorId, Type)
+        if row == nil { return false }
+        let supports = ModelPolicyCatalog.BuiltIn.Build(row.Id).Supports
+        return supports.TryGetValue("vision", out let value) && value.ValueKind == JsonValueKind.True
+    }
+
     internal func RequireRequestOrigin(target Uri) {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
         if !target.IsAbsoluteUri || !EngineFetch.SameOrigin(origin, target) {

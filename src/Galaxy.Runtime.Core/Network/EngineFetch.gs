@@ -62,6 +62,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]?
     private let dialer FetchDialer
     private let customClient bool
+    internal var BeforeCustomResponseAwaitForTest Action? = nil
     private let pool FetchClientPool
     private let pending FetchCancellation = FetchCancellation()
     private let gate object = Object()
@@ -368,9 +369,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             }
             if pins.Length != 0 { dialer.AttachPins(message, pins) }
             let sending = SendRequest(lease.Client, message, cancellation, dispatch)
+            if customClient { BeforeCustomResponseAwaitForTest?.Invoke() }
             let headersReady = await sending.ConfigureAwait(false)
             response = headersReady
-            if customClient && !cancellation.IsCancellationRequested { dispatch?.MarkDispatched() }
             let reading = headersReady.Content.ReadAsStreamAsync(cancellation)
             let stream = await reading.ConfigureAwait(false)
             let result = FetchStream(target, headersReady, stream, lease)
@@ -388,7 +389,26 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                              dispatch RequestWriteMarker?) Task[HttpResponseMessage] {
         if dispatch != nil { token.ThrowIfCancellationRequested() }
         using let tracking = dialer.TrackDispatch(if customClient { nil } else { dispatch }, token)
-        return client.SendAsync(message, token)
+        let sending = client.SendAsync(message, token)
+        if customClient {
+            if let marker = dispatch { return ConfirmCustomDispatchAsync(sending, token, marker) }
+        }
+        return sending
+    }
+
+    private async func ConfirmCustomDispatchAsync(sending Task[HttpResponseMessage], token CancellationToken,
+                                                  dispatch RequestWriteMarker) Task[HttpResponseMessage] {
+        let gate = Object()
+        var cancelledBeforeResponse = false
+        using let registration = token.UnsafeRegister(_ -> {
+            // The send task can already be complete while its await is still queued.
+            lock gate { cancelledBeforeResponse = !sending.IsCompletedSuccessfully }
+        }, nil)
+        let response = await sending.ConfigureAwait(false)
+        lock gate {
+            if !cancelledBeforeResponse { dispatch.MarkDispatched() }
+        }
+        return response
     }
 
     private func Rent(key FetchClientKey, exclusive bool, cancellation CancellationToken) FetchClientPool.Lease {

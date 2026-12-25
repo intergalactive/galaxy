@@ -679,6 +679,39 @@ public class ProviderDispatchTests {
         await CheckRunAbortAtDispatchAsync(fetch, registry, key, handler.Preparing.Task, dispatched: false)
     }
 
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func CustomDispatchUsesResponseAndCancellationOrderBeforeConsumerResumes(responseFirst bool) Task {
+        let timeout = TimeSpan.FromSeconds(10)
+        let awaiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sending = TaskCompletionSource[HttpResponseMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cancel = CancellationTokenSource()
+        using let release = ManualResetEventSlim()
+        using let response = HttpResponseMessage(HttpStatusCode.OK)
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(DeferredResponseHandler(sending.Task)))
+        fetch.BeforeCustomResponseAwaitForTest = () -> {
+            awaiting.SetResult()
+            Assert.True(release.Wait(timeout))
+        }
+        let marker = RequestWriteMarker()
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Dispatch = marker
+        let pending = Task.Run[FetchStream](async () -> { return await fetch.OpenAsync(request, cancel.Token) })
+        try {
+            await awaiting.Task.WaitAsync(timeout)
+            if responseFirst { sending.SetResult(response) }
+            cancel.Cancel()
+            if !responseFirst { sending.SetResult(response) }
+        } finally {
+            let _ = sending.TrySetResult(response)
+            release.Set()
+        }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(timeout))
+        Assert.Equal(responseFirst, marker.IsDispatched)
+    }
+
     @Fact
     public async func SocketWriteKeepsConfirmedPrefixWhenCancelled() Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
@@ -756,6 +789,10 @@ public class ProviderDispatchTests {
             await Task.Delay(Timeout.InfiniteTimeSpan, token)
             throw InvalidOperationException("The preparing handler should have been cancelled.")
         }
+    }
+
+    private sealed class DeferredResponseHandler(response Task[HttpResponseMessage]) : HttpMessageHandler {
+        protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] -> response
     }
 
     private sealed class DispatchProbeStream(stallWrite bool) : MemoryStream {

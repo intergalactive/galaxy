@@ -60,6 +60,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         SingleReader: true, AllowSynchronousContinuations: false
     })
     private var draining int32
+    internal var BeforeFinishAttemptForTest Action[AttemptOutcome]? = nil
 
     internal func TryEnqueue(work TurnRunWork) bool -> queue.Writer.TryWrite(work)
     internal func StopAccepting() { let _ = queue.Writer.TryComplete() }
@@ -197,8 +198,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let attempt = await DispatchAsync(work, context, cancellation).ConfigureAwait(false)
         if !attempt.Started { return attempt }
         if let finish = work.FinishAttempt {
-            let result = await finish(context, attempt.Result).ConfigureAwait(false)
-            return attempt with { Result = result }
+            BeforeFinishAttemptForTest?.Invoke(attempt.Result.Outcome)
+            let handoff = if attempt.Result.Outcome is AttemptOutcome.SteeringInterrupted &&
+                cancellation.MainToken.IsCancellationRequested {
+                let source = if attempt.TransportSource == TurnCancellationSource.Interrupt { TurnCancellationSource.Main }
+                    else { attempt.TransportSource }
+                let result = attempt.Result with { Outcome = Abort(context).Outcome }
+                attempt with { Result = result, TransportSource = source }
+            } else { attempt }
+            let result = await finish(context, handoff.Result).ConfigureAwait(false)
+            return handoff with { Result = result }
         }
         return attempt
     }

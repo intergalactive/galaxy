@@ -22,10 +22,11 @@ finish before the attempt finished recording its effects.
 - The main source signals an HTTP registration, not the attempt task.
   Each attempt combines that registration with its own interrupt source.
   The callbacks record their sources before signalling the request. A
-  transport-only interruption can continue the run. Before passing a
-  cancelled attempt to completion work, prefer a cancelled main token
-  even if only the interrupt callback has signalled HTTP. Check again
-  after completion work so an abort during completion also stops the run.
+  transport-only interruption can continue the run. At the handoff to
+  completion work, recheck the main token and prefer main abort over
+  an interruption, even if only the interrupt callback has signalled HTTP.
+  Check again after completion work so an abort during completion also
+  stops the run.
   A main abort reports S05-006. Await each started attempt and its
   completion work without cancelling either wait.
 - Track dispatch independently of whether an attempt started. For the
@@ -34,9 +35,11 @@ finish before the attempt finished recording its effects.
   cancellation. Proxy tunneling and TLS setup do not count. For an opaque
   stream, only a successful non-empty write confirms dispatch. A custom
   HTTP handler that exposes no write progress is treated as dispatched
-  only after it returns a response without cancellation. If it is cancelled
-  before returning a response, the runtime does not infer a write or emit
-  `model.call_failure`.
+  only if its send task completes successfully before cancellation is
+  observed. A response already completed when cancellation is observed
+  counts even if the response consumer has not resumed. Cancellation
+  observed while a send is pending does not establish dispatch. Without
+  dispatch evidence, cancellation does not emit `model.call_failure`.
 - A run starts at turn zero, or at the supplied previous turn count plus
   one. Emit a durable start and exactly one durable end per started turn;
   report failure before the end and settle after it. An abort during

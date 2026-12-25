@@ -175,6 +175,33 @@ public class TurnLoopDriverTests {
         AssertPairs(rig, []string{"0"})
     }
 
+    @Fact
+    public async func MainAbortWinsAtCompletionHandoffAfterInterruptionWasChosen() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let timeout = TimeSpan.FromSeconds(10)
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
+        })
+        rig.Driver.BeforeFinishAttemptForTest = outcome -> {
+            Assert.IsType[AttemptOutcome.SteeringInterrupted](outcome)
+            run.RequestCancellation()
+        }
+        var completedWith AttemptOutcome? = nil
+        let work = Work(model) with { FinishAttempt = (_, result) -> {
+            completedWith = result.Outcome
+            return Task.FromResult(result)
+        } }
+        let completion = rig.Driver.RunAsync(work, run)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
+        await rig.Cancellation.InterruptAttemptAsync()
+        let failed = Assert.IsType[RunResult.Failed](await completion.WaitAsync(timeout))
+        let observed = Assert.IsType[AttemptOutcome.UserAbort](completedWith)
+        Assert.Equal(TurnCancellationSource.Main, observed.Source)
+        Assert.Same(observed, Assert.IsType[FailedRun.AbortedRun](failed.Failure).LastAttempt)
+    }
+
     @Theory
     @InlineData(false, false)
     @InlineData(true, false)

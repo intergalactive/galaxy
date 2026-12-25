@@ -239,7 +239,7 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("{\"function\":{\"name\":\"enabled\"}}")
+    @InlineData("{\"type\":\"function\",\"function\":{\"name\":\"enabled\"}}")
     @InlineData("\"required\"")
     public async func AttemptsUseFreshIdsAndApplyChatRules(choice string) Task {
         let handler = CaptureHandler()
@@ -251,7 +251,8 @@ public class ProviderDispatchTests {
             "{\"role\":\"assistant\",\"reasoning_content\":\"reasoning only\"}," +
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[]}," +
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call\"}]}]," +
-            "\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]," +
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"enabled\"}}," +
+            "{\"type\":\"function\",\"function\":{\"name\":\"disabled\"}}]," +
             "\"tool_choice\":" + choice + "}")
         let allowed = HashSet[string](StringComparer.Ordinal){"enabled"}
         let first = turn.PrepareAttempt(request, allowedTools: allowed)
@@ -282,6 +283,8 @@ public class ProviderDispatchTests {
     @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"disabled\"}},\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]}", "enabled")
     @InlineData("{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"render\"}},\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}]}", nil)
     @InlineData("{\"tool_choice\":{\"type\":\"custom\",\"name\":\"render\"},\"tools\":[{\"type\":\"function\",\"name\":\"render\"}]}", "render")
+    @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
+    @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
     @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"tool_search\",\"execution\":\"client\"}]}", nil)
     @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}", nil)
     @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true},{\"function\":{\"name\":\"write\"}}]}", nil)
@@ -310,6 +313,35 @@ public class ProviderDispatchTests {
             Assert.Equal(expected, outcome.Message)
         }
         Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}", "{\"type\":\"tool\",\"name\":\"render\"}", false, false)
+    @InlineData("{\"type\":\"tool\",\"name\":\"render\"}", "{\"type\":\"tool\",\"name\":\"render\"}", true, true)
+    @InlineData("\"required\"", "\"required\"", true, false)
+    @InlineData("\"required\"", "{\"type\":\"any\"}", true, true)
+    public async func AnthropicChecksCanonicalKindAndFinalChoiceSyntax(choice string, converted string,
+                                                                       converts bool, succeeds bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let request = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"render\"}}],\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{\"tools\":[{\"name\":\"render\"}],\"tool_choice\":$converted}")
+        let converter = RecordingConverter((_ JsonElement) -> wire)
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        if succeeds {
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+            Assert.Equal(converted, body.GetProperty("tool_choice").GetRawText())
+        } else {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Equal(0, handler.Attempts)
+        }
+        Assert.Equal(if converts { 1 } else { 0 }, converter.RequestOptions.Count)
     }
 
     @Theory
@@ -363,11 +395,11 @@ public class ProviderDispatchTests {
 
     @Theory
     @InlineData("\"required\"", "{\"tool_choice\":\"required\"}")
-    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"write\"}}]}")
-    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"custom\":{\"name\":\"read\"}}]}")
-    @InlineData("\"required\"", "{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"web_search\"},{\"type\":\"tool_search\"},{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}")
-    @InlineData("\"required\"", "{\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"read\"}}]}")
-    @InlineData("\"required\"", "{\"tools\":[{\"function\":{\"name\":\"read\"}}]}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}},\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}},\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"web_search\"},{\"type\":\"tool_search\"},{\"type\":\"function\",\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}")
+    @InlineData("\"required\"", "{\"tool_choice\":\"auto\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}")
     public async func ConversionCannotRemoveForcedChoiceOrItsOffer(choice string, wire string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
@@ -385,6 +417,40 @@ public class ProviderDispatchTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), outcome.Message)
         Assert.Single(converter.RequestOptions)
         Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(false, "\"required\"", false)
+    @InlineData(false, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}},{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]}}", false)
+    @InlineData(true, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}}", false)
+    @InlineData(false, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}}", true)
+    @InlineData(true, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}}", true)
+    public async func ChatPreservesRequiredToolRestrictions(unrestricted bool, converted string, succeeds bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let tools = "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}," +
+            "{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]"
+        let choice = if unrestricted { "\"required\"" } else {
+            "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}}"
+        }
+        let request = JsonElement.Parse("{$tools,\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{$tools,\"tool_choice\":$converted}")
+        let converter = RecordingConverter((_ JsonElement) -> wire)
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        if succeeds {
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+            Assert.Equal(converted, body.GetProperty("tool_choice").GetRawText())
+        } else {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Equal(0, handler.Attempts)
+        }
+        Assert.Single(converter.RequestOptions)
     }
 
     @Theory
@@ -418,12 +484,15 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("\"required\"", "\"required\"")
-    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}")
-    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"type\":\"function\",\"name\":\"read\"}")
-    public async func ResponsesPreservesEquivalentForcedChoice(choice string, convertedChoice string) Task {
+    @InlineData("\"required\"", "\"required\"", false)
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}", false)
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"type\":\"function\",\"name\":\"read\"}", true)
+    @InlineData("{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}", false)
+    public async func ResponsesPreservesEquivalentForcedChoice(choice string, convertedChoice string, namespaced bool) Task {
         let request = JsonElement.Parse("{\"tools\":[{\"function\":{\"name\":\"read\"}}],\"tool_choice\":$choice}")
-        let wire = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"name\":\"read\"}],\"tool_choice\":$convertedChoice}")
+        let definition = "{\"type\":\"function\",\"name\":\"read\",\"allowed_callers\":[\"programmatic\",\"direct\"]}"
+        let tool = if namespaced { "{\"type\":\"namespace\",\"name\":\"files\",\"tools\":[$definition]}" } else { definition }
+        let wire = JsonElement.Parse("{\"tools\":[$tool],\"tool_choice\":$convertedChoice}")
         for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
             let handler = CaptureHandler()
             using let fetch = FixtureFetch(handler)
@@ -435,6 +504,28 @@ public class ProviderDispatchTests {
             using let response = await attempt.OpenAsync(CancellationToken.None)
             let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
             Assert.Equal(convertedChoice, body.GetProperty("tool_choice").GetRawText())
+        }
+    }
+
+    @Theory
+    @InlineData("\"required\"", "{\"type\":\"function\",\"function\":{\"name\":\"read\"}}")
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"type\":\"namespace\",\"name\":\"files\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"type\":\"function\",\"name\":\"read\",\"allowed_callers\":[\"programmatic\"]}")
+    @InlineData("{\"type\":\"custom\",\"name\":\"read\"}", "{\"type\":\"namespace\",\"name\":\"files\",\"tools\":[{\"type\":\"custom\",\"name\":\"read\",\"allowed_callers\":[\"programmatic\"]}]}")
+    public func ResponsesRequiresDirectCallableWireShapes(choice string, definition string) {
+        let request = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"name\":\"read\"},{\"type\":\"custom\",\"name\":\"read\"}],\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{\"tools\":[$definition],\"tool_choice\":$choice}")
+        for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
+            let handler = CaptureHandler()
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{})
+            let converter = RecordingConverter((_ JsonElement) -> wire)
+            using let turn = ResponsesTurn(fetch, registry, key, converter, route)
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Single(converter.RequestOptions)
+            Assert.Equal(0, handler.Attempts)
         }
     }
 

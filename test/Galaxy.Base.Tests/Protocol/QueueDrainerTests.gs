@@ -258,14 +258,21 @@ public class QueueDrainerTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func CoalescedDeclineWakesKeepAdmissionThroughInterruptedRescan(pauseBeforeRescan bool) Task {
+    @InlineData("none")
+    @InlineData("before retry")
+    @InlineData("during setup")
+    @InlineData("at writer")
+    public async func CoalescedDeclineWakesKeepAdmissionThroughInterruptedRescan(pauseAt string) Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
         let first = await fixture.Queue.EnqueueResumePendingAsync()
         let retiring = Gate()
         let releaseRetirement = Gate()
+        let pauseDuringRetry = pauseAt is "during setup" or "at writer"
+        let retrySetup = Gate()
+        let releaseRetrySetup = Gate()
+        let beforeWriter = Gate()
+        let releaseWriter = Gate()
         let rescanStarted = Gate()
         let releaseRescan = Gate()
         let abortRequested = Gate()
@@ -284,8 +291,17 @@ public class QueueDrainerTests {
             },
             AwaitMcpLoad: (token CancellationToken) -> {
                 if !retiring.Task.IsCompleted || abortCleared.Task.IsCompleted { return Task.CompletedTask }
+                if pauseDuringRetry && retrySetup.TrySetResult() { return releaseRetrySetup.Task.WaitAsync(token) }
                 rescanStarted.SetResult()
                 return releaseRescan.Task.WaitAsync(token)
+            },
+            SandboxBlockReason: async (token CancellationToken) -> {
+                if pauseAt == "at writer" && releaseRetrySetup.Task.IsCompleted && beforeWriter.TrySetResult() {
+                    // This policy check runs after the scan's pause check and before FIFO reservation.
+                    await releaseWriter.Task.WaitAsync(token)
+                }
+                let reason string? = nil
+                return reason
             },
             PendingStop: () -> if abortRequested.Task.IsCompleted && !abortCleared.Task.IsCompleted {
                 DrainStop(abort)
@@ -301,12 +317,28 @@ public class QueueDrainerTests {
         await retiring.Task.WaitAsync(timeout)
         let later = await fixture.Queue.EnqueueResumePendingAsync()
         Assert.False(await fixture.Drainer.TryDrainAsync())
-        if pauseBeforeRescan { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
+        if pauseAt != "none" { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
         releaseRetirement.SetResult()
         Assert.True(await draining.WaitAsync(timeout))
-        if pauseBeforeRescan {
+        if pauseAt != "none" {
             Assert.False(rescanStarted.Task.IsCompleted)
             Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, false))
+        }
+        if pauseDuringRetry {
+            await retrySetup.Task.WaitAsync(timeout)
+            if pauseAt == "at writer" {
+                releaseRetrySetup.SetResult()
+                await beforeWriter.Task.WaitAsync(timeout)
+                Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Sandbox, true))
+                releaseWriter.SetResult()
+            } else {
+                Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Sandbox, true))
+                releaseRetrySetup.SetResult()
+            }
+            await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+            Assert.False(rescanStarted.Task.IsCompleted)
+            Assert.Equal(first.Order, Assert.Single(processed))
+            Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Sandbox, false))
         }
 
         await rescanStarted.Task.WaitAsync(timeout)

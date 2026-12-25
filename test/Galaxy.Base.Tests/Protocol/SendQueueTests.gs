@@ -343,15 +343,19 @@ public class SendQueueTests {
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, true)
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, false)
-        Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+        let paused = await fixture.Queue.TryStartFifoItemAsync()
+        Assert.True(paused.PauseBlocked)
+        Assert.Null(paused.Work)
         let _ = await fixture.Queue.SetPauseAsync(QueuePause.Budget, false)
         for next in []FifoItem{batch, first, empty} {
-            let work = (await fixture.Queue.TryStartFifoItemAsync())!!
+            let work = (await fixture.Queue.TryStartFifoItemAsync()).Work!!
             Assert.Same(next, work.Item)
-            Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+            Assert.Null((await fixture.Queue.TryStartFifoItemAsync()).Work)
             Assert.True(await fixture.Queue.FinishFifoItemAsync(next.Order))
         }
-        Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+        let drained = await fixture.Queue.TryStartFifoItemAsync()
+        Assert.False(drained.PauseBlocked)
+        Assert.Null(drained.Work)
     }
 
     @Theory
@@ -368,7 +372,7 @@ public class SendQueueTests {
         let _ = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
             "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"next\"}]}")))
 
-        let item = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync())!!.Item)
+        let item = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync()).Work!!.Item)
         Assert.Equal(empty, item.IsContinuation)
         Assert.Equal("first", item.TurnRequestHeaders!!["x-turn"])
         Assert.Equal(JsonValueKind.False, item.TurnResponseFormat!!.GetProperty("jsonSchema").ValueKind)
@@ -379,7 +383,7 @@ public class SendQueueTests {
         Assert.Equal("turn", item.TurnClientTurnId)
         Assert.True(await fixture.Queue.FinishFifoItemAsync(item.Order))
 
-        let next = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync())!!.Item)
+        let next = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync()).Work!!.Item)
         Assert.Equal("next", next.Primary!!.Options.Prompt)
         Assert.Null(next.TurnRequestHeaders)
         Assert.Null(next.TurnResponseFormat)

@@ -57,10 +57,10 @@ internal sealed class SessionQueueDrainer {
                                  RequiresFifo bool)
     private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
                                  ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false,
-                                 RateLimited bool = false, Declined bool = false)
+                                 RateLimited bool = false, Declined bool = false, PauseBlocked bool = false)
     private data class CycleResult(Recheck bool = false, Restart bool = false,
                                    ClearedThrough int64? = nil, Failure Exception? = nil, ScanStopped bool = false,
-                                   Declined bool = false)
+                                   Declined bool = false, PauseBlocked bool = false)
     private sealed class IdleProgress {
         internal var NeedsDetachedFlush bool = true
         internal var PolicyAttempted bool
@@ -257,7 +257,7 @@ internal sealed class SessionQueueDrainer {
                         ran = true
                         result = await RunCycleAsync(hooks, work, token).ConfigureAwait(false)
                         failure = result.Failure
-                        if work.AdmissionOrder != 0L && result.ScanStopped &&
+                        if work.AdmissionOrder != 0L && (result.ScanStopped || result.PauseBlocked) &&
                             await queue.HasQueuedFifoAsync(token).ConfigureAwait(false) {
                             lock gate { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
                         }
@@ -289,7 +289,10 @@ internal sealed class SessionQueueDrainer {
                     try {
                         let stop = GetStop(hooks)
                         if !stop.IsPending {
-                            if result.Recheck || result.ClearedThrough != nil { order = admittedOrder }
+                            if result.PauseBlocked {
+                                // The release wake may not have arrived yet, even if the pause is gone.
+                                if resume { order = admittedOrder }
+                            } else if result.Recheck || result.ClearedThrough != nil { order = admittedOrder }
                             else { admittedOrder = 0L }
                         } else if ran && idleOwed && stop.AbortRequest != nil &&
                             !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
@@ -335,7 +338,8 @@ internal sealed class SessionQueueDrainer {
     }
 
     private async func DrainAsync(hooks DrainHooks, token CancellationToken) Task[CycleResult] {
-        if hooks.RewindActive?.Invoke() == true || !await CheckPolicyAsync(hooks, token).ConfigureAwait(false) { return CycleResult() }
+        if hooks.RewindActive?.Invoke() == true { return CycleResult() }
+        if !await CheckPolicyAsync(hooks, token).ConfigureAwait(false) { return CycleResult(PauseBlocked: true) }
 
         var stop = GetStop(hooks)
         if !stop.IsPending { stop = await WaitForSetupAsync(hooks, token).ConfigureAwait(false) }
@@ -366,7 +370,8 @@ internal sealed class SessionQueueDrainer {
             return await FinishEpochAsync(hooks, result, idleOnly, reenter, failure, token).ConfigureAwait(false)
         } catch (error Exception) {
             token.ThrowIfCancellationRequested()
-            return CycleResult(ClearedThrough: result.ClearedThrough, Failure: CombineFailures(failure, error))
+            return CycleResult(ClearedThrough: result.ClearedThrough, Failure: CombineFailures(failure, error),
+                PauseBlocked: result.PauseBlocked)
         }
     }
 
@@ -378,7 +383,7 @@ internal sealed class SessionQueueDrainer {
         let terminal = CycleResult(ClearedThrough: result.ClearedThrough, Failure: failure)
         if !isCurrent() { return terminal }
         let initialStop = if result.Stop.IsPending { result.Stop } else { GetStop(hooks) }
-        if !idleOnly && !initialStop.IsPending && !queue.IsPaused && reenter && !result.Halted {
+        if !idleOnly && !initialStop.IsPending && !result.PauseBlocked && !queue.IsPaused && reenter && !result.Halted {
             return CycleResult(Restart: true, Failure: failure)
         }
         let retirementFailure = await SettleEpochAsync(hooks, initialStop, failure, token).ConfigureAwait(false)
@@ -389,7 +394,8 @@ internal sealed class SessionQueueDrainer {
         }
         let recheck = !result.Halted || result.Declined || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
         return CycleResult(recheck, restart, result.ClearedThrough, retirementFailure,
-            ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted, Declined: result.Declined)
+            ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted, Declined: result.Declined,
+            PauseBlocked: result.PauseBlocked)
     }
 
     private async func SettleEpochAsync(hooks DrainHooks, initialStop DrainStop, earlierFailure Exception?,
@@ -445,15 +451,18 @@ internal sealed class SessionQueueDrainer {
             let cleanup = hooks.AwaitAbortCleanup
             if cleanup != nil { await cleanup(token).ConfigureAwait(false) }
             let beforePop = GetStop(hooks)
-            if beforePop.IsPending || queue.IsPaused { return PopResult(beforePop, salvage, false) }
-            if !await CheckPolicyAsync(hooks, token).ConfigureAwait(false) { break }
+            let paused = queue.IsPaused
+            if beforePop.IsPending || paused { return PopResult(beforePop, salvage, PauseBlocked: paused) }
+            if !await CheckPolicyAsync(hooks, token).ConfigureAwait(false) {
+                return PopResult(DrainStop.None, salvage, PauseBlocked: true)
+            }
             if !isCurrent() || turnActive() || hooks.RewindActive?.Invoke() == true ||
                 hooks.CheckManualCompactionAndRequestResume?.Invoke() == true { break }
             let afterPolicy = GetStop(hooks)
             if afterPolicy.IsPending { return PopResult(afterPolicy, salvage, false) }
             var rejected = false
             var atReservation = DrainStop.None
-            let work = await queue.TryStartFifoItemAsync(token, candidate -> {
+            let start = await queue.TryStartFifoItemAsync(token, candidate -> {
                 let eligible = hooks.CanPop?.Invoke(candidate) != false
                 rejected = rejected || !eligible
                 return eligible
@@ -461,6 +470,8 @@ internal sealed class SessionQueueDrainer {
                 atReservation = GetStop(hooks)
                 return !atReservation.IsPending
             }).ConfigureAwait(false)
+            if start.PauseBlocked { return PopResult(DrainStop.None, salvage, PauseBlocked: true) }
+            let work = start.Work
             if work == nil {
                 if atReservation.IsPending { return PopResult(atReservation, salvage) }
                 if rejected { lock gate { backgroundBlockedQueue = true } }

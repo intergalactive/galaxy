@@ -271,6 +271,11 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 response.Dispose()
                 rethrow
             }
+        } catch (error HttpRequestException) {
+            if let version = TlsVersionUnsupportedException.FromHandshake(error) {
+                throw HttpRequestException(HttpRequestError.SecureConnectionError, version.Message, version)
+            }
+            rethrow
         } catch (error Exception) {
             if error is OperationCanceledException && !cancellation.IsCancellationRequested &&
                 !shutdown.IsCancellationRequested &&

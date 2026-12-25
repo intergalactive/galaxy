@@ -19,6 +19,7 @@ public class GalaxyClient : IAsyncDisposable {
     private let clock TimeProvider
     private let recoverySupervisor IGalaxyRecoverySupervisor?
     private let logger ILogger?
+    private let sessionEventLog SdkSessionEventLog?
     private let spawn Func[ISdkStdioChild]?
     private let spawnTcp Func[string, ISdkStdioChild]
     private let connectTcp Func[Socket, string, int32, Task]
@@ -89,6 +90,7 @@ public class GalaxyClient : IAsyncDisposable {
         this.clock = clock ?? throw ArgumentNullException("clock")
         this.recoverySupervisor = recoverySupervisor
         this.logger = logger
+        sessionEventLog = if logger != nil { SdkSessionEventLog(logger) } else { nil }
         this.spawn = spawn
         this.spawnTcp = spawnTcp ?? (token -> SdkStdioLaunch.Spawn(configuration, logger, tcpToken: token))
         this.connectTcp = connectTcp ?? SdkTcpSocket.Connect
@@ -487,7 +489,7 @@ public class GalaxyClient : IAsyncDisposable {
         lock gate {
             let _ = ActiveRpc(nil)
             if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
-            let session = GalaxySession(id, logger, detach)
+            let session = GalaxySession(id, sessionEventLog, detach)
             sessions.Add(id, session)
             return session
         }

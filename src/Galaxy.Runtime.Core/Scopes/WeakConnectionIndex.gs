@@ -7,16 +7,19 @@ import System.Collections.Generic
 internal class WeakConnectionIndex {
     private class Entry {
         internal let Target WeakReference[ConnectionScope]
-        internal var Reference SessionRouteReference?
+        internal var Reference SessionRouteReference? = nil
 
-        internal init(connection ConnectionScope, reference SessionRouteReference?) {
+        internal init(connection ConnectionScope) {
             Target = WeakReference[ConnectionScope](connection)
-            Reference = reference
         }
     }
 
     private let entries Dictionary[uint32, Entry] = Dictionary[uint32, Entry]()
     private var collection int32 = GC.CollectionCount(0)
+    private var owners int32
+    internal prop HasOwners bool -> owners != 0
+    // Keep the cause of ownerlessness even when a registry query prunes before connection cleanup.
+    internal prop LastOwnerWasCollected bool { get; private set; }
 
     internal func Add(connection ConnectionScope, reference SessionRouteReference? = nil) {
         let now = GC.CollectionCount(0)
@@ -24,13 +27,23 @@ internal class WeakConnectionIndex {
             collection = now
             PruneCollected()
         }
-        entries[connection.ConnectionId] = Entry(connection, reference)
+        let entry = Entry(connection)
+        entries[connection.ConnectionId] = entry
+        AddReference(entry, reference)
     }
 
     internal func SetReference(connection ConnectionScope, reference SessionRouteReference?) {
         let entry = entries[connection.ConnectionId]
-        entry.Reference?.Dispose()
-        entry.Reference = reference
+        let _ = ReleaseEntryReference(entry)
+        AddReference(entry, reference)
+    }
+
+    internal func ReleaseReference(connection ConnectionScope) bool {
+        if !entries.TryGetValue(connection.ConnectionId, out let entry) || entry.Reference == nil { return false }
+        // Account for dead peers before the intentional release can become the last owner.
+        PruneCollected()
+        GC.KeepAlive(connection)
+        return ReleaseEntryReference(entry)
     }
 
     internal func Remove(connection ConnectionScope) {
@@ -40,14 +53,31 @@ internal class WeakConnectionIndex {
         }
     }
 
-    private func RemoveEntry(id uint32, entry Entry) {
+    private func AddReference(entry Entry, reference SessionRouteReference?) {
+        if reference == nil { return }
+        entry.Reference = reference
+        owners++
+        LastOwnerWasCollected = false
+    }
+
+    private func ReleaseEntryReference(entry Entry) bool {
+        if let reference = entry.Reference {
+            entry.Reference = nil
+            owners--
+            reference.Dispose()
+            return true
+        }
+        return false
+    }
+
+    private func RemoveEntry(id uint32, entry Entry, collected bool = false) {
         let _ = entries.Remove(id)
-        entry.Reference?.Dispose()
+        if ReleaseEntryReference(entry) && collected && !HasOwners { LastOwnerWasCollected = true }
     }
 
     internal func PruneCollected() {
         for entry in entries {
-            if !entry.Value.Target.TryGetTarget(out _) { RemoveEntry(entry.Key, entry.Value) }
+            if !entry.Value.Target.TryGetTarget(out _) { RemoveEntry(entry.Key, entry.Value, collected: true) }
         }
     }
 
@@ -57,7 +87,7 @@ internal class WeakConnectionIndex {
             if entry.Value.Target.TryGetTarget(out let connection) {
                 result.Add(connection)
             } else {
-                RemoveEntry(entry.Key, entry.Value)
+                RemoveEntry(entry.Key, entry.Value, collected: true)
             }
         }
         return result

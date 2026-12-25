@@ -6,6 +6,85 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+@JsonConverter(typeof(FeatureFlagMapConverter))
+public partial class FeatureFlagMap {
+    public prop Value JsonElement
+    public init(value JsonElement) { Value = value }
+}
+
+public class FeatureFlagMapConverter : JsonConverter[FeatureFlagMap] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) FeatureFlagMap {
+        return FeatureFlagMap(JsonElement.ParseValue(ref reader))
+    }
+    public override func Write(writer Utf8JsonWriter, value FeatureFlagMap, options JsonSerializerOptions) {
+        if value == nil || value.Value.ValueKind == JsonValueKind.Undefined {
+            writer.WriteNullValue()
+            return
+        }
+        writer.WriteRawValue(value.Value.GetRawText())
+    }
+}
+
+public partial class FeatureFlagState {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags JsonElement
+
+    @JsonPropertyName("revision")
+    @JsonPropertyOrder(1)
+    public prop Revision int64
+
+    public init() {
+        Flags = default(JsonElement)
+        Revision = default(int64)
+    }
+}
+
+@JsonConverter(typeof(FeatureFlagMetadataAvailabilityConverter))
+public partial class FeatureFlagMetadataAvailability {
+    public const Off string = "off"
+    public const On string = "on"
+    public const Experimental string = "experimental"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class FeatureFlagMetadataAvailabilityConverter : JsonConverter[FeatureFlagMetadataAvailability] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) FeatureFlagMetadataAvailability {
+        return FeatureFlagMetadataAvailability(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value FeatureFlagMetadataAvailability, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class FeatureFlagMetadata {
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(0)
+    public prop Name string
+
+    @JsonPropertyName("aliases")
+    @JsonPropertyOrder(1)
+    public prop Aliases List[string]?
+
+    @JsonPropertyName("availability")
+    @JsonPropertyOrder(2)
+    public prop Availability FeatureFlagMetadataAvailability?
+
+    @JsonPropertyName("experimental_description")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExperimentalDescription string?
+
+    public init() {
+        Name = ""
+        Aliases = nil
+        Availability = nil
+        ExperimentalDescription = nil
+    }
+}
+
 public partial class SessionProviderOptions {
     @JsonPropertyName("provider")
     @JsonPropertyOrder(0)
@@ -1612,6 +1691,77 @@ public partial class ConnectResult {
     }
 }
 
+public partial class FeatureFlagsListMetadataParams {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class FeatureFlagsListMetadataResult {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags List[FeatureFlagMetadata]?
+
+    public init() {
+        Flags = nil
+    }
+}
+
+public partial class FeatureFlagsResolveParams {
+    @JsonPropertyName("isExperimentalMode")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IsExperimentalMode bool?
+
+    @JsonPropertyName("base")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Base JsonElement
+
+    @JsonPropertyName("overrides")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Overrides JsonElement
+
+    public init() {
+        IsExperimentalMode = nil
+        Base = default(JsonElement)
+        Overrides = default(JsonElement)
+    }
+}
+
+public partial class FeatureFlagsResolveResult {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags JsonElement
+
+    public init() {
+        Flags = default(JsonElement)
+    }
+}
+
+public partial class FeatureFlagsResolveStartupGatesParams {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class FeatureFlagsResolveStartupGatesResult {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags JsonElement
+
+    public init() {
+        Flags = default(JsonElement)
+    }
+}
+
 @JsonConverter(typeof(HostEventParamsKindConverter))
 public partial class HostEventParamsKind {
     public const Log string = "log"
@@ -2249,6 +2399,98 @@ public partial class SessionEventParams {
     }
 }
 
+public partial class SessionFeatureFlagsConfigureParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("overrides")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Overrides JsonElement
+
+    public init() {
+        SessionId = ""
+        Overrides = default(JsonElement)
+    }
+}
+
+public partial class SessionFeatureFlagsConfigureResult {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags JsonElement
+
+    @JsonPropertyName("revision")
+    @JsonPropertyOrder(1)
+    public prop Revision int64
+
+    public init() {
+        Flags = default(JsonElement)
+        Revision = default(int64)
+    }
+}
+
+public partial class SessionFeatureFlagsReadParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("revision")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Revision int64?
+
+    public init() {
+        SessionId = ""
+        Revision = nil
+    }
+}
+
+public partial class SessionFeatureFlagsReadResult {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags JsonElement
+
+    @JsonPropertyName("revision")
+    @JsonPropertyOrder(1)
+    public prop Revision int64
+
+    public init() {
+        Flags = default(JsonElement)
+        Revision = default(int64)
+    }
+}
+
+public partial class SessionFeatureFlagsUpdateParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("overrides")
+    @JsonPropertyOrder(1)
+    public prop Overrides JsonElement
+
+    public init() {
+        SessionId = ""
+        Overrides = default(JsonElement)
+    }
+}
+
+public partial class SessionFeatureFlagsUpdateResult {
+    @JsonPropertyName("flags")
+    @JsonPropertyOrder(0)
+    public prop Flags JsonElement
+
+    @JsonPropertyName("revision")
+    @JsonPropertyOrder(1)
+    public prop Revision int64
+
+    public init() {
+        Flags = default(JsonElement)
+        Revision = default(int64)
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -2290,6 +2532,16 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(ConnectResult))
 @JsonSerializable(typeof(ConnectResultEncoding))
 @JsonSerializable(typeof(ConnectTaskKind))
+@JsonSerializable(typeof(FeatureFlagMap))
+@JsonSerializable(typeof(FeatureFlagMetadata))
+@JsonSerializable(typeof(FeatureFlagMetadataAvailability))
+@JsonSerializable(typeof(FeatureFlagState))
+@JsonSerializable(typeof(FeatureFlagsListMetadataParams))
+@JsonSerializable(typeof(FeatureFlagsListMetadataResult))
+@JsonSerializable(typeof(FeatureFlagsResolveParams))
+@JsonSerializable(typeof(FeatureFlagsResolveResult))
+@JsonSerializable(typeof(FeatureFlagsResolveStartupGatesParams))
+@JsonSerializable(typeof(FeatureFlagsResolveStartupGatesResult))
 @JsonSerializable(typeof(HostEventConnectionScope))
 @JsonSerializable(typeof(HostEventGlobalScope))
 @JsonSerializable(typeof(HostEventParams))
@@ -2366,6 +2618,12 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionCreateSystemMessageMode))
 @JsonSerializable(typeof(SessionEvent))
 @JsonSerializable(typeof(SessionEventParams))
+@JsonSerializable(typeof(SessionFeatureFlagsConfigureParams))
+@JsonSerializable(typeof(SessionFeatureFlagsConfigureResult))
+@JsonSerializable(typeof(SessionFeatureFlagsReadParams))
+@JsonSerializable(typeof(SessionFeatureFlagsReadResult))
+@JsonSerializable(typeof(SessionFeatureFlagsUpdateParams))
+@JsonSerializable(typeof(SessionFeatureFlagsUpdateResult))
 @JsonSerializable(typeof(SessionId))
 @JsonSerializable(typeof(SessionOfflineConfiguration))
 @JsonSerializable(typeof(SessionProviderOptions))

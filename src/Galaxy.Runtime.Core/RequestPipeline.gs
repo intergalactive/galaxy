@@ -345,7 +345,8 @@ internal class RequestPipeline {
                             (cancel.CancellationToken == lifetime.PeerToken && lifetime.PeerToken.IsCancellationRequested)
                     }
                     if cancelled {
-                        error = RequestErrorEnvelope(RequestErrorCode.RequestCancelled, InterfaceStrings.Format("SX-004", 2), nil)
+                        let textIndex = if request.Method == FeatureFlagRpc.ReadMethod { 1 } else { 2 }
+                        error = RequestErrorEnvelope(RequestErrorCode.RequestCancelled, InterfaceStrings.Format("SX-004", textIndex), nil)
                     }
                 }
                 if error == nil {
@@ -454,7 +455,9 @@ internal class RequestPipeline {
         let session = preparation.Session!!
         return SessionDispatch.InvokeAsync[JsonElement](session.Scope, method, session.Parameters, admission, () -> {
             let (bound, admitted) = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
-            dispatch.SessionLease = admitted
+            // A revision wait ends when the service is destroyed; it cannot pin session teardown.
+            if method == FeatureFlagRpc.ReadMethod { admitted.Dispose() }
+            else { dispatch.SessionLease = admitted }
             lifetime.EnterHandler(token)
             return InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method)
         }, hooks)

@@ -42,7 +42,8 @@ internal abstract class QueueDrainResult {
     }
 }
 
-internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider) {
+internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
+                                     flags SessionFeatureFlags? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -123,12 +124,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private async func TurnLoopAsync(work TurnRunWork, cancellation RunCancellation,
                                     writer SessionEventCore.RunWriter,
                                     conversation SessionEventCore.RunConversation?) Task[RunResult] {
+        let flagSnapshot = flags?.Snapshot()
         var number = work.Config.FirstTurn
         var state = work.Continuation
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
-            let context = TurnAttemptContext(id, work.Config, state, phase, conversation, CallId: Guid.NewGuid().ToString("N"))
+            let context = TurnAttemptContext(id, work.Config, state, phase, conversation, CallId: Guid.NewGuid().ToString("N"),
+                FlagSnapshot: flagSnapshot)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

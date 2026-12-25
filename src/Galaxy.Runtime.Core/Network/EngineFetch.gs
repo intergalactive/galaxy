@@ -187,28 +187,30 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                     sessionModelId string, maxOutputTokens float64?,
                                     createConverter Func[string, IProviderConverter?], clientName string? = nil,
                                     userAgent ProviderUserAgent? = nil,
-                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ProviderTurn {
+                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil,
+                                    runFlags FeatureFlagSnapshot? = nil) ProviderTurn {
         let provider = providers.Resolve(key)
         let model = provider.Configuration.PlanModel(provider.Key.Id, selectionId, behaviorId, sessionModelId)
         return CreateProviderTurn(providers, provider, model, maxOutputTokens, createConverter, clientName,
-            userAgent, toolConfigOverrides)
+            userAgent, toolConfigOverrides, runFlags)
     }
 
     internal func CreateProviderTurn(providers ProviderRegistry, selection ModelSelectionResult,
-                                    createConverter Func[string, IProviderConverter?]) ProviderTurn {
+                                    createConverter Func[string, IProviderConverter?], runFlags FeatureFlagSnapshot? = nil) ProviderTurn {
         let selected = selection.RequireIdentity()
         let matched = if selected.Provider == nil { providers.ResolveModel(selected.SelectionId) } else { nil }
         let model = if matched == nil { selected } else { matched.Identity with { SelectionId = selected.SelectionId } }
         let key = model.Provider ?? throw ProviderHttpConfigurationException("The selected model has no bound provider.")
-        return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil)
+        return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil, runFlags)
     }
 
     private func CreateProviderTurn(providers ProviderRegistry, provider ProviderInstance, model ModelIdentity,
                                    maxOutputTokens float64?, createConverter Func[string, IProviderConverter?],
                                    clientName string?, userAgent ProviderUserAgent?,
-                                   toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ProviderTurn {
+                                   toolConfigOverrides ImmutableDictionary[string, JsonElement]?, runFlags FeatureFlagSnapshot?) ProviderTurn {
         let config = provider.Configuration
-        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides)
+        let flags = runFlags ?? config.SnapshotFlags()
+        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, flags)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)

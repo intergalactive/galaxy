@@ -599,7 +599,10 @@ internal class ConnectionScope : IDisposable {
             session.TouchActivityLocked()
             lease = session.TryLeaseRequest(false) ?? throw StructuredRequestException(RequestAdmission.ShuttingDown())
         }
-        using let held = lease
+        using let held = if method == FeatureFlagRpc.ReadMethod {
+            lease.Dispose()
+            default(IDisposable?)
+        } else { lease }
         let result = (bound.Invoke(this, session, args, token) as NativeResult)!!
         return await result.Response.ConfigureAwait(false)
     }

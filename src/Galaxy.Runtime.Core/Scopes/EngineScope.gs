@@ -56,6 +56,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal var IsPublished bool = false
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
+    internal let SessionFlags SessionFeatureFlagRegistry = SessionFeatureFlagRegistry()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
     internal let Routes SessionRoutingRegistry
     internal let Connections WeakConnectionIndex = WeakConnectionIndex()
@@ -254,7 +255,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         })
     }
 
-    internal func OpenSession(caller CancellationToken, isExperimentalMode bool = false,
+    internal func ResolveFeatureFlags(isExperimentalMode bool?, hostBase IReadOnlyDictionary[string, bool]?,
+                                      settings SettingsSnapshot, overlay IReadOnlyDictionary[string, bool]?,
+                                      overrides IReadOnlyDictionary[string, bool]?) SessionFeatureFlags ->
+        FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode ?? settingsResolution.NamedExperimental, hostBase,
+            FeatureFlagResolver.CombineSettings(settings, overlay), overrides, thinkingDisplayUpdates)
+
+    internal func OpenSession(caller CancellationToken, isExperimentalMode bool? = nil,
                               hostBase IReadOnlyDictionary[string, bool]? = nil,
                               settings IReadOnlyDictionary[string, bool]? = nil,
                               overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
@@ -286,8 +293,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let safeOptions = if let options = settingsOptions { SessionPreparation.WithoutMember(options, "provider") } else { nil }
             settingsResolution.Resolve(repo, safeOptions, clientManagedSettings, enforceManagedModelDefaults)
         }
-        let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
-            FeatureFlagResolver.CombineSettings(resolved, settings), overrides, thinkingDisplayUpdates)
+        let flags = ResolveFeatureFlags(isExperimentalMode, hostBase, resolved, settings, overrides)
         var plan ProviderConfiguration? = nil
         let warnings = if provider == nil { nil } else { List[string]() }
         try {

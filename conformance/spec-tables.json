@@ -502,6 +502,11 @@
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsTokenizingTooManySmallLines",
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.UnterminatedFinalLineCountsOncePerSide"
     ],
+    "13-U020": [
+      "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.ReplacedFlagServiceDoesNotNotifyItsObservers",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FeatureFlagRevisionReadWaitsUpdatesAndCancelsOnWire",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InFlightModelRunKeepsItsFlagSnapshotAfterUpdate"
+    ],
     "13-U023": [
       "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",

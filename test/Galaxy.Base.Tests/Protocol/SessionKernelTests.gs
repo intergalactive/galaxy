@@ -40,6 +40,83 @@ public class SessionKernelTests {
             requestHooks: requestHooks)
     }
 
+    @Fact
+    public async func FeatureFlagRevisionReadWaitsUpdatesAndCancelsOnWire() Task {
+        using let directory = TestTempDirectory("flag-read")
+        await using let engine = OpenTestEngine(dataDirectory: directory.Path)
+        using let connection = engine.OpenConnection(authenticated: true)
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "flag-read", suppressStart: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            await WriteFlagFrameAsync(pipe.Writer, 0, "connect", "{\"experimental\":true}")
+            let handshake = await ReadFlagReplyAsync(replies.Reader)
+            Assert.True(handshake.TryGetProperty("result", out let connected), handshake.GetRawText())
+            let features = connected.GetProperty("features").EnumerateArray().Select(f -> f.GetString()).ToArray()
+            Assert.Contains("featureFlags", features)
+            Assert.Contains("session.featureFlags", features)
+            await WriteFlagFrameAsync(pipe.Writer, 1, "session.featureFlags.configure",
+                "{\"sessionId\":\"flag-read\",\"overrides\":{\"THINKING_DISPLAY_UPDATES\":true,\"GITHUB_COPILOT_PROVIDER\":true}}")
+            let configured = (await ReadFlagReplyAsync(replies.Reader)).GetProperty("result")
+            let revision = configured.GetProperty("revision").GetInt64()
+            Assert.True(configured.GetProperty("flags").GetProperty("THINKING_DISPLAY_UPDATES").GetBoolean())
+            Assert.False(configured.GetProperty("flags").GetProperty("GITHUB_COPILOT_PROVIDER").GetBoolean())
+
+            await WriteFlagFrameAsync(pipe.Writer, 2, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":0}")
+            Assert.Equal(revision, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("result").GetProperty("revision").GetInt64())
+            let equal = "{\"sessionId\":\"flag-read\",\"revision\":$revision}"
+            await WriteFlagFrameAsync(pipe.Writer, 3, "session.featureFlags.read", equal)
+            await WriteFlagFrameAsync(pipe.Writer, 4, "ping", "{}")
+            Assert.Equal(4, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("id").GetInt32())
+            await WriteFlagFrameAsync(pipe.Writer, 5, "session.featureFlags.update",
+                "{\"sessionId\":\"flag-read\",\"overrides\":{\"THINKING_DISPLAY_UPDATES\":false}}")
+            let first = await ReadFlagReplyAsync(replies.Reader)
+            let second = await ReadFlagReplyAsync(replies.Reader)
+            Assert.NotEqual(first.GetProperty("id").GetInt32(), second.GetProperty("id").GetInt32())
+            for reply in []JsonElement{first, second} {
+                Assert.Contains(reply.GetProperty("id").GetInt32(), []int32{3, 5})
+                let result = reply.GetProperty("result")
+                Assert.Equal(revision + 1L, result.GetProperty("revision").GetInt64())
+                Assert.False(result.GetProperty("flags").GetProperty("THINKING_DISPLAY_UPDATES").GetBoolean())
+            }
+
+            let latest = revision + 1L
+            await WriteFlagFrameAsync(pipe.Writer, 6, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":$latest}")
+            await WriteFlagFrameAsync(pipe.Writer, 7, "ping", "{}")
+            Assert.Equal(7, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("id").GetInt32())
+            let cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":6}}\n"
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(cancel)).AsTask().WaitAsync(watchdog)
+            let cancelled = await ReadFlagReplyAsync(replies.Reader)
+            Assert.Equal(6, cancelled.GetProperty("id").GetInt32())
+            Assert.Equal(-32800, cancelled.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Equal("Revision read cancelled", cancelled.GetProperty("error").GetProperty("message").GetString())
+            Assert.Equal(latest, session.FeatureFlags.Snapshot().Revision)
+
+            await WriteFlagFrameAsync(pipe.Writer, 8, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":$latest}")
+            await WriteFlagFrameAsync(pipe.Writer, 9, "ping", "{}")
+            Assert.Equal(9, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("id").GetInt32())
+            using let shutdown = CancellationTokenSource(watchdog)
+            await session.ShutdownAsync(SessionShutdownKind.ServerShutdown, shutdown.Token)
+            let closed = await ReadFlagReplyAsync(replies.Reader)
+            Assert.Equal(8, closed.GetProperty("id").GetInt32())
+            Assert.Contains("flag-read", closed.GetProperty("error").GetProperty("message").GetString())
+            Assert.Null(engine.SessionFlags.Find(session.PublicId))
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    private async func WriteFlagFrameAsync(writer PipeWriter, id int32, method string, body string) Task {
+        let request = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$body}\n"
+        let _ = await writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
+    }
+
+    private func ReadFlagReplyAsync(reader ChannelReader[JsonElement]) Task[JsonElement] ->
+        reader.ReadAsync().AsTask().WaitAsync(watchdog)
+
     @Theory
     @InlineData("{\"sessionId\":\"create-test\"}", "Missing required field 'availableTools'.", -32602)
     @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools': tool policy is not available in this build.", -32602)

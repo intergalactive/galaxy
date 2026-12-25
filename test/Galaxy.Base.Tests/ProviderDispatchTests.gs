@@ -31,6 +31,45 @@ import Xunit
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
+    @Fact
+    public async func InFlightModelRunKeepsItsFlagSnapshotAfterUpdate() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = ProcessScope(FeatureRegistrationCatalog.CreateRegistry()).OpenEngine(LaunchConfiguration(), clock: clock)
+        using let connection = engine.OpenDirectConnection()
+        let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
+        let initial = Dictionary[string, bool]{["THINKING_DISPLAY_UPDATES"] = true}
+        await using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, overrides: initial)
+        let delay = ModelStep.Delay(TimeSpan.FromSeconds(1))
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ContinuationAdded(nil), []ModelStep{delay}),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        using let runningCancellation = session.TurnCancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        let pending = session.Route!!.TurnDriver.RunAsync(work, runningCancellation)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
+        let snapshot = model.Calls[0].FlagSnapshot!!
+        using let running = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection, _ -> RecordingConverter(), snapshot)
+        Assert.True(running.Policy.Reasoning.Anthropic.DisplayUpdates)
+
+        let update = JsonElement.Parse("{\"overrides\":{\"THINKING_DISPLAY_UPDATES\":false}}")
+        let dispatched = Assert.IsType[NativeResult](connection.Dispatch("session.featureFlags.update", update, session, CancellationToken.None))
+        let _ = await dispatched.Response.WaitAsync(TestLiveness.Watchdog)
+        clock.Advance(TimeSpan.FromSeconds(1))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.Equal(2, model.Calls.Length)
+        Assert.Same(snapshot, model.Calls[1].FlagSnapshot)
+        using let followUp = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> RecordingConverter(), model.Calls[1].FlagSnapshot)
+        Assert.True(followUp.Policy.Reasoning.Anthropic.DisplayUpdates)
+
+        let provider = session.Providers.Resolve(ProviderKey("anthropic", ProviderKind.Anthropic))
+        Assert.False(provider.Configuration.ResolvePolicy("claude-opus-5.5", nil).Reasoning.Anthropic.DisplayUpdates)
+        using let next = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection, _ -> RecordingConverter())
+        Assert.False(next.Policy.Reasoning.Anthropic.DisplayUpdates)
+        Assert.True(running.Policy.Reasoning.Anthropic.DisplayUpdates)
+    }
+
     @Theory
     @InlineData(false, nil)
     @InlineData(true, nil)

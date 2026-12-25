@@ -39,6 +39,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let EventDelivery SessionEventDelivery
     internal let Attachments WeakConnectionIndex = WeakConnectionIndex()
     internal let FeatureFlags SessionFeatureFlags
+    private let flagRegistration IDisposable
     internal let Settings SettingsSnapshot
     internal let Repository RepositorySettings
     internal let Providers ProviderRegistry
@@ -104,6 +105,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         // RequestShutdown dispatches callbacks asynchronously on our own source.
         let _ = Tasks.Token.Register(HostEvents.Dispose)
         registration = caller.Register(() -> Tasks.RequestShutdown())
+        flagRegistration = engine.SessionFlags.Register(publicId, featureFlags)
     }
 
     internal func TryPublishHostEvent(kind string, payload JsonElement) bool {
@@ -380,6 +382,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func StartClose() {
         let _ = registration.Unregister()
+        flagRegistration.Dispose()
         let notifyWaiters = PendingRequests.SealForClose()
         TurnCancellation.Dispose()
         let completion = Tasks.RequestDisposal()

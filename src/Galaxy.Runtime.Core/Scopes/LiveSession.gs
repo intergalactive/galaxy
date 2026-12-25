@@ -222,7 +222,7 @@ internal sealed class LiveSession : IDisposable {
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing,
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock), queue, drainer, admission)
+            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock, session.FeatureFlags), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

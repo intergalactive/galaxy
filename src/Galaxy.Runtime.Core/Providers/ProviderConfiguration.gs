@@ -109,8 +109,14 @@ internal sealed class ProviderConfiguration : IDisposable {
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }
 
+    internal func SnapshotFlags() FeatureFlagSnapshot? -> policyFlags?.Snapshot()
+
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
-        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
+        ResolvePolicy(behaviorId, toolConfigOverrides, SnapshotFlags())
+
+    internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?,
+                                flags FeatureFlagSnapshot?) ResolvedModelPolicy ->
+        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: flags,
             toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
 
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,

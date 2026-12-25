@@ -14,7 +14,7 @@ import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
                                        Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil,
-                                       CallId string? = nil) {
+                                       CallId string? = nil, FlagSnapshot FeatureFlagSnapshot? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,

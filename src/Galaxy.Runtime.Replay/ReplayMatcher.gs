@@ -2,9 +2,9 @@ package Galaxy.Runtime.Replay
 
 import Galaxy.Base.Redaction
 import Galaxy.Base.Replay
-import Galaxy.Base.Strings
 import System
 import System.Collections.Concurrent
+import System.Collections.Frozen
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Text
@@ -45,20 +45,20 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
     private let answered ConcurrentDictionary[int32, bool] = ConcurrentDictionary[int32, bool]()
 
     internal func Match(body JsonObject, options ReplayNormalizationOptions, shellToolName string) ReplayMatch {
-        let live = Normalize(body, options)
+        let live = ReplayRequestNormalizer.NormalizeJson(Redact(body), options)
         let messages = FoldUserRuns(live, nil, ImmutableArray[RecordedMessage].Empty)
         let mappings = ReplayRenderMappings(options.WorkingDirectory, shellToolName, "read_$shellToolName", live.Mappings)
-        let actualFormat = live.ResponseFormat
+        let actualFormat = ReplayRequestComparer.NormalizeRecordingFormat(live.ResponseFormat)
         let fallbacks = List[ReplayMatch]()
         var closest ReplayClosest? = nil
 
         for i in 0 ... index.Recording.Conversations.Length {
             let conversation = index.Recording.Conversations[i]
-            let recorded = Normalize(ToCanonicalBody(conversation), options)
+            let recorded = NormalizeRecording(conversation, options)
             let expected = FoldUserRuns(recorded, messages, conversation.Messages)
             let position = EqualPrefix(expected, messages)
             let exactFormat = recorded.HasResponseFormat == live.HasResponseFormat &&
-                ReplayRequestComparer.ValuesEqual(recorded.ResponseFormat, actualFormat)
+                ReplayRequestComparer.ValuesEqual(ReplayRequestComparer.NormalizeRecordingFormat(recorded.ResponseFormat), actualFormat)
             if position == messages.Count && (exactFormat || !recorded.HasResponseFormat) {
                 let candidate = FindReply(conversation, i, position, expected, mappings)
                 if candidate != nil {
@@ -80,8 +80,22 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
         return ReplayMatchMiss(messages.Count, closest)
     }
 
-    private func Normalize(body JsonObject, options ReplayNormalizationOptions) NormalizedReplayRequest ->
-        ReplayRequestNormalizer.NormalizeJson(filter.RedactJson(ReplayJson.WriteCompact(body)), options)
+    private func Redact(body JsonObject) string -> filter.RedactJson(ReplayJson.WriteCompact(body))
+
+    private func NormalizeRecording(conversation Conversation, options ReplayNormalizationOptions) NormalizedReplayRequest {
+        let body = ReplayRequestInput.Parse(Redact(ToCanonicalBody(conversation))).Body
+        let messages = body["messages"]!!.AsArray()
+        let interruptions = HashSet[int32]()
+        let interrupted = CatalogRecognizers.InterruptedToolText()
+        for i in 0 ... messages.Count {
+            let message = messages[i]!!.AsObject()
+            if Role(message) == "tool" && ReplayJson.GetStringOrEmpty(message, "content") == interrupted {
+                let _ = interruptions.Add(i)
+            }
+        }
+        // A stored result is already past transport-envelope unwrapping.
+        return ReplayRequestNormalizer.Normalize(ReplayRequestInput(body, interruptions.ToFrozenSet()), options)
+    }
 
     private func TryAnswer(answer ReplayMatch) bool {
         if answer is ReplayMatchedError error { return answered.TryAdd(error.Conversation, true) }
@@ -90,8 +104,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
     }
 
     shared {
-        private let viewedImageResult string = InterfaceStrings.Format("S08-035")
         private const userSeparator string = "\n\n\n"
+        private const relocatedImageKey string = "relocatedToolImage"
 
         private func FindReply(conversation Conversation, number int32, position int32,
                                expected List[MatchMessage], mappings ReplayRenderMappings) ReplayMatch? {
@@ -130,17 +144,20 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                 let message = JsonObject()
                 message["role"] = JsonValue.Create(role)
                 message["content"] = JsonValue.Create(entry.Content)
+                if entry.RelocatedToolImage { message[relocatedImageKey] = JsonValue.Create(true) }
                 if let id = entry.ToolCallId { message["tool_call_id"] = JsonValue.Create(id) }
                 if !entry.ToolCalls.IsEmpty {
                     let calls = JsonArray()
                     for call in entry.ToolCalls {
-                        let function = JsonObject()
-                        function["name"] = JsonValue.Create(call.Name)
-                        function["arguments"] = JsonValue.Create(call.Arguments)
+                        let custom = call.Kind == RecordedToolCallKind.Custom
+                        let kind = if custom { "custom" } else { "function" }
+                        let payload = JsonObject()
+                        payload["name"] = JsonValue.Create(call.Name)
+                        payload[if custom { "input" } else { "arguments" }] = JsonValue.Create(call.Payload)
                         let item = JsonObject()
                         item["id"] = JsonValue.Create(call.Id)
-                        item["type"] = JsonValue.Create("function")
-                        item["function"] = function
+                        item["type"] = JsonValue.Create(kind)
+                        item[kind] = payload
                         calls.Add(item)
                     }
                     message["tool_calls"] = calls
@@ -159,9 +176,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                                   original ImmutableArray[RecordedMessage]) List[MatchMessage] {
             let normalized = request.Messages
             let result = List[MatchMessage](normalized.Count)
-            let viewCalls = HashSet[string](StringComparer.Ordinal)
             var assistantIndex = 0
-            var viewedImages = 0
             var i = 0
             while i < normalized.Count {
                 let node = normalized[i]
@@ -175,18 +190,13 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                         let user = normalized[i]!!.AsObject()
                         let text = ReplayJson.GetStringOrEmpty(user, "content")
                         i++
-                        if viewedImages > 0 && IsRelocatedImageMessage(text) {
-                            viewedImages--
-                            if liveText == text {
-                                liveText = ""
-                            } else if liveText.StartsWith(text + userSeparator, StringComparison.Ordinal) {
-                                liveText = liveText.Substring(text.Length + userSeparator.Length)
-                            } else {
-                                continue
-                            }
-                        } else {
-                            // Only the leading relocated messages follow the tool block.
-                            viewedImages = 0
+                        let relocated = live != nil && user.Remove(relocatedImageKey)
+                        if liveText == text {
+                            liveText = ""
+                        } else if liveText.StartsWith(text + userSeparator, StringComparison.Ordinal) {
+                            liveText = liveText.Substring(text.Length + userSeparator.Length)
+                        } else if relocated && IsRelocatedImageMessage(text) {
+                            continue
                         }
                         if merged == nil {
                             merged = user
@@ -199,7 +209,6 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                         merged["content"] = JsonValue.Create(content.ToString())
                         result.Add(MatchMessage(merged, false, -1))
                     }
-                    viewedImages = 0
                     continue
                 }
 
@@ -209,24 +218,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                     while original[assistantIndex].Role != RecordedRole.Assistant { assistantIndex++ }
                     originalIndex = assistantIndex
                     assistantIndex++
-                    viewCalls.Clear()
-                    if node!!.AsObject()["tool_calls"] is JsonArray calls {
-                        for item in calls {
-                            if item is JsonObject call && call["function"] is JsonObject function &&
-                               ReplayJson.GetStringOrEmpty(function, "name") == "view" {
-                                let _ = viewCalls.Add(ReplayJson.GetStringOrEmpty(call, "id"))
-                            }
-                        }
-                    }
-                }
-                if role != "tool" {
-                    viewedImages = 0
                 }
                 if node is JsonObject message {
-                    if role == "tool" && ReplayJson.GetStringOrEmpty(message, "content") == viewedImageResult &&
-                       viewCalls.Remove(ReplayJson.GetStringOrEmpty(message, "tool_call_id")) {
-                        viewedImages++
-                    }
                     if message["content"] == nil { message["content"] = JsonValue.Create("") }
                     if message["tool_calls"] is JsonArray calls && calls.Count == 0 {
                         let _ = message.Remove("tool_calls")

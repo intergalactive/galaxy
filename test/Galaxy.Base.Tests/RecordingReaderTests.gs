@@ -69,7 +69,9 @@ public class RecordingReaderTests {
         Assert.Null(user.Stamps)
         let assistant = conversation.Messages[1]
         Assert.Equal("first line\nsecond line", assistant.Content)
-        Assert.Equal("{}", Assert.Single(assistant.ToolCalls).Arguments)
+        let call = Assert.Single(assistant.ToolCalls)
+        Assert.Equal(RecordedToolCallKind.Function, call.Kind)
+        Assert.Equal("{}", call.Payload)
         let usage = assistant.Usage!!
         Assert.Equal(RecordedUsage(7L, 0L, 0L, 0L, 0L, 0.00042), usage)
         Assert.Equal("first", assistant.Stamps!!.Model)

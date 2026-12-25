@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Replay
 
+import Galaxy.Base.Yaml
 import System
 import System.Collections.Generic
 import System.Numerics
@@ -57,6 +58,28 @@ public class ReplayComparisonResult {
 }
 
 public shared class ReplayRequestComparer {
+    internal func NormalizeRecordingFormat(format JsonNode?) JsonNode? {
+        if format is JsonObject obj {
+            let result = JsonObject()
+            for entry in obj { result[entry.Key] = NormalizeRecordingFormat(entry.Value) }
+            return result
+        }
+        if format is JsonArray array {
+            let result = JsonArray()
+            for item in array { result.Add(NormalizeRecordingFormat(item)) }
+            return result
+        }
+        if format is JsonValue scalar && scalar.GetValueKind() == JsonValueKind.Number {
+            let raw = ReplayJson.WriteCompact(scalar)
+            let (_, _, exponent) = CanonicalizeJsonNumber(raw)
+            // Whole numbers do not pass through a double, even when written with an exponent.
+            if exponent.Sign < 0 && YamlNumbers.TryParseDecimal(raw, out let value) && double.IsFinite(value) {
+                return JsonNode.Parse(YamlNumbers.FormatDecimal(value))
+            }
+        }
+        return ReplayJson.Clone(format)
+    }
+
     internal func ValuesEqual(expected JsonNode?, actual JsonNode?) bool {
         if JsonNode.DeepEquals(expected, actual) { return true }
         let differences = List[ReplayDifference]()

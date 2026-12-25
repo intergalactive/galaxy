@@ -77,7 +77,7 @@ internal shared class RecordingReader {
         let fields = Fields(node)
         let response = if let value = Optional(fields, "responseFormat") { ReadResponseFormat(value) } else { nil }
         let error = if let value = Optional(fields, "error") { ReadError(value) } else { nil }
-        let hold = if let value = Get(fields, "hold") { Boolean(value) } else { false }
+        let hold = OptionalBoolean(fields, "hold")
         return Conversation(ReadArray(Required(fields, "messages", node), ReadMessage), response, error, hold)
     }
 
@@ -102,14 +102,23 @@ internal shared class RecordingReader {
         let usage = if let value = Optional(fields, "usage") { ReadUsage(value) } else { nil }
         let stamps = if let value = Optional(fields, "stamps") { ReadStamps(value) } else { nil }
         let content = if let value = Get(fields, "content") { Text(value) } else { "" }
+        let relocatedToolImage = role == RecordedRole.User && OptionalBoolean(fields, "relocatedToolImage")
         return RecordedMessage(role, content, ReadArray(Get(fields, "toolCalls"), ReadToolCall),
-            OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps)
+            OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps, relocatedToolImage)
     }
 
     private func ReadToolCall(node YamlNode) RecordedToolCall {
         let fields = Fields(node)
-        return RecordedToolCall(Text(Required(fields, "id", node)), Text(Required(fields, "name", node)),
-            Text(Required(fields, "arguments", node)))
+        let id = Text(Required(fields, "id", node))
+        let name = Text(Required(fields, "name", node))
+        if let kind = Get(fields, "type") {
+            let type = Text(kind)
+            if type == "custom" {
+                return RecordedToolCall(id, name, RecordedToolCallKind.Custom, Text(Required(fields, "input", node)))
+            }
+            if type != "function" { throw Invalid(kind, "invalid tool call type") }
+        }
+        return RecordedToolCall(id, name, RecordedToolCallKind.Function, Text(Required(fields, "arguments", node)))
     }
 
     private func ReadUsage(node YamlNode) RecordedUsage {
@@ -203,6 +212,9 @@ internal shared class RecordingReader {
 
     private func OptionalText(fields Dictionary[string, YamlNode], key string) string? ->
         if let value = Optional(fields, key) { Text(value) } else { nil }
+
+    private func OptionalBoolean(fields Dictionary[string, YamlNode], key string) bool ->
+        if let value = Get(fields, key) { Boolean(value) } else { false }
 
     private func Text(node YamlNode) string ->
         if node.ScalarKind == YamlScalarKind.String { node.Value!! } else { throw Invalid(node, "expected a string") }

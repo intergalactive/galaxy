@@ -192,7 +192,6 @@ public shared class InterfaceStrings {
             "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
         }, "", []SlotBinding{SlotBinding("tool", "tool"), SlotBinding("json", "json"), SlotBinding("message", "message value")}),
         StringEntry.Alias("S08-013", "S18-027", 2),
-        StringEntry.Literal("S08-035", "Viewed image file successfully."),
         StringEntry("S08-050", "The tool input content"),
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),

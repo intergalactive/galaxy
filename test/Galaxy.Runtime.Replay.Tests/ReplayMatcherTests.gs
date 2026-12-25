@@ -2,7 +2,6 @@ package Galaxy.Runtime.Replay.Tests
 
 import Galaxy.Base.Redaction
 import Galaxy.Base.Replay
-import Galaxy.Base.Strings
 import Galaxy.Runtime.Replay
 import System
 import System.Text
@@ -38,14 +37,17 @@ public class ReplayMatcherTests {
         let matcher = Create(
             "  - messages: [{role: user, content: prompt}, {role: assistant, content: plain}]\n" +
             "  - messages: [{role: user, content: prompt}, {role: assistant, content: formatted}]\n" +
-            "    responseFormat: {type: json_schema, schema: {threshold: 0.5, enabled: true}}\n" +
+            "    responseFormat: {type: json_schema, schema: {threshold: 0.1, values: [0.5, 9007199254740993], enabled: true}}\n" +
             "  - messages: [{role: user, content: format-only}, {role: assistant, content: unreachable}]\n" +
             "    responseFormat: {type: json_object}\n")
         let prompt = "{\"role\":\"user\",\"content\":\"prompt\"}"
-        let equalFormat = ",\"model\":\"another-model\",\"response_format\":{\"json_schema\":{\"schema\":{\"enabled\":true,\"threshold\":5e-1}},\"type\":\"json_schema\"}"
+        let equalFormat = ",\"model\":\"another-model\",\"response_format\":{\"json_schema\":{\"schema\":{\"enabled\":true," +
+            "\"threshold\":0.10000000000000001,\"values\":[5e-1,9007199254740993]}},\"type\":\"json_schema\"}"
         Assert.Equal("formatted", Assert.IsType[ReplayMatchedReply](Match(matcher, prompt, equalFormat)).Reply.Content)
-        let differentFormat = equalFormat.Replace("5e-1", "\"0.5\"")
+        let differentFormat = equalFormat.Replace("0.10000000000000001", "\"0.1\"")
         Assert.Equal("plain", Assert.IsType[ReplayMatchedReply](Match(matcher, prompt, differentFormat)).Reply.Content)
+        let differentInteger = equalFormat.Replace("9007199254740993", "9007199254740992")
+        Assert.Equal("plain", Assert.IsType[ReplayMatchedReply](Match(matcher, prompt, differentInteger)).Reply.Content)
         Assert.Equal("plain", Assert.IsType[ReplayMatchedReply](Match(matcher, prompt)).Reply.Content)
         let formatOnly = "{\"role\":\"user\",\"content\":\"format-only\"}"
         let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, formatOnly))
@@ -137,36 +139,85 @@ public class ReplayMatcherTests {
 
     @Fact
     public func DropsViewedImageOnlyWhenNotCarried() {
-        let viewed = InterfaceStrings.Format("S08-035")
-        let recording = "  - messages:\n" +
-            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n" +
-            "      - {role: tool, toolCallId: toolcall_0, content: '$viewed'}\n" +
-            "      - {role: user, content: \"A picture\\n[image]\"}\n" +
-            "      - {role: user, content: continue}\n" +
-            "      - {role: assistant, content: done}\n"
-        let matcher = Create(recording)
-        let past = "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"view-id\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
-            "{\"role\":\"tool\",\"tool_call_id\":\"view-id\",\"content\":\"$viewed\"},"
-        let continuation = "{\"role\":\"user\",\"content\":\"continue\"}"
-        let withImage = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"A picture\"}," +
-            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]},"
-        Assert.Equal(4, Assert.IsType[ReplayMatchedReply](Match(matcher, past + continuation)).ReplyIndex)
-        Assert.IsType[ReplayMatchedReply](Match(matcher, past + withImage + continuation))
-        Assert.IsType[ReplayMatchMiss](Match(matcher, past + withImage.Replace("A picture", "Another picture") + continuation))
-        Assert.IsType[ReplayMatchMiss](Match(Create(recording.Replace(viewed, "ordinary result")),
-            past.Replace(viewed, "ordinary result") + continuation))
-        Assert.IsType[ReplayMatchMiss](Match(Create(recording.Replace("name: view,", "name: different,")),
-            past.Replace("\"name\":\"view\"", "\"name\":\"different\"") + continuation))
-        let withAttachment = Create(recording.Replace("      - {role: user, content: continue}",
-            "      - {role: user, content: \"An attachment\\n[image]\"}\n      - {role: user, content: continue}"))
-        Assert.IsType[ReplayMatchedReply](Match(withAttachment,
-            past + withImage.Replace("A picture", "An attachment") + continuation))
-        let merged = recording.Replace("A picture\\n[image]\"}\n      - {role: user, content: continue}",
-            "A picture\\n[image]\\n\\n\\ncontinue\"}")
-        Assert.IsType[ReplayMatchMiss](Match(Create(merged), past + continuation))
+        let matcher = Create(ViewRecording("      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n"))
+        Assert.Equal(4, Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + continuation)).ReplyIndex)
+        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("A picture") + continuation))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + Image("Another picture") + continuation))
+
+        let mixed = Create(ViewRecording(
+            "      - {role: user, content: \"An attachment\\n[image]\"}\n" +
+            "      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n"))
+        Assert.IsType[ReplayMatchedReply](Match(mixed, viewEcho + Image("An attachment") + continuation))
+        Assert.IsType[ReplayMatchMiss](Match(mixed, viewEcho + continuation))
+    }
+
+    @Fact
+    public func PreservesUnmarkedAttachmentAfterView() {
+        let matcher = Create(ViewRecording("      - {role: user, content: \"An attachment\\n[image]\"}\n"))
+        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("An attachment") + continuation))
+        let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + continuation))
+        Assert.Equal(2, miss.Closest!!.Position)
+        Assert.Equal("An attachment\n[image]\n\n\ncontinue", miss.Closest!!.Expected!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func NestedToolEnvelopeRoundTripsWithoutASecondUnwrap() {
+        let inner = "{\"resultType\":\"success\",\"textResultForLlm\":\"nested\"}"
+        let outer = "{\"resultType\":\"success\",\"textResultForLlm\":$inner}"
+        let echo = "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"live-id\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let tool = "{\"role\":\"tool\",\"tool_call_id\":\"live-id\",\"content\":${JsonString(outer)}}"
+        let live = echo + "," + tool
+        let normalized = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[$live]}")
+        let recordedResult = normalized.Messages[1]!!["content"]!!.GetValue[string]()
+        Assert.Equal(inner, recordedResult)
+        let matcher = Create(
+            "  - messages:\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: read, arguments: '{}'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: '$recordedResult'}\n" +
+            "      - {role: assistant, content: done}\n")
+        Assert.Equal("done", Assert.IsType[ReplayMatchedReply](Match(matcher, live)).Reply.Content)
+    }
+
+    @Fact
+    public func CustomToolContinuationPreservesKindAndRawInput() {
+        let payload = " {\"z\": 2, \"a\": 1} "
+        let matcher = Create(
+            "  - messages:\n" +
+            "      - {role: user, content: run}\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: run_edit, type: custom, input: '$payload'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: edited}\n" +
+            "      - {role: assistant, content: done}\n")
+        let prompt = "{\"role\":\"user\",\"content\":\"run\"}"
+        let previous = Assert.IsType[ReplayMatchedReply](Match(matcher, prompt)).Reply.ToolCalls[0]
+        Assert.Equal(RecordedToolCallKind.Custom, previous.Kind)
+        Assert.Equal(payload, previous.Payload)
+        let echo = "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"live-id\",\"type\":\"custom\"," +
+            "\"custom\":{\"name\":\"run_edit\",\"input\":${JsonString(payload)}}}]}"
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"live-id\",\"content\":\"edited\"}"
+        Assert.Equal("done", Assert.IsType[ReplayMatchedReply](Match(matcher, "$prompt,$echo,$result")).Reply.Content)
+        let changed = echo.Replace(JsonString(payload), JsonString(payload.Trim()))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, "$prompt,$changed,$result"))
+        let function = echo.Replace("\"custom\"", "\"function\"").Replace("\"input\"", "\"arguments\"")
+        Assert.IsType[ReplayMatchMiss](Match(matcher, "$prompt,$function,$result"))
     }
 
     shared {
+        private let viewEcho string = "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"view-id\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"view-id\",\"content\":\"Viewed image file successfully.\"},"
+        private const continuation string = "{\"role\":\"user\",\"content\":\"continue\"}"
+
+        private func Image(description string) string ->
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${JsonString(description)}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]},"
+
+        private func ViewRecording(users string) string ->
+            "  - messages:\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: 'Viewed image file successfully.'}\n" +
+            users + "      - {role: user, content: continue}\n      - {role: assistant, content: done}\n"
+
+        private func JsonString(text string) string -> ReplayJson.WriteCompact(JsonValue.Create(text))
+
         private func Parse(conversations string) RecordingIndex ->
             RecordingIndex(RecordingReader.Parse(Encoding.UTF8.GetBytes("format: 1\nruntimeVersion: test\n" +
                 (if conversations == "" { "conversations: []\n" } else { "conversations:\n" + conversations }))))

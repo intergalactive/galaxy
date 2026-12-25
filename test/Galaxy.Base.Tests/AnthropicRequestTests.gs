@@ -4,6 +4,7 @@ import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
+import System.Text
 import System.Text.Json
 import Xunit
 
@@ -149,16 +150,17 @@ public class AnthropicRequestTests {
     public func PassThroughWiresOmitOnlyCanonicalFileControls(key string) {
         let file = "{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\"," +
             "\"caption\":{\"title\":\"nested\",\"citations\":true},\"citation\":true,\"Title\":\"case-sensitive\""
-        let part = "{\"type\":\"file\",\"title\":\"part title\",\"citations\":[\"part\"],\"file\":" + file
+        let opaque = ",\"titl\\uD800\":\"keep\",\"citation\\uD800\":false,\"\\uD800\":17"
+        let part = "{\"type\":\"file\",\"\\uD800\":\"part\",\"title\":\"part title\"," +
+            "\"citations\":[\"part\"],\"f\\u0069le\":" + file
         let text = "{\"type\":\"text\",\"text\":\"kept\",\"file\":{\"title\":\"opaque\",\"citations\":true}}"
-        let suffix = "]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"content\":[" + part +
-            "}}]}],\"metadata\":{\"title\":\"keep\",\"citations\":false}}"
-        let source = JsonElement.Parse("{\"$key\":[{\"role\":\"user\",\"content\":[" + part +
-            ",\"title\":\"Messages title\",\"citations\":true}}," + text +
-            " ]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"content\":[" + part +
-            ",\"title\":\"\",\"citations\":{\"enabled\":true}}}]}],\"metadata\":{\"title\":\"keep\",\"citations\":false}}")
-        let expected = "{\"$key\":[{\"role\":\"user\",\"content\":[" + part + "}}," + text + suffix
-        AssertJson(expected, JsonElement.Parse(ProviderRequestJson.Serialize(source, modelVisible: true)))
+        let user = "{\"$key\":[{\"role\":\"user\",\"\\uD800\":\"message\",\"content\":[" + part
+        let tool = "," + text + "]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"c\\u006fntent\":[" + part
+        let end = "}}]}],\"metadata\":{\"title\":\"keep\",\"citations\":false}}"
+        let source = JsonElement.Parse(user + ",\"title\":null" + opaque + "}}" +
+            tool + ",\"citations\":true" + opaque + end)
+        let expected = user + opaque + "}}" + tool + opaque + end
+        Assert.Equal(expected, Encoding.UTF8.GetString(ProviderRequestJson.Serialize(source, modelVisible: true)))
     }
 
     @Theory

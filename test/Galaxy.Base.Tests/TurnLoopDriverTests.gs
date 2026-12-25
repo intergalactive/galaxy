@@ -23,6 +23,7 @@ public class TurnLoopDriverTests {
     public async func CancelledBeforeAttemptDoesNotDispatch() Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
         let model = ScriptedModelClient(rig.Clock, Array.Empty[ModelScript]())
         await rig.Cancellation.AbortAsync()
         let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
@@ -31,6 +32,11 @@ public class TurnLoopDriverTests {
         Assert.Equal("Error: Request was aborted.", result.Message)
         Assert.Empty(model.Calls)
         AssertPairs(rig, []string{"0"})
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let end))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(events.TryRead(out _))
     }
 
     @Fact
@@ -227,6 +233,7 @@ public class TurnLoopDriverTests {
     @Fact
     public async func AbortDuringSuccessfulCompletionDoesNotStartTheNextQueuedRun() Task {
         using let rig = Rig()
+        using let events = rig.Events.SubscribeBroadcast()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
         })
@@ -243,9 +250,20 @@ public class TurnLoopDriverTests {
         await entered.Task
         try { await rig.Cancellation.AbortAsync() } finally { release.SetResult() }
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await drain)
-        Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        let failed = Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        Assert.IsType[AttemptOutcome.UserAbort](failed.Failure.LastAttempt)
         Assert.Single(model.Calls)
         AssertPairs(rig, []string{"0"})
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let failure))
+        Assert.True(events.TryRead(out let end))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("model.call_failure", failure.Type)
+        let data = failure.Snapshot().Data
+        Assert.Equal(failed.Message, data.GetProperty("errorMessage").GetString())
+        Assert.False(data.TryGetProperty("failureKind", out _))
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(events.TryRead(out _))
         Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)
     }
 
@@ -361,6 +379,30 @@ public class TurnLoopDriverTests {
             Assert.Single(model.Calls)
         }
         Assert.Same(processed, result.Continuation)
+    }
+
+    @Fact
+    public async func FailureReturnedByFinishAttemptIsReportedBeforeRetry() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
+        let first = AttemptOutcome.ResponseEmitted(nil)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(first), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let error = AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "completion failed")
+        let work = Work(model) with { FinishAttempt = (_, result) ->
+            Task.FromResult(if Object.ReferenceEquals(result.Outcome, first) { result with { Outcome = error } } else { result }) }
+
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
+        Assert.Equal(2, model.Calls.Length)
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let failure))
+        Assert.True(events.TryRead(out let retry))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("model.call_failure", failure.Type)
+        Assert.Equal("completion failed", failure.Snapshot().Data.GetProperty("errorMessage").GetString())
+        Assert.Equal("assistant.turn_retry", retry.Type)
     }
 
     @Fact

@@ -6,6 +6,7 @@ import System
 import System.Buffers
 import System.Collections.Generic
 import System.Globalization
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 
@@ -48,8 +49,11 @@ internal class ProviderRequestJson {
                 writer.WriteStartArray()
                 for item in messages.EnumerateArray() {
                     if IsReasoningBoundary(item) { continue }
-                    if stripFileControls && HasFileControls(item) { WriteModelMessage(writer, item) }
-                    else { ModelVisibleJson.Write(writer, item, stripPrivate: false) }
+                    if stripFileControls && HasFileControls(item) {
+                        let output = ArrayBufferWriter[uint8]()
+                        WriteModelMessage(output, item)
+                        writer.WriteRawValue(output.WrittenSpan, skipInputValidation: true)
+                    } else { ModelVisibleJson.Write(writer, item, stripPrivate: false) }
                 }
                 writer.WriteEndArray()
                 return
@@ -58,58 +62,86 @@ internal class ProviderRequestJson {
         }
 
         private func HasFileControls(message JsonElement) bool {
-            let content = ProjectionField.Member(message, "content")
-            if content.ValueKind != JsonValueKind.Array { return false }
-            for part in content.EnumerateArray() {
-                if ProjectionField.Text(part, "type") != "file" { continue }
-                for field in part.EnumerateObject() {
-                    if field.NameEquals("file") && field.Value.ValueKind == JsonValueKind.Object &&
-                        (field.Value.TryGetProperty("title", out _) || field.Value.TryGetProperty("citations", out _)) {
-                        return true
+            if message.ValueKind != JsonValueKind.Object { return false }
+            for content in message.EnumerateObject() {
+                if content.Value.ValueKind != JsonValueKind.Array || !NameEquals(content, "content") { continue }
+                for part in content.Value.EnumerateArray() {
+                    if ProjectionField.Text(part, "type") != "file" { continue }
+                    for field in part.EnumerateObject() {
+                        if field.Value.ValueKind == JsonValueKind.Object && NameEquals(field, "file") &&
+                            (ProjectionField.Member(field.Value, "title").ValueKind != JsonValueKind.Undefined ||
+                             ProjectionField.Member(field.Value, "citations").ValueKind != JsonValueKind.Undefined) {
+                            return true
+                        }
                     }
                 }
             }
             return false
         }
 
-        private func WriteModelMessage(writer Utf8JsonWriter, message JsonElement) {
-            writer.WriteStartObject()
+        private func WriteModelMessage(output ArrayBufferWriter[uint8], message JsonElement) {
+            WriteByte(output, uint8('{'))
+            let firstField = output.WrittenCount
             for field in message.EnumerateObject() {
-                if field.NameEquals("content") && field.Value.ValueKind == JsonValueKind.Array {
-                    writer.WriteStartArray("content")
-                    for part in field.Value.EnumerateArray() { WriteWirePart(writer, part) }
-                    writer.WriteEndArray()
-                } else { CopyRaw(writer, field) }
+                WriteRawName(output, field, firstField)
+                if field.Value.ValueKind == JsonValueKind.Array && NameEquals(field, "content") {
+                    WriteByte(output, uint8('['))
+                    let firstPart = output.WrittenCount
+                    for part in field.Value.EnumerateArray() {
+                        if output.WrittenCount != firstPart { WriteByte(output, uint8(',')) }
+                        WriteWirePart(output, part)
+                    }
+                    WriteByte(output, uint8(']'))
+                } else { output.Write(JsonMarshal.GetRawUtf8Value(field.Value)) }
             }
-            writer.WriteEndObject()
+            WriteByte(output, uint8('}'))
         }
 
-        private func WriteWirePart(writer Utf8JsonWriter, part JsonElement) {
+        private func WriteWirePart(output ArrayBufferWriter[uint8], part JsonElement) {
             if ProjectionField.Text(part, "type") != "file" {
-                ModelVisibleJson.Write(writer, part, stripPrivate: false)
+                output.Write(JsonMarshal.GetRawUtf8Value(part))
                 return
             }
-            writer.WriteStartObject()
+            WriteByte(output, uint8('{'))
+            let firstField = output.WrittenCount
             for field in part.EnumerateObject() {
-                if field.NameEquals("file") && field.Value.ValueKind == JsonValueKind.Object {
-                    writer.WriteStartObject("file")
+                WriteRawName(output, field, firstField)
+                if field.Value.ValueKind == JsonValueKind.Object && NameEquals(field, "file") {
+                    WriteByte(output, uint8('{'))
+                    let firstMember = output.WrittenCount
                     for member in field.Value.EnumerateObject() {
-                        if !member.NameEquals("title") && !member.NameEquals("citations") { CopyRaw(writer, member) }
+                        if NameEquals(member, "title") || NameEquals(member, "citations") { continue }
+                        WriteRawName(output, member, firstMember)
+                        output.Write(JsonMarshal.GetRawUtf8Value(member.Value))
                     }
-                    writer.WriteEndObject()
-                } else { CopyRaw(writer, field) }
+                    WriteByte(output, uint8('}'))
+                } else { output.Write(JsonMarshal.GetRawUtf8Value(field.Value)) }
             }
-            writer.WriteEndObject()
+            WriteByte(output, uint8('}'))
         }
 
-        private func CopyRaw(writer Utf8JsonWriter, field JsonProperty) {
-            writer.WritePropertyName(field.Name)
-            ModelVisibleJson.Write(writer, field.Value, stripPrivate: false)
+        private func NameEquals(field JsonProperty, name string) bool {
+            try { return field.NameEquals(name) }
+            catch (InvalidOperationException) { return false }
+        }
+
+        private func WriteRawName(output ArrayBufferWriter[uint8], field JsonProperty, firstField int32) {
+            if output.WrittenCount != firstField { WriteByte(output, uint8(',')) }
+            WriteByte(output, uint8('"'))
+            // Retain escaped names even when they cannot be decoded into a string.
+            output.Write(JsonMarshal.GetRawUtf8PropertyName(field))
+            WriteByte(output, uint8('"'))
+            WriteByte(output, uint8(':'))
+        }
+
+        private func WriteByte(output ArrayBufferWriter[uint8], value uint8) {
+            let destination = output.GetSpan(1)
+            destination[0] = value
+            output.Advance(1)
         }
 
         private func IsReasoningBoundary(message JsonElement) bool ->
-            message.ValueKind == JsonValueKind.Object && message.TryGetProperty("role", out let role) &&
-            role.ValueKind == JsonValueKind.String && role.ValueEquals(MessageRole.ResponsesReasoningBoundary)
+            ProjectionField.Text(message, "role") == MessageRole.ResponsesReasoningBoundary
 
         // A nil replacement removes the member; replacements for absent members are appended.
         // Untouched values are copied raw rather than decoded by an intermediate DOM.

@@ -173,9 +173,15 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let pending = AttemptAsync(work, current, cancellation, writer)
             let attempt = await pending.ConfigureAwait(false)
             current = current with { Continuation = attempt.Result.Continuation }
-            let outcome = attempt.Result.Outcome
+            var outcome = ApplyAbort(current, cancellation, attempt.Result.Outcome)
+            // Completion can fail or be cancelled after an otherwise successful call.
+            if !attempt.Skipped && !attempt.FailureReported {
+                if let failure = FailureEvent(work, outcome, attempt.TransportSource) {
+                    await writer.EmitAsync(failure).ConfigureAwait(false)
+                    outcome = ApplyAbort(current, cancellation, outcome)
+                }
+            }
             let api = outcome as AttemptOutcome.ApiError
-            if cancellation.MainToken.IsCancellationRequested { return FinishRetry(current, cancellation, attempt, budget, waited) }
             if let limit = current.Config.MaxSlowStreamRetries {
                 if outcome is AttemptOutcome.NonApiRetry slow &&
                     slow.Reason is ("streaming_error" or "connect-stage") && attempt.Elapsed >= TimeSpan.FromSeconds(300) {
@@ -206,8 +212,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 if !cancellation.MainToken.IsCancellationRequested {
                     return Exhausted(outcome, budget, waited, attempt.Result.Continuation)
                 }
+                outcome = ApplyAbort(current, cancellation, outcome)
             }
-            return FinishRetry(current, cancellation, attempt, budget, waited)
+            return FinishRetry(outcome, attempt.Result.Continuation, budget, waited)
         }
     }
 
@@ -227,14 +234,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return nil
     }
 
-    private func FinishRetry(context TurnAttemptContext, cancellation RunCancellation, attempt AttemptResult,
-                             budget TurnRetryBudget, waited TimeSpan) RetryResult {
-        let state = attempt.Result.Continuation
-        let observed = attempt.Result.Outcome
-        let outcome = if cancellation.MainToken.IsCancellationRequested && !(observed is AttemptOutcome.UserAbort) {
+    private func ApplyAbort(context TurnAttemptContext, cancellation RunCancellation, outcome AttemptOutcome) AttemptOutcome ->
+        if cancellation.MainToken.IsCancellationRequested && !(outcome is AttemptOutcome.UserAbort) {
             Abort(context).Outcome
-        } else { observed }
-        return switch outcome {
+        } else { outcome }
+
+    private func FinishRetry(outcome AttemptOutcome, state ContinuationState,
+                             budget TurnRetryBudget, waited TimeSpan) RetryResult ->
+        switch outcome {
             case abort is AttemptOutcome.UserAbort: RetryResult.Failed(FailedRun.AbortedRun(abort), AbortMessage(abort), state)
             case api is AttemptOutcome.ApiError: RetryResult.Failed(FailedRun.RawApiFailure(api), api.Message, state)
             case retry is AttemptOutcome.NonApiRetry: Exhausted(retry, budget, waited, state)
@@ -242,7 +249,6 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 FailedRun.InternalRunError(error), error.Message, state)
             default: RetryResult.Succeeded(outcome, state)
         }
-    }
 
     private func Exhausted(outcome AttemptOutcome, budget TurnRetryBudget, waited TimeSpan,
                            state ContinuationState, messageOverride string? = nil) RetryResult.Failed {
@@ -289,12 +295,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     cancellation RunCancellation, writer SessionEventCore.RunWriter) Task[AttemptResult] {
         let attempt = await DispatchAsync(work, context, cancellation).ConfigureAwait(false)
         if attempt.Skipped { return attempt }
-        if let reporting = EmitFailure(writer, work, attempt) { await reporting.ConfigureAwait(false) }
-        if let finish = work.FinishAttempt {
-            let result = await finish(context, attempt.Result).ConfigureAwait(false)
-            return attempt with { Result = result }
-        }
-        return attempt
+        let failure = FailureEvent(work, attempt.Result.Outcome, attempt.TransportSource)
+        if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
+        let result = if let finish = work.FinishAttempt {
+            await finish(context, attempt.Result).ConfigureAwait(false)
+        } else { attempt.Result }
+        return attempt with { Result = result, FailureReported = failure != nil }
     }
 
     private async func DispatchAsync(work TurnRunWork, context TurnAttemptContext,
@@ -330,13 +336,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent] ->
         writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId))
 
-    private func EmitFailure(writer SessionEventCore.RunWriter, work TurnRunWork,
-                             attempt AttemptResult) Task[RecordedSessionEvent]? {
-        let (message, kind) = switch attempt.Result.Outcome {
+    private func FailureEvent(work TurnRunWork, outcome AttemptOutcome,
+                              transportSource TurnCancellationSource) EventEmission? {
+        let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")
             case retry is AttemptOutcome.NonApiRetry: (retry.LastErrorMessage, "transport")
             case abort is AttemptOutcome.UserAbort: (AbortMessage(abort),
-                if attempt.TransportSource == TurnCancellationSource.Main { "transport" } else { nil })
+                if transportSource == TurnCancellationSource.Main { "transport" } else { nil })
             case error is AttemptOutcome.NonRetryableError: (error.Message, nil)
             default: (nil, nil)
         }
@@ -346,11 +352,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         fields.Add("errorMessage", EventEmissionFields.StringValue(message))
         if let model = work.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
         if kind != nil { fields.Add("failureKind", EventEmissionFields.StringValue(kind)) }
-        return writer.EmitAsync(EventEmission("model.call_failure", EventEmissionFields.Payload(fields), true, work.AgentId))
+        return EventEmission("model.call_failure", EventEmissionFields.Payload(fields), true, work.AgentId)
     }
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
-                                     Skipped bool = false, Elapsed TimeSpan = default(TimeSpan))
+                                     Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

@@ -41,7 +41,7 @@ internal shared class ModelCatalogEntryReader {
             ReadCapabilities(capabilities, ModelCatalogSynthesis.AdaptiveDefault(behaviorId, row, match)),
             Strings(item, "supported_endpoints"), BoolField(item, "model_picker_enabled"),
             if copilot { ReadObject[ModelCatalogProviderPolicy?](Field(item, "policy"), ReadPolicy) } else { nil },
-            if copilot { ReadObject[ModelCatalogBilling?](billing, ReadBilling) } else { nil },
+            if copilot { ReadObject[ModelCatalogBilling?](billing, ReadBilling, allowUndecodableNames: true) } else { nil },
             if copilot || planUsage { nil }
             else { ReadObject[ModelCatalogPrices?](Field(item, "prices"), ReadPrices) },
             if metadata.ValueKind == JsonValueKind.Object { metadata.Clone() } else { default(JsonElement) },
@@ -54,7 +54,8 @@ internal shared class ModelCatalogEntryReader {
         ReadObject[ModelCatalogCapabilities?](value, item -> ModelCatalogCapabilities(
             StringField(item, "family"),
             ReadObject[ModelCatalogSupports?](Field(item, "supports"), field -> ReadSupports(field, adaptive)),
-            ReadObject[ModelCatalogLimits?](Field(item, "limits"), ReadLimits)))
+            ReadObject[ModelCatalogLimits?](Field(item, "limits"), ReadLimits, allowUndecodableNames: true)),
+            allowUndecodableNames: true)
 
     internal func ReadConfiguredLongContextLimit(capabilities JsonElement) int64? {
         if capabilities.ValueKind != JsonValueKind.Object { return nil }
@@ -133,10 +134,10 @@ internal shared class ModelCatalogEntryReader {
             NumberField(item, "output") ?? throw JsonException("Missing output price."),
             NumberField(item, "cacheRead"), NumberField(item, "cacheWrite"), NumberField(item, "cacheWrite1h"))
 
-    private func ReadObject[T](value JsonElement, parse Func[JsonElement, T]) T {
+    private func ReadObject[T](value JsonElement, parse Func[JsonElement, T], allowUndecodableNames bool = false) T {
         if value.ValueKind != JsonValueKind.Object { return default(T) }
         try {
-            ValidatePropertyNames(value)
+            if !allowUndecodableNames { ValidatePropertyNames(value) }
             return parse(value)
         }
         catch (JsonException) { return default(T) }
@@ -150,8 +151,18 @@ internal shared class ModelCatalogEntryReader {
         }
     }
 
-    private func Field(item JsonElement, name string) JsonElement ->
-        if item.TryGetProperty(name, out let value) { value } else { default(JsonElement) }
+    private func Field(item JsonElement, name string) JsonElement {
+        var found = default(JsonElement)
+        for property in item.EnumerateObject() {
+            if MemberName(property) == name { found = property.Value }
+        }
+        return found
+    }
+
+    private func MemberName(property JsonProperty) string? {
+        try { return property.Name }
+        catch (InvalidOperationException) { return nil }
+    }
 
     private func StringField(item JsonElement, name string) string? {
         let value = Field(item, name)

@@ -41,9 +41,9 @@ agents, or the host can report background work.
 - Do not announce session idle with parked FIFO items. Keep the epoch open
   until the queue makes progress or is cleared. A declined item stays in its
   prior FIFO position relative to older admissions. Later admissions and
-  eligible wakes, including an internal process request during retirement,
-  request one generation-checked rescan without bypassing a pause. An idle
-  check alone does not retry declined work. Removing the last blocking item
+  eligible wakes, including an internal process request during decline cleanup
+  or retirement, request one generation-checked rescan without bypassing a pause.
+  An idle check alone does not retry declined work. Removing the last blocking item
   requests an idle check without a pop, even while paused. That check does
   not repeat `assistant.idle` if no foreground work has run since it was
   announced, but still runs outstanding abort aftermath before settling.
@@ -74,6 +74,7 @@ rather than claiming idle without a recorded event pair.
 Replay remembered admissions according to the stop state at reservation
 release, not the stop that triggered retirement. This includes the admission
 that started the cycle if a stop interrupted its scan and FIFO work remains.
+Retain the admission order when a resume wake shares the same rescan.
 If a stop remains pending, keep the wake for the next resume without
 scheduling a retry loop. If queued work prevents the idle claim from seeing
 a new abort, schedule idle-only recovery for that abort and keep the admission.

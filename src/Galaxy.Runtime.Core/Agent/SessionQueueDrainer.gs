@@ -176,9 +176,11 @@ internal sealed class SessionQueueDrainer {
     }
 
     private func RememberWake(kind QueueWake, order int64) {
-        if kind == QueueWake.Admission { admittedOrder = Math.Max(admittedOrder, order) }
-        else if kind == QueueWake.Resume { resumePending = true }
-        else { idleCheckPending = true }
+        if kind == QueueWake.IdleCheck { idleCheckPending = true }
+        else {
+            admittedOrder = Math.Max(admittedOrder, order)
+            if kind == QueueWake.Resume { resumePending = true }
+        }
     }
 
     private func CanStart(idleOnly bool) bool {
@@ -286,7 +288,7 @@ internal sealed class SessionQueueDrainer {
             }
             let _ = released?.TrySetResult()
             if failure != nil { reportFault(failure) }
-            if resume { Wake(QueueWake.Resume, 0L) }
+            if resume { Wake(QueueWake.Resume, order) }
             else if order != 0L { Wake(QueueWake.Admission, order) }
             if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
             if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
@@ -481,6 +483,7 @@ internal sealed class SessionQueueDrainer {
             run = await notification(work, token).ConfigureAwait(false)
         }
         let step = if run { await Driver.Value.RunAsync(work, token).ConfigureAwait(false) } else { DrainStep.Continue() }
+        if step is DrainStep.NotProcessed { lock gate { retiring = true } }
         let afterItem = hooks.AfterItem
         if afterItem != nil { await afterItem(work, step, token).ConfigureAwait(false) }
         let foreground = hooks.ForegroundIdle

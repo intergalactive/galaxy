@@ -211,6 +211,7 @@ public class QueueDrainerTests {
     @Theory
     @InlineData("admission", 2)
     @InlineData("process", 2)
+    @InlineData("process during cleanup", 2)
     @InlineData("none", 1)
     @InlineData("idle check", 1)
     @InlineData("paused admission", 1)
@@ -220,21 +221,28 @@ public class QueueDrainerTests {
         let first = await fixture.Queue.EnqueueResumePendingAsync()
         let retiring = Gate()
         let release = Gate()
+        let duringCleanup = wake == "process during cleanup"
+        let hold Func[CancellationToken, Task] = token -> {
+            let _ = retiring.TrySetResult()
+            return release.Task.WaitAsync(token)
+        }
         var attempts = 0
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
             Assert.Equal(first.Order, work.Item.Order)
             attempts++
             return Task.FromResult[DrainStep](DrainStep.NotProcessed())
         }))
-        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(Retire: async (_ int64?, token CancellationToken) -> {
-            let _ = retiring.TrySetResult()
-            await release.Task.WaitAsync(token)
-            return false
-        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            AfterItem: (_ FifoWork, step DrainStep, token CancellationToken) ->
+                if duringCleanup && step is DrainStep.NotProcessed { hold(token) } else { Task.CompletedTask },
+            Retire: async (_ int64?, token CancellationToken) -> {
+                if !duringCleanup { await hold(token) }
+                return false
+            }))
 
         let draining = fixture.Drainer.TryDrainAsync()
         await retiring.Task.WaitAsync(timeout)
-        if wake is "process" or "paused admission" { Assert.False(await fixture.Drainer.TryDrainAsync()) }
+        if duringCleanup || wake is "process" or "paused admission" { Assert.False(await fixture.Drainer.TryDrainAsync()) }
         if wake == "paused admission" { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
         if wake is "admission" or "paused admission" { let _ = await fixture.Queue.EnqueueResumePendingAsync() }
         if wake == "idle check" { fixture.Queue.WakeDrainer.Value.Invoke(QueueWake.IdleCheck, 0L) }
@@ -246,6 +254,60 @@ public class QueueDrainerTests {
         Assert.True(fixture.Drainer.IsProcessing)
         Assert.Equal(first.Order, (await fixture.Queue.SnapshotAsync()).Items[0].Item.Order)
         Assert.DoesNotContain(TakeEvents(feed), item -> item.Type is "session.idle" or "session.run_settled")
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
+    public async func CoalescedDeclineWakesKeepAdmissionThroughInterruptedRescan() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let first = await fixture.Queue.EnqueueResumePendingAsync()
+        let retiring = Gate()
+        let releaseRetirement = Gate()
+        let rescanStarted = Gate()
+        let releaseRescan = Gate()
+        let abortRequested = Gate()
+        let abortCleared = Gate()
+        let abort = DrainAbortRequest()
+        let processed = List[int64]()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            processed.Add(work.Item.Order)
+            return if processed.Count == 1 { Task.FromResult[DrainStep](DrainStep.NotProcessed()) }
+                else { Task.FromResult[DrainStep](DrainStep.Continue()) }
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            Retire: async (_ int64?, token CancellationToken) -> {
+                if retiring.TrySetResult() { await releaseRetirement.Task.WaitAsync(token) }
+                return false
+            },
+            AwaitMcpLoad: (token CancellationToken) -> {
+                if !retiring.Task.IsCompleted || abortCleared.Task.IsCompleted { return Task.CompletedTask }
+                rescanStarted.SetResult()
+                return releaseRescan.Task.WaitAsync(token)
+            },
+            PendingStop: () -> if abortRequested.Task.IsCompleted && !abortCleared.Task.IsCompleted {
+                DrainStop(abort)
+            } else { DrainStop.None },
+            AbortAftermath: (request DrainAbortRequest, _ CancellationToken) -> {
+                Assert.Same(abort, request)
+                Assert.Equal(first.Order, Assert.Single(processed))
+                abortCleared.SetResult()
+                return Task.CompletedTask
+            }))
+
+        let draining = fixture.Drainer.TryDrainAsync()
+        await retiring.Task.WaitAsync(timeout)
+        let later = await fixture.Queue.EnqueueResumePendingAsync()
+        Assert.False(await fixture.Drainer.TryDrainAsync())
+        releaseRetirement.SetResult()
+        Assert.True(await draining.WaitAsync(timeout))
+
+        await rescanStarted.Task.WaitAsync(timeout)
+        abortRequested.SetResult()
+        releaseRescan.SetResult()
+        let _ = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal([]int64{first.Order, first.Order, later.Order}, processed)
         Assert.Empty(fixture.Faults)
     }
 
@@ -863,6 +925,7 @@ public class QueueDrainerTests {
         }))
         Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
         Assert.True(fixture.Drainer.IsProcessing)
+        await fixture.Events.DrainAsync().WaitAsync(timeout)
         let foregroundIdle = TakeEvents(feed)
         Assert.Single(foregroundIdle, item -> item.Type == "assistant.idle")
         Assert.DoesNotContain(foregroundIdle, item -> item.Type is "session.idle" or "session.run_settled")

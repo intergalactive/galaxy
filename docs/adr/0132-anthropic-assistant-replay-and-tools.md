@@ -37,6 +37,12 @@ the projected message. The request mapping does not define that comparison.
   repair has already left trailing plain assistant text after its results,
   fail with a non-retryable configuration error before sending. Do not
   disable manual thinking to make the request sendable.
+- Model projection normally emits paired results next to their calls.
+  Since requests can supply their own messages, validate the final manual
+  thinking turns as well: each signed client tool call needs exactly one
+  result in the leading result blocks of the immediately following user
+  turn. Reject invalid pairs locally rather than moving a result across user
+  text during conversion.
 - Convert canonical client tools to Messages definitions. A free-form tool
   becomes a function with one required string `input` (S08-050). The converter
   does not create hosted tools or a server-side tool-search definition.

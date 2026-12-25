@@ -656,6 +656,38 @@ public class ProviderDispatchTests {
         Assert.Equal("user", messages[4].GetProperty("role").GetString())
     }
 
+    @Theory
+    @InlineData("missing")
+    @InlineData("separated")
+    @InlineData("duplicate")
+    public async func ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending(kind string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let suffix = switch kind {
+            case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
+            case "duplicate": ",$result,$result"
+            default: ""
+        }
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"read\"},{\"role\":\"assistant\",\"content\":null," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
+            "\"thinking\":\"read first\",\"signature\":\"sig\"}]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}$suffix]," +
+            "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent), _ -> request, FailingReader())
+        let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
+        Assert.Equal("configuration_failure", outcome.ResultClass)
+        Assert.Equal("Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.",
+            outcome.Message)
+        Assert.Equal(0, handler.Attempts)
+    }
+
     @Fact
     public async func AnthropicAttemptSendsOpaqueSystemBlockBytesUnchanged() Task {
         let handler = CaptureHandler()

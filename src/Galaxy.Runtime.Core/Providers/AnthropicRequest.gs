@@ -42,6 +42,7 @@ internal shared class AnthropicRequest {
                     AddTurn(turns, candidate, cache, manualThinking)
                 }
             }
+            if manualThinking { ValidateSignedToolResults(turns) }
             if manualThinking && turns.Count >= 3 {
                 let last = turns.Count - 1
                 if IsPlainAssistant(turns[last]) && turns[last - 1].ToolResults && HasSignedToolCall(turns[last - 2]) {
@@ -456,6 +457,41 @@ internal shared class AnthropicRequest {
         }
         return false
     }
+
+    // Model projection already repairs pairs; callers supplying messages can bypass it.
+    private func ValidateSignedToolResults(turns List[AnthropicTurn]) {
+        for i in 0 ... turns.Count {
+            let signed = turns[i]
+            if !HasSignedToolCall(signed) { continue }
+            let next = i + 1
+            if next == turns.Count || turns[next].Role != MessageRole.User {
+                throw InvalidSignedToolResults()
+            }
+            let pending = HashSet[string](StringComparer.Ordinal)
+            for block in signed.Blocks {
+                if ProjectionField.Text(block, "type") == "tool_use" {
+                    let id = ProjectionField.Text(block, "id")
+                    if id == nil || !pending.Add(id) { throw InvalidSignedToolResults() }
+                }
+            }
+            var resultPrefix = true
+            for block in turns[next].Blocks {
+                if ProjectionField.Text(block, "type") != "tool_result" {
+                    resultPrefix = false
+                    continue
+                }
+                let id = ProjectionField.Text(block, "tool_use_id")
+                if !resultPrefix || id == nil || !pending.Remove(id) {
+                    throw InvalidSignedToolResults()
+                }
+            }
+            if pending.Count != 0 { throw InvalidSignedToolResults() }
+        }
+    }
+
+    private func InvalidSignedToolResults() ProviderHttpConfigurationException ->
+        ProviderHttpConfigurationException(
+            "Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.")
 
     private func AddTurn(turns List[AnthropicTurn], current AnthropicTurn, cache bool, manualThinking bool) {
         if turns.Count != 0 {

@@ -1050,15 +1050,54 @@ public class ConversationProjectionTests {
     }
 
     @Theory
-    @InlineData("command-check", true, true)
-    @InlineData("schedule-daily", true, true)
-    @InlineData("agent-review", true, false)
-    @InlineData("automation-generated", true, false)
-    @InlineData("future-source", false, false)
-    public func OnlyRecognizedHumanOriginsAreApprovalEvidence(source string, original bool, human bool) {
-        let state = Apply(ConversationProjection.Empty, "user.message", "{\"content\":\"request\",\"source\":\"$source\"}")
-        Assert.Equal(original, state.OriginalUserMessages.Count == 1)
-        Assert.Equal(human, state.AutoApprovalHumanUserMessages.Count == 1)
+    @InlineData("", true, true)
+    @InlineData(",\"source\":\"user\"", true, true)
+    @InlineData(",\"source\":\"command-check\"", true, true)
+    @InlineData(",\"source\":\"schedule-daily\"", true, true)
+    @InlineData(",\"source\":\"agent-review\"", true, false)
+    @InlineData(",\"source\":\"automation-generated\"", true, false)
+    @InlineData(",\"source\":\"\"", false, false)
+    @InlineData(",\"source\":\"future-source\"", false, false)
+    @InlineData(",\"source\":\"user-extra\"", false, false)
+    @InlineData(",\"source\":\"Command-check\"", false, false)
+    @InlineData(",\"source\":null", false, false)
+    @InlineData(",\"source\":17", false, false)
+    @InlineData(",\"source\":\"command-\\ud800\"", false, false)
+    public func OnlyRecognizedHumanOriginsAreApprovalEvidence(sourceMember string, original bool, human bool) {
+        let envelope = SessionEventEnvelope{
+            Type: "user.message", Data: JsonElement.Parse("{\"content\":\"request\"" + sourceMember + "}")
+        }
+        let live = ConversationReducer.Apply(ConversationProjection.Empty, envelope)
+        let replayed = ConversationReducer.Replay([]SessionEventEnvelope{envelope})
+        for state in []ConversationProjection{live, replayed} {
+            Assert.Single(state.ChatMessages)
+            Assert.Equal(if original { 1 } else { 0 }, state.OriginalUserMessages.Count)
+            Assert.Equal(if human { 1 } else { 0 }, state.AutoApprovalHumanUserMessages.Count)
+        }
+    }
+
+    @Theory
+    @InlineData("", true)
+    @InlineData(",\"source\":\"command-\\uFFFD\"", true)
+    @InlineData(",\"source\":\"command-\\uFFFD\",\"sourc\\ud800\":\"metadata\"", true)
+    @InlineData(",\"source\":\"command-\\ud800\"", false)
+    @InlineData(",\"source\":\"schedule-\\udc00\"", false)
+    public async func HostEmissionKeepsMalformedOriginsOutOfDurableApprovalEvidence(sourceMember string, human bool) Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let input = JsonElement.Parse("{\"sessionId\":\"${key.Id}\",\"eventType\":\"user.message\"," +
+            "\"data\":{\"content\":\"request\\ud800\"" + sourceMember + "}}")
+        let record = await HostEventEmitBridge.EmitAsync(core, input, CancellationToken.None)
+        let live = core.ReadConversation()
+        let replayed = ReplayLiveLog(core)
+        for state in []ConversationProjection{live, replayed} {
+            Assert.Equal("request\uFFFD", Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
+            Assert.Equal(if human { 1 } else { 0 }, state.AutoApprovalHumanUserMessages.Count)
+        }
+        let data = record.Snapshot().Data
+        if sourceMember == "" { Assert.False(data.TryGetProperty("source", out _)) }
+        else { Assert.Equal(if human { "command-\uFFFD" } else { "" }, data.GetProperty("source").GetString()) }
     }
 
     @Fact

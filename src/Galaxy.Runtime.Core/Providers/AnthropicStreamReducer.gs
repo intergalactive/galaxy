@@ -93,7 +93,13 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
         indexed.Add(index, block)
         blocks.Add(block)
         switch block.Kind {
-            case "text": { return []StreamingChunk{Visible(block.Text.ToString(), false)} }
+            case "text": {
+                let initial = AnthropicResponse.Property(block.Raw, "text")
+                let text = if let part = initial {
+                    if part.ValueKind == JsonValueKind.String { block.AppendText(part) } else { "" }
+                } else { "" }
+                return []StreamingChunk{Visible(text, false)}
+            }
             case "thinking": {
                 if let initial = AnthropicResponse.Property(block.Raw, "thinking") {
                     let text = block.AppendThinking(initial)
@@ -163,17 +169,20 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 block.ServerInput = function.Arguments
             }
         }
+        let tail = block.FlushText()
+        if block.Kind == "text" && tail != "" {
+            return []StreamingChunk{Visible(tail, false, false)}
+        }
         if block.Kind == "thinking" {
             let text = block.Text.ToString()
             block.Interruption = text == AnthropicThinkingPolicy.InterruptionSentinel
-            if !block.Interruption && !block.ShowingThinking && text != "" {
-                return []StreamingChunk{DisplayThinking(text, false)}
-            }
+            let remaining = if block.ShowingThinking { tail } else { text }
+            if !block.Interruption && remaining != "" { return []StreamingChunk{DisplayThinking(remaining, false)} }
         }
         return Array.Empty[StreamingChunk]()
     }
 
-    private func Thinking(block AnthropicStreamBlock, fragment string) StreamingChunk {
+    private func Thinking(block AnthropicStreamBlock, fragment string?) StreamingChunk {
         if block.ShowingThinking { return DisplayThinking(fragment, true) }
         // Only a prefix of the sentinel needs buffering. A mismatch releases the whole prefix once.
         let text = block.Text.ToString()
@@ -182,8 +191,8 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
         return DisplayThinking(text, true)
     }
 
-    private func DisplayThinking(text string, tokenEvent bool) StreamingChunk ->
-        if thinking?.DisplayUpdates == true { Visible(text, true, tokenEvent) }
+    private func DisplayThinking(text string?, tokenEvent bool) StreamingChunk ->
+        if thinking?.DisplayUpdates == true { Visible(text ?? "", true, tokenEvent) }
         else { chunks.Build(tokenEvent, reasoningContent: text) }
 
     private func Visible(text string, progress bool, tokenEvent bool = true) StreamingChunk {
@@ -212,9 +221,7 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal let Raw JsonElement = raw
     internal let Kind string = AnthropicResponse.FindProperty(raw, "type")?.GetString()
         ?? throw JsonException("Invalid Anthropic content block type.")
-    internal let Text StringBuilder = StringBuilder(if AnthropicResponse.StringValue(raw, "type") == "text" {
-        AnthropicResponse.StringValue(raw, "text")
-    } else { nil })
+    internal let Text StringBuilder = StringBuilder()
     internal let RawThinking StringBuilder = StringBuilder()
     internal let InitialInput JsonElement? = AnthropicResponse.FindProperty(raw, "input")
     internal let Input StringBuilder = StringBuilder()
@@ -234,6 +241,7 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal var MissingInput bool
     internal var ShowingThinking bool
     internal var Interruption bool
+    private var pendingText char = '\0'
 
     private func RawString(fragment JsonElement) string {
         if fragment.ValueKind != JsonValueKind.String { throw JsonException("Invalid Anthropic string fragment.") }
@@ -246,13 +254,37 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
         return json
     }
 
-    internal func AppendText(fragment JsonElement) string -> AppendDecodedString(Text, RawString(fragment))
+    internal func AppendText(fragment JsonElement) string {
+        let decoded = DecodeString(RawString(fragment))
+        let part = AppendTextScalars(decoded)
+        if part != decoded { Changed = true }
+        return part ?? ""
+    }
 
-    internal func AppendThinking(fragment JsonElement) string -> AppendDecodedString(Text, AppendRawString(RawThinking, fragment))
+    internal func AppendThinking(fragment JsonElement) string? ->
+        AppendTextScalars(DecodeString(AppendRawString(RawThinking, fragment)))
 
-    internal func AppendInput(fragment JsonElement) string -> AppendDecodedString(Input, RawString(fragment))
+    internal func AppendInput(fragment JsonElement) string {
+        let part = DecodeString(RawString(fragment))
+        let _ = Input.Append(part)
+        return part
+    }
 
-    private func AppendDecodedString(target StringBuilder, json string) string {
+    internal func FlushText() string {
+        if let tail = StreamingChunkBuilder.TakeReplacement(ref pendingText) {
+            let _ = Text.Append(tail)
+            return tail
+        }
+        return ""
+    }
+
+    private func AppendTextScalars(decoded string) string? {
+        let part = StreamingChunkBuilder.CompleteScalars(decoded, ref pendingText)
+        let _ = Text.Append(part)
+        return part
+    }
+
+    private func DecodeString(json string) string {
         let decoded = StringBuilder()
         // Decode code units independently so surrogate pairs can span provider fragments.
         for var i = 1; i < json.Length - 1; i++ {
@@ -276,8 +308,6 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
             }
             let _ = decoded.Append(ch)
         }
-        let part = decoded.ToString()
-        let _ = target.Append(part)
-        return part
+        return decoded.ToString()
     }
 }

@@ -7,11 +7,11 @@ the JIT echo fixture. Pull requests that already run the
 separate PR benchmark matrix. Probes run after required uploads, have a
 90-second process deadline, and skip when the product job is near its deadline.
 Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
-reports and validated `startup-baseline/<rid>.json` snapshots for all eight
+reports and validated `startup-baseline/<rid>.json` snapshots for all seven
 native [targets](../ci/runners.md).
 The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
-pinned x64 hosts and enforces startup and diff tolerances when a matching
-baseline exists.
+pinned Linux and Windows x64 hosts and enforces startup and diff tolerances
+when a matching baseline exists. Hosted Apple Silicon results are advisory.
 
 ## Run and compare
 

@@ -61,6 +61,9 @@ runtime only helper paths you trust.
 
 ## Residual risk
 
+Probe ownership and Windows handle isolation were revised in
+[ADR-0124](0124-isolate-containment-probe-ownership.md).
+
 Linux executes through an open descriptor. This prevents path substitution
 but not writes to the same file between the final check and execution. macOS
 reopens the path and compares its identity, then executes by path. The design

@@ -24,6 +24,13 @@ public class EventEnvelopeWriter {
             "session.truncation", "assistant.turn_start", "assistant.turn_end",
             "abort", "session.context_cleared", "session.compaction_start", "session.compaction_complete"
         }, StringComparer.Ordinal)
+
+        internal func RequirePayload(tag string, data JsonElement, parameter string) {
+            ContractValidation.RequireWriterPayload(tag, data, parameter)
+            if let reason = EventEnvelopeReader.InvalidAssistantToolRequest(tag, data) {
+                throw EventEmissionException(reason)
+            }
+        }
     }
 
     private const LinkLimit int32 = 1024
@@ -75,7 +82,7 @@ public class EventEnvelopeWriter {
     internal func LiveParent() string? -> latest?.Id
 
     internal func CanParent(envelope SessionEventEnvelope) bool ->
-        envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type)
+        envelope.Ephemeral != true && Externalizer.IsCatalogPublic(envelope.Type)
 
     public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
 
@@ -102,14 +109,15 @@ public class EventEnvelopeWriter {
     }
 
     private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
-        ContractValidation.RequireWriterPayload(tag, data, "data")
+        let payload = EventEnvelopeReader.RecoverMissingToolNames(tag, data)
+        RequirePayload(tag, payload, "data")
         let eventId = id ?? Guid.NewGuid().ToString("D")
         if id != nil && (!Guid.TryParseExact(eventId, "D", out let uuid) || uuid.ToString("D") != eventId ||
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
             throw ArgumentException("Expected a lowercase UUIDv4 event ID.", "id")
         }
         return SessionEventEnvelope{
-            Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
+            Type: tag, Data: payload.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
             Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture),
             ParentId: latest?.Id
         }
@@ -133,7 +141,7 @@ public class EventEnvelopeWriter {
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
         if occurrence == nil { return event }
         // Both admitted originals and copies expose mutable properties.
-        ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
+        RequirePayload(event.Type, event.Data, "event")
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))

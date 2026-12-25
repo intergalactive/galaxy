@@ -58,11 +58,11 @@ public class EventEmissionTests {
     public async func ReceiptsFollowTheirTriggerWithoutChangingThePublicParent() Task {
         using let core = CreateCore()
         using let published = core.SubscribeRecorded()
-        let root = await EmitAsync(core, "test.root", "{}")
+        let root = await EmitAsync(core, "system.message", "{\"role\":\"system\",\"content\":\"root\"}")
         let trigger = await core.EmitAsync(key.Id, EventEmission("test.trigger", JsonElement.Parse("{}"), true),
             CancellationToken.None, EventEmission("session.run_started",
                 JsonElement.Parse("{\"originatingMessageId\":\"test\",\"interactionId\":\"run\",\"kind\":\"message\"}")))
-        let next = await EmitAsync(core, "test.next", "{}")
+        let next = await EmitAsync(core, "user.message", "{\"content\":\"next\"}")
         await core.DrainAsync().WaitAsync(timeout)
         Assert.Equal(root.Id, next.Snapshot().ParentId)
         Assert.Equal(root.Ordinal, (await published.Reader.ReadAsync().AsTask().WaitAsync(timeout)).Ordinal)
@@ -72,7 +72,7 @@ public class EventEmissionTests {
         Assert.Equal(trigger.Ordinal + 1L, receipt.Ordinal)
         Assert.Equal(root.Id, receipt.Snapshot().ParentId)
         await Assert.ThrowsAsync[EventEmissionException](async () -> {
-            let _ = await core.EmitAsync(key.Id, EventEmission("test.durable", JsonElement.Parse("{}")),
+            let _ = await core.EmitAsync(key.Id, EventEmission("user.message", JsonElement.Parse("{\"content\":\"rejected\"}")),
                 CancellationToken.None, EventEmission("session.run_started", receipt.Snapshot().Data,
                     ParentId: next.Id, HasParent: true))
         })

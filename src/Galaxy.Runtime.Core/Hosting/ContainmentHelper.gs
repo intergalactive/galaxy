@@ -12,15 +12,32 @@ internal shared class ContainmentHelper {
     internal prop FileName string -> if OperatingSystem.IsWindows() { "galaxy-runtime.exe" } else { "galaxy-runtime" }
 
     internal func Resolve(overridePath string?, runtimeModulePath string?) (ContainmentLaunch?, string, string?) {
-        let path = overridePath ?? DefaultPath(runtimeModulePath)
+        let packaged = DefaultPath(runtimeModulePath)
+        let path = overridePath ?? packaged
         if !Path.IsPathFullyQualified(path) { return (nil, path, "not found") }
         try {
             let file = Path.GetFullPath(path)
             let hostPath = if OperatingSystem.IsLinux() { "/proc/self/exe" } else { Environment.ProcessPath }
             using let image = ExecutableImage.OpenHelper(file, hostPath)
-            let launch = ContainmentLaunch(file, workingDirectory: Path.GetDirectoryName(file), environment: HelperEnvironment())
-            let probe = launch.WithArguments([]string{ProcessContainment.SupervisorArgument, ProcessContainment.SupervisorVersionArgument})
-            let version = ParseVersion(ContainmentProbe.Run(probe, image))
+            let environment = HelperEnvironment()
+            let launch = ContainmentLaunch(file, workingDirectory: Path.GetDirectoryName(file), environment: environment)
+            // Do not run an override as its own owner or search the current directory.
+            if !Path.IsPathFullyQualified(packaged) { return (nil, path, "not executable") }
+            let owner = ContainmentLaunch(Path.GetFullPath(packaged), workingDirectory: Path.GetDirectoryName(packaged),
+                                          environment: environment)
+            if owner.FileName == launch.FileName {
+                owner.BindImage(image.Identity)
+            } else {
+                try {
+                    using let packagedImage = ExecutableImage.OpenHelper(owner.FileName, hostPath)
+                    owner.BindImage(packagedImage.Identity)
+                } catch (FileNotFoundException) {
+                    return (nil, path, "not executable")
+                } catch (DirectoryNotFoundException) {
+                    return (nil, path, "not executable")
+                }
+            }
+            let version = ParseVersion(ContainmentProbe.Run(launch, owner, image.Identity))
             if version == nil { return (nil, path, "not executable") }
             if version != BuildIdentity.Version {
                 return (nil, path, "version $version does not match runtime ${BuildIdentity.Version}")

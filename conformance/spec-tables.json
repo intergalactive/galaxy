@@ -232,6 +232,22 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
+    "06-1-U042": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedLeadingUserDoesNotEndInstructionPrefix",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedUserDoesNotAuthorizeAnInlineInstruction",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionUsesTurnRetryPolicy"
+    ],
+    "06-1-U043": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AttachmentOnlyUserTurnOmitsEmptyText",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolPartsFollowTheRouteAndEmptyTextIsRemoved",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserPartsAndSchemaKeepOrderAndExactFallbacks",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicConverterUsesThePlannedRouteAndDispatcher"
+    ],
+    "06-1-U045": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.CompactionAppendsInsideOnlyTheTrailingResult",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserMergingRespectsCacheAndToolResultBoundaries"
+    ],
     "06-1-U052": [
       "xunit:Galaxy.Base.Tests.AnthropicStreamTests.AppendsCitationsWithoutExtraChunks",
       "xunit:Galaxy.Base.Tests.AnthropicStreamTests.ProgressIsSeparatedFromVisibleTextWhenEnabled",
@@ -477,11 +493,16 @@
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
     ],
+    "18-U002": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.PrivateMembersNeverLeaveTheRequest",
+      "xunit:Galaxy.Base.Tests.ToolWirePolicyTests.OutboundSerializationStripsPrivateMembersAtEveryDepth"
+    ],
     "18-U005": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"
     ],
     "18-U016": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesOmitPrivateAttribution",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesPreserveNativeToolInputWhileStrippingEnvelopeMetadata",
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
     ],
     "18-U017": [

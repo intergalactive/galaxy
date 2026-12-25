@@ -251,6 +251,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func ModelMessagesPreserveNativeToolInputWhileStrippingEnvelopeMetadata() {
+        let input = "{ \"galaxyId\" : \"x\", \"nested\" : {\"__galaxyArg\":1.00,\"reasoning_text\":\"\\u0041\"} }"
+        let call = "{\"input\":$input,\"type\":\"tool_use\",\"__galaxyPrivate\":true}"
+        let kept = "{\"input\":$input,\"type\":\"tool_use\"}"
+        let other = "{\"type\":\"thinking\",\"input\":{\"galaxyPrivate\":true,\"keep\":0}}"
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"reply\"," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"__galaxyPrivate\":true," +
+            "\"orderedBlocks\":[$other,$call,$call]},\"serverTools\":{\"provider\":\"anthropic-messages\"," +
+            "\"model\":\"m\",\"rawContentBlocks\":[$call]}}")
+        let message = JsonElement.Parse(ModelBytes(state))[0]
+        Assert.Equal("{\"provider\":\"anthropic-messages\",\"orderedBlocks\":[" +
+            "{\"type\":\"thinking\",\"input\":{\"keep\":0}},$kept,$kept]}",
+            message.GetProperty("reasoningBlocks").GetRawText())
+        Assert.Equal(kept, message.GetProperty("serverTools").GetProperty("rawContentBlocks")[0].GetRawText())
+    }
+
+    @Fact
     public func ModelMessagesStripNestedPrivateMembersWithoutRewritingRetainedValues() {
         let retained = "{ \"number\" : 1.00, \"text\" : \"\\u0041\" }"
         let payload = "{\"__galaxyLeading\":0,\"\\u005f_galaxySecond\":true," +

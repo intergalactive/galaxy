@@ -103,9 +103,9 @@ internal class ToolRecords {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteValue(writer, "parameters", function.Parameters, modelVisible)
+                    WriteValue(writer, "parameters", function.Parameters)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteValue(writer, "output_schema", function.OutputSchema, modelVisible)
+                    WriteValue(writer, "output_schema", function.OutputSchema)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {

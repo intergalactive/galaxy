@@ -39,22 +39,27 @@ internal data class TurnLoopConfig(
                 MaxSlowStreamRetries = maxSlowStreamRetries,
                 TerminalToolNames = ImmutableHashSet.CreateRange(StringComparer.Ordinal, terminalTools) }
 
-        internal func Resolve(settings SettingsSnapshot, sessionOptions JsonElement?, wireApi string?) TurnLoopConfig {
+        internal func Resolve(settings SettingsSnapshot, sessionOptions JsonElement?, wireApi string?,
+                              validatedRetryCodes ImmutableArray[RetryStatusRange]? = nil) TurnLoopConfig {
             if sessionOptions != nil && sessionOptions.Value.ValueKind != JsonValueKind.Object {
                 throw InvalidOption("Session options must be an object.")
             }
-            let explicitCodes = Member(sessionOptions, RetryStatusRange.OptionName)
-            let settingCodes = Member(Member(Member(settings.Get("service"), "agent"), "retryPolicy"), RetryStatusRange.OptionName)
-            let codes = explicitCodes ?? settingCodes
-            var ranges = ImmutableArray[RetryStatusRange].Empty
-            if codes != nil {
-                let (parsed, error) = RetryStatusRange.Parse(codes.Value)
-                if error != nil { throw InvalidOption(error) }
-                ranges = parsed
-            }
+            let ranges = validatedRetryCodes ?? ReadRetryCodes(sessionOptions) ??
+                ParseRetryCodes(Member(Member(Member(settings.Get("service"), "agent"), "retryPolicy"), RetryStatusRange.OptionName)) ??
+                ImmutableArray[RetryStatusRange].Empty
             return TurnLoopConfig(ranges, ReadBoolean(sessionOptions, "streaming", false),
                 ReadBoolean(sessionOptions, "allowMultipleToolCalls", true), RatePolicy(wireApi),
                 TerminalToolNames: ImmutableHashSet[string].Empty)
+        }
+
+        internal func ReadRetryCodes(sessionOptions JsonElement?) ImmutableArray[RetryStatusRange]? ->
+            ParseRetryCodes(Member(sessionOptions, RetryStatusRange.OptionName))
+
+        private func ParseRetryCodes(codes JsonElement?) ImmutableArray[RetryStatusRange]? {
+            if codes == nil { return nil }
+            let (parsed, error) = RetryStatusRange.Parse(codes.Value)
+            if error != nil { throw InvalidOption(error) }
+            return parsed
         }
 
         private func ReadBoolean(options JsonElement?, name string, fallback bool) bool {

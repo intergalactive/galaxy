@@ -6,7 +6,6 @@ import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
-import System.Globalization
 import System.IO
 import System.Text.Json
 import System.Text.Json.Nodes
@@ -14,6 +13,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal enum InitialPermissionMode { Manual, Assisted, AllowAll }
+
+internal data class SessionCreateFeatures(Ambient JsonElement, Callbacks ImmutableHashSet[string], Capabilities ImmutableArray[string])
 
 internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded ImmutableArray[string]) {
     shared {
@@ -51,9 +52,11 @@ internal sealed class SessionCreatePlan(
     internal let ExternalTools JsonElement = external
     internal let EmitStart bool = emitStart
     internal let Dispatch RequestDispatch? = dispatch
-    internal let Model string? = SessionCreate.Text(options, "model")
-    internal let Effort string? = SessionCreate.Text(options, "reasoningEffort")
-    internal let Summary string? = SessionCreate.OptionalEnum(options, "reasoningSummary", []string{"none", "concise", "detailed"})
+    internal let Model string? = if options.TryGetProperty("provider", out _) {
+        SessionCreate.Text(options, "model")
+    } else { SessionCreate.OptionText(options, "model") }
+    internal let Effort string? = SessionCreate.OptionText(options, "reasoningEffort")
+    internal let Summary string? = SessionCreate.OptionalEnum(options, "reasoningSummary", []string{"none", "concise", "detailed"}, "reasoning summary")
     internal let Verbosity string? = SessionCreate.OptionalEnum(options, "verbosity", []string{"low", "medium", "high"})
     internal let Tier JsonElement = SessionCreate.ContextTier(options)
     internal let EnableDiscovery bool = SessionCreate.Flag(options, "enableConfigDiscovery")
@@ -61,6 +64,9 @@ internal sealed class SessionCreatePlan(
     internal let SkipEmbeddings bool = SessionCreate.Flag(options, "skipEmbeddingRetrieval", true)
     internal let InfiniteSessions bool = SessionCreate.InfiniteSessions(options)
     internal let Mode SessionMode = SessionCreate.ReadMode(options)
+    internal let RetryCodes ImmutableArray[RetryStatusRange]? = TurnLoopConfig.ReadRetryCodes(options)
+    private let features SessionCreateFeatures = SessionCreate.ReadFeatures(options)
+    internal prop CallbackFlags ImmutableHashSet[string] -> features.Callbacks
     internal let SubagentDepth int32 = 0
     internal prop Descriptor JsonElement { get; private set; }
 
@@ -85,7 +91,7 @@ internal sealed class SessionCreatePlan(
         }
         route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
             Effort, Summary, Verbosity, Tier)
-        Descriptor = Describe(route, EnableDiscovery)
+        Descriptor = Describe(route, features.Ambient, features.Capabilities, CallbackFlags.Contains("requestElicitation"))
         if !route.TryReplaceMetadata(SessionRouteMetadata(Descriptor: Descriptor)) {
             throw InvalidOperationException("Session state is busy.")
         }
@@ -97,26 +103,46 @@ internal sealed class SessionCreatePlan(
     }
 
     shared {
-        internal func Describe(route LiveSession, discovery bool = false) JsonElement {
+        internal func Describe(route LiveSession, ambient JsonElement = default(JsonElement),
+                               capabilities ImmutableArray[string] = default(ImmutableArray[string]),
+                               elicitation bool = false) JsonElement {
             let config = JsonObject()
             config["availableTools"] = Names(route.Tools.Policy.Available)
             config["excludedTools"] = Names(route.Tools.Policy.Excluded)
             config["activeTools"] = Names(route.Tools.Active)
-            config["sessionCapabilities"] = JsonArray()
-            let ambient = JsonObject()
-            ambient["enableConfigDiscovery"] = JsonValue.Create(discovery)
-            ambient["skipCustomInstructions"] = JsonValue.Create(route.Settings.SkipCustomInstructions)
-            ambient["skipEmbeddingRetrieval"] = JsonValue.Create(route.Settings.SkipEmbeddingRetrieval)
-            config["ambientFeatures"] = ambient
+            config["sessionCapabilities"] = if capabilities.IsDefault { JsonArray() } else { Names(capabilities) }
+            config["ambientFeatures"] = JsonNode.Parse((if ambient.ValueKind == JsonValueKind.Undefined {
+                SessionCreate.ReadAmbientFeatures(default(JsonElement))
+            } else { ambient }).GetRawText())
+            if route.Scope.Engine.Fetch.Admission.Offline {
+                let offline = JsonObject()
+                offline["removedTools"] = JsonArray()
+                offline["unreachableProviders"] = Names(route.Model.Providers.UnreachableProviders())
+                offline["unreachableMcpServers"] = JsonArray()
+                config["offline"] = offline
+            }
             let descriptor = JsonObject()
             descriptor["sessionId"] = JsonValue.Create(route.Key.Id)
-            descriptor["startTime"] = JsonValue.Create(route.StartedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
-            descriptor["summary"] = JsonValue.Create(route.Identity.Metadata.Summary ?? "")
-            descriptor["capabilities"] = JsonObject()
             descriptor["sessionConfiguration"] = config
             if let local = route.LocalContext {
-                descriptor["sessionStatePath"] = JsonValue.Create(local.StatePath)
-                descriptor["conventions"] = JsonValue.Create(if local.PathStyle == SessionPathStyle.Windows { "windows" } else { "posix" })
+                descriptor["sessionDirectory"] = JsonValue.Create(local.StatePath)
+            }
+            if elicitation {
+                let ui = JsonObject()
+                ui["elicitation"] = JsonValue.Create(true)
+                let accepted = JsonObject()
+                accepted["ui"] = ui
+                descriptor["capabilities"] = accepted
+            }
+            if let selected = route.Model.SelectedModel {
+                let state = JsonObject()
+                state["modelId"] = JsonValue.Create(selected)
+                if let provider = route.Model.InitialSelection?.ProviderId { state["providerId"] = JsonValue.Create(provider) }
+                if let effort = route.Model.InitialSelection?.ReasoningEffort { state["reasoningEffort"] = JsonValue.Create(effort) }
+                if let tier = route.Model.InitialSelection?.ContextTier {
+                    if tier.ValueKind != JsonValueKind.Undefined { state["contextTier"] = JsonNode.Parse(tier.GetRawText()) }
+                }
+                descriptor["modelState"] = state
             }
             return JsonElement.Parse(descriptor.ToJsonString())
         }
@@ -134,6 +160,15 @@ internal shared class SessionCreate {
     internal const Method string = "session.create"
     private let permissionModes []string = []string{"manual", "assisted", "allow-all"}
     private let modes []string = []string{"interactive", "plan", "autopilot"}
+    private let storageModes []string = []string{"in-memory", "persistent"}
+    private let ambientOptIns []string = []string{
+        "enableConfigDiscovery", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableEnvironmentContext",
+        "enableSkills", "enableFileHooks", "enableSessionStore", "enableHostGitOperations", "enableOnDeviceMcpRegistry"
+    }
+    private let callbackOptIns []string = []string{
+        "requestPermission", "requestUserInput", "requestElicitation", "requestExitPlanMode",
+        "requestShellAuthentication", "requestCanvasRenderer"
+    }
     private let builtInAgents HashSet[string] = HashSet[string](StringComparer.Ordinal) {
         "explore", "task", "general-purpose", "rubber-duck", "code-review", "research", "security-review",
         "rem-agent", "execution-subagent", "search-subagent", "autopilot-completion-review"
@@ -156,7 +191,7 @@ internal shared class SessionCreate {
         let host = engine.Process.SessionHost
         host.ValidateCreateHandoff(connection, options)
         let trust = Flag(options, "trustWorkingDirectory")
-        let cwd = Text(options, "workingDirectory")
+        let cwd = OptionText(options, "workingDirectory")
         if (trust && String.IsNullOrEmpty(cwd)) ||
             (cwd != nil && (!Path.IsPathFullyQualified(cwd) || cwd.IndexOf('\0') >= 0)) {
             throw Invalid("workingDirectory must be an absolute path for this session.")
@@ -172,6 +207,7 @@ internal shared class SessionCreate {
             inherited.Narrow(if available.IsDefault { inherited.Available } else { available }, excluded)
         }
         let tools = ResolveTools(engine, policy, external)
+        ValidateOptions(options)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let settings = SessionCreatePlan(id, options, cwd, trust, policy, external, permission, engine.RuntimeInstanceId, emitStart, tools,
             dispatch)
@@ -182,10 +218,67 @@ internal shared class SessionCreate {
                 lock engine.SessionGate { engine.RequireSessionLocked(creator) }
             }
             if let descriptor = engine.AdoptCreatedSession(id, connection, trust, token,
-                if creator == nil { nil } else { policy }, options, dispatch) { return descriptor }
+                if creator == nil { nil } else { policy }, settings) { return descriptor }
             let _ = host.CreateSession(connection, settings, operation, token)
             return settings.Descriptor
         }, token)
+    }
+
+    private func ValidateOptions(options JsonElement) {
+        let _ = OptionText(options, "clientName")
+        let _ = Flag(options, "streaming")
+        let _ = Flag(options, "includeSubAgentStreamingEvents", true)
+        let _ = EnumIndex(options, "envValueMode", []string{"direct"})
+        if options.TryGetProperty("systemMessage", out let message) {
+            if message.ValueKind != JsonValueKind.Object { throw Invalid("systemMessage must be an object.") }
+            let mode = EnumIndex(message, "mode", []string{"append", "replace"}, "systemMessage.mode")
+            if message.TryGetProperty("content", out let content) {
+                if content.ValueKind is not (JsonValueKind.String or JsonValueKind.Array) {
+                    throw Invalid("systemMessage.content must be a string or an array.")
+                }
+            } else if mode == 1 {
+                throw Invalid("systemMessage.content is required in replace mode.")
+            }
+        }
+    }
+
+    internal func ReadAmbientFeatures(options JsonElement) JsonElement {
+        let ambient = JsonObject()
+        for field in ambientOptIns { ambient[field] = JsonValue.Create(Flag(options, field)) }
+        ambient["skipCustomInstructions"] = JsonValue.Create(Flag(options, "skipCustomInstructions", true))
+        ambient["skipEmbeddingRetrieval"] = JsonValue.Create(Flag(options, "skipEmbeddingRetrieval", true))
+        for field in []string{"embeddingCacheStorage", "mcpOAuthTokenStorage"} {
+            ambient[field] = JsonValue.Create(storageModes[EnumIndex(options, field, storageModes)])
+        }
+        let memory = JsonObject()
+        if options.ValueKind == JsonValueKind.Object && options.TryGetProperty("memory", out let value) {
+            if value.ValueKind != JsonValueKind.Object { throw Invalid("memory must be an object.") }
+            memory["enabled"] = JsonValue.Create(Flag(value, "enabled", label: "memory.enabled"))
+        } else { memory["enabled"] = JsonValue.Create(false) }
+        ambient["memory"] = memory
+        return JsonElement.Parse(ambient.ToJsonString())
+    }
+
+    internal func ReadFeatures(options JsonElement) SessionCreateFeatures {
+        let ambient = ReadAmbientFeatures(options)
+        let enabled = ImmutableHashSet.CreateBuilder[string](StringComparer.Ordinal)
+        for field in callbackOptIns { if Flag(options, field) { let _ = enabled.Add(field) } }
+        let callbacks = enabled.ToImmutable()
+        return SessionCreateFeatures(ambient, callbacks, ReadCapabilities(options, ambient, callbacks))
+    }
+
+    private func ReadCapabilities(options JsonElement, ambient JsonElement, callbacks ImmutableHashSet[string]) ImmutableArray[string] {
+        let elicitation = callbacks.Contains("requestElicitation")
+        if options.TryGetProperty("sessionCapabilities", out _) { return Names(options, "sessionCapabilities") }
+        let result = ImmutableArray.CreateBuilder[string]()
+        if callbacks.Contains("requestUserInput") || elicitation { result.Add("ask-user") }
+        if elicitation { result.Add("elicitation") }
+        if callbacks.Contains("requestExitPlanMode") { result.Add("plan-mode") }
+        if callbacks.Contains("requestShellAuthentication") { result.Add("shell-authentication") }
+        if callbacks.Contains("requestCanvasRenderer") { result.Add("canvas-renderer") }
+        if ambient.GetProperty("enableSessionStore").GetBoolean() { result.Add("session-store") }
+        if ambient.GetProperty("memory").GetProperty("enabled").GetBoolean() { result.Add("memory") }
+        return result.ToImmutable()
     }
 
     private func ResolveTools(engine EngineScope, policy SessionToolPolicy, external JsonElement) IToolHandlers? {
@@ -256,21 +349,19 @@ internal shared class SessionCreate {
 
     internal func ReadMode(options JsonElement) SessionMode -> SessionMode(EnumIndex(options, "mode", modes))
 
-    internal func OptionalEnum(options JsonElement, field string, values []string) string? ->
-        if options.TryGetProperty(field, out _) { values[EnumIndex(options, field, values)] } else { nil }
+    internal func OptionalEnum(options JsonElement, field string, values []string, label string? = nil) string? ->
+        if options.TryGetProperty(field, out _) { values[EnumIndex(options, field, values, label)] } else { nil }
 
     internal func ContextTier(options JsonElement) JsonElement {
         if !options.TryGetProperty("contextTier", out let value) { return default(JsonElement) }
-        if value.ValueKind != JsonValueKind.Null {
-            let _ = EnumIndex(options, "contextTier", []string{"default", "long_context"})
-        }
+        let _ = EnumIndex(options, "contextTier", []string{"default", "long_context"}, "context tier")
         return value.Clone()
     }
 
-    private func EnumIndex(options JsonElement, field string, values []string) int32 {
-        if !options.TryGetProperty(field, out let value) { return 0 }
+    private func EnumIndex(options JsonElement, field string, values []string, label string? = nil) int32 {
+        if options.ValueKind != JsonValueKind.Object || !options.TryGetProperty(field, out let value) { return 0 }
         let index = if value.ValueKind == JsonValueKind.String { Array.IndexOf(values, SessionId.ReadString(value)) } else { -1 }
-        if index < 0 { throw StructuredRequestException(RequestErrorFinalization.InvalidEnumValue(field, value, values)) }
+        if index < 0 { throw StructuredRequestException(RequestErrorFinalization.InvalidEnumValue(label ?? field, value, values)) }
         return index
     }
 
@@ -289,10 +380,17 @@ internal shared class SessionCreate {
         throw Invalid("$field must be a valid string.")
     }
 
-    internal func Flag(options JsonElement, field string, fallback bool = false) bool {
-        if !options.TryGetProperty(field, out let value) { return fallback }
+    internal func OptionText(options JsonElement, field string) string? {
+        if options.TryGetProperty(field, out let value) && value.ValueKind == JsonValueKind.Null {
+            throw Invalid("$field must be a valid string.")
+        }
+        return Text(options, field)
+    }
+
+    internal func Flag(options JsonElement, field string, fallback bool = false, label string? = nil) bool {
+        if options.ValueKind != JsonValueKind.Object || !options.TryGetProperty(field, out let value) { return fallback }
         if value.ValueKind is JsonValueKind.True or JsonValueKind.False { return value.GetBoolean() }
-        throw Invalid("$field must be a boolean.")
+        throw Invalid("${label ?? field} must be a boolean.")
     }
 
     internal func Invalid(message string) StructuredRequestException ->

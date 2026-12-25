@@ -6,6 +6,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Diagnostics
 import System.IO.Pipelines
 import System.Linq
@@ -48,15 +49,17 @@ internal class SessionAttachment : IDisposable {
     internal let Session SessionScope
     internal let Borrowed bool
     internal let EventRecipient SessionEventRecipient
+    internal let CallbackFlags ImmutableHashSet[string]
     internal var LastDeliveredSequence int64
     private var pendingClaims HashSet[RequestDispatch]?
     internal prop IsProvisional bool -> pendingClaims != nil
 
     internal init(connection ConnectionScope, session SessionScope, borrowed bool,
-                  streaming bool, includeSubAgentStreamingEvents bool) {
+                  streaming bool, includeSubAgentStreamingEvents bool, callbackFlags ImmutableHashSet[string]? = nil) {
         Connection = connection
         Session = session
         Borrowed = borrowed
+        CallbackFlags = callbackFlags ?? ImmutableHashSet[string].Empty
         LastDeliveredSequence = session.Route!!.Events.LastRecordedSequence
         EventRecipient = SessionEventRecipient(this, connection.IsExtension, streaming, includeSubAgentStreamingEvents)
     }
@@ -614,11 +617,12 @@ internal class ConnectionScope : IDisposable {
 
     internal func AddAttachmentLocked(session SessionScope, borrowed bool, constructing bool = false,
                                       dispatch RequestDispatch? = nil, streaming bool = false,
-                                      includeSubAgentStreamingEvents bool = true) SessionAttachment {
+                                      includeSubAgentStreamingEvents bool = true,
+                                      callbackFlags ImmutableHashSet[string]? = nil) SessionAttachment {
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
-        let handle = SessionAttachment(this, session, borrowed, streaming, includeSubAgentStreamingEvents)
+        let handle = SessionAttachment(this, session, borrowed, streaming, includeSubAgentStreamingEvents, callbackFlags)
         if dispatch != nil { handle.ClaimLocked(dispatch) }
         let owns = !borrowed && CanOwnForCleanupLocked()
         let reference = if !owns { nil } else {
@@ -634,15 +638,17 @@ internal class ConnectionScope : IDisposable {
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
 
     internal func AddCreatedAttachmentLocked(session SessionScope, options JsonElement?, dispatch RequestDispatch?,
-                                             constructing bool = false) {
+                                             constructing bool = false, callbackFlags ImmutableHashSet[string]? = nil) {
         let _ = AddAttachmentLocked(session, false, constructing: constructing, dispatch: dispatch,
             streaming: EventEmissionFields.BooleanOption(options, "streaming", false),
-            includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents", true))
+            includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents", true),
+            callbackFlags: callbackFlags)
     }
 
-    internal func AttachCreatedSessionLocked(session SessionScope, options JsonElement, dispatch RequestDispatch?) {
+    internal func AttachCreatedSessionLocked(session SessionScope, settings SessionCreatePlan) {
+        let dispatch = settings.Dispatch
         if !attachments.TryGetValue(session, out let current) {
-            AddCreatedAttachmentLocked(session, options, dispatch)
+            AddCreatedAttachmentLocked(session, settings.Options, dispatch, callbackFlags: settings.CallbackFlags)
         } else if dispatch != nil && current.IsProvisional {
             current.ClaimLocked(dispatch)
         }

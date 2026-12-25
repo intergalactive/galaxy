@@ -47,16 +47,32 @@
         "type": "object",
         "required": ["availableTools"],
         "properties": {
-          "sessionId": { "type": ["string", "null"] },
+          "sessionId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]*$" },
+          "clientName": { "type": "string" },
           "availableTools": { "type": "array", "items": { "type": "string" } },
           "excludedTools": { "type": "array", "items": { "type": "string" } },
           "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } },
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },
+          "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"], "x-stability": "experimental" },
+          "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
           "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
+          "provider": { "type": "object", "x-raw-json": true },
+          "systemMessage": { "$ref": "#/definitions/SessionCreateSystemMessage" },
           "streaming": { "type": "boolean", "default": false },
           "includeSubAgentStreamingEvents": { "type": "boolean", "default": true },
+          "envValueMode": { "type": "string", "const": "direct" },
+          "errorCodesToRetry": {
+            "type": "array", "x-stability": "experimental",
+            "items": {
+              "oneOf": [
+                { "type": "integer", "minimum": 100, "maximum": 599 },
+                { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 }, "minItems": 1, "maxItems": 2 }
+              ],
+              "x-raw-json": true
+            }
+          },
           "infiniteSessions": {
             "description": "Enable the session state directory. Defaults to enabled, including when the object omits enabled.",
             "oneOf": [
@@ -69,23 +85,43 @@
           "permissionMode": { "type": "string", "enum": ["manual", "assisted", "allow-all"] },
           "includedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
           "excludedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
-          "enableConfigDiscovery": { "type": "boolean", "x-stability": "experimental" },
-          "skipCustomInstructions": { "type": "boolean", "x-stability": "experimental" },
-          "skipEmbeddingRetrieval": { "type": "boolean", "x-stability": "experimental" },
+          "enableConfigDiscovery": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableInstalledPlugins": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "skipCustomInstructions": { "type": "boolean", "default": true, "x-stability": "experimental" },
+          "enableOnDemandInstructionDiscovery": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableEnvironmentContext": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableSkills": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableFileHooks": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "memory": {
+            "type": "object", "default": { "enabled": false }, "x-stability": "experimental",
+            "properties": { "enabled": { "type": "boolean", "default": false } }
+          },
+          "enableSessionStore": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "skipEmbeddingRetrieval": { "type": "boolean", "default": true, "x-stability": "experimental" },
+          "embeddingCacheStorage": { "type": "string", "enum": ["in-memory", "persistent"], "default": "in-memory", "x-stability": "experimental" },
+          "enableHostGitOperations": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "mcpOAuthTokenStorage": { "type": "string", "enum": ["in-memory", "persistent"], "default": "in-memory", "x-stability": "experimental" },
+          "enableOnDeviceMcpRegistry": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "requestPermission": { "type": "boolean" },
+          "requestUserInput": { "type": "boolean" },
+          "requestElicitation": { "type": "boolean" },
+          "requestExitPlanMode": { "type": "boolean" },
+          "requestShellAuthentication": { "type": "boolean", "x-stability": "experimental" },
+          "requestCanvasRenderer": { "type": "boolean", "x-stability": "experimental" },
+          "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
           "trustWorkingDirectory": { "type": "boolean", "x-stability": "experimental" }
         }
       },
       "result": {
         "type": "object",
-        "required": ["sessionId", "startTime", "summary", "capabilities", "sessionConfiguration"],
+        "required": ["sessionId", "sessionConfiguration"],
         "properties": {
           "sessionId": { "type": "string" },
-          "startTime": { "type": "string", "format": "date-time", "x-stability": "experimental" },
-          "summary": { "type": "string", "x-stability": "experimental" },
-          "sessionStatePath": { "type": "string", "x-stability": "experimental" },
-          "conventions": { "type": "string", "enum": ["windows", "posix"], "x-stability": "experimental" },
+          "sessionDirectory": { "type": "string" },
           "capabilities": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
-          "sessionConfiguration": { "type": "object", "x-raw-json": true }
+          "permissionModeResult": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
+          "modelState": { "$ref": "#/definitions/SessionCreateModelState", "x-stability": "experimental" },
+          "sessionConfiguration": { "$ref": "#/definitions/SessionConfiguration" }
         }
       }
     },
@@ -555,6 +591,74 @@
         "code": { "type": "integer" },
         "message": { "type": "string" },
         "data": { "x-raw-json": true }
+      }
+    },
+    "SessionCreateSystemMessage": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["append", "replace"], "default": "append" },
+        "content": { "type": ["string", "array"], "x-raw-json": true }
+      }
+    },
+    "SessionCreateModelState": {
+      "type": "object",
+      "properties": {
+        "modelId": { "type": "string" },
+        "providerId": { "type": "string" },
+        "planBaseModelId": { "type": "string" },
+        "planBaseProviderId": { "type": "string" },
+        "reasoningEffort": { "type": "string" },
+        "contextTier": { "type": "string", "enum": ["default", "long_context"] }
+      }
+    },
+    "SessionConfiguration": {
+      "type": "object",
+      "required": ["availableTools", "excludedTools", "activeTools", "ambientFeatures", "sessionCapabilities"],
+      "properties": {
+        "availableTools": { "type": "array", "items": { "type": "string" } },
+        "excludedTools": { "type": "array", "items": { "type": "string" } },
+        "droppedAvailableTools": { "type": "array", "items": { "type": "string" } },
+        "activeTools": { "type": "array", "items": { "type": "string" } },
+        "ambientFeatures": { "$ref": "#/definitions/SessionAmbientFeatures" },
+        "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+        "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
+      }
+    },
+    "SessionAmbientFeatures": {
+      "type": "object",
+      "required": [
+        "enableConfigDiscovery", "enableInstalledPlugins", "skipCustomInstructions", "enableOnDemandInstructionDiscovery",
+        "enableEnvironmentContext", "enableSkills", "enableFileHooks", "memory", "enableSessionStore",
+        "skipEmbeddingRetrieval", "embeddingCacheStorage", "enableHostGitOperations", "mcpOAuthTokenStorage",
+        "enableOnDeviceMcpRegistry"
+      ],
+      "properties": {
+        "enableConfigDiscovery": { "type": "boolean" },
+        "enableInstalledPlugins": { "type": "boolean" },
+        "skipCustomInstructions": { "type": "boolean" },
+        "enableOnDemandInstructionDiscovery": { "type": "boolean" },
+        "enableEnvironmentContext": { "type": "boolean" },
+        "enableSkills": { "type": "boolean" },
+        "enableFileHooks": { "type": "boolean" },
+        "memory": {
+          "type": "object", "required": ["enabled"],
+          "properties": { "enabled": { "type": "boolean" } }
+        },
+        "enableSessionStore": { "type": "boolean" },
+        "skipEmbeddingRetrieval": { "type": "boolean" },
+        "embeddingCacheStorage": { "type": "string", "enum": ["in-memory", "persistent"] },
+        "enableHostGitOperations": { "type": "boolean" },
+        "mcpOAuthTokenStorage": { "type": "string", "enum": ["in-memory", "persistent"] },
+        "enableOnDeviceMcpRegistry": { "type": "boolean" }
+      }
+    },
+    "SessionOfflineConfiguration": {
+      "type": "object",
+      "required": ["removedTools", "unreachableProviders", "unreachableMcpServers"],
+      "properties": {
+        "removedTools": { "type": "array", "items": { "type": "string" } },
+        "unreachableProviders": { "type": "array", "items": { "type": "string" } },
+        "unreachableMcpServers": { "type": "array", "items": { "type": "string" } }
       }
     },
     "SessionId": { "type": "string", "minLength": 1 },

@@ -13,6 +13,7 @@ import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.IO
 import System.IO.Pipelines
 import System.Linq
 import System.Reflection
@@ -30,34 +31,43 @@ public class SessionKernelTests {
         "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
 
     private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil,
-                                dataDirectory string? = nil, requestHooks RequestPipelineHooks? = nil) EngineScope {
+                                dataDirectory string? = nil, requestHooks RequestPipelineHooks? = nil,
+                                configSources IReadOnlyList[string]? = nil) EngineScope {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
         // Fetch startup reads proxy and trust settings even in tests that never use the network.
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
-        return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory), clock: clock, knobs: knobs,
+        return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory, configSources: configSources), clock: clock, knobs: knobs,
             requestHooks: requestHooks)
     }
 
     @Theory
-    @InlineData("{\"sessionId\":\"create-test\"}", "availableTools")
-    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools'")
-    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[],\"tools\":[{\"name\":\"custom\"}]}", "Unsupported value for 'tools'")
-    @InlineData("{\"permissionMode\":\"unknown\",\"sessionId\":\"invalid/id\"}", "permissionMode")
-    public async func CreateRejectsInvalidOptionsWithoutBuilding(body string, field string) Task {
+    @InlineData("{\"sessionId\":\"create-test\"}", "Missing required field 'availableTools'.")
+    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools': tool policy is not available in this build.")
+    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[],\"tools\":[{\"name\":\"custom\"}]}", "Unsupported value for 'tools': external tools are not available in this build.")
+    @InlineData("{\"permissionMode\":\"unknown\",\"sessionId\":\"invalid/id\"}", "Invalid permissionMode 'unknown'. Supported values are: manual, assisted, allow-all.")
+    @InlineData("{\"sessionId\":\"a/b\",\"availableTools\":[]}", "Rejected session.create request with invalid sessionId: a/b")
+    @InlineData("{\"availableTools\":[],\"verbosity\":\"loud\"}", "Invalid verbosity 'loud'. Supported values are: low, medium, high.")
+    @InlineData("{\"availableTools\":[],\"errorCodesToRetry\":[\"x\"]}", "errorCodesToRetry[0] must be an HTTP status or an ascending HTTP status range.")
+    public async func CreateRejectsInvalidOptionsWithoutBuilding(body string, message string) Task {
         using let host = GatedConstructionHost(false)
-        await using let engine = OpenTestEngine(host)
+        using let directory = TestTempDirectory("create-validation")
+        await using let engine = OpenTestEngine(host, dataDirectory: directory.Path)
         using let connection = engine.OpenConnection(authenticated: true)
         let pipe = Pipe()
         let replies = Channel.CreateUnbounded[JsonElement]()
         let sink = InProcessFrameSink(frame -> { let _ = replies.Writer.TryWrite(JsonElement.Parse(frame.Span)) })
         let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, engine.Clock, () -> {}, CancellationToken.None)
         try {
+            let connect = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"connect\",\"params\":{\"experimental\":true}}\n"
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(connect)).AsTask().WaitAsync(watchdog)
+            let handshake = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.True(handshake.GetProperty("result").GetProperty("ok").GetBoolean())
             let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":$body}\n"
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
             let response = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             let error = response.GetProperty("error")
             Assert.Equal(-32602, error.GetProperty("code").GetInt32())
-            Assert.Contains(field, error.GetProperty("message").GetString())
+            Assert.Equal(message, error.GetProperty("message").GetString())
             Assert.False(host.Constructing.Task.IsCompleted)
             Assert.Empty(engine.SnapshotSessionsForShutdown())
         } finally {
@@ -65,6 +75,37 @@ public class SessionKernelTests {
             pipe.Writer.Complete()
             await serving.WaitAsync(watchdog)
         }
+    }
+
+    @Fact
+    public async func EmptyCreateIdMintsUuidV4AndReportsElicitation() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let result = await CreateAsync(connection, "{\"sessionId\":\"\",\"availableTools\":[],\"requestElicitation\":true}")
+        let id = Assert.IsType[string](result.GetProperty("sessionId").GetString())
+        Assert.Matches("^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", id)
+        Assert.NotNull(engine.FindSession(id))
+        let capabilities = result.GetProperty("sessionConfiguration").GetProperty("sessionCapabilities")
+        Assert.Equal("[\"ask-user\",\"elicitation\"]", capabilities.GetRawText())
+        Assert.True(result.GetProperty("capabilities").GetProperty("ui").GetProperty("elicitation").GetBoolean())
+        Assert.Contains("requestElicitation", connection.FindOwningAttachment(engine.FindSession(id)!!)!!.CallbackFlags)
+    }
+
+    @Fact
+    public async func CreateRetryCodesReplaceEngineSettings() Task {
+        using let directory = TestTempDirectory("create-retry-settings")
+        File.WriteAllText(directory.ChildPath(PersistenceLayout.UserSettings),
+            "{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":[418]}}}}")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), configSources: []string{directory.Path})
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"settings\",\"availableTools\":[]}")
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"ranges\",\"availableTools\":[],\"errorCodesToRetry\":[418,[500,599]]}")
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"empty-list\",\"availableTools\":[],\"errorCodesToRetry\":[]}")
+        Assert.True(engine.FindSession("settings")!!.TurnLoop.AllowsExtraStatus(418))
+        let ranges = engine.FindSession("ranges")!!.TurnLoop
+        for status in []int32{418, 500, 599} { Assert.True(ranges.AllowsExtraStatus(status)) }
+        Assert.False(ranges.AllowsExtraStatus(499))
+        Assert.Empty(engine.FindSession("empty-list")!!.TurnLoop.ErrorCodesToRetry)
     }
 
     @Fact
@@ -159,7 +200,7 @@ public class SessionKernelTests {
         Assert.Equal("galaxy", data.GetProperty("producer").GetString())
         Assert.Equal(1, data.GetProperty("version").GetInt32())
         Assert.False(String.IsNullOrEmpty(data.GetProperty("galaxyVersion").GetString()))
-        Assert.Equal(descriptor.GetProperty("startTime").GetString(), data.GetProperty("startTime").GetString())
+        Assert.Equal(live.Route!!.StartedAt, data.GetProperty("startTime").GetDateTimeOffset())
         Assert.Equal(engine.RuntimeInstanceId.ToString("D"), data.GetProperty("runtimeInstanceId").GetString())
         Assert.Equal(cwd, data.GetProperty("context").GetProperty("cwd").GetString())
         // Without a configured provider, model selection resolves to none even when the client names a model.
@@ -621,25 +662,31 @@ public class SessionKernelTests {
         host.Release.SetResult()
         await using let engine = OpenTestEngine(host)
         using let connection = engine.OpenConnection(authenticated: true)
-        let body = "{\"sessionId\":\"late-fault\",\"availableTools\":[]}"
-        let create = TestLiveness.RunDedicated[JsonElement](() -> CreateAsync(connection, body).GetAwaiter().GetResult())
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest("late-fault")))
+        let create = engine.Requests.Start(connection, request, output)
         try {
             let staged = await opened.Task.WaitAsync(watchdog)
             Assert.Null(engine.FindSession("late-fault"))
-            lock engine.SessionGate { Assert.Empty(staged.Attachments.Snapshot()) }
+            lock engine.SessionGate { Assert.Same(connection, Assert.Single(staged.Attachments.Snapshot())) }
             Assert.Equal(LiveSessionPhase.Constructing, staged.Route!!.Phase)
             Assert.Empty(staged.Route!!.Events.Tail(1))
         } finally {
             fail.TrySetResult()
         }
-        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> create.WaitAsync(watchdog))
-        Assert.Equal("Host work after open failed.", error.Message)
+        await create.Completion.WaitAsync(watchdog)
+        let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+        let error = reply.GetProperty("error")
+        Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+        Assert.Equal("Request session.create failed with message: Host work after open failed.", error.GetProperty("message").GetString())
         let retired = await opened.Task.WaitAsync(watchdog)
         Assert.True(retired.CloseCompletion.IsCompletedSuccessfully)
         Assert.Equal(LiveSessionPhase.Disposed, retired.Route!!.Phase)
         Assert.Empty(retired.Route!!.Events.Tail(1))
         Assert.Null(engine.FindSession("late-fault"))
-        let retry = await CreateAsync(connection, body)
+        lock engine.SessionGate { Assert.Empty(retired.Attachments.Snapshot()) }
+        let retry = await CreateAsync(connection, "{\"sessionId\":\"late-fault\",\"availableTools\":[]}")
         Assert.Equal("late-fault", retry.GetProperty("sessionId").GetString())
         Assert.Equal("session.start", Assert.Single(engine.FindSession("late-fault")!!.Route!!.Events.Tail(2)).Snapshot().Type)
     }
@@ -664,8 +711,8 @@ public class SessionKernelTests {
             host.Release.TrySetResult()
         }
         let descriptor = await create.WaitAsync(watchdog)
-        Assert.Equal(enabled, descriptor.TryGetProperty("sessionStatePath", out _))
-        Assert.Equal(enabled, descriptor.TryGetProperty("conventions", out _))
+        Assert.Equal(enabled, descriptor.TryGetProperty("sessionDirectory", out let stateDirectory))
+        if enabled { Assert.Equal(Path.Combine(engine.SessionStateRoot!!, "local-context"), stateDirectory.GetString()) }
     }
 
     private async func CreateAsync(connection ConnectionScope, body string) Task[JsonElement] {

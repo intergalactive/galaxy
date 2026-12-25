@@ -287,7 +287,7 @@ internal class ConversationReducer {
             let key = ToolPairKey(id, caller?.CallerId)
             if state.PendingToolCalls.TryGetValue(key, out let pending) {
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id, Caller: caller)
-                let (remaining, assigned) = ToolCompletionMatching.Complete(pending, result,
+                let (remaining, assigned, _) = ToolCompletionMatching.Complete(pending, result,
                     ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, state.ChatMessages)
                 if object.ReferenceEquals(remaining, pending) { return state }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages

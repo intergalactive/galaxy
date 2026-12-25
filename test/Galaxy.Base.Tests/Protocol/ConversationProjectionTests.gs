@@ -195,7 +195,8 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Same(message.ToolCalls!![1], Assert.Single(Assert.Single(next.PendingToolCalls[ToolPairKey("b", nil)].Groups).Calls).Call)
+                Assert.Same(message.ToolCalls!![1],
+                    Assert.Single(Assert.Single(next.PendingToolCalls[ToolPairKey("b", nil)].Groups.Values).Calls).Call)
             }
             default { Assert.Same(initial, next) }
         }
@@ -355,6 +356,25 @@ public class ConversationProjectionTests {
         Assert.Equal("second output", Assert.IsType[TextContent](completed.ChatMessages[3].Content).Value)
         Assert.Same(completed.ChatMessages[0].ToolCalls!![0], completed.ChatMessages[1].PairedCall)
         Assert.Same(completed.ChatMessages[2].ToolCalls!![0], completed.ChatMessages[3].PairedCall)
+    }
+
+    @Theory
+    @InlineData("t1", "second failure", "first failure")
+    @InlineData("t2", "first failure", "second failure")
+    public func TurnlessProgramFailuresPreferPrecomputedCallsOnlyWithinOneKnownTurn(malformedTurn string,
+                                                                                   executableResult string,
+                                                                                   malformedResult string) {
+        let failure = "{\"toolCallId\":\"x\",\"success\":false,\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"},"
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[" +
+                "{\"toolCallId\":\"x\",\"name\":\"read\",\"caller\":{\"callerId\":\"p\"}}]}"),
+            ReplayEvent("assistant.message", "{\"turnId\":\"$malformedTurn\",\"content\":\"\",\"toolRequests\":[" +
+                "{\"toolCallId\":\"x\",\"name\":\"\",\"caller\":{\"callerId\":\"p\"}}]}"),
+            ReplayEvent("tool.execution_complete", failure + "\"result\":{\"content\":\"first failure\"}}"),
+            ReplayEvent("tool.execution_complete", failure + "\"result\":{\"content\":\"second failure\"}}")})
+        Assert.Equal(4, state.ChatMessages.Count)
+        Assert.Equal(executableResult, Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal(malformedResult, Assert.IsType[TextContent](state.ChatMessages[3].Content).Value)
     }
 
     @Fact
@@ -589,8 +609,8 @@ public class ConversationProjectionTests {
             live = ConversationReducer.Apply(live, issue)
             for j in 0 ... 2 {
                 let pending = live.PendingToolCalls[ToolPairKey("x", nil)]
-                let calls = pending.Groups.Sum(group -> group.Calls.Count)
-                let results = pending.Groups.Sum(group -> group.Completions.Count) + 1
+                let calls = pending.Groups.Values.Sum(group -> group.Calls.Count)
+                let results = pending.Groups.Values.Sum(group -> group.Completions.Count) + 1
                 Assert.InRange(calls * results, 1, 4)
                 candidateWork += calls * results
                 let result = ReplayEvent("tool.execution_complete",
@@ -604,6 +624,32 @@ public class ConversationProjectionTests {
         let replay = ConversationReducer.Replay(events)
         Assert.Equal(1000, replay.ChatMessages.Count(message -> message.Role == MessageRole.Tool))
         Assert.Equal(ModelBytes(live), ModelBytes(replay))
+    }
+
+    @Fact
+    public func TaggedProgramResultsDoNotVisitOlderInterruptedGroups() {
+        let turns = 160
+        let events = Enumerable.Range(0, turns).Select(i -> ReplayEvent("assistant.message",
+            "{\"turnId\":\"t$i\",\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"x\",\"name\":\"read\",\"caller\":{\"callerId\":\"p\"}}]}")).ToList()
+        events.Add(ReplayEvent("session.resume", "{}"))
+        let replay = ConversationReducer.Replay(events)
+        Assert.Equal(turns, replay.ChatMessages.Count(message -> message.ReplayPlaceholder))
+
+        var pending = replay.PendingToolCalls[ToolPairKey("x", "p")]
+        var history = replay.ChatMessages
+        var groupsVisited = 0
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("output"), ToolCallId: "x", Caller: ProgramCaller("p"))
+        for i in 0 ... turns / 2 {
+            let turn = turns - 1 - i
+            let (remaining, assigned, visited) = ToolCompletionMatching.Complete(pending, result, "t$turn", true, history)
+            Assert.Same(replay.ChatMessages[2 * turn].ToolCalls!![0], assigned[assigned.Count - 1].PairedCall)
+            groupsVisited += visited
+            pending = remaining
+            history = assigned
+        }
+        Assert.Equal(turns / 2, groupsVisited)
+        Assert.Equal(turns / 2, pending.Groups.Count)
     }
 
     @Fact

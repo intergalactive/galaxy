@@ -30,9 +30,13 @@ call IDs.
   assign exact-turn completions in arrival order to eligible occurrences in
   issue order, with precomputed failures preceding executable results in
   that turn. Then match as many remaining results as possible using
-  augmenting paths, breaking ties by issue order and then completion order.
-  Rematch only provisional groups affected by a new completion. Issuance
-  does not trigger matching: an existing result cannot answer a later call.
+  augmenting paths. Untagged failures prefer precomputed failures if their
+  candidates at arrival all belong to one known turn; other ties break by
+  issue order and then completion order. These inferred matches are provisional.
+  Index pending groups by turn so a tagged result inspects only groups
+  containing that turn or a turnless occurrence. Rematch only affected
+  provisional groups. Issuance does not trigger matching: an existing
+  result cannot answer a later call.
   Retire fully answered groups once no cross-turn ambiguity remains. Only
   an exact-turn completion can reopen a fully answered provisional group.
   A result cannot answer a call with a different explicit turn. Successes

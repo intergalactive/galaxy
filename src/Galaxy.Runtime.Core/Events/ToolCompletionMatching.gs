@@ -14,32 +14,74 @@ internal data class PendingToolGroup(Calls ImmutableList[PendingToolCall], Compl
     internal prop FullyAnswered bool -> Calls.Count == Published.Count
 }
 
-internal data class PendingToolMatches(Groups ImmutableList[PendingToolGroup], IssuedCount int64, CompletionCount int64) {
+internal data class PendingToolTurn(Id string?)
+
+internal data class PendingToolMatches(Groups ImmutableDictionary[int64, PendingToolGroup],
+                                      ByTurn ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]],
+                                      Retirable ImmutableHashSet[int64], UnansweredCount int32,
+                                      IssuedCount int64, CompletionCount int64) {
     shared {
-        internal let Empty PendingToolMatches = PendingToolMatches(ImmutableList[PendingToolGroup].Empty, 0, 0)
+        internal let Empty PendingToolMatches = PendingToolMatches(ImmutableDictionary[int64, PendingToolGroup].Empty,
+            ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]].Empty, ImmutableHashSet[int64].Empty, 0, 0, 0)
     }
 
     internal func Issue(call ToolCall, turnId string?) PendingToolMatches ->
-        this with {
-            Groups = Groups.Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount)),
-                ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty)),
-            IssuedCount = IssuedCount + 1
+        Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount)),
+            ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty)) with { IssuedCount = IssuedCount + 1 }
+
+    internal func Candidates(turnId string?) IEnumerable[PendingToolGroup] {
+        if turnId == nil { return Groups.Values }
+        let exact = ByTurn.GetValueOrDefault(PendingToolTurn(turnId)) ?? ImmutableHashSet[int64].Empty
+        let unknown = ByTurn.GetValueOrDefault(PendingToolTurn(nil)) ?? ImmutableHashSet[int64].Empty
+        return exact.Concat(unknown).Distinct().Select(id -> Groups[id])
+    }
+
+    internal func Add(group PendingToolGroup) PendingToolMatches -> UpdateGroup(group, true)
+    internal func Remove(group PendingToolGroup) PendingToolMatches -> UpdateGroup(group, false)
+
+    internal func RetireAnswered() PendingToolMatches {
+        if UnansweredCount != 0 { return this }
+        var index = this
+        for id in Retirable { index = index.Remove(Groups[id]) }
+        return index
+    }
+
+    private func UpdateGroup(group PendingToolGroup, add bool) PendingToolMatches {
+        let id = group.Calls[0].IssuedAt
+        let turns = group.Calls.Select(call -> PendingToolTurn(call.TurnId)).ToImmutableHashSet()
+        var buckets = ByTurn
+        for turn in turns {
+            let ids = buckets.GetValueOrDefault(turn) ?? ImmutableHashSet[int64].Empty
+            let updated = if add { ids.Add(id) } else { ids.Remove(id) }
+            buckets = if updated.IsEmpty { buckets.Remove(turn) } else { buckets.SetItem(turn, updated) }
         }
+        return this with {
+            Groups = if add { Groups.Add(id, group) } else { Groups.Remove(id) },
+            ByTurn = buckets,
+            Retirable = if !group.FullyAnswered || turns.Count != 1 { Retirable }
+                else if add { Retirable.Add(id) } else { Retirable.Remove(id) },
+            UnansweredCount = if group.FullyAnswered { UnansweredCount }
+                else if add { UnansweredCount + 1 } else { UnansweredCount - 1 }
+        }
+    }
 }
 
 internal class ToolCompletionMatching {
     shared {
         internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
-                               history ImmutableList[CanonicalMessage]) (PendingToolMatches, ImmutableList[CanonicalMessage]) {
+                               history ImmutableList[CanonicalMessage]) (PendingToolMatches, ImmutableList[CanonicalMessage], int32) {
             let affected = List[PendingToolGroup]()
-            let untouched = ImmutableList.CreateBuilder[PendingToolGroup]()
-            for group in batch.Groups {
+            var untouched = batch
+            var visited = 0
+            for group in batch.Candidates(turnId) {
+                visited++
                 if (!group.FullyAnswered || turnId != nil) && group.Calls.Exists(call -> Compatible(call, turnId, success) &&
                     (!group.FullyAnswered || (turnId != nil && call.TurnId == turnId))) {
                     affected.Add(group)
-                } else { untouched.Add(group) }
+                    untouched = untouched.Remove(group)
+                }
             }
-            if affected.Count == 0 { return (batch, history) }
+            if affected.Count == 0 { return (batch, history, visited) }
 
             let calls = affected.SelectMany(group -> group.Calls).OrderBy(call -> call.IssuedAt).ToArray()
             let completions = affected.SelectMany(group -> group.Completions).OrderBy(result -> result.ArrivedAt).ToList()
@@ -51,12 +93,9 @@ internal class ToolCompletionMatching {
             let previous = HashSet[CanonicalMessage](affected.SelectMany(group -> group.Published), ReferenceEqualityComparer.Instance)
             let (remaining, chat) = Resolve(calls, completions.ToArray(),
                 if previous.Count == 0 { history } else { history.RemoveAll(message -> previous.Contains(message)) },
-                untouched.Any(group -> !group.FullyAnswered))
-            untouched.AddRange(remaining)
-            if untouched.All(group -> group.FullyAnswered) {
-                let _ = untouched.RemoveAll(group -> group.Calls.All(call -> call.TurnId == group.Calls[0].TurnId))
-            }
-            return (batch with { Groups = untouched.ToImmutable(), CompletionCount = batch.CompletionCount + 1 }, chat)
+                untouched.UnansweredCount != 0)
+            for group in remaining { untouched = untouched.Add(group) }
+            return (untouched.RetireAnswered() with { CompletionCount = batch.CompletionCount + 1 }, chat, visited)
         }
 
         private func Compatible(call PendingToolCall, turnId string?, success bool) bool ->
@@ -80,14 +119,34 @@ internal class ToolCompletionMatching {
                 }
             }
 
-            var needed = Maximum(calls, completions, exact, used, 0)
+            var needed = Maximum(calls, completions, assigned, used, 0)
+            // Infer precomputed-failure priority without finalizing an untagged match.
+            for j in 0 ... completions.Length {
+                let result = completions[j]
+                if needed == 0 { break }
+                if result.TurnId != nil || result.Success || result.CrossesTurns { continue }
+                for i in 0 ... calls.Length {
+                    let call = calls[i]
+                    if assigned[i] != 0 || call.TurnId == nil || call.Call.PrecomputedFailure == nil || !Eligible(call, result) {
+                        continue
+                    }
+                    assigned[i] = j + 1
+                    used[j] = true
+                    if needed == 1 || Maximum(calls, completions, assigned, used, 0) == needed - 1 {
+                        needed--
+                        break
+                    }
+                    assigned[i] = 0
+                    used[j] = false
+                }
+            }
             // Fix the earliest compatible pair only if the remaining graph can still reach the maximum.
             for i in 0 ... calls.Length {
-                if exact[i] || needed == 0 { continue }
+                if assigned[i] != 0 || needed == 0 { continue }
                 for j in 0 ... completions.Length {
                     if used[j] || !Eligible(calls[i], completions[j]) { continue }
                     used[j] = true
-                    if needed == 1 || Maximum(calls, completions, exact, used, i + 1) == needed - 1 {
+                    if needed == 1 || Maximum(calls, completions, assigned, used, i + 1) == needed - 1 {
                         assigned[i] = j + 1
                         needed--
                         break
@@ -187,12 +246,12 @@ internal class ToolCompletionMatching {
             return first
         }
 
-        private func Maximum(calls []PendingToolCall, completions []PendingToolCompletion, exact []bool, used []bool, start int32) int32 {
+        private func Maximum(calls []PendingToolCall, completions []PendingToolCompletion, assigned []int32, used []bool, start int32) int32 {
             if start >= calls.Length { return 0 }
             let owners = GC.AllocateArray[int32](completions.Length)
             var count = 0
             for i in start ... calls.Length {
-                if !exact[i] && Augment(calls, completions, used, owners, GC.AllocateArray[bool](completions.Length), i) {
+                if assigned[i] == 0 && Augment(calls, completions, used, owners, GC.AllocateArray[bool](completions.Length), i) {
                     count++
                 }
             }

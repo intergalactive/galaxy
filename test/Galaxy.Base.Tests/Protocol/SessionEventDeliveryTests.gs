@@ -126,13 +126,13 @@ public class SessionEventDeliveryTests {
         let _ = await Emit(session, "session.binary_asset",
             "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}")
         let _ = await Emit(session, "tool.execution_complete",
-            "{\"result\":{\"binaryResultsForLlm\":[{\"assetId\":\"asset\"}],\"bina\\ud800ryResultsForLlm\":[]}," +
+            "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"assetId\":\"asset\"}],\"bina\\ud800ryResultsForLlm\":[]}," +
             "\"res\\ud800ult\":false}")
         let _ = await Emit(session, "fixture.done")
 
         let delivered = await NextEvent(frames)
         Assert.Equal("tool.execution_complete", delivered.GetProperty("type").GetString())
-        let expected = "{\"result\":{\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}]," +
+        let expected = "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}]," +
             "\"bina\\ud800ryResultsForLlm\":[]},\"res\\ud800ult\":false}"
         Assert.Equal(expected, delivered.GetProperty("data").GetRawText())
         Assert.Equal(expected, session.Route!!.Events.ReadPublicHistory()[0].Data.GetRawText())

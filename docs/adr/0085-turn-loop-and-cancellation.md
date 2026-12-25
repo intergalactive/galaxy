@@ -28,10 +28,15 @@ finish before the attempt finished recording its effects.
   after completion work so an abort during completion also stops the run.
   A main abort reports S05-006. Await each started attempt and its
   completion work without cancelling either wait.
-- Track dispatch independently of whether an attempt started. Mark dispatch
-  at the first provider HTTP request write, not during request preparation,
-  credential acquisition, or connection setup. Cancellation before that
-  boundary does not emit `model.call_failure`.
+- Track dispatch independently of whether an attempt started. For the
+  built-in HTTP transport, a positive socket send count during an HTTP
+  request write confirms dispatch, even if a partial send ends in
+  cancellation. Proxy tunneling and TLS setup do not count. For an opaque
+  stream, only a successful non-empty write confirms dispatch. A custom
+  HTTP handler that exposes no write progress is treated as dispatched
+  only after it returns a response without cancellation. If it is cancelled
+  before returning a response, the runtime does not infer a write or emit
+  `model.call_failure`.
 - A run starts at turn zero, or at the supplied previous turn count plus
   one. Emit a durable start and exactly one durable end per started turn;
   report failure before the end and settle after it. An abort during

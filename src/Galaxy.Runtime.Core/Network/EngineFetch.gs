@@ -370,6 +370,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             let sending = SendRequest(lease.Client, message, cancellation, dispatch)
             let headersReady = await sending.ConfigureAwait(false)
             response = headersReady
+            if customClient && !cancellation.IsCancellationRequested { dispatch?.MarkDispatched() }
             let reading = headersReady.Content.ReadAsStreamAsync(cancellation)
             let stream = await reading.ConfigureAwait(false)
             let result = FetchStream(target, headersReady, stream, lease)
@@ -385,10 +386,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     private func SendRequest(client HttpMessageInvoker, message HttpRequestMessage, token CancellationToken,
                              dispatch RequestWriteMarker?) Task[HttpResponseMessage] {
-        if dispatch != nil {
-            token.ThrowIfCancellationRequested()
-            if customClient { dispatch.MarkDispatched() }
-        }
+        if dispatch != nil { token.ThrowIfCancellationRequested() }
         using let tracking = dialer.TrackDispatch(if customClient { nil } else { dispatch }, token)
         return client.SendAsync(message, token)
     }

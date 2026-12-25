@@ -653,20 +653,57 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func RunAbortOnConnectedTransportReportsFailureOnlyAfterRequestWrite(writeRequest bool) Task {
-        using let stream = DispatchProbeStream()
-        // HTTPS stalls in the handshake after connecting; HTTP reaches the request write.
-        let scheme = if writeRequest { "http" } else { "https" }
+    @InlineData("tls")
+    @InlineData("pending")
+    @InlineData("sent")
+    public async func RunAbortOnConnectedTransportReportsFailureOnlyAfterRequestWrite(stage string) Task {
+        using let stream = DispatchProbeStream(stallWrite: stage == "pending")
+        let scheme = if stage == "tls" { "https" } else { "http" }
         let key = Key("openai")
         using let registry = Registry(key, ProviderConfig{BaseUrl: "$scheme://127.0.0.1:12345"})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
             dial: (_, _, _) -> ValueTask[Stream](stream))
-        await CheckRunAbortAtDispatchAsync(fetch, registry, key, stream.FirstWrite.Task, dispatched: writeRequest)
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, stream.FirstWrite.Task, dispatched: stage == "sent")
         let bytes = await stream.FirstWrite.Task
-        if writeRequest { Assert.StartsWith("POST ", Encoding.ASCII.GetString(bytes)) }
-        else { Assert.Equal(uint8(0x16), bytes[0]) }
+        if stage == "tls" { Assert.Equal(uint8(0x16), bytes[0]) }
+        else { Assert.StartsWith("POST ", Encoding.ASCII.GetString(bytes)) }
+    }
+
+    @Fact
+    public async func RunAbortWhileCustomHandlerPreparesDoesNotReportProviderFailure() Task {
+        let handler = PreparingHandler()
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, handler.Preparing.Task, dispatched: false)
+    }
+
+    @Fact
+    public async func SocketWriteKeepsConfirmedPrefixWhenCancelled() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let cancellation = CancellationTokenSource()
+        using let listener = TcpListener(IPAddress.Loopback, 0)
+        listener.Server.ReceiveBufferSize = 4096
+        listener.Start()
+        using let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+        socket.SendBufferSize = 4096
+        await socket.ConnectAsync(listener.LocalEndpoint, watchdog.Token)
+        using let peer = await listener.AcceptTcpClientAsync(watchdog.Token)
+        using let reader = peer.GetStream()
+        let marker = RequestWriteMarker()
+        let writing = AsyncLocal[RequestWriteMarker?]()
+        writing.Value = marker
+        using let stream = FetchDialer.RequestSocketStream(socket, writing)
+        let buffer = [8388608]uint8
+        let pending = stream.WriteAsync(buffer.AsMemory(), cancellation.Token).AsTask()
+        let prefix = [1]uint8
+        try {
+            await reader.ReadExactlyAsync(prefix.AsMemory(), watchdog.Token)
+            Assert.False(pending.IsCompleted)
+        } finally { cancellation.Cancel() }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(watchdog.Token))
+        Assert.True(marker.IsDispatched)
     }
 
     private async func CheckRunAbortAtDispatchAsync(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,
@@ -711,14 +748,24 @@ public class ProviderDispatchTests {
         Assert.False(subscription.TryRead(out _))
     }
 
-    private sealed class DispatchProbeStream : MemoryStream {
+    private sealed class PreparingHandler : HttpMessageHandler {
+        internal let Preparing TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            Preparing.SetResult()
+            await Task.Delay(Timeout.InfiniteTimeSpan, token)
+            throw InvalidOperationException("The preparing handler should have been cancelled.")
+        }
+    }
+
+    private sealed class DispatchProbeStream(stallWrite bool) : MemoryStream {
         internal let FirstWrite TaskCompletionSource[[]uint8] = TaskCompletionSource[[]uint8](TaskCreationOptions.RunContinuationsAsynchronously)
         private let closed TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
 
         public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
             token.ThrowIfCancellationRequested()
             let _ = FirstWrite.TrySetResult(buffer.ToArray())
-            return ValueTask.CompletedTask
+            return if stallWrite { ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, token)) } else { ValueTask.CompletedTask }
         }
 
         public override func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] ->

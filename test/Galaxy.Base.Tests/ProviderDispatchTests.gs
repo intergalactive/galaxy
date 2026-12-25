@@ -989,12 +989,49 @@ public class ProviderDispatchTests {
         using let cancel = CancellationTokenSource()
         using let response = HttpResponseMessage(HttpStatusCode.OK)
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
-            buildClient: _ -> HttpMessageInvoker(DeferredResponseHandler(Task.FromResult(response), () -> cancel.Cancel())))
+            buildClient: _ -> HttpMessageInvoker(DeferredResponseHandler(Task.FromResult(response),
+                (_ CancellationToken) -> cancel.Cancel())))
         let marker = RequestWriteMarker()
         let request = FetchRequest(Uri("http://127.0.0.1/"))
         request.Dispatch = marker
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> fetch.OpenAsync(request, cancel.Token))
         Assert.False(marker.IsDispatched)
+    }
+
+    @Fact
+    public async func CustomHandlerCancellationWinsWhenItsCallbackDelaysTheDispatchObserver() Task {
+        let timeout = TimeSpan.FromSeconds(10)
+        let sending = TaskCompletionSource[HttpResponseMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cancel = CancellationTokenSource()
+        using let blocked = ManualResetEventSlim()
+        using let release = ManualResetEventSlim()
+        using let response = HttpResponseMessage(HttpStatusCode.OK)
+        var blocker = default(CancellationTokenRegistration)
+        var cancelling = Task.CompletedTask
+        let handler = DeferredResponseHandler(sending.Task, (token CancellationToken) -> {
+            // The handler registers last, so its callback runs before the dispatch observer.
+            blocker = token.UnsafeRegister(_ -> {
+                blocked.Set()
+                Assert.True(release.Wait(timeout))
+            }, nil)
+            cancelling = cancel.CancelAsync()
+            Assert.True(blocked.Wait(timeout))
+            sending.SetResult(response)
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        fetch.BeforeCustomResponseAwaitForTest = () -> release.Set()
+        let marker = RequestWriteMarker()
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Dispatch = marker
+        try {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> fetch.OpenAsync(request, cancel.Token))
+            Assert.False(marker.IsDispatched)
+        } finally {
+            release.Set()
+            try { await cancelling.WaitAsync(timeout) }
+            finally { blocker.Dispose() }
+        }
     }
 
     @Theory
@@ -1116,9 +1153,10 @@ public class ProviderDispatchTests {
         }
     }
 
-    private sealed class DeferredResponseHandler(response Task[HttpResponseMessage], beforeReturn Action? = nil) : HttpMessageHandler {
+    private sealed class DeferredResponseHandler(response Task[HttpResponseMessage], beforeReturn Action[CancellationToken]? = nil)
+                                                 : HttpMessageHandler {
         protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
-            beforeReturn?.Invoke()
+            beforeReturn?.Invoke(token)
             return response
         }
     }

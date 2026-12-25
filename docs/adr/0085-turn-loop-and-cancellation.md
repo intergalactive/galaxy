@@ -34,11 +34,13 @@ finish before the attempt finished recording its effects.
   request write confirms dispatch, even if a partial send ends in
   cancellation. Proxy tunneling and TLS setup do not count. For an opaque
   stream, only a successful non-empty write confirms dispatch. A custom
-  HTTP handler that exposes no write progress is treated as dispatched
-  only if it supplies a send task that completes successfully before
-  cancellation is observed. Arm cancellation tracking before invoking
-  the handler. A successful send already visible when cancellation is
-  observed counts even if the response consumer has not resumed.
+  HTTP handler that exposes no write progress confirms dispatch only
+  through a successful send task. Arm cancellation tracking before
+  invoking the handler. If cancellation is already requested when the
+  handler's task is published, it wins even when the cancellation
+  observer has not run. After publication, a successful send already
+  visible when cancellation is observed counts even if the response
+  consumer has not resumed.
   Without dispatch evidence, cancellation does not emit
   `model.call_failure`. Connection and configuration failures still
   emit the event even when no request bytes were written.

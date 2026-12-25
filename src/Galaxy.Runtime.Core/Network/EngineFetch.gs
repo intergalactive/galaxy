@@ -402,11 +402,17 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         var cancelledBeforeResponse = false
         using let registration = token.UnsafeRegister(_ -> {
             // Until the handler supplies a task, cancellation wins. After that, inspect the task, not its await.
-            lock gate { cancelledBeforeResponse = sending?.IsCompletedSuccessfully != true }
+            lock gate {
+                if sending?.IsCompletedSuccessfully != true { cancelledBeforeResponse = true }
+            }
         }, nil)
         token.ThrowIfCancellationRequested()
         let pending = client.SendAsync(message, token)
-        lock gate { sending = pending }
+        lock gate {
+            sending = pending
+            // A handler callback can delay this observer even after the token is cancelled.
+            if token.IsCancellationRequested { cancelledBeforeResponse = true }
+        }
         let response = await pending.ConfigureAwait(false)
         lock gate {
             if !cancelledBeforeResponse { dispatch.MarkDispatched() }

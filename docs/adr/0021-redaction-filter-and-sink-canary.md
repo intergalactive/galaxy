@@ -232,3 +232,15 @@ limits. A match in either decoded round that touches an embedded document's
 structural syntax masks the owning string, while a leaf-local match can be
 rewritten in that leaf. A decoded rewrite must also account for matches in
 the original serialized string body before re-encoding normalizes its escapes.
+
+## 2026-12-24 Update: Preserve opaque names in event payloads
+
+Structure-preserving redaction writes the payload into one UTF-8 buffer.
+`Utf8JsonWriter` cannot emit a property name containing an escaped lone UTF-16
+surrogate, so this path writes the object and array delimiters directly.
+It preserves the original spelling of an opaque name after checking both its
+serialized spelling and its decoded UTF-16 code units for registered secrets.
+Other names keep their normal encoding and safety checks, and string values
+still use the existing redaction rules. Objects and arrays never buffer or
+re-serialize their descendants, including when opaque names occur at several
+levels while event emission holds the session write lock.

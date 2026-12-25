@@ -219,7 +219,7 @@ internal class EventBuilderEmitter {
             source.Line("            throw InvalidOperationException(\"Missing required field '\" + ${Quote(req.Wire)} + \"' on '\" + ${Quote(dtoName)} + \"'.\")")
             source.Line("        }")
         }
-        source.Line("        if let missing = data.ValidateRequiredAssigned(${Quote(dtoName)}, HashSet[Object](ReferenceEqualityComparer.Instance)) {")
+        source.Line("        if let missing = data.ValidateRequiredAssigned(${Quote(dtoName)}, HashSet[Object](ContractReferenceComparer[Object].Instance)) {")
         source.Line("            throw InvalidOperationException(missing)")
         source.Line("        }")
         source.Line("        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.$dtoName)")
@@ -262,7 +262,7 @@ internal class EventBuilderEmitter {
             source.Line("            throw InvalidOperationException(\"Missing required field '\" + ${Quote(req.Wire)} + \"' on event '\" + ${Quote(ev.Tag)} + \"'.\")")
             source.Line("        }")
         }
-        source.Line("        if let missing = data.ValidateRequiredAssigned(\"data\", HashSet[Object](ReferenceEqualityComparer.Instance)) {")
+        source.Line("        if let missing = data.ValidateRequiredAssigned(\"data\", HashSet[Object](ContractReferenceComparer[Object].Instance)) {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + missing)")
         source.Line("        }")
         source.Line("        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.${ev.PayloadName})")
@@ -294,7 +294,7 @@ internal class EventBuilderEmitter {
             symbols.ReserveParameters("$setter($paramType)", []string{"value"})
             source.Line("    public func $setter(value $paramType) $builderName {")
             if prop.Required && !prop.IsValueType && !prop.AllowsNull {
-                source.Line("        ArgumentNullException.ThrowIfNull(value)")
+                source.Line("        if value == nil { throw ArgumentNullException(\"value\") }")
             }
             if prop.BaseKind == "JsonElement" {
                 source.Line("        data.${prop.Member} = value.Clone()")
@@ -311,7 +311,7 @@ internal class EventBuilderEmitter {
                 symbols.ReserveParameters("$setter(${prop.BaseKind}Builder)", []string{"builder"})
                 if prop.Required {
                     source.Line("    public func With${prop.Member}(builder ${prop.BaseKind}Builder) $builderName {")
-                    source.Line("        ArgumentNullException.ThrowIfNull(builder)")
+                    source.Line("        if builder == nil { throw ArgumentNullException(\"builder\") }")
                     source.Line("        return With${prop.Member}(builder.Build())")
                     source.Line("    }\n")
                 } else {
@@ -323,7 +323,7 @@ internal class EventBuilderEmitter {
                 symbols.ReserveParameters("$setter(string)", []string{"value"})
                 if prop.Required {
                     source.Line("    public func With${prop.Member}(value string) $builderName {")
-                    source.Line("        ArgumentNullException.ThrowIfNull(value)")
+                    source.Line("        if value == nil { throw ArgumentNullException(\"value\") }")
                     source.Line("        return With${prop.Member}($enumType(value))")
                     source.Line("    }\n")
                 } else {
@@ -376,7 +376,7 @@ internal class EventBuilderEmitter {
         source.Line("    }\n")
         if checksNested {
             source.Line("    private func ValidatePayloadAssigned() string? {")
-            source.Line("        let visited = HashSet[Object](ReferenceEqualityComparer.Instance)")
+            source.Line("        let visited = HashSet[Object](ContractReferenceComparer[Object].Instance)")
             EmitNestedAssignmentCheck(scalarKind, "payload", "\"data\"", "        ", 0, false)
             source.Line("        return nil\n    }\n")
         }
@@ -392,7 +392,7 @@ internal class EventBuilderEmitter {
 
     private func EmitBuildEnvelope(ev EmittedEventInfo) {
         source.Line("    public func Build(envelope SessionEventEnvelope) ${ev.VariantName} {")
-        source.Line("        ArgumentNullException.ThrowIfNull(envelope)")
+        source.Line("        if envelope == nil { throw ArgumentNullException(\"envelope\") }")
         source.Line("        if envelope.Type != ${Quote(ev.Tag)} {")
         source.Line("            throw ArgumentException(\"Expected envelope type '\" + ${Quote(ev.Tag)} + \"', got '\" + envelope.Type + \"'.\", \"envelope\")")
         source.Line("        }")

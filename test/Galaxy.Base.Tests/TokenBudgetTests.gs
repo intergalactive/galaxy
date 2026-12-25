@@ -1,10 +1,14 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tokens
+import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Collections.Immutable
+import System.Globalization
 import System.Text.Json
 import Xunit
 
@@ -124,14 +128,92 @@ public class TokenBudgetTests {
         let _ = Assert.Throws[ArgumentOutOfRangeException](() -> { let _ = ContextBudget.Effective(0.0, double.NaN, 0.0, 0.0) })
     }
 
-    @Fact
-    public func LongContextUsesDeclaredLimitWithoutLiftingWindowCap() {
-        let response = JsonElement.Parse("[{\"id\":\"fixture\",\"name\":\"fixture\"," +
-            "\"capabilities\":{\"limits\":{\"max_prompt_tokens\":64000,\"max_context_window_tokens\":128000}}," +
-            "\"billing\":{\"token_prices\":{\"long_context\":{\"max_prompt_tokens\":120000}}}}]")
-        let entry = Assert.Single(ModelCatalogEntryReader.ReadList(response, ProviderType.GitHubCopilot))
+    @Theory
+    @InlineData(96000L, 112000L, 96000.0)
+    @InlineData(0L, 112000L, 112000.0)
+    @InlineData(nil, 112000L, 112000.0)
+    @InlineData(0L, 0L, 64000.0)
+    public func LongContextPrefersConfiguredThenStaticWithoutACatalogLimit(
+        declared int64?, staticLimit int64, expected float64) {
+        let entry = ModelCatalogEntry("fixture", "fixture",
+            Capabilities: ModelCatalogCapabilities(Limits: ModelCatalogLimits(MaxPromptTokens: 64000L)),
+            SupportedContextTiers: ImmutableArray.Create(ContextTier.LongContext),
+            StaticLongContextPromptTokens: staticLimit,
+            ConfiguredLongContextPromptTokens: declared)
+        Assert.Equal(expected, ContextBudget.ForModel(entry, 0.0, 0.0, ContextTier.LongContext))
+        Assert.Equal(64000.0, ContextBudget.ForModel(entry, 0.0, 0.0, ContextTier.Default))
+    }
+
+    @Theory
+    @InlineData(90000L, "96000", "120000", 80000L, 90000.0)
+    @InlineData(0L, "96000", "120000", 80000L, 96000.0)
+    @InlineData(nil, "120000", "96000", 80000L, 112000.0)
+    @InlineData(0L, "0", "105000", 80000L, 105000.0)
+    @InlineData(nil, "null", "105000", 80000L, 105000.0)
+    @InlineData(nil, "4294967296", "105000", 80000L, 105000.0)
+    @InlineData(nil, nil, "105000", 80000L, 105000.0)
+    @InlineData(nil, "\"96000\"", "105000.000000000000000000000001", 80000L, 80000.0)
+    @InlineData(nil, "-1", "null", nil, 64000.0)
+    public func CopilotCatalogLimitFallsBetweenDeclaredAndStatic(
+        declared int64?, capability string?, billing string, staticLimit int64?, expected float64) {
+        using let config = ProviderConfiguration.Validate(ProviderConfig{
+            ModelId: "fixture",
+            ModelCapabilities: if let count = declared {
+                JsonElement.Parse("{\"limits\":{\"max_long_context_prompt_tokens\":" +
+                    count.ToString(CultureInfo.InvariantCulture) + "}}")
+            } else { default(JsonElement) }
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        let configured = config.CatalogModel("test", "fixture", 0, true, ModelCatalog.BuiltIn, nil).Entry
+        let discovered = DiscoverLongContextModel(ProviderType.GitHubCopilot, capability, billing)
+        let entry = discovered with {
+            StaticLongContextPromptTokens = staticLimit,
+            ConfiguredLongContextPromptTokens = configured.ConfiguredLongContextPromptTokens
+        }
         Assert.Equal(64000.0, ContextBudget.ForModel(entry, 16000.0, 0.0))
-        Assert.Equal(112000.0, ContextBudget.ForModel(entry, 16000.0, 0.0, ContextTier.LongContext))
+        Assert.Equal(expected, ContextBudget.ForModel(entry, 16000.0, 0.0, ContextTier.LongContext))
+    }
+
+    @Fact
+    public func DiscoveredLongContextCapabilityIsNotAConfiguredOverride() {
+        let entry = DiscoverLongContextModel(ProviderType.OpenAi, "96000", "120000")
+        Assert.Equal(96000L, entry.Capabilities!!.Limits!!.LongContextPromptTokens)
+        Assert.Null(entry.ConfiguredLongContextPromptTokens)
+        Assert.Null(entry.CatalogLongContextPromptTokens)
+        Assert.Null(entry.Billing)
+        Assert.Equal(64000.0, ContextBudget.ForModel(entry, 16000.0, 128000.0, ContextTier.LongContext))
+    }
+
+    @Theory
+    @InlineData(200000L, 128000.0)
+    @InlineData(100000L, 84000.0)
+    public func ServedWindowCanOnlyReduceTheDefaultPromptBudget(servedWindow int64, expected float64) {
+        let entry = ModelCatalogEntry("fixture", "fixture", Capabilities: ModelCatalogCapabilities(
+            Limits: ModelCatalogLimits(ServedContextWindowTokens: servedWindow)))
+        Assert.Equal(128000.0, ContextBudget.ForModel(entry, 16000.0, 128000.0))
+        Assert.Equal(expected, ContextBudget.ForModel(entry, 16000.0, 128000.0, applyServedWindow: true))
+    }
+
+    @Fact
+    public func LongContextStillRespectsTierSupportAndBudgetCaps() {
+        let entry = ModelCatalogEntry("fixture", "fixture",
+            Capabilities: ModelCatalogCapabilities(Limits: ModelCatalogLimits(128000L, 64000L, 16000L, 100000L)),
+            ConfiguredLongContextPromptTokens: 120000L)
+        Assert.Equal(64000.0, ContextBudget.ForModel(entry, 16000.0, 0.0, ContextTier.LongContext))
+        let supported = entry with { SupportedContextTiers = ImmutableArray.Create(ContextTier.LongContext) }
+        Assert.Equal(112000.0, ContextBudget.ForModel(supported, 16000.0, 0.0, ContextTier.LongContext))
+        Assert.Equal(84000.0, ContextBudget.ForModel(supported, 16000.0, 0.0, ContextTier.LongContext, applyServedWindow: true))
+        let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = ContextBudget.ForModel(supported, 16001.0, 0.0, ContextTier.LongContext)
+        })
+    }
+
+    private func DiscoverLongContextModel(providerType string, capability string?, billing string) ModelCatalogEntry {
+        let tier = if capability == nil { "" } else { ",\"max_long_context_prompt_tokens\":" + capability }
+        let response = JsonElement.Parse("[{\"id\":\"fixture\",\"name\":\"fixture\"," +
+            "\"supportedContextTiers\":[\"long_context\"]," +
+            "\"capabilities\":{\"limits\":{\"max_prompt_tokens\":64000,\"max_context_window_tokens\":128000" +
+            tier + "}},\"billing\":{\"token_prices\":{\"long_context\":{\"max_prompt_tokens\":" + billing + "}}}}]")
+        return Assert.Single(ModelCatalogEntryReader.ReadList(response, providerType))
     }
 
     private func Estimator(model string) ModelTokenEstimator ->

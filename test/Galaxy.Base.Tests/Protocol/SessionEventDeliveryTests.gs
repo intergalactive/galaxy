@@ -47,6 +47,25 @@ public class SessionEventDeliveryTests {
     }
 
     @Fact
+    public async func LiveDeliveryPreservesPublicOpaqueNamesAndStripsPrivateOnes() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        using let lease = engine.Process.Redaction.Register("fixture-secret")
+        let _ = await Emit(session, "session.info", "{\"infoType\":\"notification\",\"message\":\"opaque\"," +
+            "\"public\\udC00\":\"fixture-secret\"," +
+            "\"\\u005f_galaxy\\uDFFF\":1,\"__galaxyInternal\":2,\"nested\":{\"__galaxyCaller\":3}}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("session.info", delivered.GetProperty("type").GetString())
+        Assert.Equal("{\"infoType\":\"notification\",\"message\":\"opaque\",\"public\\udC00\":\"******\",\"nested\":{\"__galaxyCaller\":3}}",
+            delivered.GetProperty("data").GetRawText())
+    }
+
+    @Fact
     public async func InitialFanoutReleasesRoutingGateAfterThirtyTwoHandoffs() Task {
         await using let engine = Open()
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
@@ -96,6 +115,28 @@ public class SessionEventDeliveryTests {
 
     private func ReadAttachmentData(data JsonElement) string? ->
         data.GetProperty("attachments")[0].GetProperty("data").GetString()
+
+    @Fact
+    public async func LiveToolResultInlinesAssetPastOpaquePrefixSiblings() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        let _ = await Emit(session, "session.binary_asset",
+            "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}")
+        let _ = await Emit(session, "tool.execution_complete",
+            "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"assetId\":\"asset\"}],\"bina\\ud800ryResultsForLlm\":[]}," +
+            "\"res\\ud800ult\":false}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("tool.execution_complete", delivered.GetProperty("type").GetString())
+        let expected = "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}]," +
+            "\"bina\\ud800ryResultsForLlm\":[]},\"res\\ud800ult\":false}"
+        Assert.Equal(expected, delivered.GetProperty("data").GetRawText())
+        Assert.Equal(expected, session.Route!!.Events.ReadPublicHistory()[0].Data.GetRawText())
+    }
 
     @Fact
     public async func FiltersStreamingAndExternalizesReferences() Task {
@@ -293,6 +334,7 @@ public class SessionEventDeliveryTests {
         lock engine.SessionGate {
             clock.Advance(TimeSpan.FromSeconds(seconds))
             attachment.Dispose()
+            Assert.Equal(expired, session.EventDelivery.HasFailed)
             clock.Advance(TimeSpan.FromSeconds(120 - seconds))
         }
         if expired {
@@ -387,6 +429,113 @@ public class SessionEventDeliveryTests {
     }
 
     @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func AdmissionOverflowFencesBlockedSelection(countBytes bool, includePending bool) Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let data = "{\"text\":\"" + String('x', 1_050) + "\"}"
+        // Two publications fit even when one has the full wire envelope; three raw payloads do not.
+        if countBytes { session.EventDelivery.MaxPendingBytes = 3_000 }
+        else { session.EventDelivery.MaxPendingEntries = 2 }
+
+        let unobserved = await Emit(session, "fixture.unobserved", data, true)
+        await unobserved.Publication.WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        using let _ = ready.AttachSession(session)
+        using let pendingAttachment = if includePending { stalled.AttachSession(session) } else { nil }
+        if includePending {
+            let _ = await Emit(session, "fixture.pending", data, true)
+            Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+        }
+
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        try {
+            let active = await Emit(session, "fixture.selecting", data, true).WaitAsync(watchdog)
+            await active.Publication.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+            await entered.Task.WaitAsync(watchdog)
+            if !includePending {
+                let queued = await Emit(session, "fixture.queued", data, true).WaitAsync(watchdog)
+                await queued.Publication.WaitAsync(watchdog)
+            }
+            Assert.False(session.EventDelivery.HasFailed)
+            let overflow = await Emit(session, "fixture.overflow", data, true).WaitAsync(watchdog)
+            await overflow.Publication.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.Null(engine.FindSession(session.PublicId))
+        } finally { release.SetResult() }
+        Assert.True(ready.RequestOutput.Complete())
+        await ready.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(frames.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData("__galaxyNonObjectiveContinuationCount")
+    @InlineData("__galaxyContinuationLease")
+    @InlineData("__galaxyOriginatingMessageId")
+    public async func PrivateUserControlsCountTowardAdmissionBytes(field string) Task {
+        await using let engine = Open(ManualTimeProvider())
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        session.EventDelivery.MaxPendingBytes = 1_000
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        try {
+            let active = await Emit(session, "fixture.selecting", ephemeral: true).WaitAsync(watchdog)
+            await Task.WhenAll(active.Publication, entered.Task).WaitAsync(watchdog)
+
+            let data = "{\"content\":\"\",\"" + field + "\":\"" + String('x', 1_100) + "\"}"
+            let queued = await Emit(session, "user.message", data, true).WaitAsync(watchdog)
+            await queued.Publication.WaitAsync(watchdog)
+            Assert.False(queued.Snapshot().Data.TryGetProperty(field, out _))
+            Assert.True(session.EventDelivery.HasFailed)
+            await session.CloseCompletion.WaitAsync(watchdog)
+        } finally { release.SetResult() }
+    }
+
+    @Fact
+    public async func DetachingDuringEncodingReleasesTheRawReservation() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let attachment = connection.AttachSession(session, borrowed: true)
+        let encoded = Counter()
+        session.EventDelivery.MaxPendingBytes = 450
+        session.EventDelivery.OnEncodeForTest = () -> {
+            encoded.Increment()
+            attachment.Dispose()
+        }
+
+        let data = "{\"text\":\"" + String('x', 300) + "\"}"
+        let record = await Emit(session, "fixture.detached", data, true)
+        await record.Publication.WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        Assert.Equal(1, encoded.Value)
+        Assert.False(session.EventDelivery.HasFailed)
+
+        session.EventDelivery.OnEncodeForTest = nil
+        using let _ = connection.AttachSession(session, borrowed: true)
+        let _ = await Emit(session, "fixture.after_detach", ephemeral: true)
+        Assert.Equal("fixture.after_detach", (await NextEvent(frames)).GetProperty("type").GetString())
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public async func RetainedBacklogOverflowFailsClosed(countBytes bool) Task {
@@ -411,6 +560,167 @@ public class SessionEventDeliveryTests {
         await session.CloseCompletion.WaitAsync(watchdog)
         Assert.True(session.EventDelivery.HasFailed)
         Assert.Null(engine.FindSession(session.PublicId))
+    }
+
+    @Fact
+    public async func WithdrawalLedgerOverflowFencesIdleWhileSelectionIsBlocked() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let first = engine.OpenConnection()
+        using let second = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let events = session.Route!!.Events
+        let _ = await Emit(session, "user.message", "{\"content\":\"\",\"messageId\":\"waiting\"}")
+        let waiting = events.WaitForMessageAsync("waiting", CancellationToken.None)
+        await events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+
+        let selection = HoldPoint()
+        let closing = HoldPoint()
+        session.EventDelivery.BeforeSelectionForTest = selection.Hold
+        session.EventDelivery.BeforeFailureCloseForTest = closing.Hold
+        try {
+            // Each publication contributes two withdrawals but takes only one backlog entry.
+            for _ in 0 ... (EventCoreLimits.PendingDeliveryEntries / 2) {
+                using let _ = first.AttachSession(session, borrowed: true)
+                using let _ = second.AttachSession(session, borrowed: true)
+                let record = await Emit(session, "fixture.unselected", ephemeral: true).WaitAsync(watchdog)
+                await record.Publication.WaitAsync(watchdog)
+            }
+            await selection.Entered.Task.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+
+            {
+                using let _ = first.AttachSession(session, borrowed: true)
+                let record = await Emit(session, "fixture.overflow", ephemeral: true).WaitAsync(watchdog)
+                await record.Publication.WaitAsync(watchdog)
+            }
+            let lastRecorded = events.LastRecordedSequence
+            Assert.False(await events.TryEmitSessionIdleAsync(false, "interactive", commit -> commit(), CancellationToken.None)
+                .WaitAsync(watchdog))
+            Assert.Equal(lastRecorded, events.LastRecordedSequence)
+            Assert.False(waiting.IsCompleted)
+            Assert.True(session.EventDelivery.HasFailed)
+            await closing.Entered.Task.WaitAsync(watchdog)
+        } finally {
+            selection.Resume()
+            closing.Resume()
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiting.WaitAsync(watchdog))
+    }
+
+    @Fact
+    public async func DeliveryOverflowWinsAfterIdleEligibilityBeforeCommit() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let _ = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let route = session.Route!!
+        let drainer = route.QueueAndTurn.Drainer
+        let _ = await route.QueueAndTurn.Queue.EnqueueResumePendingAsync()
+        let _ = await Emit(session, "user.message", "{\"content\":\"\",\"messageId\":\"waiting\"}")
+        let waiting = route.Events.WaitForMessageAsync("waiting", CancellationToken.None)
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        drainer.Driver.SetOrThrow(ContinueDriver())
+        using let feed = route.Events.SubscribeBroadcast()
+        using let _ = connection.AttachSession(session)
+        session.EventDelivery.MaxPendingBytes = 600
+
+        let encoding = HoldPoint()
+        let idleCommit = HoldPoint()
+        let closing = HoldPoint()
+        session.EventDelivery.OnEncodeForTest = encoding.Hold
+        route.Events.BeforeIdleCommitForTest = idleCommit.Hold
+        session.EventDelivery.BeforeFailureCloseForTest = closing.Hold
+        try {
+            // The raw publication and the drainer's small events fit, but the encoded body does not.
+            let data = "{\"text\":\"" + String('x', 410) + "\"}"
+            let _ = await Emit(session, "fixture.oversize", data, true).WaitAsync(watchdog)
+            await encoding.Entered.Task.WaitAsync(watchdog)
+            let draining = drainer.TryDrainAsync()
+            await idleCommit.Entered.Task.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+            let lastRecorded = route.Events.LastRecordedSequence
+
+            encoding.Resume()
+            await closing.Entered.Task.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+            Assert.Same(session, engine.FindSession(session.PublicId))
+            idleCommit.Resume()
+            Assert.True(await draining.WaitAsync(watchdog))
+            Assert.True(drainer.IsProcessing)
+            Assert.Equal(lastRecorded, route.Events.LastRecordedSequence)
+            Assert.False(waiting.IsCompleted)
+            while feed.TryRead(out let record) {
+                Assert.False(record.Type is "session.idle" or "session.run_settled", record.Type)
+            }
+        } finally {
+            encoding.Resume()
+            idleCommit.Resume()
+            closing.Resume()
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiting.WaitAsync(watchdog))
+    }
+
+    @Fact
+    public async func AttachmentDuringIdleCommitReceivesBothRecords() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let events = session.Route!!.Events
+        let stored = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let resume = ManualResetEventSlim(false)
+        events.IdlePairPauseForTest = (stored, resume)
+        let writing = Task.Run[RecordedSessionEvent](() -> events.EmitSessionIdleAsync(false, "interactive", CancellationToken.None))
+        try {
+            await stored.Task.WaitAsync(watchdog)
+            let _ = await Task.Run[SessionAttachment](() -> connection.AttachSession(session)).WaitAsync(watchdog)
+        } finally {
+            resume.Set()
+            let _ = await writing.WaitAsync(watchdog)
+        }
+
+        Assert.Equal("session.idle", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.Equal("session.run_settled", (await NextEvent(frames)).GetProperty("type").GetString())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EncodedByteLimitAppliesWithEveryWriterReady(oneByteOver bool) Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let first = engine.OpenConnection()
+        using let second = engine.OpenConnection()
+        let firstFrames = Capture(first)
+        let secondFrames = Capture(second)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = first.AttachSession(session)
+        using let _ = second.AttachSession(session)
+
+        // Ephemeral baseline and candidate have the same envelope lengths and no durable parent.
+        let _ = await Emit(session, "fixture.bytes", ephemeral: true)
+        let cap = (await Next(firstFrames)).Length
+        let _ = await Next(secondFrames)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        session.EventDelivery.MaxPendingBytes = cap
+        let _ = await Emit(session, if oneByteOver { "fixture.bytesx" } else { "fixture.bytes" }, ephemeral: true)
+
+        if !oneByteOver {
+            Assert.Equal(cap, (await Next(firstFrames)).Length)
+            Assert.Equal(cap, (await Next(secondFrames)).Length)
+            Assert.False(session.EventDelivery.HasFailed)
+            return
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.True(session.EventDelivery.HasFailed)
+        Assert.True(first.RequestOutput.Complete())
+        Assert.True(second.RequestOutput.Complete())
+        await Task.WhenAll(first.RequestOutput.Completion, second.RequestOutput.Completion).WaitAsync(watchdog)
+        Assert.False(firstFrames.TryRead(out _))
+        Assert.False(secondFrames.TryRead(out _))
     }
 
     @Fact
@@ -508,6 +818,23 @@ public class SessionEventDeliveryTests {
         private var value int32
         internal prop Value int32 -> Volatile.Read(in value)
         internal func Increment() { let _ = Interlocked.Increment(ref value) }
+    }
+
+    private class HoldPoint {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Hold() {
+            let _ = Entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+
+        internal func Resume() { let _ = release.TrySetResult() }
+    }
+
+    private class ContinueDriver : IRunDriver {
+        public func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] ->
+            Task.FromResult[DrainStep](DrainStep.Continue())
     }
 
     private class IdentityEncoder : IFrameEncoder {

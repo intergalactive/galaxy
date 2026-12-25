@@ -11,7 +11,8 @@ from checkpoint_p02 import RIDS
 
 DEFAULT_PR_RIDS = ("linux-x64", "linux-musl-arm64", "win-x64")
 RID_MAP = Path(__file__).with_name("rid-change-map.json")
-DOC_FILES = {"README.md", "CONTRIBUTING.md", "docs/ci-budgets.md", "schema/README.md"}
+DOC_FILES = {"README.md", "CONTRIBUTING.md", "docs/ci-budgets.md", "schema/README.md",
+             "bench/README.md", "strings/README.md", "spikes/README.md"}
 DOC_TREES = ("docs/adr/", "docs/checkpoints/", "docs/protocol/", "docs/runtime/",
              "docs/sdk/", "docs/verify/")
 # This document ships in the SDK package.

@@ -49,7 +49,9 @@ public sealed class NativeContractRoute {
                 paramRules IEnumerable[NativeParamRule]? = nil) {
         WireName = wireName
         Scope = methodScope
-        ImplementationPath = Array.AsReadOnly(implementationPath.Split('.'))
+        let parts = List[string]()
+        for part in implementationPath.Split('.') { parts.Add(part!!) }
+        ImplementationPath = parts.AsReadOnly()
         DeclaresParams = declaresParams
         ImplementationNameOverride = implementationNameOverride
         Access = access
@@ -69,6 +71,7 @@ public shared class NativeRouterTable {
         NativeContractRoute("runtime.getSchema", "server", "runtime.getSchema", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
         NativeContractRoute("runtime.shutdown", "server", "runtime.shutdown", true, nil, ContractAccess(false, true, false), "stable", "core", "public", false),
         NativeContractRoute("secrets.addFilterValues", "server", "secrets.addFilterValues", true, nil, ContractAccess(false, false, false), "experimental", "secrets", "public", false),
+        NativeContractRoute("session.create", "server", "session.create", true, nil, ContractAccess(false, true, false), "stable", "core", "public", true, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("contextTier", false, nil, nil, true, nil), NativeParamRule("infiniteSessions", false, nil, nil, true, nil), NativeParamRule("includedBuiltinAgents", false, nil, nil, true, nil), NativeParamRule("excludedBuiltinAgents", false, nil, nil, true, nil), NativeParamRule("enableConfigDiscovery", false, nil, nil, true, nil), NativeParamRule("skipCustomInstructions", false, nil, nil, true, nil), NativeParamRule("skipEmbeddingRetrieval", false, nil, nil, true, nil), NativeParamRule("trustWorkingDirectory", false, nil, nil, true, nil)})}),
         NativeContractRoute("session.event", "clientSession", "session.event", true, nil, ContractAccess(false, false, false), "stable", "core", "public", true, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("event", false, nil, nil, false, nil, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule(nil, false, "type", "session.error", false, nil, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("data", false, nil, nil, false, nil, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("stack", false, nil, nil, true, nil), NativeParamRule("statusCode", false, nil, nil, true, nil), NativeParamRule("providerCallId", false, nil, nil, true, nil), NativeParamRule("url", false, nil, nil, true, nil)})})})}, branchMatch: NativeParamBranchMatch.NonNull)})})})}),
         NativeContractRoute("status.get", "server", "status.get", true, nil, ContractAccess(false, false, false), "stable", "core", "public", true),
     })

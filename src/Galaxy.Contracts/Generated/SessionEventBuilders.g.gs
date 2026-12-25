@@ -81,6 +81,14 @@ public partial class AssistantMessageData {
                 index0++
             }
         }
+        if let nested0 = ToolRequestMetadata {
+            var index0 = 0
+            for item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "toolRequestMetadata" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]" + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "toolRequestMetadata" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]", visited) { return err }
+                index0++
+            }
+        }
         return nil
     }
 }
@@ -101,6 +109,14 @@ public partial class AssistantToolRequest {
         if Name == nil {
             return "Missing required field '" + path + "." + "name" + "'."
         }
+        return nil
+    }
+}
+
+public partial class AssistantToolRequestMetadata {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
         return nil
     }
 }
@@ -1540,6 +1556,119 @@ public partial class SystemMessageMetadata {
     }
 }
 
+public partial class ToolExecutionCompleteData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasToolCallId {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if ToolCallId == nil {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if !_hasSuccess {
+            return "Missing required field '" + path + "." + "success" + "'."
+        }
+        if let nested0 = Result {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "result", visited) { return err }
+        }
+        if let nested0 = Error {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "error", visited) { return err }
+        }
+        if let nested0 = FileEdits {
+            var index0 = 0
+            for item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "fileEdits" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]" + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "fileEdits" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]", visited) { return err }
+                index0++
+            }
+        }
+        return nil
+    }
+}
+
+public partial class ToolExecutionError {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasMessage {
+            return "Missing required field '" + path + "." + "message" + "'."
+        }
+        if Message == nil {
+            return "Missing required field '" + path + "." + "message" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class ToolExecutionFileEdit {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasKind {
+            return "Missing required field '" + path + "." + "kind" + "'."
+        }
+        if Kind == nil {
+            return "Missing required field '" + path + "." + "kind" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class ToolExecutionResult {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasContent {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if Content == nil {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class ToolExecutionShellInfo {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasPossiblePaths {
+            return "Missing required field '" + path + "." + "possiblePaths" + "'."
+        }
+        if PossiblePaths == nil {
+            return "Missing required field '" + path + "." + "possiblePaths" + "'."
+        }
+        if !_hasHasWriteFileRedirection {
+            return "Missing required field '" + path + "." + "hasWriteFileRedirection" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class ToolExecutionStartData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasToolCallId {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if ToolCallId == nil {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if !_hasToolName {
+            return "Missing required field '" + path + "." + "toolName" + "'."
+        }
+        if ToolName == nil {
+            return "Missing required field '" + path + "." + "toolName" + "'."
+        }
+        if let nested0 = ShellToolInfo {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "shellToolInfo", visited) { return err }
+        }
+        return nil
+    }
+}
+
 public partial class UserMessageData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1617,7 +1746,7 @@ public partial class AccountingSnapshotBuilder {
     }
 
     public func Build() AccountingSnapshot {
-        if let missing = data.ValidateRequiredAssigned("AccountingSnapshot", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("AccountingSnapshot", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AccountingSnapshot)
@@ -1654,7 +1783,7 @@ public partial class AgentMetricBuilder {
     }
 
     public func Build() AgentMetric {
-        if let missing = data.ValidateRequiredAssigned("AgentMetric", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("AgentMetric", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AgentMetric)
@@ -1675,14 +1804,14 @@ public partial class AssistantToolRequestBuilder {
     }
 
     public func WithToolCallId(value string) AssistantToolRequestBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ToolCallId = value
         hasToolCallId = true
         return this
     }
 
     public func WithName(value string) AssistantToolRequestBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Name = value
         hasName = true
         return this
@@ -1735,11 +1864,35 @@ public partial class AssistantToolRequestBuilder {
         if !hasName {
             throw InvalidOperationException("Missing required field '" + "name" + "' on '" + "AssistantToolRequest" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("AssistantToolRequest", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("AssistantToolRequest", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolRequest)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantToolRequest)
+    }
+}
+
+public partial class AssistantToolRequestMetadataBuilder {
+    private let data AssistantToolRequestMetadata = AssistantToolRequestMetadata()
+
+    public init() { }
+
+    public func WithRawArguments(value string?) AssistantToolRequestMetadataBuilder {
+        data.RawArguments = value
+        return this
+    }
+
+    public func WithArgumentsTruncated(value bool?) AssistantToolRequestMetadataBuilder {
+        data.ArgumentsTruncated = value
+        return this
+    }
+
+    public func Build() AssistantToolRequestMetadata {
+        if let missing = data.ValidateRequiredAssigned("AssistantToolRequestMetadata", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolRequestMetadata)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantToolRequestMetadata)
     }
 }
 
@@ -1754,7 +1907,7 @@ public partial class LegacyMessageAttachmentDirectoryDataBuilder {
     }
 
     public func WithType(value string) LegacyMessageAttachmentDirectoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -1779,7 +1932,7 @@ public partial class LegacyMessageAttachmentDirectoryDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "LegacyMessageAttachmentDirectoryData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("LegacyMessageAttachmentDirectoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("LegacyMessageAttachmentDirectoryData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.LegacyMessageAttachmentDirectoryData)
@@ -1798,7 +1951,7 @@ public partial class LegacyMessageAttachmentExtensionContextDataBuilder {
     }
 
     public func WithType(value string) LegacyMessageAttachmentExtensionContextDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -1843,7 +1996,7 @@ public partial class LegacyMessageAttachmentExtensionContextDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "LegacyMessageAttachmentExtensionContextData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("LegacyMessageAttachmentExtensionContextData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("LegacyMessageAttachmentExtensionContextData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.LegacyMessageAttachmentExtensionContextData)
@@ -1862,7 +2015,7 @@ public partial class LegacyMessageAttachmentSelectionDataBuilder {
     }
 
     public func WithType(value string) LegacyMessageAttachmentSelectionDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -1892,7 +2045,7 @@ public partial class LegacyMessageAttachmentSelectionDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "LegacyMessageAttachmentSelectionData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("LegacyMessageAttachmentSelectionData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("LegacyMessageAttachmentSelectionData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.LegacyMessageAttachmentSelectionData)
@@ -1911,7 +2064,7 @@ public partial class MessageAttachmentBlobDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentBlobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -1951,7 +2104,7 @@ public partial class MessageAttachmentBlobDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentBlobData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentBlobData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentBlobData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentBlobData)
@@ -1970,7 +2123,7 @@ public partial class MessageAttachmentDirectoryDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentDirectoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -1990,7 +2143,7 @@ public partial class MessageAttachmentDirectoryDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentDirectoryData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentDirectoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentDirectoryData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData)
@@ -2009,7 +2162,7 @@ public partial class MessageAttachmentExtensionContextDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentExtensionContextDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2049,7 +2202,7 @@ public partial class MessageAttachmentExtensionContextDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentExtensionContextData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentExtensionContextData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentExtensionContextData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData)
@@ -2068,7 +2221,7 @@ public partial class MessageAttachmentFileDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2113,7 +2266,7 @@ public partial class MessageAttachmentFileDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentFileData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentFileData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentFileData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentFileData)
@@ -2132,7 +2285,7 @@ public partial class MessageAttachmentGithubActionsJobDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2172,7 +2325,7 @@ public partial class MessageAttachmentGithubActionsJobDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubActionsJobData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubActionsJobData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubActionsJobData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData)
@@ -2191,7 +2344,7 @@ public partial class MessageAttachmentGithubCommitDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2226,7 +2379,7 @@ public partial class MessageAttachmentGithubCommitDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubCommitData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubCommitData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubCommitData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData)
@@ -2245,7 +2398,7 @@ public partial class MessageAttachmentGithubFileDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2280,7 +2433,7 @@ public partial class MessageAttachmentGithubFileDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubFileData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubFileData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubFileData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData)
@@ -2299,7 +2452,7 @@ public partial class MessageAttachmentGithubFileDiffDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubFileDiffDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2324,7 +2477,7 @@ public partial class MessageAttachmentGithubFileDiffDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubFileDiffData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubFileDiffData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubFileDiffData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData)
@@ -2343,7 +2496,7 @@ public partial class MessageAttachmentGithubReferenceDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2378,7 +2531,7 @@ public partial class MessageAttachmentGithubReferenceDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubReferenceData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubReferenceData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubReferenceData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData)
@@ -2397,7 +2550,7 @@ public partial class MessageAttachmentGithubReleaseDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2432,7 +2585,7 @@ public partial class MessageAttachmentGithubReleaseDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubReleaseData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubReleaseData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubReleaseData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData)
@@ -2451,7 +2604,7 @@ public partial class MessageAttachmentGithubRepositoryDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubRepositoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2486,7 +2639,7 @@ public partial class MessageAttachmentGithubRepositoryDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubRepositoryData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubRepositoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubRepositoryData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData)
@@ -2505,7 +2658,7 @@ public partial class MessageAttachmentGithubSnippetDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2550,7 +2703,7 @@ public partial class MessageAttachmentGithubSnippetDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubSnippetData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubSnippetData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubSnippetData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData)
@@ -2569,7 +2722,7 @@ public partial class MessageAttachmentGithubTreeComparisonDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2594,7 +2747,7 @@ public partial class MessageAttachmentGithubTreeComparisonDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubTreeComparisonData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubTreeComparisonData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubTreeComparisonData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData)
@@ -2613,7 +2766,7 @@ public partial class MessageAttachmentGithubUrlDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentGithubUrlDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2628,7 +2781,7 @@ public partial class MessageAttachmentGithubUrlDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubUrlData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubUrlData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubUrlData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData)
@@ -2647,7 +2800,7 @@ public partial class MessageAttachmentSelectionDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentSelectionDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2662,7 +2815,7 @@ public partial class MessageAttachmentSelectionDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentSelectionData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentSelectionData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentSelectionData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentSelectionData)
@@ -2681,7 +2834,7 @@ public partial class MessageAttachmentSessionReferenceDataBuilder {
     }
 
     public func WithType(value string) MessageAttachmentSessionReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -2701,7 +2854,7 @@ public partial class MessageAttachmentSessionReferenceDataBuilder {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentSessionReferenceData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageAttachmentSessionReferenceData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentSessionReferenceData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData)
@@ -2755,7 +2908,7 @@ public partial class MessageCodeContextBuilder {
     }
 
     public func Build() MessageCodeContext {
-        if let missing = data.ValidateRequiredAssigned("MessageCodeContext", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageCodeContext", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageCodeContext)
@@ -2778,21 +2931,21 @@ public partial class MessageResponsesReasoningBuilder {
     }
 
     public func WithModel(value string) MessageResponsesReasoningBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Model = value
         hasModel = true
         return this
     }
 
     public func WithInitialEffort(value string) MessageResponsesReasoningBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.InitialEffort = value
         hasInitialEffort = true
         return this
     }
 
     public func WithEffort(value string) MessageResponsesReasoningBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Effort = value
         hasEffort = true
         return this
@@ -2808,7 +2961,7 @@ public partial class MessageResponsesReasoningBuilder {
         if !hasEffort {
             throw InvalidOperationException("Missing required field '" + "effort" + "' on '" + "MessageResponsesReasoning" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("MessageResponsesReasoning", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("MessageResponsesReasoning", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageResponsesReasoning)
@@ -2829,26 +2982,26 @@ public partial class ModelMetricBuilder {
     }
 
     public func WithRequests(value ModelMetricRequests) ModelMetricBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Requests = value
         hasRequests = true
         return this
     }
 
     public func WithRequests(builder ModelMetricRequestsBuilder) ModelMetricBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithRequests(builder.Build())
     }
 
     public func WithUsage(value ModelMetricUsage) ModelMetricBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Usage = value
         hasUsage = true
         return this
     }
 
     public func WithUsage(builder ModelMetricUsageBuilder) ModelMetricBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithUsage(builder.Build())
     }
 
@@ -2859,7 +3012,7 @@ public partial class ModelMetricBuilder {
         if !hasUsage {
             throw InvalidOperationException("Missing required field '" + "usage" + "' on '" + "ModelMetric" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ModelMetric", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ModelMetric", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelMetric)
@@ -2892,7 +3045,7 @@ public partial class ModelMetricRequestsBuilder {
         if !hasCount {
             throw InvalidOperationException("Missing required field '" + "count" + "' on '" + "ModelMetricRequests" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ModelMetricRequests", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ModelMetricRequests", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelMetricRequests)
@@ -2958,7 +3111,7 @@ public partial class ModelMetricUsageBuilder {
         if !hasCacheWrite {
             throw InvalidOperationException("Missing required field '" + "cacheWrite" + "' on '" + "ModelMetricUsage" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ModelMetricUsage", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ModelMetricUsage", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelMetricUsage)
@@ -2989,7 +3142,7 @@ public partial class PermissionRecoveryAttemptBuilder {
     }
 
     public func WithAttemptId(value string) PermissionRecoveryAttemptBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.AttemptId = value
         hasAttemptId = true
         return this
@@ -3002,35 +3155,35 @@ public partial class PermissionRecoveryAttemptBuilder {
     }
 
     public func WithPermissionKind(value string) PermissionRecoveryAttemptBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.PermissionKind = value
         hasPermissionKind = true
         return this
     }
 
     public func WithRequestFingerprint(value string) PermissionRecoveryAttemptBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.RequestFingerprint = value
         hasRequestFingerprint = true
         return this
     }
 
     public func WithRelation(value string) PermissionRecoveryAttemptBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Relation = value
         hasRelation = true
         return this
     }
 
     public func WithDisposition(value string) PermissionRecoveryAttemptBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Disposition = value
         hasDisposition = true
         return this
     }
 
     public func WithReason(value string) PermissionRecoveryAttemptBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Reason = value
         hasReason = true
         return this
@@ -3063,7 +3216,7 @@ public partial class PermissionRecoveryAttemptBuilder {
         if !hasReason {
             throw InvalidOperationException("Missing required field '" + "reason" + "' on '" + "PermissionRecoveryAttempt" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("PermissionRecoveryAttempt", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("PermissionRecoveryAttempt", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionRecoveryAttempt)
@@ -3118,7 +3271,7 @@ public partial class PermissionRecoveryRunStateBuilder {
         if !hasTerminalOutcomeClaimed {
             throw InvalidOperationException("Missing required field '" + "terminalOutcomeClaimed" + "' on '" + "PermissionRecoveryRunState" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("PermissionRecoveryRunState", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("PermissionRecoveryRunState", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionRecoveryRunState)
@@ -3141,21 +3294,21 @@ public partial class ResponsesReasoningBuilder {
     }
 
     public func WithModel(value string) ResponsesReasoningBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Model = value
         hasModel = true
         return this
     }
 
     public func WithInitialEffort(value string) ResponsesReasoningBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.InitialEffort = value
         hasInitialEffort = true
         return this
     }
 
     public func WithEffort(value string) ResponsesReasoningBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Effort = value
         hasEffort = true
         return this
@@ -3171,7 +3324,7 @@ public partial class ResponsesReasoningBuilder {
         if !hasEffort {
             throw InvalidOperationException("Missing required field '" + "effort" + "' on '" + "ResponsesReasoning" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ResponsesReasoning", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ResponsesReasoning", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ResponsesReasoning)
@@ -3192,7 +3345,7 @@ public partial class SendAttachmentBlobDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentBlobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -3214,7 +3367,7 @@ public partial class SendAttachmentBlobDataBuilder {
     }
 
     public func WithMimeType(value string) SendAttachmentBlobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.MimeType = value
         hasMimeType = true
         return this
@@ -3237,7 +3390,7 @@ public partial class SendAttachmentBlobDataBuilder {
         if !hasMimeType {
             throw InvalidOperationException("Missing required field '" + "mimeType" + "' on '" + "SendAttachmentBlobData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentBlobData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentBlobData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentBlobData)
@@ -3258,14 +3411,14 @@ public partial class SendAttachmentDirectoryDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentDirectoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithPath(value string) SendAttachmentDirectoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Path = value
         hasPath = true
         return this
@@ -3288,7 +3441,7 @@ public partial class SendAttachmentDirectoryDataBuilder {
         if !hasPath {
             throw InvalidOperationException("Missing required field '" + "path" + "' on '" + "SendAttachmentDirectoryData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentDirectoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentDirectoryData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentDirectoryData)
@@ -3313,14 +3466,14 @@ public partial class SendAttachmentExtensionContextDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentExtensionContextDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithExtensionId(value string) SendAttachmentExtensionContextDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ExtensionId = value
         hasExtensionId = true
         return this
@@ -3337,14 +3490,14 @@ public partial class SendAttachmentExtensionContextDataBuilder {
     }
 
     public func WithTitle(value string) SendAttachmentExtensionContextDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Title = value
         hasTitle = true
         return this
     }
 
     public func WithCapturedAt(value string) SendAttachmentExtensionContextDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.CapturedAt = value
         hasCapturedAt = true
         return this
@@ -3368,7 +3521,7 @@ public partial class SendAttachmentExtensionContextDataBuilder {
         if !hasCapturedAt {
             throw InvalidOperationException("Missing required field '" + "capturedAt" + "' on '" + "SendAttachmentExtensionContextData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentExtensionContextData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentExtensionContextData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentExtensionContextData)
@@ -3389,14 +3542,14 @@ public partial class SendAttachmentFileDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithPath(value string) SendAttachmentFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Path = value
         hasPath = true
         return this
@@ -3448,7 +3601,7 @@ public partial class SendAttachmentFileDataBuilder {
         if !hasPath {
             throw InvalidOperationException("Missing required field '" + "path" + "' on '" + "SendAttachmentFileData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentFileData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentFileData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentFileData)
@@ -3487,7 +3640,7 @@ public partial class SendAttachmentFileDataLineRangeBuilder {
         if !hasEnd {
             throw InvalidOperationException("Missing required field '" + "end" + "' on '" + "SendAttachmentFileDataLineRange" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentFileDataLineRange", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentFileDataLineRange", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentFileDataLineRange)
@@ -3516,35 +3669,35 @@ public partial class SendAttachmentGithubActionsJobDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithOwner(value string) SendAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithJobName(value string) SendAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.JobName = value
         hasJobName = true
         return this
     }
 
     public func WithWorkflowName(value string) SendAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.WorkflowName = value
         hasWorkflowName = true
         return this
@@ -3556,7 +3709,7 @@ public partial class SendAttachmentGithubActionsJobDataBuilder {
     }
 
     public func WithUrl(value string) SendAttachmentGithubActionsJobDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -3581,7 +3734,7 @@ public partial class SendAttachmentGithubActionsJobDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubActionsJobData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubActionsJobData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubActionsJobData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubActionsJobData)
@@ -3610,42 +3763,42 @@ public partial class SendAttachmentGithubCommitDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithOwner(value string) SendAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithOid(value string) SendAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Oid = value
         hasOid = true
         return this
     }
 
     public func WithMessage(value string) SendAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Message = value
         hasMessage = true
         return this
     }
 
     public func WithUrl(value string) SendAttachmentGithubCommitDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -3670,7 +3823,7 @@ public partial class SendAttachmentGithubCommitDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubCommitData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubCommitData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubCommitData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubCommitData)
@@ -3699,42 +3852,42 @@ public partial class SendAttachmentGithubFileDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithOwner(value string) SendAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithPath(value string) SendAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Path = value
         hasPath = true
         return this
     }
 
     public func WithRef(value string) SendAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Ref = value
         hasRef = true
         return this
     }
 
     public func WithUrl(value string) SendAttachmentGithubFileDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -3759,7 +3912,7 @@ public partial class SendAttachmentGithubFileDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubFileData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubFileData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubFileData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubFileData)
@@ -3780,7 +3933,7 @@ public partial class SendAttachmentGithubFileDiffDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubFileDiffDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
@@ -3805,7 +3958,7 @@ public partial class SendAttachmentGithubFileDiffDataBuilder {
     }
 
     public func WithUrl(value string) SendAttachmentGithubFileDiffDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -3818,7 +3971,7 @@ public partial class SendAttachmentGithubFileDiffDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubFileDiffData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubFileDiffData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubFileDiffData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubFileDiffData)
@@ -3843,28 +3996,28 @@ public partial class SendAttachmentGithubFileSideBuilder {
     }
 
     public func WithOwner(value string) SendAttachmentGithubFileSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubFileSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithPath(value string) SendAttachmentGithubFileSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Path = value
         hasPath = true
         return this
     }
 
     public func WithRef(value string) SendAttachmentGithubFileSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Ref = value
         hasRef = true
         return this
@@ -3883,7 +4036,7 @@ public partial class SendAttachmentGithubFileSideBuilder {
         if !hasRef {
             throw InvalidOperationException("Missing required field '" + "ref" + "' on '" + "SendAttachmentGithubFileSide" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubFileSide", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubFileSide", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubFileSide)
@@ -3912,35 +4065,35 @@ public partial class SendAttachmentGithubReferenceDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithTitle(value string) SendAttachmentGithubReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Title = value
         hasTitle = true
         return this
     }
 
     public func WithReferenceType(value string) SendAttachmentGithubReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ReferenceType = value
         hasReferenceType = true
         return this
     }
 
     public func WithState(value string) SendAttachmentGithubReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.State = value
         hasState = true
         return this
     }
 
     public func WithUrl(value string) SendAttachmentGithubReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -3971,7 +4124,7 @@ public partial class SendAttachmentGithubReferenceDataBuilder {
         if !hasNumber {
             throw InvalidOperationException("Missing required field '" + "number" + "' on '" + "SendAttachmentGithubReferenceData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubReferenceData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubReferenceData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubReferenceData)
@@ -4000,42 +4153,42 @@ public partial class SendAttachmentGithubReleaseDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithOwner(value string) SendAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithName(value string) SendAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Name = value
         hasName = true
         return this
     }
 
     public func WithTagName(value string) SendAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.TagName = value
         hasTagName = true
         return this
     }
 
     public func WithUrl(value string) SendAttachmentGithubReleaseDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -4060,7 +4213,7 @@ public partial class SendAttachmentGithubReleaseDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubReleaseData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubReleaseData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubReleaseData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubReleaseData)
@@ -4085,21 +4238,21 @@ public partial class SendAttachmentGithubRepositoryDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubRepositoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithOwner(value string) SendAttachmentGithubRepositoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubRepositoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
@@ -4116,7 +4269,7 @@ public partial class SendAttachmentGithubRepositoryDataBuilder {
     }
 
     public func WithUrl(value string) SendAttachmentGithubRepositoryDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -4135,7 +4288,7 @@ public partial class SendAttachmentGithubRepositoryDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubRepositoryData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubRepositoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubRepositoryData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubRepositoryData)
@@ -4168,42 +4321,42 @@ public partial class SendAttachmentGithubSnippetDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithOwner(value string) SendAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithPath(value string) SendAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Path = value
         hasPath = true
         return this
     }
 
     public func WithRef(value string) SendAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Ref = value
         hasRef = true
         return this
     }
 
     public func WithUrl(value string) SendAttachmentGithubSnippetDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -4246,7 +4399,7 @@ public partial class SendAttachmentGithubSnippetDataBuilder {
         if !hasEndLine {
             throw InvalidOperationException("Missing required field '" + "endLine" + "' on '" + "SendAttachmentGithubSnippetData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubSnippetData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubSnippetData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubSnippetData)
@@ -4271,38 +4424,38 @@ public partial class SendAttachmentGithubTreeComparisonDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithBase(value SendAttachmentGithubTreeSide) SendAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Base = value
         hasBase = true
         return this
     }
 
     public func WithBase(builder SendAttachmentGithubTreeSideBuilder) SendAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithBase(builder.Build())
     }
 
     public func WithHead(value SendAttachmentGithubTreeSide) SendAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Head = value
         hasHead = true
         return this
     }
 
     public func WithHead(builder SendAttachmentGithubTreeSideBuilder) SendAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithHead(builder.Build())
     }
 
     public func WithUrl(value string) SendAttachmentGithubTreeComparisonDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -4321,7 +4474,7 @@ public partial class SendAttachmentGithubTreeComparisonDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubTreeComparisonData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubTreeComparisonData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubTreeComparisonData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubTreeComparisonData)
@@ -4344,21 +4497,21 @@ public partial class SendAttachmentGithubTreeSideBuilder {
     }
 
     public func WithOwner(value string) SendAttachmentGithubTreeSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Owner = value
         hasOwner = true
         return this
     }
 
     public func WithRepo(value string) SendAttachmentGithubTreeSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Repo = value
         hasRepo = true
         return this
     }
 
     public func WithRevision(value string) SendAttachmentGithubTreeSideBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Revision = value
         hasRevision = true
         return this
@@ -4374,7 +4527,7 @@ public partial class SendAttachmentGithubTreeSideBuilder {
         if !hasRevision {
             throw InvalidOperationException("Missing required field '" + "revision" + "' on '" + "SendAttachmentGithubTreeSide" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubTreeSide", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubTreeSide", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubTreeSide)
@@ -4395,14 +4548,14 @@ public partial class SendAttachmentGithubUrlDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentGithubUrlDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithUrl(value string) SendAttachmentGithubUrlDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Url = value
         hasUrl = true
         return this
@@ -4415,7 +4568,7 @@ public partial class SendAttachmentGithubUrlDataBuilder {
         if !hasUrl {
             throw InvalidOperationException("Missing required field '" + "url" + "' on '" + "SendAttachmentGithubUrlData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubUrlData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentGithubUrlData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentGithubUrlData)
@@ -4438,21 +4591,21 @@ public partial class SendAttachmentSelectionDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentSelectionDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithFilePath(value string) SendAttachmentSelectionDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.FilePath = value
         hasFilePath = true
         return this
     }
 
     public func WithDisplayName(value string) SendAttachmentSelectionDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.DisplayName = value
         hasDisplayName = true
         return this
@@ -4482,7 +4635,7 @@ public partial class SendAttachmentSelectionDataBuilder {
         if !hasDisplayName {
             throw InvalidOperationException("Missing required field '" + "displayName" + "' on '" + "SendAttachmentSelectionData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentSelectionData)
@@ -4503,26 +4656,26 @@ public partial class SendAttachmentSelectionDataSelectionBuilder {
     }
 
     public func WithStart(value SendAttachmentSelectionPosition) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Start = value
         hasStart = true
         return this
     }
 
     public func WithStart(builder SendAttachmentSelectionPositionBuilder) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithStart(builder.Build())
     }
 
     public func WithEnd(value SendAttachmentSelectionPosition) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.End = value
         hasEnd = true
         return this
     }
 
     public func WithEnd(builder SendAttachmentSelectionPositionBuilder) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithEnd(builder.Build())
     }
 
@@ -4533,7 +4686,7 @@ public partial class SendAttachmentSelectionDataSelectionBuilder {
         if !hasEnd {
             throw InvalidOperationException("Missing required field '" + "end" + "' on '" + "SendAttachmentSelectionDataSelection" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionDataSelection", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionDataSelection", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentSelectionDataSelection)
@@ -4572,7 +4725,7 @@ public partial class SendAttachmentSelectionPositionBuilder {
         if !hasCharacter {
             throw InvalidOperationException("Missing required field '" + "character" + "' on '" + "SendAttachmentSelectionPosition" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionPosition", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionPosition", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentSelectionPosition)
@@ -4593,14 +4746,14 @@ public partial class SendAttachmentSessionReferenceDataBuilder {
     }
 
     public func WithType(value string) SendAttachmentSessionReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Type = value
         hasType = true
         return this
     }
 
     public func WithSessionId(value string) SendAttachmentSessionReferenceDataBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.SessionId = value
         hasSessionId = true
         return this
@@ -4618,7 +4771,7 @@ public partial class SendAttachmentSessionReferenceDataBuilder {
         if !hasSessionId {
             throw InvalidOperationException("Missing required field '" + "sessionId" + "' on '" + "SendAttachmentSessionReferenceData" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentSessionReferenceData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SendAttachmentSessionReferenceData", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentSessionReferenceData)
@@ -4653,7 +4806,7 @@ public partial class SessionShutdownCodeChangesBuilder {
     }
 
     public func WithFilesModified(value List[string]) SessionShutdownCodeChangesBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.FilesModified = value
         hasFilesModified = true
         return this
@@ -4669,7 +4822,7 @@ public partial class SessionShutdownCodeChangesBuilder {
         if !hasFilesModified {
             throw InvalidOperationException("Missing required field '" + "filesModified" + "' on '" + "SessionShutdownCodeChanges" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("SessionShutdownCodeChanges", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SessionShutdownCodeChanges", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionShutdownCodeChanges)
@@ -4693,11 +4846,193 @@ public partial class SystemMessageMetadataBuilder {
     }
 
     public func Build() SystemMessageMetadata {
-        if let missing = data.ValidateRequiredAssigned("SystemMessageMetadata", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("SystemMessageMetadata", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SystemMessageMetadata)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.SystemMessageMetadata)
+    }
+}
+
+public partial class ToolExecutionErrorBuilder {
+    private var hasMessage bool = false
+    private let data ToolExecutionError = ToolExecutionError()
+
+    public init() { }
+
+    public init($message string) {
+        let _ = WithMessage($message)
+    }
+
+    public func WithMessage(value string) ToolExecutionErrorBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Message = value
+        hasMessage = true
+        return this
+    }
+
+    public func WithCode(value string?) ToolExecutionErrorBuilder {
+        data.Code = value
+        return this
+    }
+
+    public func WithRemediation(value JsonElement) ToolExecutionErrorBuilder {
+        data.Remediation = value.Clone()
+        return this
+    }
+
+    public func Build() ToolExecutionError {
+        if !hasMessage {
+            throw InvalidOperationException("Missing required field '" + "message" + "' on '" + "ToolExecutionError" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionError", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionError)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionError)
+    }
+}
+
+public partial class ToolExecutionFileEditBuilder {
+    private var hasKind bool = false
+    private let data ToolExecutionFileEdit = ToolExecutionFileEdit()
+
+    public init() { }
+
+    public init($kind string) {
+        let _ = WithKind($kind)
+    }
+
+    public func WithKind(value string) ToolExecutionFileEditBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Kind = value
+        hasKind = true
+        return this
+    }
+
+    public func WithSource(value string?) ToolExecutionFileEditBuilder {
+        data.Source = value
+        return this
+    }
+
+    public func Build() ToolExecutionFileEdit {
+        if !hasKind {
+            throw InvalidOperationException("Missing required field '" + "kind" + "' on '" + "ToolExecutionFileEdit" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionFileEdit", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionFileEdit)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionFileEdit)
+    }
+}
+
+public partial class ToolExecutionResultBuilder {
+    private var hasContent bool = false
+    private let data ToolExecutionResult = ToolExecutionResult()
+
+    public init() { }
+
+    public init($content string) {
+        let _ = WithContent($content)
+    }
+
+    public func WithContent(value string) ToolExecutionResultBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Content = value
+        hasContent = true
+        return this
+    }
+
+    public func WithDetailedContent(value string?) ToolExecutionResultBuilder {
+        data.DetailedContent = value
+        return this
+    }
+
+    public func WithContents(value List[JsonElement]?) ToolExecutionResultBuilder {
+        data.Contents = value
+        return this
+    }
+
+    public func WithBinaryResultsForLlm(value List[JsonElement]?) ToolExecutionResultBuilder {
+        data.BinaryResultsForLlm = value
+        return this
+    }
+
+    public func WithUiResource(value JsonElement) ToolExecutionResultBuilder {
+        data.UiResource = value.Clone()
+        return this
+    }
+
+    public func WithStructuredContent(value JsonElement) ToolExecutionResultBuilder {
+        data.StructuredContent = value.Clone()
+        return this
+    }
+
+    public func WithMcpResultMeta(value JsonElement) ToolExecutionResultBuilder {
+        data.McpResultMeta = value.Clone()
+        return this
+    }
+
+    public func WithCitableSources(value List[JsonElement]?) ToolExecutionResultBuilder {
+        data.CitableSources = value
+        return this
+    }
+
+    public func Build() ToolExecutionResult {
+        if !hasContent {
+            throw InvalidOperationException("Missing required field '" + "content" + "' on '" + "ToolExecutionResult" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionResult", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionResult)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionResult)
+    }
+}
+
+public partial class ToolExecutionShellInfoBuilder {
+    private var hasPossiblePaths bool = false
+    private var hasHasWriteFileRedirection bool = false
+    private let data ToolExecutionShellInfo = ToolExecutionShellInfo()
+
+    public init() { }
+
+    public init($possiblePaths List[string], $hasWriteFileRedirection bool) {
+        let _ = WithPossiblePaths($possiblePaths)
+        let _ = WithHasWriteFileRedirection($hasWriteFileRedirection)
+    }
+
+    public func WithPossiblePaths(value List[string]) ToolExecutionShellInfoBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.PossiblePaths = value
+        hasPossiblePaths = true
+        return this
+    }
+
+    public func WithHasWriteFileRedirection(value bool) ToolExecutionShellInfoBuilder {
+        data.HasWriteFileRedirection = value
+        hasHasWriteFileRedirection = true
+        return this
+    }
+
+    public func WithDisplayCommand(value string?) ToolExecutionShellInfoBuilder {
+        data.DisplayCommand = value
+        return this
+    }
+
+    public func Build() ToolExecutionShellInfo {
+        if !hasPossiblePaths {
+            throw InvalidOperationException("Missing required field '" + "possiblePaths" + "' on '" + "ToolExecutionShellInfo" + "'.")
+        }
+        if !hasHasWriteFileRedirection {
+            throw InvalidOperationException("Missing required field '" + "hasWriteFileRedirection" + "' on '" + "ToolExecutionShellInfo" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionShellInfo", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionShellInfo)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionShellInfo)
     }
 }
 
@@ -4712,7 +5047,7 @@ public partial class WorkingDirectoryContextBuilder {
     }
 
     public func WithCwd(value string) WorkingDirectoryContextBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Cwd = value
         hasCwd = true
         return this
@@ -4762,7 +5097,7 @@ public partial class WorkingDirectoryContextBuilder {
         if !hasCwd {
             throw InvalidOperationException("Missing required field '" + "cwd" + "' on '" + "WorkingDirectoryContext" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("WorkingDirectoryContext", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("WorkingDirectoryContext", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.WorkingDirectoryContext)
@@ -4781,7 +5116,7 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() AssistantIdleData {
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.idle" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantIdleData)
@@ -4798,7 +5133,7 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) AssistantIdleEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "assistant.idle" {
             throw ArgumentException("Expected envelope type '" + "assistant.idle" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -4827,14 +5162,14 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
     }
 
     public func WithMessageId(value string) AssistantMessageEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.MessageId = value
         hasMessageId = true
         return this
     }
 
     public func WithContent(value string) AssistantMessageEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Content = value
         hasContent = true
         return this
@@ -4905,6 +5240,11 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithToolRequestMetadata(value List[AssistantToolRequestMetadata]?) AssistantMessageEventBuilder {
+        data.ToolRequestMetadata = value
+        return this
+    }
+
     public func WithReasoningOpaque(value string?) AssistantMessageEventBuilder {
         data.ReasoningOpaque = value
         return this
@@ -4940,6 +5280,16 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithFinishReason(value string?) AssistantMessageEventBuilder {
+        data.FinishReason = value
+        return this
+    }
+
+    public func WithRefusal(value string?) AssistantMessageEventBuilder {
+        data.Refusal = value
+        return this
+    }
+
     public func WithInterrupted(value bool?) AssistantMessageEventBuilder {
         data.Interrupted = value
         return this
@@ -4952,7 +5302,7 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
         if !hasContent {
             throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "assistant.message" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageData)
@@ -4969,7 +5319,7 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) AssistantMessageEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "assistant.message" {
             throw ArgumentException("Expected envelope type '" + "assistant.message" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -4993,7 +5343,7 @@ public partial class AssistantTurnEndEventBuilder : SessionEventBuilder {
     }
 
     public func WithTurnId(value string) AssistantTurnEndEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.TurnId = value
         hasTurnId = true
         return this
@@ -5013,7 +5363,7 @@ public partial class AssistantTurnEndEventBuilder : SessionEventBuilder {
         if !hasTurnId {
             throw InvalidOperationException("Missing required field '" + "turnId" + "' on event '" + "assistant.turn_end" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_end" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantTurnEndData)
@@ -5030,7 +5380,7 @@ public partial class AssistantTurnEndEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) AssistantTurnEndEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "assistant.turn_end" {
             throw ArgumentException("Expected envelope type '" + "assistant.turn_end" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5054,7 +5404,7 @@ public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
     }
 
     public func WithTurnId(value string) AssistantTurnStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.TurnId = value
         hasTurnId = true
         return this
@@ -5089,7 +5439,7 @@ public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
         if !hasTurnId {
             throw InvalidOperationException("Missing required field '" + "turnId" + "' on event '" + "assistant.turn_start" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantTurnStartData)
@@ -5106,7 +5456,7 @@ public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) AssistantTurnStartEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "assistant.turn_start" {
             throw ArgumentException("Expected envelope type '" + "assistant.turn_start" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5125,7 +5475,7 @@ public partial class PendingMessagesModifiedEventBuilder : SessionEventBuilder {
     public init() : base("pending_messages.modified", true) { }
 
     public func BuildData() PendingMessagesModifiedData {
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "pending_messages.modified" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
@@ -5142,7 +5492,7 @@ public partial class PendingMessagesModifiedEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) PendingMessagesModifiedEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "pending_messages.modified" {
             throw ArgumentException("Expected envelope type '" + "pending_messages.modified" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5171,19 +5521,19 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
     }
 
     public func WithErrorType(value SessionErrorType) SessionErrorEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ErrorType = value
         hasErrorType = true
         return this
     }
 
     public func WithErrorType(value string) SessionErrorEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         return WithErrorType(SessionErrorType(value))
     }
 
     public func WithMessage(value string) SessionErrorEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Message = value
         hasMessage = true
         return this
@@ -5250,7 +5600,7 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on event '" + "session.error" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.error" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionErrorData)
@@ -5267,7 +5617,7 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionErrorEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.error" {
             throw ArgumentException("Expected envelope type '" + "session.error" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5293,7 +5643,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
     }
 
     public func WithRuntimeInstanceId(value string) SessionHolderRegisteredEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.RuntimeInstanceId = value
         hasRuntimeInstanceId = true
         return this
@@ -5312,7 +5662,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
         if !hasShared {
             throw InvalidOperationException("Missing required field '" + "shared" + "' on event '" + "session.holder_registered" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.holder_registered" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
@@ -5329,7 +5679,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionHolderRegisteredEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.holder_registered" {
             throw ArgumentException("Expected envelope type '" + "session.holder_registered" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5358,7 +5708,7 @@ public partial class SessionIdleEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() SessionIdleData {
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.idle" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -5375,7 +5725,7 @@ public partial class SessionIdleEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionIdleEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.idle" {
             throw ArgumentException("Expected envelope type '" + "session.idle" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5404,19 +5754,19 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
     }
 
     public func WithInfoType(value SessionInfoType) SessionInfoEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.InfoType = value
         hasInfoType = true
         return this
     }
 
     public func WithInfoType(value string) SessionInfoEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         return WithInfoType(SessionInfoType(value))
     }
 
     public func WithMessage(value string) SessionInfoEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Message = value
         hasMessage = true
         return this
@@ -5453,7 +5803,7 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on event '" + "session.info" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.info" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionInfoData)
@@ -5470,7 +5820,7 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionInfoEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.info" {
             throw ArgumentException("Expected envelope type '" + "session.info" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5504,28 +5854,28 @@ public partial class SessionPermissionRecoveryEventBuilder : SessionEventBuilder
     }
 
     public func WithEpisodeId(value string) SessionPermissionRecoveryEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.EpisodeId = value
         hasEpisodeId = true
         return this
     }
 
     public func WithStatus(value string) SessionPermissionRecoveryEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Status = value
         hasStatus = true
         return this
     }
 
     public func WithOnBlocked(value string) SessionPermissionRecoveryEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.OnBlocked = value
         hasOnBlocked = true
         return this
     }
 
     public func WithReason(value string) SessionPermissionRecoveryEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Reason = value
         hasReason = true
         return this
@@ -5538,7 +5888,7 @@ public partial class SessionPermissionRecoveryEventBuilder : SessionEventBuilder
     }
 
     public func WithAttempts(value List[PermissionRecoveryAttempt]) SessionPermissionRecoveryEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Attempts = value
         hasAttempts = true
         return this
@@ -5582,7 +5932,7 @@ public partial class SessionPermissionRecoveryEventBuilder : SessionEventBuilder
         if !hasAttempts {
             throw InvalidOperationException("Missing required field '" + "attempts" + "' on event '" + "session.permission_recovery" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.permission_recovery" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
@@ -5599,7 +5949,7 @@ public partial class SessionPermissionRecoveryEventBuilder : SessionEventBuilder
     }
 
     public func Build(envelope SessionEventEnvelope) SessionPermissionRecoveryEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.permission_recovery" {
             throw ArgumentException("Expected envelope type '" + "session.permission_recovery" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5625,7 +5975,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
     }
 
     public func WithResumeTime(value string) SessionResumeEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ResumeTime = value
         hasResumeTime = true
         return this
@@ -5723,7 +6073,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
         if !hasEventCount {
             throw InvalidOperationException("Missing required field '" + "eventCount" + "' on event '" + "session.resume" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.resume" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionResumeData)
@@ -5740,7 +6090,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionResumeEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.resume" {
             throw ArgumentException("Expected envelope type '" + "session.resume" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5774,7 +6124,7 @@ public partial class SessionRunSettledEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() SessionRunSettledData {
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.run_settled" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionRunSettledData)
@@ -5791,7 +6141,7 @@ public partial class SessionRunSettledEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionRunSettledEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.run_settled" {
             throw ArgumentException("Expected envelope type '" + "session.run_settled" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5823,7 +6173,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
     }
 
     public func WithShutdownType(value string) SessionShutdownEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ShutdownType = value
         hasShutdownType = true
         return this
@@ -5852,19 +6202,19 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
     }
 
     public func WithCodeChanges(value SessionShutdownCodeChanges) SessionShutdownEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.CodeChanges = value
         hasCodeChanges = true
         return this
     }
 
     public func WithCodeChanges(builder SessionShutdownCodeChangesBuilder) SessionShutdownEventBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
+        if builder == nil { throw ArgumentNullException("builder") }
         return WithCodeChanges(builder.Build())
     }
 
     public func WithModelMetrics(value Dictionary[string, ModelMetric]) SessionShutdownEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ModelMetrics = value
         hasModelMetrics = true
         return this
@@ -5945,7 +6295,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
         if !hasModelMetrics {
             throw InvalidOperationException("Missing required field '" + "modelMetrics" + "' on event '" + "session.shutdown" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.shutdown" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionShutdownData)
@@ -5962,7 +6312,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionShutdownEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.shutdown" {
             throw ArgumentException("Expected envelope type '" + "session.shutdown" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -5994,7 +6344,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
     }
 
     public func WithSessionId(value string) SessionStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.SessionId = value
         hasSessionId = true
         return this
@@ -6007,21 +6357,21 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
     }
 
     public func WithProducer(value string) SessionStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Producer = value
         hasProducer = true
         return this
     }
 
     public func WithGalaxyVersion(value string) SessionStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.GalaxyVersion = value
         hasGalaxyVersion = true
         return this
     }
 
     public func WithStartTime(value string) SessionStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.StartTime = value
         hasStartTime = true
         return this
@@ -6112,7 +6462,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
         if !hasStartTime {
             throw InvalidOperationException("Missing required field '" + "startTime" + "' on event '" + "session.start" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionStartData)
@@ -6129,7 +6479,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionStartEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.start" {
             throw ArgumentException("Expected envelope type '" + "session.start" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -6155,19 +6505,19 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
     }
 
     public func WithWarningType(value SessionWarningType) SessionWarningEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.WarningType = value
         hasWarningType = true
         return this
     }
 
     public func WithWarningType(value string) SessionWarningEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         return WithWarningType(SessionWarningType(value))
     }
 
     public func WithMessage(value string) SessionWarningEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Message = value
         hasMessage = true
         return this
@@ -6199,7 +6549,7 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on event '" + "session.warning" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "session.warning" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionWarningData)
@@ -6216,7 +6566,7 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SessionWarningEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "session.warning" {
             throw ArgumentException("Expected envelope type '" + "session.warning" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -6242,7 +6592,7 @@ public partial class SystemMessageEventBuilder : SessionEventBuilder {
     }
 
     public func WithContent(value string) SystemMessageEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Content = value
         hasContent = true
         return this
@@ -6259,7 +6609,7 @@ public partial class SystemMessageEventBuilder : SessionEventBuilder {
     }
 
     public func WithRole(value string) SystemMessageEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Role = value
         hasRole = true
         return this
@@ -6286,7 +6636,7 @@ public partial class SystemMessageEventBuilder : SessionEventBuilder {
         if !hasRole {
             throw InvalidOperationException("Missing required field '" + "role" + "' on event '" + "system.message" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "system.message" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SystemMessageData)
@@ -6303,7 +6653,7 @@ public partial class SystemMessageEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) SystemMessageEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "system.message" {
             throw ArgumentException("Expected envelope type '" + "system.message" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -6311,6 +6661,298 @@ public partial class SystemMessageEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SystemMessageData)
         let wireEnvelope = envelope.CopyWithPayload("system.message", raw, "envelope")
         return SystemMessageEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
+    private var hasToolCallId bool = false
+    private var hasSuccess bool = false
+    private let data ToolExecutionCompleteData = ToolExecutionCompleteData()
+
+    public init() : base("tool.execution_complete", false) { }
+
+    public init($toolCallId string, $success bool) : base("tool.execution_complete", false) {
+        let _ = WithToolCallId($toolCallId)
+        let _ = WithSuccess($success)
+    }
+
+    public func WithToolCallId(value string) ToolExecutionCompleteEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolCallId = value
+        hasToolCallId = true
+        return this
+    }
+
+    public func WithSuccess(value bool) ToolExecutionCompleteEventBuilder {
+        data.Success = value
+        hasSuccess = true
+        return this
+    }
+
+    public func WithResult(value ToolExecutionResult?) ToolExecutionCompleteEventBuilder {
+        data.Result = value
+        return this
+    }
+
+    public func WithResult(builder ToolExecutionResultBuilder?) ToolExecutionCompleteEventBuilder {
+        return WithResult(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func WithError(value ToolExecutionError?) ToolExecutionCompleteEventBuilder {
+        data.Error = value
+        return this
+    }
+
+    public func WithError(builder ToolExecutionErrorBuilder?) ToolExecutionCompleteEventBuilder {
+        return WithError(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func WithIsUserRequested(value bool?) ToolExecutionCompleteEventBuilder {
+        data.IsUserRequested = value
+        return this
+    }
+
+    public func WithModel(value string?) ToolExecutionCompleteEventBuilder {
+        data.Model = value
+        return this
+    }
+
+    public func WithInteractionId(value string?) ToolExecutionCompleteEventBuilder {
+        data.InteractionId = value
+        return this
+    }
+
+    public func WithTurnId(value string?) ToolExecutionCompleteEventBuilder {
+        data.TurnId = value
+        return this
+    }
+
+    public func WithToolUsage(value JsonElement) ToolExecutionCompleteEventBuilder {
+        data.ToolUsage = value.Clone()
+        return this
+    }
+
+    public func WithMcpMeta(value JsonElement) ToolExecutionCompleteEventBuilder {
+        data.McpMeta = value.Clone()
+        return this
+    }
+
+    public func WithToolDescription(value JsonElement) ToolExecutionCompleteEventBuilder {
+        data.ToolDescription = value.Clone()
+        return this
+    }
+
+    public func WithSandboxed(value bool?) ToolExecutionCompleteEventBuilder {
+        data.Sandboxed = value
+        return this
+    }
+
+    public func WithShellExecution(value JsonElement) ToolExecutionCompleteEventBuilder {
+        data.ShellExecution = value.Clone()
+        return this
+    }
+
+    public func WithFileEdits(value List[ToolExecutionFileEdit]?) ToolExecutionCompleteEventBuilder {
+        data.FileEdits = value
+        return this
+    }
+
+    public func WithCausalDependencies(value List[string]?) ToolExecutionCompleteEventBuilder {
+        data.CausalDependencies = value
+        return this
+    }
+
+    public func WithProgramToolCallId(value string?) ToolExecutionCompleteEventBuilder {
+        data.ProgramToolCallId = value
+        return this
+    }
+
+    public func WithParentToolCallId(value string?) ToolExecutionCompleteEventBuilder {
+        data.ParentToolCallId = value
+        return this
+    }
+
+    public func WithVerifier(value JsonElement) ToolExecutionCompleteEventBuilder {
+        data.Verifier = value.Clone()
+        return this
+    }
+
+    public func WithCodeIndex(value JsonElement) ToolExecutionCompleteEventBuilder {
+        data.CodeIndex = value.Clone()
+        return this
+    }
+
+    public func BuildData() ToolExecutionCompleteData {
+        if !hasToolCallId {
+            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "tool.execution_complete" + "'.")
+        }
+        if !hasSuccess {
+            throw InvalidOperationException("Missing required field '" + "success" + "' on event '" + "tool.execution_complete" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.execution_complete" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.execution_complete", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.execution_complete" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ToolExecutionCompleteEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "tool.execution_complete" {
+            throw ArgumentException("Expected envelope type '" + "tool.execution_complete" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
+        let wireEnvelope = envelope.CopyWithPayload("tool.execution_complete", raw, "envelope")
+        return ToolExecutionCompleteEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
+    private var hasToolCallId bool = false
+    private var hasToolName bool = false
+    private let data ToolExecutionStartData = ToolExecutionStartData()
+
+    public init() : base("tool.execution_start", false) { }
+
+    public init($toolCallId string, $toolName string) : base("tool.execution_start", false) {
+        let _ = WithToolCallId($toolCallId)
+        let _ = WithToolName($toolName)
+    }
+
+    public func WithToolCallId(value string) ToolExecutionStartEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolCallId = value
+        hasToolCallId = true
+        return this
+    }
+
+    public func WithToolName(value string) ToolExecutionStartEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolName = value
+        hasToolName = true
+        return this
+    }
+
+    public func WithArguments(value JsonElement) ToolExecutionStartEventBuilder {
+        data.Arguments = value.Clone()
+        return this
+    }
+
+    public func WithToolTitle(value string?) ToolExecutionStartEventBuilder {
+        data.ToolTitle = value
+        return this
+    }
+
+    public func WithReadOnly(value bool?) ToolExecutionStartEventBuilder {
+        data.ReadOnly = value
+        return this
+    }
+
+    public func WithShellToolInfo(value ToolExecutionShellInfo?) ToolExecutionStartEventBuilder {
+        data.ShellToolInfo = value
+        return this
+    }
+
+    public func WithShellToolInfo(builder ToolExecutionShellInfoBuilder?) ToolExecutionStartEventBuilder {
+        return WithShellToolInfo(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func WithTurnId(value string?) ToolExecutionStartEventBuilder {
+        data.TurnId = value
+        return this
+    }
+
+    public func WithModel(value string?) ToolExecutionStartEventBuilder {
+        data.Model = value
+        return this
+    }
+
+    public func WithMcpServerName(value string?) ToolExecutionStartEventBuilder {
+        data.McpServerName = value
+        return this
+    }
+
+    public func WithMcpServerDisplayName(value string?) ToolExecutionStartEventBuilder {
+        data.McpServerDisplayName = value
+        return this
+    }
+
+    public func WithMcpToolName(value string?) ToolExecutionStartEventBuilder {
+        data.McpToolName = value
+        return this
+    }
+
+    public func WithMcpTransport(value string?) ToolExecutionStartEventBuilder {
+        data.McpTransport = value
+        return this
+    }
+
+    public func WithMcpConfigSource(value string?) ToolExecutionStartEventBuilder {
+        data.McpConfigSource = value
+        return this
+    }
+
+    public func WithDisplayVerbatim(value bool?) ToolExecutionStartEventBuilder {
+        data.DisplayVerbatim = value
+        return this
+    }
+
+    public func WithToolDescription(value JsonElement) ToolExecutionStartEventBuilder {
+        data.ToolDescription = value.Clone()
+        return this
+    }
+
+    public func WithProgramToolCallId(value string?) ToolExecutionStartEventBuilder {
+        data.ProgramToolCallId = value
+        return this
+    }
+
+    public func BuildData() ToolExecutionStartData {
+        if !hasToolCallId {
+            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "tool.execution_start" + "'.")
+        }
+        if !hasToolName {
+            throw InvalidOperationException("Missing required field '" + "toolName" + "' on event '" + "tool.execution_start" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.execution_start" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionStartData)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.execution_start", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.execution_start" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionStartData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionStartData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ToolExecutionStartEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "tool.execution_start" {
+            throw ArgumentException("Expected envelope type '" + "tool.execution_start" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionStartData)
+        let wireEnvelope = envelope.CopyWithPayload("tool.execution_start", raw, "envelope")
+        return ToolExecutionStartEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
@@ -6327,7 +6969,7 @@ public partial class UserMessageEventBuilder : SessionEventBuilder {
     }
 
     public func WithContent(value string) UserMessageEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Content = value
         hasContent = true
         return this
@@ -6426,11 +7068,16 @@ public partial class UserMessageEventBuilder : SessionEventBuilder {
         return WithCodeContext(if builder == nil { nil } else { builder.Build() })
     }
 
+    public func WithGalaxyAttachmentShapes(value int64?) UserMessageEventBuilder {
+        data.GalaxyAttachmentShapes = value
+        return this
+    }
+
     public func BuildData() UserMessageData {
         if !hasContent {
             throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "user.message" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "user.message" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.UserMessageData)
@@ -6447,7 +7094,7 @@ public partial class UserMessageEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) UserMessageEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "user.message" {
             throw ArgumentException("Expected envelope type '" + "user.message" + "', got '" + envelope.Type + "'.", "envelope")
         }

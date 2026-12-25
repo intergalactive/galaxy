@@ -10,6 +10,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal shared class WrapperProbe {
+    internal func RunCommand(args []string) int32 -> WrapperCommand.Run(args, Console.Out)
     internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
     internal func InstallSignals(clock TimeProvider, boundedClose bool) ProcessSignals -> ProcessSignals(clock, boundedClose)
     internal func CompleteShutdown(signals ProcessSignals) { signals.CompleteShutdown() }

@@ -25,16 +25,17 @@ configuration.
 - Remove the ambient redaction lookup and both architecture exemptions for raw
   environment reads. Embedded startup snapshots only the registered knobs
   consumed by fetch, with applicable explicit host overrides. Standalone provider
-  clients refresh only registered proxy knobs. Neither path enumerates the
-  environment. Child-process inheritance stays in subprocess containment, not
+  clients refresh only registered proxy knobs not covered by the explicit
+  [standalone startup overlay](0059-standalone-startup-environment.md).
+  Neither path enumerates the environment. Child-process inheritance stays in subprocess containment, not
   runtime configuration;
   [intergalactive/galaxy#307](https://github.com/intergalactive/galaxy/issues/307)
   tracks the remaining tool-environment contract.
-- The Unix NativeAOT wrapper's existing managed startup setter can initialize
-  .NET's whole environment cache internally. Galaxy does not read ambient
-  provider credentials from it. Avoiding that cold-start copy and adding a
-  NativeAOT canary are tracked in
-  [intergalactive/galaxy#310](https://github.com/intergalactive/galaxy/issues/310).
+- The Unix NativeAOT wrapper passes startup settings explicitly rather than
+  calling the managed setter, which would initialize .NET's whole environment
+  cache. The published executable's smoke test verifies the cache remains
+  cold through startup
+  ([intergalactive/galaxy#310](https://github.com/intergalactive/galaxy/issues/310)).
 - Register runtime provider knobs with their defaults, separately from CLI
   options. A registry entry does not activate a feature. Do not look up
   managed-identity variables at all until Azure managed identity is supported;

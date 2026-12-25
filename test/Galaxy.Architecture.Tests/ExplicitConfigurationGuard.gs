@@ -11,7 +11,6 @@ internal shared class ExplicitConfigurationGuard {
     private const Supervisor string = "Galaxy.Base.Processes.ContainmentSupervisor"
     private const Host string = "Galaxy.Base.Processes.SupervisorHost"
     private const Windows string = "Galaxy.Base.Processes.WindowsContainment"
-    private const Startup string = "Galaxy.Runtime.Host.WrapperStartupEnvironment"
 
     internal func AppliesTo(name string) bool {
         let tier = LayeringRules.Classify(name)
@@ -44,10 +43,6 @@ internal shared class ExplicitConfigurationGuard {
                         continue
                     }
                     if let target = names.ResolveCallTarget(instruction.Token) {
-                        if assembly.Name == "galaxy-runtime" && typeName == Startup &&
-                           IsStartupEnvironmentAccess(target, caller) {
-                            continue
-                        }
                         if IsForbidden(target, baseType, caller, callerSignature, instruction.OpCode) {
                             violations.Add("${assembly.Name}: ${typeName}::$caller accesses ${target.FullKey()}")
                         }
@@ -92,19 +87,14 @@ internal shared class ExplicitConfigurationGuard {
         let methodName = metadata.GetString(method.Name)
         let suffix = switch entry {
             case "getenv": "GetEnv"
-            case "setenv": "SetEnv"
             default: "UnsetEnv"
         }
-        let approved = (module == "libc" && methodName == "Linux$suffix") ||
-                       (module == "/usr/lib/libSystem.B.dylib" && methodName == "Mac$suffix")
+        let approved = entry != "setenv" && ((module == "libc" && methodName == "Linux$suffix") ||
+                       (module == "/usr/lib/libSystem.B.dylib" && methodName == "Mac$suffix"))
         if baseType != Knobs || !approved {
             violations.Add("$assemblyName: $typeName::$methodName imports $module::$entry")
         }
     }
-
-    private func IsStartupEnvironmentAccess(target CallTarget, caller string) bool ->
-        target.DeclaringType == Knobs &&
-        caller == "Start" && target.MethodName == "WriteStartupVariable" && target.Signature == "(String, String):Void"
 
     private func IsForbidden(target CallTarget, baseType string, caller string, callerSignature string,
                              opCode ILOpCode) bool {
@@ -117,7 +107,7 @@ internal shared class ExplicitConfigurationGuard {
                       (origin == "Read(String):String" || origin == "TakeConnectionToken():String"))
                 case "SetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String, String):Void" &&
-                      (origin == "TakeConnectionToken():String" || origin == "WriteStartupVariable(String, String):Void"))
+                      origin == "TakeConnectionToken():String")
                 case "GetEnvironmentVariables", "ExpandEnvironmentVariables", "GetFolderPath": true
                 default: false
             }
@@ -135,17 +125,13 @@ internal shared class ExplicitConfigurationGuard {
                      (baseType == Windows && caller == "Create"))
         }
         if target.DeclaringType == Knobs {
-            if target.MethodName == "WriteStartupVariable" { return true }
             if target.MethodName == "Read" || target.MethodName == "TakeConnectionToken" {
                 return !(baseType == ProcessSource && origin == "${target.MethodName}${target.Signature}" &&
                          opCode == ILOpCode.Call)
             }
             let tokenAccess = baseType == Knobs && opCode == ILOpCode.Call && origin == "TakeConnectionToken():String"
-            let startupWrite = baseType == Knobs && opCode == ILOpCode.Call && origin == "WriteStartupVariable(String, String):Void"
             return switch target.MethodName {
-                case "LinuxGetEnv" or "MacGetEnv": !tokenAccess
-                case "LinuxUnsetEnv" or "MacUnsetEnv": !(tokenAccess || startupWrite)
-                case "LinuxSetEnv" or "MacSetEnv": !startupWrite
+                case "LinuxGetEnv" or "MacGetEnv" or "LinuxUnsetEnv" or "MacUnsetEnv": !tokenAccess
                 default: false
             }
         }

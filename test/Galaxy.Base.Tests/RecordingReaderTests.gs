@@ -69,7 +69,9 @@ public class RecordingReaderTests {
         Assert.Null(user.Stamps)
         let assistant = conversation.Messages[1]
         Assert.Equal("first line\nsecond line", assistant.Content)
-        Assert.Equal("{}", Assert.Single(assistant.ToolCalls).Arguments)
+        let call = Assert.Single(assistant.ToolCalls)
+        Assert.Equal(RecordedToolCallKind.Function, call.Kind)
+        Assert.Equal("{}", call.Payload)
         let usage = assistant.Usage!!
         Assert.Equal(RecordedUsage(7L, 0L, 0L, 0L, 0L, 0.00042), usage)
         Assert.Equal("first", assistant.Stamps!!.Model)
@@ -125,9 +127,32 @@ public class RecordingReaderTests {
     @InlineData("format: 1\nruntimeVersion: test\nruntimeVersion: duplicate\n", "line 3: expected a unique string key")
     @InlineData("format: 1\nruntimeVersion: test\nconversations: [{messages: [], error: {status: 429, message: retry, retryAfter: '0.5'}}]\n",
         "expected a finite number")
+    @InlineData("format: 1\nruntimeVersion: test\nconversations: [{messages: [{role: assistant, toolCalls: [{id: c, name: edit, type: custom, input: text}]}]}]\n",
+        "missing required field 'arguments'")
+    @InlineData("format: 1\nruntimeVersion: test\nconversations: [{messages: [{role: tool, toolInterrupted: 'false'}]}]\n",
+        "expected a boolean")
     public func RejectsAmbiguousOrIllTypedData(yaml string, reason string) {
         let bytes = Encoding.UTF8.GetBytes(yaml)
         let error = Assert.Throws[InvalidDataException](() -> { let _ = RecordingReader.Parse(bytes) })
         Assert.Contains(reason, error.Message)
+    }
+
+    @Theory
+    @InlineData("future:\n  nested:\n    key: first\n    key: second\n", 6)
+    @InlineData("future:\n  - key: first\n    'key': second\n", 5)
+    @InlineData("future: [{nested: {key: first,\n  \"\\u006bey\": second}}]\n", 4)
+    public func RejectsDuplicateDecodedKeysInIgnoredMappings(fields string, duplicateLine int32) {
+        let bytes = Encoding.UTF8.GetBytes("format: 1\nruntimeVersion: test\n" + fields)
+        let error = Assert.Throws[InvalidDataException](() -> { let _ = RecordingReader.Parse(bytes) })
+        Assert.Equal("line $duplicateLine: expected a unique string key", error.Message)
+    }
+
+    @Fact
+    public func AcceptsRepeatedKeysInDistinctMappingsAndCaseVariantsInOneMapping() {
+        let bytes = Encoding.UTF8.GetBytes("format: 1\nruntimeVersion: test\n" +
+            "future:\n  - {key: first, Key: distinct}\n  - {'key': second}\n" +
+            "  - {key: parent, nested: {key: child}}\n")
+
+        Assert.Equal("test", RecordingReader.Parse(bytes).RuntimeVersion)
     }
 }

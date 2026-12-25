@@ -10,7 +10,9 @@ internal class CustomInput(Name string, Input string) : ToolInput(Name) {}
 
 internal data class ProgramCaller(CallerId string)
 
-internal data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = nil)
+internal data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = nil,
+                             PrecomputedFailure string? = nil, UiOnly bool = false, MissingName bool = false,
+                             ExecutionSuppressed bool = false)
 
 internal sealed class ToolShape(Name string, Description string?) {}
 
@@ -34,11 +36,23 @@ internal class ToolRecords {
                 case "custom": CustomInput(RequiredString(payload, "name"), RequiredString(payload, "input"))
                 default: throw JsonException("Unknown tool call type.")
             }
-            let caller = if let program = Optional(value, "caller") {
+            return ToolCall(RequiredString(value, "id"), input, ReadCaller(value, "caller"))
+        }
+
+        internal func ReadCaller(value JsonElement, field string = "responses_caller") ProgramCaller? {
+            return if let program = Optional(value, field) {
                 if RequiredString(program, "type") != "program" { throw JsonException("Unknown tool caller type.") }
                 ProgramCaller(RequiredString(program, "callerId"))
             } else { nil }
-            return ToolCall(RequiredString(value, "id"), input, caller)
+        }
+
+        internal func WriteCaller(writer Utf8JsonWriter, caller ProgramCaller?, field string = "responses_caller") {
+            if let program = caller {
+                writer.WriteStartObject(field)
+                writer.WriteString("type", "program")
+                writer.WriteString("callerId", program.CallerId)
+                writer.WriteEndObject()
+            }
         }
 
         internal func WriteCall(writer Utf8JsonWriter, call ToolCall) {
@@ -60,12 +74,7 @@ internal class ToolRecords {
                     writer.WriteEndObject()
                 }
             }
-            if let program = call.Caller {
-                writer.WriteStartObject("caller")
-                writer.WriteString("type", "program")
-                writer.WriteString("callerId", program.CallerId)
-                writer.WriteEndObject()
-            }
+            WriteCaller(writer, call.Caller, "caller")
             writer.WriteEndObject()
         }
 
@@ -95,9 +104,9 @@ internal class ToolRecords {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteValue(writer, "parameters", function.Parameters, modelVisible)
+                    WriteValue(writer, "parameters", function.Parameters)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteValue(writer, "output_schema", function.OutputSchema, modelVisible)
+                    WriteValue(writer, "output_schema", function.OutputSchema)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {

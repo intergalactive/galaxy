@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
@@ -11,7 +12,6 @@ import System.Collections.Immutable
 import System.IO
 import System.Text.Encodings.Web
 import System.Text.Json
-import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
 internal enum SendMode { Enqueue, Immediate, Interrupt }
@@ -48,8 +48,21 @@ internal shared class SendRequests {
     private let messageFields []string = []string{"prompt", "displayPrompt", "attachments", "requiredTool", "source"}
     private let turnFields []string = []string{"sessionId", "mode", "prepend", "agentMode", "requestHeaders",
         "responseFormat", "reasoningEffort", "traceparent", "tracestate", "clientTurnId", "wait"}
+    private let admissionModes []string = []string{"enqueue", "immediate"}
 
-    internal func ReadSingle(args JsonElement, owningHost bool = false) ValidatedSend {
+    internal func ReadSingle(args JsonElement, owningHost bool = false) ValidatedSend ->
+        ReadSingleCore(args, owningHost, nil)
+
+    internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool) ValidatedSend {
+        let mode = Field(args, "mode")
+        if mode.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&
+           (mode.ValueKind != JsonValueKind.String || Array.IndexOf(admissionModes, mode.GetString()!!) < 0) {
+            throw StructuredRequestException(RequestErrorFinalization.InvalidEnumValue("send mode", mode, admissionModes))
+        }
+        return ReadSingleCore(WithoutClientMessageIds(args), owningHost, sessionId)
+    }
+
+    private func ReadSingleCore(args JsonElement, owningHost bool, boundSessionId string?) ValidatedSend {
         let message = ReadMessage(args)
         CheckFields(args, messageFields, turnFields, if owningHost { "actor" } else { nil })
         let actor = Field(args, "actor")
@@ -59,7 +72,53 @@ internal shared class SendRequests {
                 throw Invalid("Invalid actor.")
             }
         }
-        return ValidatedSend(message, ReadTurn(args), args.Clone())
+        return ValidatedSend(message, ReadTurn(args, boundSessionId), args.Clone())
+    }
+
+    private func WithoutClientMessageIds(args JsonElement) JsonElement {
+        if args.ValueKind != JsonValueKind.Object { return args }
+        if Field(args, "messageId").ValueKind == JsonValueKind.Undefined &&
+           Field(args, "__galaxyMessageId").ValueKind == JsonValueKind.Undefined &&
+           Field(args, "__galaxyOriginatingMessageId").ValueKind == JsonValueKind.Undefined { return args }
+        return Rewrite(args, skip: name -> name is "messageId" or "__galaxyMessageId" or "__galaxyOriginatingMessageId")
+    }
+
+    internal func Normalize(request ValidatedSend, mode SessionMode, visible bool) ValidatedSend {
+        let agentMode = switch mode {
+            case SessionMode.Plan: SendAgentMode.Plan
+            case SessionMode.Autopilot: SendAgentMode.Autopilot
+            default: request.Options.AgentMode ?? SendAgentMode.Interactive
+        }
+        let defaultUser = visible && request.Options.Mode == SendMode.Immediate && request.Message.Source == nil
+        let wireMode = switch agentMode {
+            case SendAgentMode.Plan: "plan"
+            case SendAgentMode.Autopilot: "autopilot"
+            case SendAgentMode.Shell: "shell"
+            default: "interactive"
+        }
+        let omitNullMode = Field(request.ParamsJson, "mode").ValueKind == JsonValueKind.Null
+        let parameters = Rewrite(request.ParamsJson, skip: name -> name == "agentMode" || (omitNullMode && name == "mode"),
+            add: writer -> {
+                writer.WriteString("agentMode", wireMode)
+                if defaultUser { writer.WriteString("source", "user") }
+            })
+        return ValidatedSend(if defaultUser { request.Message with { Source = "user" } } else { request.Message },
+            request.Options with { AgentMode = agentMode }, parameters)
+    }
+
+    private func Rewrite(args JsonElement, skip Func[string, bool], add Action[Utf8JsonWriter]? = nil) JsonElement {
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in args.EnumerateObject() {
+            if skip(field.Name) { continue }
+            writer.WritePropertyName(field.Name)
+            writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+        }
+        add?.Invoke(writer)
+        writer.WriteEndObject()
+        writer.Flush()
+        return JsonElement.Parse(buffer.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
     internal func ReadBatch(args JsonElement) ValidatedSendBatch {
@@ -160,24 +219,14 @@ internal shared class SendRequests {
     internal func AdmitAttachments(request ValidatedSend, nameOf Func[string, string?]?) ValidatedSend {
         let message = AdmitAttachments(request.Message, nameOf)
         if object.ReferenceEquals(message, request.Message) { return request }
-        using let buffer = MemoryStream()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        for field in request.ParamsJson.EnumerateObject() {
-            if field.NameEquals("attachments") || field.NameEquals(ConversationAttachments.ShapeVersionMember) { continue }
-            writer.WritePropertyName(field.Name)
-            writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
-        }
-        message.WriteAttachmentData(writer)
-        writer.WriteEndObject()
-        writer.Flush()
-        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](buffer.ToArray()))
-        return ValidatedSend(message, request.Options, doc.RootElement.Clone())
+        let parameters = Rewrite(request.ParamsJson, skip: name -> name == "attachments" ||
+            name == ConversationAttachments.ShapeVersionMember, add: message.WriteAttachmentData)
+        return ValidatedSend(message, request.Options, parameters)
     }
 
     internal func AdmitAttachments(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
         if let attachments = message.Attachments {
-            var updated JsonArray? = nil
+            let labels = Dictionary[int32, string]()
             var version = message.AttachmentShapeVersion
             for i in 0 ... attachments.GetArrayLength() {
                 let item = attachments[i]
@@ -187,13 +236,12 @@ internal shared class SendRequests {
                 } else if kind == "session_reference" && !item.TryGetProperty("label", out _) {
                     let id = Text(item, "sessionId")!!
                     let name = nameOf?.Invoke(id)
-                    updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
-                    updated[i]!!.AsObject()["label"] = JsonValue.Create(if string.IsNullOrEmpty(name) { id } else { name })
+                    labels.Add(i, if string.IsNullOrEmpty(name) { id } else { name })
                 }
             }
-            if updated != nil || version != message.AttachmentShapeVersion {
+            if labels.Count != 0 || version != message.AttachmentShapeVersion {
                 return message with {
-                    Attachments = if updated == nil { attachments } else { JsonElement.Parse(updated.ToJsonString()) },
+                    Attachments = if labels.Count == 0 { attachments } else { WriteAttachmentLabels(attachments, labels) },
                     AttachmentShapeVersion = version
                 }
             }
@@ -201,8 +249,35 @@ internal shared class SendRequests {
         return message
     }
 
-    private func ReadTurn(args JsonElement) SendTurnOptions {
-        let sessionId = Text(args, "sessionId") ?? throw Invalid("send requires a string 'sessionId'.")
+    private func WriteAttachmentLabels(attachments JsonElement, labels Dictionary[int32, string]) JsonElement {
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartArray()
+        for i in 0 ... attachments.GetArrayLength() {
+            let item = attachments[i]
+            if labels.TryGetValue(i, out let label) {
+                writer.WriteStartObject()
+                for field in item.EnumerateObject() {
+                    writer.WritePropertyName(field.Name)
+                    writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+                }
+                writer.WriteString("label", label)
+                writer.WriteEndObject()
+            } else {
+                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
+            }
+        }
+        writer.WriteEndArray()
+        writer.Flush()
+        return JsonElement.Parse(buffer.ToArray())
+    }
+
+    private func ReadTurn(args JsonElement, boundSessionId string? = nil) SendTurnOptions {
+        let supplied = Text(args, "sessionId")
+        if supplied != nil && boundSessionId != nil && supplied != boundSessionId {
+            throw Invalid("Send target does not match the session.")
+        }
+        let sessionId = boundSessionId ?? supplied ?? throw Invalid("send requires a string 'sessionId'.")
         let modeText = if Field(args, "mode").ValueKind == JsonValueKind.Null { "enqueue" } else { Text(args, "mode") ?? "enqueue" }
         let mode = switch modeText {
             case "enqueue": SendMode.Enqueue

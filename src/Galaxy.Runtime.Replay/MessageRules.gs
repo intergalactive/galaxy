@@ -666,7 +666,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
                 let role = ReplayJson.GetStringOrEmpty(msg, "role")
                 if role == "user" {
                     NormalizeUserMessage(state, msg)
-                } else if role == "tool" {
+                } else if role == "tool" && !state.HasStoredToolText {
                     NormalizeToolMessage(state, msg)
                 }
             }

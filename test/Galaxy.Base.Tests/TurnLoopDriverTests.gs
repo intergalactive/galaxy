@@ -23,6 +23,7 @@ public class TurnLoopDriverTests {
     public async func CancelledBeforeAttemptDoesNotDispatch() Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
         let model = ScriptedModelClient(rig.Clock, Array.Empty[ModelScript]())
         await rig.Cancellation.AbortAsync()
         let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
@@ -31,6 +32,11 @@ public class TurnLoopDriverTests {
         Assert.Equal("Error: Request was aborted.", result.Message)
         Assert.Empty(model.Calls)
         AssertPairs(rig, []string{"0"})
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let end))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(events.TryRead(out _))
     }
 
     @Fact
@@ -227,6 +233,7 @@ public class TurnLoopDriverTests {
     @Fact
     public async func AbortDuringSuccessfulCompletionDoesNotStartTheNextQueuedRun() Task {
         using let rig = Rig()
+        using let events = rig.Events.SubscribeBroadcast()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
         })
@@ -243,9 +250,20 @@ public class TurnLoopDriverTests {
         await entered.Task
         try { await rig.Cancellation.AbortAsync() } finally { release.SetResult() }
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await drain)
-        Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        let failed = Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        Assert.IsType[AttemptOutcome.UserAbort](failed.Failure.LastAttempt)
         Assert.Single(model.Calls)
         AssertPairs(rig, []string{"0"})
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let failure))
+        Assert.True(events.TryRead(out let end))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("model.call_failure", failure.Type)
+        let data = failure.Snapshot().Data
+        Assert.Equal(failed.Message, data.GetProperty("errorMessage").GetString())
+        Assert.False(data.TryGetProperty("failureKind", out _))
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(events.TryRead(out _))
         Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)
     }
 
@@ -336,8 +354,59 @@ public class TurnLoopDriverTests {
         Assert.Equal([]string?{"first", "second"}, seen.ToArray())
     }
 
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func RetryUsesContinuationReturnedByFinishAttempt(allowRetry bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let streamed = ContinuationState(InterruptedReplyPrefix: "partial reply")
+        let processed = streamed with { InterruptedReplyPrefix = "processed partial reply", RetryBudgetRemaining = allowRetry }
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "stream interrupted"), Continuation: streamed),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let work = Work(model) with { FinishAttempt = (_, result) ->
+            Task.FromResult(if result.Outcome is AttemptOutcome.NonApiRetry { result with { Continuation = processed } } else { result }) }
+        let result = await rig.Driver.RunAsync(work, run)
+        if allowRetry {
+            Assert.IsType[RunResult.Completed](result)
+            Assert.Equal(2, model.Calls.Length)
+            Assert.Same(processed, model.Calls[1].Continuation)
+        } else {
+            let failed = Assert.IsType[RunResult.Failed](result)
+            Assert.Equal(0U, Assert.IsType[FailedRun.RetriesExhausted](failed.Failure).RetryCount)
+            Assert.Single(model.Calls)
+        }
+        Assert.Same(processed, result.Continuation)
+    }
+
     @Fact
-    public async func RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome() Task {
+    public async func FailureReturnedByFinishAttemptIsReportedBeforeRetry() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
+        let first = AttemptOutcome.ResponseEmitted(nil)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(first), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let error = AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "completion failed")
+        let work = Work(model) with { FinishAttempt = (_, result) ->
+            Task.FromResult(if Object.ReferenceEquals(result.Outcome, first) { result with { Outcome = error } } else { result }) }
+
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
+        Assert.Equal(2, model.Calls.Length)
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let failure))
+        Assert.True(events.TryRead(out let retry))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("model.call_failure", failure.Type)
+        Assert.Equal("completion failed", failure.Snapshot().Data.GetProperty("errorMessage").GetString())
+        Assert.Equal("assistant.turn_retry", retry.Type)
+    }
+
+    @Fact
+    public async func RollsOverWithoutACapAndStopsWhenDelayExceedsBudget() Task {
         using let rig = Rig()
         let state = ContinuationState(ConsecutiveEmptyResponses: 2U, RetryBudgetRemaining: false)
         let error = AttemptOutcome.NonApiRetry(nil, 20.0, "test-retry", "retryable error")
@@ -350,7 +419,8 @@ public class TurnLoopDriverTests {
         var settled bool = false
         let work = Work(model)
         Assert.True(rig.Driver.TryEnqueue(work with {
-            Config = work.Config with { InitialTurnCount = 6U },
+            Config = work.Config with { InitialTurnCount = 6U,
+                RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 10.0 } },
             Settle = _ -> {
                 AssertPairs(rig, Enumerable.Range(7, 101).Select(n -> n.ToString(CultureInfo.InvariantCulture)).ToArray())
                 settled = true
@@ -363,6 +433,8 @@ public class TurnLoopDriverTests {
         Assert.Same(error, failure.LastAttempt)
         Assert.Equal(0U, failure.RetryCount)
         Assert.Equal(TimeSpan.Zero, failure.TotalWait)
+        Assert.Equal("Error: Failed to get response from the AI model; retried 0 times (total retry wait time: 0.00 seconds)" +
+            " Last error: retryable error", result.Message)
         Assert.Equal(101, model.Calls.Length)
         Assert.True(model.Calls[1].Continuation.RetryBudgetRemaining)
         Assert.Equal(2U, model.Calls[1].Continuation.ConsecutiveEmptyResponses)
@@ -396,7 +468,7 @@ public class TurnLoopDriverTests {
         internal init() {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true)
-            Driver = TurnLoopDriver(Events, Cancellation)
+            Driver = TurnLoopDriver(Events, Cancellation, Clock)
         }
 
         public func Dispose() {

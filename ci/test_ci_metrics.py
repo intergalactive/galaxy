@@ -245,6 +245,26 @@ class HistoryTests(unittest.TestCase):
         self.assertIsNone(data["comparable_cohorts"][0]["published"])
         self.assertEqual(1140, data["comparable_cohorts"][0]["native_seconds"]["p90"])
 
+    def test_missing_ceiling_keeps_elapsed_distributions_but_not_budget_samples(self):
+        for rids in (("linux-x64", "linux-musl-arm64", "win-x64"), RIDS):
+            with self.subTest(rids=rids):
+                jobs = [self.product_job(rid, "pr-legacy") for rid in rids] + [self.job("gate")]
+                jobs[1]["steps"].pop(1)
+                rows = [observe({**self.run_info, "id": run_id}, 1, jobs, {}, set())
+                        for run_id in range(BUDGETS["minimum_samples"])]
+                data = aggregate(rows, BUDGETS)
+                cohort = data["comparable_cohorts"][0]
+                self.assertEqual({"ceiling_seconds": [rids[1]]}, data["unclassifiable_attempts"][0]["missing"])
+                self.assertEqual(len(rows), cohort["gate_wall_seconds"]["n"])
+                self.assertEqual(len(rows), cohort["native_seconds"]["n"])
+                if len(rids) == 3:
+                    self.assertEqual(["insufficient-samples"] * 2,
+                                     [budget["status"] for budget in cohort["advisory_budget"].values()])
+                else:
+                    known = next(rid for rid in data["per_rid"] if rid["rid"] == rids[0])
+                    self.assertEqual(len(rows), known["runner_seconds"]["n"])
+                    self.assertEqual("insufficient-samples", known["advisory_p90"]["status"])
+
     def test_retired_rid_splits_gate_wall_cohorts_without_charging_runner_time(self):
         supported = [self.product_job(rid, "push") for rid in RIDS]
         push = {**self.run_info, "event": "push"}

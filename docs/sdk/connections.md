@@ -143,6 +143,26 @@ An unexpected write failure on child stdin or TCP closes the connection and move
 the client to `Error`. Pending calls receive a transport error containing the
 stderr tail captured at the time of failure.
 
+## Session events
+
+On a connected session, `On<T>(Action<T>)` subscribes to a generated event
+type. Use `On<SessionEvent>` for all events. Dispose the returned subscription
+to unsubscribe. Subscribers see events in wire order. Typed subscribers run
+before all-event subscribers, in registration order within each group.
+Broadcast handlers run independently: a blocked subscriber does not delay
+handlers for later events. Callback failures are logged without interrupting
+delivery.
+
+The SDK delivers deltas in wire order before the corresponding final events.
+Pass a buffer for the corresponding message or reasoning ID to
+`SessionEventDeltas.TryAppend`. The final event's content is authoritative.
+Subagent events reach subscribers but do not settle response waits.
+
+Disconnecting a session fails pending response waits and cancels in-flight
+tool invocations. An ordinary RPC response error exposes its code, message
+and data as `GalaxyRpcException`; when the runtime provided `data.stack`,
+that value is exposed as the exception's stack trace.
+
 ## Wire handshake
 
 When speaking the wire protocol on a framed runtime connection, send

@@ -13,7 +13,9 @@ internal interface IProviderConverter {
 internal data class ProviderWireOptions(MaxOutputTokens float64?, AnthropicThinkingBudget int32?,
                                        Capabilities ModelClientCapabilities, ReasoningEffort CatalogEffort? = nil,
                                        Summary ReasoningSummary = ReasoningSummary.Detailed,
-                                       AnthropicThinking AnthropicThinkingPolicy? = nil)
+                                       AnthropicThinking AnthropicThinkingPolicy? = nil,
+                                       ToolResultDocumentTypes IReadOnlySet[string]? = nil,
+                                       AnthropicCacheControl bool? = nil)
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)
 

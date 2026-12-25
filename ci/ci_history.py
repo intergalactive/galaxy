@@ -139,6 +139,7 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
 
 def aggregate(attempts, budgets):
     groups, rid_groups = defaultdict(list), defaultdict(list)
+    rid_budget_samples = defaultdict(list)
     for row in attempts:
         if not row["comparable"]:
             continue
@@ -151,7 +152,10 @@ def aggregate(attempts, budgets):
         key = (row["event"], plans, cohort, published)
         groups[(*key, tuple(row["executed_rids"]), row["wire_selected"])].append(row)
         for rid, leg in legs.items():
-            rid_groups[key, rid, leg["ceiling_seconds"]].append(leg)
+            rid_key = (key, rid, leg["ceiling_seconds"])
+            rid_groups[rid_key].append(leg)
+            if not row["classification_issues"]:
+                rid_budget_samples[rid_key].append(leg["runner_seconds"])
     return {
         "comparable_cohorts": [
             {"event": event, "plan": plans, "rids": cohort, "executed_rids": executed, "published": published,
@@ -159,9 +163,9 @@ def aggregate(attempts, budgets):
              "gate_wall_seconds": distributions(row["gate_wall_seconds"] for row in rows),
              "native_seconds": distributions(row["native_seconds"] for row in rows),
              "advisory_budget": (
-                 {"p90_gate": assess((row["gate_wall_seconds"] for row in rows), "p90",
+                 {"p90_gate": assess((row["gate_wall_seconds"] for row in rows if not row["classification_issues"]), "p90",
                                      budgets["reduced_publish_pr"]["p90_gate_seconds"], budgets),
-                  "p50_native": assess((row["native_seconds"] for row in rows), "p50",
+                  "p50_native": assess((row["native_seconds"] for row in rows if not row["classification_issues"]), "p50",
                                        budgets["reduced_publish_pr"]["p50_native_seconds"], budgets)}
                  if event == "pull_request" and len(cohort) == len(executed) == 3 and published else None
              )}
@@ -185,7 +189,7 @@ def aggregate(attempts, budgets):
                  for cache in sorted({leg["cache"] for leg in legs if leg["phases"]})
              },
              "advisory_p90": (
-                 assess((leg["runner_seconds"] for leg in legs), "p90",
+                 assess(rid_budget_samples[key, rid, ceiling], "p90",
                         round(ceiling * budgets["full_native_p90_ceiling_fraction"]), budgets)
                  if ceiling and len(key[2]) == len(RIDS) and key[3] is not None else None
              )}

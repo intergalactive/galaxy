@@ -75,13 +75,13 @@ Replay remembered admissions according to the stop state at reservation
 release, not the stop that triggered retirement. This includes the admission
 that started the cycle if a stop or pause interrupted its scan and FIFO work
 remains. Retain the admission order when a resume wake shares the same rescan.
-A pause can prevent reservation or block the scan under the FIFO writer; keep
-the order pending until the last pause releases. Before running a
-deferred decline retry, recheck FIFO work; an empty retry does not announce
-foreground idle again.
+A pause can prevent reservation, block a reserved scan from starting, or
+block it under the FIFO writer; keep the order pending until the last pause
+releases. Before running a deferred decline retry, recheck FIFO work; an
+empty retry does not announce foreground idle again.
 If a stop remains pending, keep the wake for the next resume without
 scheduling a retry loop. If queued work prevents the idle claim from seeing
-a new abort, schedule idle-only recovery for that abort and keep the admission.
+a new abort, schedule idle-only recovery even without a FIFO admission wake.
 Recheck partial-clear survivors against the stop state after retirement,
 since their admission wakes may precede the cutoff.
 

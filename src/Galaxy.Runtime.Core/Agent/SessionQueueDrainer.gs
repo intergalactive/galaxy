@@ -263,7 +263,7 @@ internal sealed class SessionQueueDrainer {
                         }
                     }
                 }
-            } else { restoreOrder = work.RequiresFifo && work.AdmissionOrder != 0L }
+            } else { restoreOrder = work.AdmissionOrder != 0L }
         } catch (error Exception) {
             if error is OperationCanceledException && token.IsCancellationRequested { ran = false }
             else { failure = CombineFailures(failure, error) }
@@ -283,21 +283,22 @@ internal sealed class SessionQueueDrainer {
                 idleCheck = idleOwed && (idleCheckPending ||
                     (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
                 if restoreOrder { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
-                if admittedOrder <= ignoreAdmissionsThrough {
-                    admittedOrder = 0L
-                } else if !restoreOrder {
+                if admittedOrder <= ignoreAdmissionsThrough { admittedOrder = 0L }
+                if (ran && idleOwed) || (admittedOrder != 0L && !restoreOrder) {
                     try {
                         let stop = GetStop(hooks)
-                        if !stop.IsPending {
+                        if stop.IsPending {
+                            if ran && idleOwed && stop.AbortRequest != nil &&
+                                !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
+                                // Immediate work can block the idle claim without waking the drainer.
+                                idleCheck = true
+                            }
+                        } else if admittedOrder != 0L && !restoreOrder {
                             if result.PauseBlocked {
                                 // The release wake may not have arrived yet, even if the pause is gone.
                                 if resume { order = admittedOrder }
                             } else if result.Recheck || result.ClearedThrough != nil { order = admittedOrder }
                             else { admittedOrder = 0L }
-                        } else if ran && idleOwed && stop.AbortRequest != nil &&
-                            !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
-                            // Queued work can block the idle claim that would otherwise notice this abort.
-                            idleCheck = true
                         }
                     } catch (error Exception) { failure = CombineFailures(failure, error) }
                 }

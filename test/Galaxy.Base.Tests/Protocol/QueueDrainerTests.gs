@@ -811,15 +811,68 @@ public class QueueDrainerTests {
     }
 
     @Fact
-    public async func AdmissionStartingWhileAbortingRunsAfterStopClears() Task {
+    public async func ImmediateAdmissionDuringFlushDoesNotHideLateAbort() Task {
+        let flushing = Gate()
+        let flushed = Gate()
+        let abortRequested = Gate()
+        let abort = DrainAbortRequest()
+        var aftermaths = 0
+        await using let fixture = Fixture(flush: (token CancellationToken) -> {
+            let _ = flushing.TrySetResult()
+            return flushed.Task.WaitAsync(token)
+        })
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, _ CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.Continue())))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortRequested.Task.IsCompleted { DrainStop(abort) } else { DrainStop.None },
+            AbortAftermath: async (request DrainAbortRequest, token CancellationToken) -> {
+                Assert.Same(abort, request)
+                aftermaths++
+                let _ = await fixture.Queue.ClearForStopAsync(int64.MaxValue, token)
+            }))
+
+        let draining = fixture.Drainer.TryDrainAsync()
+        await flushing.Task.WaitAsync(timeout)
+        let request = SendRequests.ReadSingle(JsonElement.Parse("{\"sessionId\":\"drainer\",\"prompt\":\"steer\"}"))
+        let _ = await fixture.Queue.EnqueueImmediateAsync(request, ImmediateClass.Visible)
+        abortRequested.SetResult()
+        flushed.SetResult()
+
+        Assert.True(await draining.WaitAsync(timeout))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal(1, aftermaths)
+        let records = await UntilSettledAsync(feed)
+        Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.Empty((await fixture.Queue.SnapshotAsync()).Immediate)
+        Assert.False(fixture.Drainer.IsProcessing)
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AdmissionStartingWhileAbortingRunsAfterStopClears(pauseBeforeExecution bool) Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
+        let starting = Gate()
+        let releaseStart = Gate()
         let entered = Gate()
         let release = Gate()
         let abortCleared = Gate()
         let abort = DrainStop(DrainAbortRequest())
         let processed = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
+        var startChecks = 0
         fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            CheckManualCompactionAndRequestResume: () -> {
+                if pauseBeforeExecution && Interlocked.Increment(ref startChecks) == 2 {
+                    // The second check runs on the worker, after reservation but before the pause check.
+                    starting.SetResult()
+                    releaseStart.Task.WaitAsync(timeout).GetAwaiter().GetResult()
+                }
+                return false
+            },
             PendingStop: () -> if abortCleared.Task.IsCompleted { DrainStop.None } else { abort },
             AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
                 entered.SetResult()
@@ -831,6 +884,14 @@ public class QueueDrainerTests {
             return Task.FromResult[DrainStep](DrainStep.Continue())
         }))
         let item = await fixture.Queue.EnqueueResumePendingAsync()
+        if pauseBeforeExecution {
+            await starting.Task.WaitAsync(timeout)
+            try { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
+            finally { releaseStart.SetResult() }
+            await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+            Assert.False(entered.Task.IsCompleted)
+            Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, false))
+        }
         await entered.Task.WaitAsync(timeout)
         Assert.False(processed.Task.IsCompleted)
         release.SetResult()

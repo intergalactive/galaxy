@@ -9,36 +9,23 @@ import System.Text.Json
 internal class ChatRequestOptions {
     shared {
         internal func Prepare(canonicalRequest JsonElement, chat bool, maxOutputTokens float64?,
-                              allowedTools IReadOnlySet[string]?) JsonElement {
-            if !chat && allowedTools == nil { return canonicalRequest }
+                              filteredTools IReadOnlyList[JsonElement]?) JsonElement {
+            if !chat && filteredTools == nil { return canonicalRequest }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            let tools = List[JsonElement]()
-            let filter = allowedTools != nil && canonicalRequest.TryGetProperty("tools", out let definitions) &&
-                definitions.ValueKind == JsonValueKind.Array
-            if filter && allowedTools != nil {
-                for tool in definitions.EnumerateArray() {
-                    if let name = ToolName(tool) {
-                        if allowedTools.Contains(name) { tools.Add(tool) }
-                    }
-                }
-            }
             writer.WriteStartObject()
             for property in canonicalRequest.EnumerateObject() {
                 if chat && property.NameEquals("max_tokens") { continue }
-                if filter && property.NameEquals("tools") {
-                    if tools.Count != 0 {
+                if filteredTools != nil && property.NameEquals("tools") {
+                    if filteredTools.Count != 0 {
                         writer.WriteStartArray("tools")
-                        for tool in tools { writer.WriteRawValue(tool.GetRawText(), skipInputValidation: true) }
+                        for tool in filteredTools { writer.WriteRawValue(tool.GetRawText(), skipInputValidation: true) }
                         writer.WriteEndArray()
                     }
                     continue
                 }
-                if filter && property.NameEquals("tool_choice") {
-                    let name = ToolName(property.Value)
-                    if tools.Count == 0 || (name != nil && allowedTools?.Contains(name) != true) { continue }
-                }
-                if chat && filter && tools.Count == 0 && property.NameEquals("parallel_tool_calls") { continue }
+                if filteredTools?.Count == 0 &&
+                    (property.NameEquals("tool_choice") || (chat && property.NameEquals("parallel_tool_calls"))) { continue }
                 writer.WritePropertyName(property.Name)
                 writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
             }
@@ -126,14 +113,5 @@ internal class ChatRequestOptions {
             (!message.TryGetProperty("content", out let content) || content.ValueKind == JsonValueKind.Null) &&
             (!message.TryGetProperty("tool_calls", out let calls) || calls.ValueKind == JsonValueKind.Null ||
                 (calls.ValueKind == JsonValueKind.Array && calls.GetArrayLength() == 0))
-
-        private func ToolName(tool JsonElement) string? {
-            if tool.ValueKind != JsonValueKind.Object { return nil }
-            var shape = tool
-            if tool.TryGetProperty("function", out let function) { shape = function }
-            else if tool.TryGetProperty("custom", out let custom) { shape = custom }
-            return if shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("name", out let name) &&
-                name.ValueKind == JsonValueKind.String { name.GetString() } else { nil }
-        }
     }
 }

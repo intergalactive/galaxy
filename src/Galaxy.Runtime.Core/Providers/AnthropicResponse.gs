@@ -23,6 +23,7 @@ internal class AnthropicResponse {
             let reason = if let value = stopReason { value.GetString() } else { nil }
             let finish = FinishReason(reason)
             let atLimit = finish == "length"
+            let interrupted = blocks.Count != 0 && blocks[blocks.Count - 1].Interruption
             var terminal AnthropicStreamBlock? = nil
             for block in blocks {
                 if !block.Interruption { terminal = block }
@@ -44,8 +45,9 @@ internal class AnthropicResponse {
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
-                    let incomplete = (block.Unclosed && atLimit) || (block == terminal &&
-                        (block.Unclosed || block.MissingInput || call.Status == ToolArgumentStatus.Repaired))
+                    let terminalIncomplete = block == terminal &&
+                        (block.Unclosed || block.MissingInput || call.Status == ToolArgumentStatus.Repaired)
+                    let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
                     if incomplete { salvagedIds.Add(call.Call.Id) }
                     if atLimit && incomplete {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
@@ -54,7 +56,7 @@ internal class AnthropicResponse {
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }
-                    else { runnable.Add(call.Call) }
+                    else if !interrupted || !terminalIncomplete { runnable.Add(call.Call) }
                 }
                 ordered.Add(canonicalBlock)
                 switch block.Kind {

@@ -277,8 +277,9 @@
     "06-1-U091": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.BadCommandsAreTerminalAndCancellationStaysCancellation",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ClosingProviderReleasesItsRotationButKeepsInFlightResponseRedacted",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandAcceptsMaximumTokenWithTerminatorOutsideLimit",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted",
-      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock"
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InvalidCommandPrefixReapsWithoutWaitingForEofOrDeadline"
     ],
     "06-2-U001": ["xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"],
     "06-2-U003": [
@@ -341,9 +342,19 @@
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes"
     ],
     "06-4-U013": [
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredLongContextLimitSurvivesCatalogSynthesisWithoutCreatingTierSupport",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredTierLookupSkipsUndecodableSiblingNames",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.CopilotTierHintsPreserveOrdinaryCatalogData",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.CopilotTierLookupSkipsUndecodableSiblingNames",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.InvalidConfiguredLongContextLimitFailsValidation",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SdkProviderConfigRejectsExplicitNullLongContextLimit",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.BudgetUsesPromptLimitAndOutputReservation",
-      "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextUsesDeclaredLimitWithoutLiftingWindowCap"
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.CopilotCatalogLimitFallsBetweenDeclaredAndStatic",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.DiscoveredLongContextCapabilityIsNotAConfiguredOverride",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextPrefersConfiguredThenStaticWithoutACatalogLimit",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.ServedWindowCanOnlyReduceTheDefaultPromptBudget"
     ],
     "06-4-U022": [
       "xunit:Galaxy.Base.Tests.HistoryPreparationTests.NonVisionReplacesEveryUserImageAndAppendsOneToolNotice",

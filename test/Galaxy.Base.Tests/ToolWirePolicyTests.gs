@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
@@ -12,6 +13,23 @@ import System.Text.Json
 import Xunit
 
 public class ToolWirePolicyTests {
+    @Theory
+    @InlineData("\"required\"", "\"any\"", true)
+    @InlineData("\"required\"", "\"auto\"", false)
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"allowed_tools\":{\"mode\":\"any\",\"tools\":[\"read\"]}}", true)
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"allowed_tools\":{\"mode\":\"any\",\"tools\":[\"write\"]}}", false)
+    public func InteractionsValidatesTheConvertedGenerationChoice(original string, converted string, preserves bool) {
+        let choice = RequestToolOptions.ReadForcedChoice(JsonElement.Parse(original))!!
+        let wire = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"name\":\"read\"}," +
+            "{\"type\":\"function\",\"name\":\"write\"}],\"generation_config\":{\"tool_choice\":$converted}}")
+        if preserves { RequestToolOptions.ValidateWireChoice(choice, wire, ClientKind.Interactions) }
+        else {
+            let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
+                RequestToolOptions.ValidateWireChoice(choice, wire, ClientKind.Interactions)
+            })
+        }
+    }
+
     @Theory
     @InlineData(0, "call_0", "call_1", nil)
     @InlineData(1, "functions.read:0", "functions.read:1", nil)
@@ -115,7 +133,8 @@ public class ToolWirePolicyTests {
         }))
         let body = switch wire {
             case ClientKind.Chat: ChatRequestOptions.FinalizeWireBody(
-                ChatRequestOptions.Prepare(request, true, nil, HashSet[string](){"read", "render"}), "o3", false, nil)
+                ChatRequestOptions.Prepare(request, true, nil, RequestToolOptions.Project(request, HashSet[string](){"read", "render"})),
+                "o3", false, nil)
             case ClientKind.Anthropic: ReasoningRequestOptions.DisableAnthropicThinking(request)
             default: ResponsesRequestOptions.Apply(request, wire, ModelClientCapabilities(
                 false, false, false, false, false, ToolCallIdStyle.Standard, true, false, nil), "low", true)

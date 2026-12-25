@@ -25,11 +25,13 @@ internal shared class RequestToolOptions {
 
     internal func ReadForcedChoice(choice JsonElement) ForcedToolChoice? {
         let (kind, name) = Identity(choice)
-        if name != nil { return ForcedToolChoice(kind, name) }
         let mode = if choice.ValueKind == JsonValueKind.Object && choice.TryGetProperty("type", out let type) { type }
                    else { choice }
-        let required = mode.ValueKind == JsonValueKind.String && (mode.ValueEquals("required") || mode.ValueEquals("any"))
-        return if required { ForcedToolChoice("", nil) } else { nil }
+        if mode.ValueKind == JsonValueKind.String {
+            if mode.ValueEquals("required") || mode.ValueEquals("any") { return ForcedToolChoice("", nil) }
+            if mode.ValueEquals("auto") || mode.ValueEquals("none") { return nil }
+        }
+        return if name != nil { ForcedToolChoice(kind, name) } else { nil }
     }
 
     internal func ValidateModel(behaviorId string, providerType string) {
@@ -40,28 +42,64 @@ internal shared class RequestToolOptions {
     }
 
     internal func ValidateOffers(choice ForcedToolChoice, tools IReadOnlyList[JsonElement]?, client string?) {
+        if !HasOffer(choice, tools, client) { throw Unsatisfiable() }
+    }
+
+    internal func ValidateWireChoice(choice ForcedToolChoice, wire JsonElement, client string?) {
+        let tools = Project(wire, nil)
+        ValidateOffers(choice, tools, client)
+        var config = wire
+        if client == ClientKind.Interactions && !wire.TryGetProperty("generation_config", out config) {
+            throw Unsatisfiable()
+        }
+        if config.ValueKind == JsonValueKind.Object && config.TryGetProperty("tool_choice", out let value) {
+            if ReadForcedChoice(value) is ForcedToolChoice sent && SameChoice(choice, sent.Kind, sent.Name, client) &&
+                (client != ClientKind.Anthropic || sent.Name == nil || sent.Kind == "tool" || sent.Kind == choice.Kind) { return }
+            if MatchesRestrictedChoice(choice, value, tools, client) { return }
+        }
+        throw Unsatisfiable()
+    }
+
+    private func HasOffer(choice ForcedToolChoice, tools IReadOnlyList[JsonElement]?, client string?) bool {
         if tools != nil {
             for tool in tools {
-                if MatchesOffer(choice, tool, client) { return }
+                if MatchesOffer(choice, tool, client) { return true }
                 if client is (ClientKind.Responses or ClientKind.WebSocketResponses) &&
                     tool.ValueKind == JsonValueKind.Object && tool.TryGetProperty("type", out let type) &&
                     type.ValueKind == JsonValueKind.String && type.ValueEquals("namespace") &&
                     !IsDeferred(tool) && tool.TryGetProperty("tools", out let members) && members.ValueKind == JsonValueKind.Array {
                     for member in members.EnumerateArray() {
-                        if MatchesOffer(choice, member, client) { return }
+                        if MatchesOffer(choice, member, client) { return true }
                     }
                 }
             }
         }
-        throw Unsatisfiable()
+        return false
     }
 
-    internal func ValidateWireChoice(choice ForcedToolChoice, wire JsonElement, client string?) {
-        ValidateOffers(choice, Project(wire, nil), client)
-        if client is not (ClientKind.Chat or ClientKind.Anthropic) { return }
-        if wire.TryGetProperty("tool_choice", out let value) && ReadForcedChoice(value) is ForcedToolChoice sent &&
-            SameChoice(choice, sent.Kind, sent.Name, client) { return }
-        throw Unsatisfiable()
+    private func MatchesRestrictedChoice(choice ForcedToolChoice, value JsonElement, tools IReadOnlyList[JsonElement]?,
+                                         client string?) bool {
+        if value.ValueKind != JsonValueKind.Object { return false }
+        let interactions = client == ClientKind.Interactions
+        var restriction = value
+        if interactions {
+            if !value.TryGetProperty("allowed_tools", out restriction) || restriction.ValueKind != JsonValueKind.Object { return false }
+        } else if client is not (ClientKind.Responses or ClientKind.WebSocketResponses) ||
+            !value.TryGetProperty("type", out let type) || type.ValueKind != JsonValueKind.String ||
+            !type.ValueEquals("allowed_tools") { return false }
+
+        if !restriction.TryGetProperty("mode", out let mode) || mode.ValueKind != JsonValueKind.String ||
+            !mode.ValueEquals(if interactions { "any" } else { "required" }) ||
+            !restriction.TryGetProperty("tools", out let allowed) || allowed.ValueKind != JsonValueKind.Array ||
+            (choice.Name != nil && allowed.GetArrayLength() != 1) { return false }
+        for item in allowed.EnumerateArray() {
+            let (kind, name) = if interactions && item.ValueKind == JsonValueKind.String {
+                ("function", item.GetString())
+            } else { Identity(item) }
+            if name != nil && (choice.Name == nil || SameChoice(choice, kind, name, client)) &&
+                HasOffer(ForcedToolChoice(kind, name), tools, client) { return true }
+        }
+        return false
     }
 
     private func MatchesOffer(choice ForcedToolChoice, tool JsonElement, client string?) bool {
@@ -72,7 +110,7 @@ internal shared class RequestToolOptions {
 
     private func SameChoice(choice ForcedToolChoice, kind string, name string?, client string?) bool ->
         string.Equals(choice.Name, name, StringComparison.Ordinal) &&
-            (choice.Name == nil || client is not (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses) ||
+            (choice.Name == nil || client == ClientKind.Anthropic ||
                 string.Equals(choice.Kind, kind, StringComparison.Ordinal))
 
     private func IsDeferred(tool JsonElement) bool ->

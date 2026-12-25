@@ -388,6 +388,57 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("\"required\"", "\"auto\"")
+    @InlineData("\"required\"", nil)
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"type\":\"function\",\"name\":\"write\"}")
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"type\":\"custom\",\"name\":\"read\"}")
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"auto\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}")
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"custom\",\"name\":\"write\"}]}")
+    public async func ResponsesRejectsChangedOrOmittedForcedChoice(choice string, convertedChoice string?) Task {
+        let tools = "\"tools\":[{\"type\":\"function\",\"name\":\"read\"},{\"type\":\"function\",\"name\":\"write\"}," +
+            "{\"type\":\"custom\",\"name\":\"read\"}]"
+        let request = JsonElement.Parse("{$tools,\"tool_choice\":$choice}")
+        let convertedField = if convertedChoice != nil { ",\"tool_choice\":$convertedChoice" } else { "" }
+        let wire = JsonElement.Parse("{" + tools + convertedField + "}")
+        for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
+            let handler = CaptureHandler()
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{})
+            let converter = RecordingConverter((_ JsonElement) -> wire)
+            let client = ProviderModelClient(_ -> ResponsesTurn(fetch, registry, key, converter, route),
+                _ -> request, FailingReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let error = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", error.ResultClass)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Single(converter.RequestOptions)
+            Assert.Equal(0, handler.Attempts)
+        }
+    }
+
+    @Theory
+    @InlineData("\"required\"", "\"required\"")
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"type\":\"function\",\"name\":\"read\"}")
+    public async func ResponsesPreservesEquivalentForcedChoice(choice string, convertedChoice string) Task {
+        let request = JsonElement.Parse("{\"tools\":[{\"function\":{\"name\":\"read\"}}],\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"name\":\"read\"}],\"tool_choice\":$convertedChoice}")
+        for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
+            let handler = CaptureHandler()
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{})
+            let converter = RecordingConverter((_ JsonElement) -> wire)
+            using let turn = ResponsesTurn(fetch, registry, key, converter, route)
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+            Assert.Equal(convertedChoice, body.GetProperty("tool_choice").GetRawText())
+        }
+    }
+
+    @Theory
     @InlineData("\"required\"", false)
     @InlineData("\"required\"", true)
     @InlineData("{\"type\":\"function\",\"name\":\"web_search\"}", false)
@@ -396,18 +447,9 @@ public class ProviderDispatchTests {
         using let fetch = FixtureFetch(handler)
         let key = Key("openai")
         using let registry = Registry(key, ProviderConfig{})
-        let provider = registry.Resolve(key)
-        let config = provider.Configuration
-        let model = config.PlanModel("fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
-        let policy = config.ResolvePolicy(model.BehaviorId, nil)
-        // Exercise the Responses preparation seam without enabling its dispatcher.
-        let route = ProviderPlanning.Route(ProviderBinding("openai", key.Kind, "responses", "http"), policy.Capabilities)
-        Assert.True(policy.Capabilities.AllowsHostedWebSearch(route.ClientKind))
         let converter = RecordingConverter()
-        using let turn = ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
-            DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
-            ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
-            replay: false)
+        using let turn = ResponsesTurn(fetch, registry, key, converter, ClientKind.Responses)
+        Assert.True(turn.Policy.Capabilities.AllowsHostedWebSearch(turn.Route.ClientKind))
         let clientTools = if filterClientTools { ",\"tools\":[{\"type\":\"function\",\"name\":\"disabled\"}]" } else { "" }
         let request = JsonElement.Parse("{\"tool_choice\":" + choice + clientTools + "}")
         let allowed = if filterClientTools { HashSet[string](StringComparer.Ordinal) } else { nil }
@@ -1149,6 +1191,22 @@ public class ProviderDispatchTests {
     private func Turn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey, agent ProviderUserAgent,
                       model string = "fixture") ProviderTurn ->
         fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0, _ -> RecordingConverter(), userAgent: agent)
+
+    // Exercise preparation for the gated Responses routes without enabling their dispatchers.
+    private func ResponsesTurn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,
+                               converter RecordingConverter, client string) ProviderTurn {
+        let provider = registry.Resolve(key)
+        let config = provider.Configuration
+        let model = config.PlanModel("fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
+        let policy = config.ResolvePolicy(model.BehaviorId, nil)
+        let transport = if client == ClientKind.WebSocketResponses { "websockets" } else { "http" }
+        let route = ProviderPlanning.Route(ProviderBinding("openai", key.Kind, "responses", transport), policy.Capabilities)
+        Assert.Equal(client, route.ClientKind)
+        return ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
+            DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
+            ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
+            replay: false)
+    }
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->
         EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},

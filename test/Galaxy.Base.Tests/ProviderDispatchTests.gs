@@ -112,6 +112,42 @@ public class ProviderDispatchTests {
         Assert.Equal(wireModel, JsonElement.Parse(request.Body).GetProperty("model").GetString())
     }
 
+    @Theory
+    @InlineData("client")
+    @InlineData("session")
+    @InlineData("config")
+    public async func ReselectingTheCanonicalDefaultKeepsTheOfferingAndWireId(source string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("first", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://first.invalid", ApiKey: "first-fixture",
+                ModelId: "claude-sonnet-5-5"
+            }, redaction, _ -> {})),
+            ProviderInstance("second", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://second.invalid", ApiKey: "second-fixture",
+                ModelId: "claude-sonnet-5.5"
+            }, redaction, _ -> {}))
+        })
+        let catalog = ModelCatalog.BuiltIn
+        let chosen = ModelSelection.Resolve(catalog, true, availableModels: registry.ListModels())
+        Assert.Equal("default", chosen.Source)
+        Assert.Equal("claude-sonnet-5.5", chosen.Model)
+        let selection = ModelSelection.Resolve(catalog, true,
+            sessionModel: if source == "client" { chosen.Model } else { nil },
+            persistedModel: if source == "session" { chosen.Model } else { nil },
+            configModel: if source == "config" { chosen.Model } else { nil })
+        Assert.Equal(source, selection.Source)
+        using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        Assert.Equal(chosen.Model, turn.Model.SelectionId)
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal("https://first.invalid/v1/messages", request.Url.AbsoluteUri)
+        Assert.Equal("first-fixture", request.Headers["x-api-key"])
+        Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
+    }
+
     @Fact
     public func OfflineCatalogKeepsDeniedRowsWithoutHttp() {
         using let directory = TestTempDirectory()

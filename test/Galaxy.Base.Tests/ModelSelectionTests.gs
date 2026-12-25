@@ -87,6 +87,7 @@ public class ModelSelectionTests {
     @Theory
     @InlineData("anthropic", "claude-sonnet-5-5", "claude-sonnet-5.5")
     @InlineData("openai", "gpt-6.1-sol", "gpt-6.1-sol")
+    @InlineData("openai", "deepseek-v4-flash", "deepseek-flash")
     public func DefaultKeepsProviderWireId(type string, wireId string, expected string) {
         let catalog = ModelCatalog.BuiltIn
         let config = ProviderConfiguration.Read(JsonElement.Parse(
@@ -97,6 +98,17 @@ public class ModelSelectionTests {
         Assert.Equal("default", result.Source)
         Assert.Equal(expected, result.Model)
         Assert.Equal(wireId, result.RequireIdentity().WireModel)
+        Assert.Equal(type, result.RequireIdentity().Provider?.Id)
+    }
+
+    @Theory
+    @InlineData("deepseek-v4-flash", "deepseek-flash")
+    @InlineData("gemini-3.7-flash", "gemma-4-31b-it")
+    public func DefaultRanksCatalogAliasesButNotNearestVersions(offered string, expected string) {
+        let result = ModelSelection.Resolve(ModelCatalog.BuiltIn, true,
+            availableModels: ImmutableArray.Create(Listed("gemma-4-31b-it"), Listed(offered)))
+        Assert.Equal("default", result.Source)
+        Assert.Equal(expected, result.Model)
     }
 
     @Fact

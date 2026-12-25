@@ -45,20 +45,20 @@ internal data class CataloguedProviderModel(
 
 internal shared class ModelCatalogSynthesis {
     internal func Select(models IEnumerable[CataloguedProviderModel], id string,
-                         namedProviders IReadOnlySet[string]) CataloguedProviderModel? {
+                         namedProviders IReadOnlySet[string], catalog ModelCatalog) CataloguedProviderModel? {
         let separator = id.IndexOf('/')
         let providerId = if separator > 0 { id.Substring(0, separator) } else { nil }
         let explicit = providerId != nil && namedProviders.Contains(providerId)
         let nativeId = if explicit { id.Substring(separator + 1) } else { id }
+        let canonicalId = catalog.CanonicalSelectionId(nativeId)
         var best CataloguedProviderModel? = nil
         for model in models {
-            if explicit {
-                if model.Entry.ModelProviderId == providerId && model.NativeId == nativeId && model.Entry.Id == id {
-                    return model
-                }
-            } else if model.NativeId == nativeId &&
-                (best == nil || (model.Entry.ModelProviderOrdering ?? int32.MaxValue) <
-                    (best.Entry.ModelProviderOrdering ?? int32.MaxValue)) {
+            if explicit && (model.Entry.ModelProviderId != providerId ||
+                model.Entry.Id != providerId + "/" + model.NativeId) { continue }
+            if model.NativeId != nativeId && catalog.CanonicalSelectionId(model.NativeId) != canonicalId { continue }
+            if explicit { return model }
+            if best == nil || (model.Entry.ModelProviderOrdering ?? int32.MaxValue) <
+                (best.Entry.ModelProviderOrdering ?? int32.MaxValue) {
                 best = model
             }
         }

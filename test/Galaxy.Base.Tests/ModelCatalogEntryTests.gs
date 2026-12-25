@@ -274,13 +274,16 @@ public class ModelCatalogEntryTests {
             ModelCatalogEntry(id, id, ModelProviderId: "unnamed", ModelProviderOrdering: 0), "local")
         let target = Candidate("b", native, 1)
         let named = HashSet[string]([]string{"b"}, StringComparer.Ordinal)
-        Assert.Same(target, ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed, target}, id, named))
-        Assert.Null(ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed}, id, named))
+        Assert.Same(target, ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed, target}, id, named, ModelCatalog.BuiltIn))
+        Assert.Null(ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed}, id, named, ModelCatalog.BuiltIn))
     }
 
     @Theory
     @InlineData("openai/gpt-oss-20b", "first/openai/gpt-oss-20b")
     @InlineData("second/openai/gpt-oss-20b", "second/openai/gpt-oss-20b")
+    @InlineData("second/claude-sonnet-5.5", "second/claude-sonnet-5-5")
+    @InlineData("first/claude-sonnet-5.5", nil)
+    @InlineData("claude-sonnet-5.7", nil)
     @InlineData("first/missing", nil)
     public func SelectionUsesProviderOrderUnlessProviderIsExplicit(id string, expected string?) {
         let named = HashSet[string](StringComparer.Ordinal)
@@ -288,8 +291,9 @@ public class ModelCatalogEntryTests {
         named.Add("second")
         let native = "openai/gpt-oss-20b"
         let models = []CataloguedProviderModel{Candidate("second", native, 9), Candidate("first", native, 3),
-            Candidate("second", "first/missing", 0)}
-        Assert.Equal(expected, ModelCatalogSynthesis.Select(models, id, named)?.Entry.Id)
+            Candidate("second", "first/missing", 0), Candidate("second", "claude-sonnet-5-5", 9),
+            Candidate("first", "claude-sonnet-5.6", 3)}
+        Assert.Equal(expected, ModelCatalogSynthesis.Select(models, id, named, ModelCatalog.BuiltIn)?.Entry.Id)
     }
 
     private func Candidate(provider string, native string, order int32) CataloguedProviderModel {

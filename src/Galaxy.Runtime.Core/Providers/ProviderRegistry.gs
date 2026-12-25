@@ -76,7 +76,7 @@ internal sealed class ProviderRegistry : IDisposable {
     }
 
     internal func ResolveModel(id string) CataloguedProviderModel? {
-        let model = ModelCatalogSynthesis.Select(CollectModels(picker: false), id, namedProviders)
+        let model = ModelCatalogSynthesis.Select(CollectModels(picker: false), id, namedProviders, catalog ?? ModelCatalog.BuiltIn)
         return if model != nil && model.Executable && !model.SubagentOnly { model } else { nil }
     }
 

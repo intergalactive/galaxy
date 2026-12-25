@@ -434,6 +434,7 @@
   ],
   "06-2-U048": [
     "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultKeepsProviderWireId",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultRanksCatalogAliasesButNotNearestVersions",
     "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultSkipsUnavailableHiddenAndFableBeforeDiscovery",
     "xunit:Galaxy.Base.Tests.ModelSelectionTests.GoogleDefaultUsesSupportedRankNotProviderOrder"
   ],
@@ -448,7 +449,8 @@
   ],
   "06-3-U001": [
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchUsesTheSelectedProvidersEndpointAndWireModel",
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ReselectingTheCanonicalDefaultKeepsTheOfferingAndWireId"
   ],
   "06-3-U002": [
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderIsExclusiveAndNotRecoveredFromPreviousSessionsOrConfigSources",

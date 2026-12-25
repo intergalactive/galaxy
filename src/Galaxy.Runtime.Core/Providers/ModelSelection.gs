@@ -68,8 +68,7 @@ internal shared class ModelSelection {
             for model in availableModels {
                 if !model.Executable || model.SubagentOnly || model.Excluded || model.Entry.ModelPickerEnabled == false ||
                     IsRouter(model.Identity) { continue }
-                let behavior = model.Identity.BehaviorId
-                if behavior == id || catalog.FindClaudeAlias(behavior)?.Id == id {
+                if catalog.CanonicalSelectionId(model.Identity.BehaviorId) == id {
                     return ModelIdentity(id, id, model.Identity.WireModel, model.Identity.Provider)
                 }
             }

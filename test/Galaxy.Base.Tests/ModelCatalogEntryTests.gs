@@ -85,11 +85,11 @@ public class ModelCatalogEntryTests {
     public func ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata() {
         let redaction = RedactionFilter(TimeProvider.System)
         let claude = ProviderConfiguration.Validate(ProviderConfig{
-            Type: ProviderConfigType("anthropic"), ModelId: "claude-sonnet-5-5",
+            Type: ProviderConfigType("anthropic"), BaseUrl: "https://api.anthropic.com", ModelId: "claude-sonnet-5-5",
             ModelCapabilities: JsonElement.Parse("{\"limits\":{\"max_output_tokens\":97},\"supports\":{\"reasoning_effort\":[]}}")
         }, redaction, _ -> {})
         let openai = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "chat-latest"
+            BaseUrl: "https://api.openai.com/v1", ModelId: "chat-latest"
         }, redaction, _ -> {})
         using let registry = ProviderRegistry([]ProviderInstance{
             ProviderInstance("z-first", claude), ProviderInstance("a-second", openai)
@@ -141,7 +141,7 @@ public class ModelCatalogEntryTests {
             "[{\"id\":\"" + listedId + "\",\"name\":\"Claude\",\"capabilities\":" + caps + "}]"), listProvider)
         let config = ProviderConfiguration.Validate(ProviderConfig{
             Type: ProviderConfigType(if gateway { ProviderType.Anthropic } else { ProviderType.OpenAi }),
-            BaseUrl: if gateway { nil } else { "http://localhost:11434/v1" },
+            BaseUrl: if gateway { "https://api.anthropic.com" } else { "http://localhost:11434/v1" },
             ServerKind: if gateway { nil } else { ProviderConfigServerKind("ollama") },
             ModelCapabilities: JsonElement.Parse(caps)
         }, RedactionFilter(TimeProvider.System), _ -> {})

@@ -235,6 +235,12 @@
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.SerializesPlannedOutputTokenLimit",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WireOverrideAppliesOnlyToTheBoundModel"
   ],
+  "06-1-U015": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.NormalizesOnlyHttpBaseUrls",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.LoopbackOpenAiNeedsNoCredential",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
+  ],
   "06-1-U052": [
     "xunit:Galaxy.Base.Tests.AnthropicStreamTests.AppendsCitationsWithoutExtraChunks",
     "xunit:Galaxy.Base.Tests.AnthropicStreamTests.ProgressIsSeparatedFromVisibleTextWhenEnabled",
@@ -320,6 +326,11 @@
     "xunit:Galaxy.Base.Tests.ModelSelectionTests.FirstApplicableInputWins",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId"
+  ],
+  "06-2-U008": [
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultKeepsProviderWireId",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultSkipsUnavailableHiddenAndFableBeforeDiscovery",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.GoogleDefaultUsesSupportedRankNotProviderOrder"
   ],
   "06-2-U010": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ManagedProviderOriginDoesNotRequireAnEndpoint",
@@ -420,6 +431,11 @@
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.ReasoningDefaultsDistinguishExplicitNoneFromDefaultAndUseFamilyBeforeLookup",
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.SummaryWireDefaultAndVisibilityAreIndependent"
   ],
+  "06-2-U048": [
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultKeepsProviderWireId",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultSkipsUnavailableHiddenAndFableBeforeDiscovery",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.GoogleDefaultUsesSupportedRankNotProviderOrder"
+  ],
   "06-2-U050": [
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
@@ -428,6 +444,9 @@
   "06-2-U052": [
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
+  ],
+  "06-3-U001": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp"
   ],
   "06-3-U002": [
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderIsExclusiveAndNotRecoveredFromPreviousSessionsOrConfigSources",
@@ -519,6 +538,11 @@
   "13-U022": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
+  ],
+  "13-U023": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp"
   ],
   "13-U024": [
     "xunit:Galaxy.Base.Tests.SecretStoreTests.CachedMissIsReplacedOnlyBySuccessfulBypass",

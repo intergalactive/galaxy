@@ -110,7 +110,7 @@ public class ProviderPlanningTests {
     @InlineData("claude-opus-5.5", nil, 48000.0, "{\"model\":\"fixture\",\"max_tokens\":48000}")
     @InlineData("claude-opus-5.5", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
     public func SerializesPlannedOutputTokenLimit(id string, limit float64?, expectedLimit float64?, expected string) {
-        using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid"}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let key = ProviderKey("provider", config.Binding.Kind)
         using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
@@ -122,7 +122,7 @@ public class ProviderPlanningTests {
 
     @Fact
     public func PreservesTheConvertersWireBody() {
-        using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid"}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let wire = "{ \"max_tokens\": 128, \"temperature\": 1.0 }"
         let key = ProviderKey("provider", config.Binding.Kind)
@@ -138,7 +138,7 @@ public class ProviderPlanningTests {
     @InlineData("claude-opus-5-5", 48000.0, nil)
     @InlineData("claude-haiku-4.5", nil, 1024)
     public func AnthropicTurnPassesOnlyItsTypedPolicyOptions(id string, limit float64?, thinkingBudget int32?) {
-        let config = ProviderConfig{Type: ProviderConfigType("anthropic")}
+        let config = ProviderConfig{Type: ProviderConfigType("anthropic"), BaseUrl: "https://provider.invalid"}
         using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let key = ProviderKey("provider", binding.Binding.Kind)
@@ -153,7 +153,7 @@ public class ProviderPlanningTests {
     @Fact
     public func ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients() {
         let config = ProviderConfig{
-            Type: ProviderConfigType("openai"), WireApi: ProviderConfigWireApi("completions"),
+            Type: ProviderConfigType("openai"), BaseUrl: "https://provider.invalid", WireApi: ProviderConfigWireApi("completions"),
             ModelId: "claude-sonnet", WireModel: "deployment",
             MaxOutputTokens: 42L
         }

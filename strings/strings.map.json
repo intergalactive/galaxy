@@ -815,6 +815,12 @@
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
   },
+  "SX-010": {
+    "sliceId": "P03.38",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "NoModelFailsBeforeAnyHttp"
+  },
   "SX-013": {
     "sliceId": "P03.42",
     "testAssembly": "Galaxy.Base.Tests",

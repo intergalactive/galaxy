@@ -20,7 +20,7 @@ import Xunit
 public class SessionKernelTests {
     private let watchdog TimeSpan = TestLiveness.Watchdog
     private let providerOptions JsonElement = JsonElement.Parse(
-        "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
+        "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
 
     private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil) EngineScope {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
@@ -375,7 +375,7 @@ public class SessionKernelTests {
             .Where(field -> field.FieldType == marker || field.FieldType.GetElementType() == marker).ToArray()
         Assert.NotEmpty(credentials)
         using let engine = OpenTestEngine()
-        let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\",\"headers\":{\"X-Private\":\"test-header\"}}}")
+        let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\",\"headers\":{\"X-Private\":\"test-header\"}}}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let configuration = session.Route!!.Model.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration
         let json = JsonSerializerOptions{TypeInfoResolver: DefaultJsonTypeInfoResolver()}

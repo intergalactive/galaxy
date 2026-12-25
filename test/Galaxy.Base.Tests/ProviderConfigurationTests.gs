@@ -98,9 +98,9 @@ public class ProviderConfigurationTests {
     @InlineData("{\"messageThreads\":true}", "messageThreads")
     @InlineData("{\"slotAffinity\":true}", "slotAffinity")
     @InlineData("{\"maxConcurrentRequests\":1}", "maxConcurrentRequests")
-    @InlineData("{\"headers\":{\"X-Test\":null}}", "headers[\"X-Test\"]: HTTP header value must not be null")
-    @InlineData("{\"headers\":{\"Connection\":\"keep-alive\"}}", "headers[\"Connection\"]: HTTP header is reserved")
-    @InlineData("{\"apiKey\":\"key\\ncanary\"}", "apiKey: Invalid HTTP header value.")
+    @InlineData("{\"baseUrl\":\"https://provider.invalid\",\"headers\":{\"X-Test\":null}}", "headers[\"X-Test\"]: HTTP header value must not be null")
+    @InlineData("{\"baseUrl\":\"https://provider.invalid\",\"headers\":{\"Connection\":\"keep-alive\"}}", "headers[\"Connection\"]: HTTP header is reserved")
+    @InlineData("{\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"key\\ncanary\"}", "apiKey: Invalid HTTP header value.")
     public func InvalidOrUnavailableSettingsNameTheField(json string, field string) {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read(json).Dispose())
         Assert.Contains(field, error.Message)
@@ -108,8 +108,8 @@ public class ProviderConfigurationTests {
     }
 
     @Theory
-    @InlineData("{}", "https://api.openai.com/v1")
-    @InlineData("{\"type\":\"anthropic\"}", "https://api.anthropic.com")
+    @InlineData("{}", nil)
+    @InlineData("{\"type\":\"anthropic\",\"apiKey\":\"fixture\"}", nil)
     @InlineData("{\"baseUrl\":\"http://127.0.0.1:8080/v1///\"}", "http://127.0.0.1:8080/v1")
     @InlineData("{\"baseUrl\":\"https://provider.test/\"}", "https://provider.test")
     @InlineData("{\"baseUrl\":\"http://[::1]:8080/v1/\"}", "http://[::1]:8080/v1")
@@ -143,7 +143,7 @@ public class ProviderConfigurationTests {
     @InlineData("{\"apiKey\":\"\",\"bearerToken\":\" \\t \"}", nil, nil)
     @InlineData("{\"apiKey\":\" \\t \",\"bearerToken\":\"\"}", nil, nil)
     public func StaticCredentialsUseOneProviderHeader(json string, name string?, value string?) {
-        using let plan = Read(json)
+        using let plan = ReadAtEndpoint(json)
         let headers = plan.BuildHeaders(Uri(plan.BaseUrl), Array.Empty[FetchHeader]())
         if name == nil { Assert.Empty(headers) }
         else {
@@ -156,37 +156,37 @@ public class ProviderConfigurationTests {
     @Fact
     public func WarningsNameConfigurationFields() {
         let warnings = List[string]()
-        using let anthropic = Read("{\"type\":\"anthropic\",\"wireApi\":\"responses\"," +
+        using let anthropic = ReadAtEndpoint("{\"type\":\"anthropic\",\"wireApi\":\"responses\"," +
             "\"azure\":{\"apiVersion\":\"2025-01-01\"}}", warnings.Add)
         Assert.Equal("messages", anthropic.WireApi)
         Assert.Contains("Provider type \"anthropic\" typically requires authentication. Set apiKey, apiKeyCommand or bearerToken.", warnings)
         Assert.Contains("Provider type \"anthropic\" ignores wireApi.", warnings)
         Assert.Contains("azure.apiVersion is ignored unless type is \"azure\".", warnings)
         warnings.Clear()
-        using let openai = Read("{\"modelId\":\"gpt-5.5\",\"modelProvider\":\"other\"}", warnings.Add)
+        using let openai = ReadAtEndpoint("{\"modelId\":\"gpt-5.5\",\"modelProvider\":\"other\"}", warnings.Add)
         Assert.Equal("other", openai.ModelProvider)
         Assert.Equal("Model \"gpt-5.5\" works best with wireApi: \"responses\". Set wireApi to \"responses\" to enable full model capabilities.",
             Assert.Single(warnings))
         warnings.Clear()
-        using let unknown = Read("{\"modelId\":\"uncatalogued-model\"}", warnings.Add)
+        using let unknown = ReadAtEndpoint("{\"modelId\":\"uncatalogued-model\"}", warnings.Add)
         let warning = Assert.Single(warnings)
         Assert.Contains("128,000", warning)
         Assert.Contains("200,000", warning)
         Assert.Contains("providers help", warning)
         warnings.Clear()
         for field in []string{"maxPromptTokens", "maxContextWindowTokens", "maxOutputTokens"} {
-            using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"$field\":9223372036854775807}", warnings.Add)
+            using let explicit = ReadAtEndpoint("{\"modelId\":\"uncatalogued-model\",\"$field\":9223372036854775807}", warnings.Add)
             Assert.Empty(warnings)
         }
-        using let alias = Read("{\"modelId\":\"claude-haiku-4-5-20251001\"}", warnings.Add)
+        using let alias = ReadAtEndpoint("{\"modelId\":\"claude-haiku-4-5-20251001\"}", warnings.Add)
         Assert.Contains("without explicit token limits", Assert.Single(warnings))
         warnings.Clear()
-        using let nearestClaude = Read("{\"modelId\":\"claude-opus-4.9\"}", warnings.Add)
+        using let nearestClaude = ReadAtEndpoint("{\"modelId\":\"claude-opus-4.9\"}", warnings.Add)
         Assert.Contains("without explicit token limits", Assert.Single(warnings))
         warnings.Clear()
-        using let claudeAlias = Read("{\"modelId\":\"claude-sonnet-5-5\"}", warnings.Add)
+        using let claudeAlias = ReadAtEndpoint("{\"modelId\":\"claude-sonnet-5-5\"}", warnings.Add)
         Assert.Empty(warnings)
-        using let ollama = Read("{\"modelId\":\"gpt-oss:20b\",\"serverKind\":\"ollama\"}", warnings.Add)
+        using let ollama = ReadAtEndpoint("{\"modelId\":\"gpt-oss:20b\",\"serverKind\":\"ollama\"}", warnings.Add)
         Assert.Contains("without explicit token limits", Assert.Single(warnings))
     }
 
@@ -209,7 +209,7 @@ public class ProviderConfigurationTests {
     @Fact
     public func ApiKeyCannotBeOverriddenCaseInsensitivelyAndStaysOnOrigin() {
         let warnings = List[string]()
-        using let plan = Read("{\"apiKey\":\"key-canary\",\"headers\":{\"authorization\":\"configured\",\"X-Extra\":\"config\"}}", warnings.Add)
+        using let plan = ReadAtEndpoint("{\"apiKey\":\"key-canary\",\"headers\":{\"authorization\":\"configured\",\"X-Extra\":\"config\"}}", warnings.Add)
         Assert.Contains("runtime-owned header \"Authorization\"", Assert.Single(warnings))
         warnings.Clear()
         let headers = plan.BuildHeaders(Uri(plan.BaseUrl),
@@ -244,7 +244,7 @@ public class ProviderConfigurationTests {
         headers.Add("X-Goog-Api-Key", headerSecrets[3])
         headers.Add("X-Amz-Security-Token", headerSecrets[4])
         let configuredProvider = JsonSerializer.Serialize(ProviderConfig{
-            ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers
+            BaseUrl: "https://provider.invalid", ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers
         }, RpcJsonContext.Default.ProviderConfig)
         let options = JsonElement.Parse("{\"model\":\"canary-model\",\"provider\":$configuredProvider}")
         // OpenSession offers the provider warnings before returning, while startup can contend for the session gate.
@@ -297,6 +297,12 @@ public class ProviderConfigurationTests {
             Assert.DoesNotContain(secret, settings)
         }
         Assert.Contains("echo: ****** ****** ****** ****** ****** ****** ******", stderrText)
+    }
+
+    private func ReadAtEndpoint(json string, warn Action[string]? = nil) ProviderConfiguration {
+        let config = ProviderConfiguration.Decode(JsonElement.Parse(json))
+        config.BaseUrl ??= "https://provider.invalid"
+        return ProviderConfiguration.Validate(config, filter, warn ?? ((_ string) -> {}))
     }
 
     private func Read(json string, warn Action[string]? = nil) ProviderConfiguration {

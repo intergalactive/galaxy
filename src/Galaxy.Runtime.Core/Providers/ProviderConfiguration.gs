@@ -12,8 +12,6 @@ import System.Text.Json
 import System.Threading
 
 internal sealed class ProviderConfiguration : IDisposable {
-    internal const OpenAiBaseUrl string = "https://api.openai.com/v1"
-    internal const AnthropicBaseUrl string = "https://api.anthropic.com"
     internal let Binding ProviderBinding
     internal prop Type string -> Binding.Type
     internal prop WireApi string -> Binding.WireApi
@@ -26,6 +24,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let origin Uri
     internal let HostedVendor CatalogVendor
     internal let ApiKeyCommand string?
+    internal prop HasCredential bool -> credential != nil || !string.IsNullOrWhiteSpace(ApiKeyCommand)
     private let commandAccount string = Guid.NewGuid().ToString("N")
     private let commandGate object = Object()
     private var commandSecrets RuntimeSecrets?
@@ -326,7 +325,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
             }
 
-            let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" { OpenAiBaseUrl } else { AnthropicBaseUrl }))
+            let baseUrl = NormalizeBaseUrl(config.BaseUrl ??
+                throw ProviderHttpConfigurationException("baseUrl is required for provider type \"$type\"."))
             let origin = Uri(baseUrl)
             let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
             let credential = dispatch.Credential(if config.ApiKeyCommand == nil { apiKey } else { nil }, token)

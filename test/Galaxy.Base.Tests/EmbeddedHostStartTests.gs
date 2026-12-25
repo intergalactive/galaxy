@@ -52,7 +52,7 @@ public class EmbeddedHostStartTests {
         Assert.NotEqual(0U, id)
         await using let engine = process.FindServer(id)!!
         inherited = if enabled { "false" } else { "true" }
-        let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
+        let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let provider = session.Providers.Resolve(ProviderKey("anthropic", ProviderKind.Anthropic))
         let thinking = provider.Configuration.ResolvePolicy("claude-opus-5.5", nil).Reasoning.Anthropic

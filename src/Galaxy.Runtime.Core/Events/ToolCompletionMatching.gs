@@ -18,11 +18,13 @@ internal data class PendingToolTurn(Id string?)
 
 internal data class PendingToolMatches(Groups ImmutableDictionary[int64, PendingToolGroup],
                                       ByTurn ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]],
+                                      SuppressedTurns ImmutableHashSet[string],
                                       Retirable ImmutableHashSet[int64], UnansweredCount int32,
                                       IssuedCount int64, CompletionCount int64) {
     shared {
         internal let Empty PendingToolMatches = PendingToolMatches(ImmutableDictionary[int64, PendingToolGroup].Empty,
-            ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]].Empty, ImmutableHashSet[int64].Empty, 0, 0, 0)
+            ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]].Empty,
+            ImmutableHashSet.Create[string](StringComparer.Ordinal), ImmutableHashSet[int64].Empty, 0, 0, 0)
     }
 
     internal func Issue(call ToolCall, turnId string?, interactionId string? = nil, phase object? = nil,
@@ -65,30 +67,44 @@ internal data class PendingToolMatches(Groups ImmutableDictionary[int64, Pending
 
 internal class ToolCompletionMatching {
     shared {
+        internal func CanReceiveCompletion(call ToolCall) bool -> !call.ExecutionSuppressed
+
+        internal func Issue(index ImmutableDictionary[ToolPairKey, PendingToolMatches], call ToolCall,
+                            turnId string?, interactionId string?, phase object?, turnOccurrence object?)
+                            ImmutableDictionary[ToolPairKey, PendingToolMatches] {
+            let receivesCompletion = CanReceiveCompletion(call)
+            if !receivesCompletion && turnId == nil { return index }
+            let key = ToolPairKey(call.Id, call.Caller?.CallerId)
+            let pending = index.GetValueOrDefault(key) ?? PendingToolMatches.Empty
+            return index.SetItem(key, if receivesCompletion { pending.Issue(call, turnId, interactionId, phase, turnOccurrence) }
+                else { pending with { SuppressedTurns = pending.SuppressedTurns.Add(turnId!!) } })
+        }
+
         internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
                                history ImmutableList[CanonicalMessage], interactionId string? = nil,
                                strict bool = false) (PendingToolMatches, ImmutableList[CanonicalMessage], int32, int64) {
             let affected = List[PendingToolGroup]()
             var visited = 0
             var hasExact = false
+            let allowTurnless = !strict && (turnId == nil || !batch.SuppressedTurns.Contains(turnId))
             let exact = batch.GroupIdsInTurn(turnId)
             let primary = if turnId == nil { batch.Groups.Values } else { exact.Select(id -> batch.Groups[id]) }
             for group in primary {
                 visited++
-                if !CanAffect(group, turnId, interactionId, success, strict) { continue }
+                if !CanAffect(group, turnId, interactionId, success, allowTurnless) { continue }
                 affected.Add(group)
                 if turnId != nil {
                     hasExact = hasExact || group.Calls.Exists(call -> call.TurnId == turnId &&
-                        Compatible(call, turnId, interactionId, success, strict))
+                        Compatible(call, turnId, interactionId, success, allowTurnless))
                 }
             }
             // Turnless calls connected to the tagged turn are already in its groups.
-            if turnId != nil && !hasExact && !strict {
+            if turnId != nil && !hasExact && allowTurnless {
                 for id in batch.GroupIdsInTurn(nil) {
                     if exact.Contains(id) { continue }
                     visited++
                     let group = batch.Groups[id]
-                    if CanAffect(group, turnId, interactionId, success, strict) { affected.Add(group) }
+                    if CanAffect(group, turnId, interactionId, success, allowTurnless) { affected.Add(group) }
                 }
             }
             if affected.Count == 0 { return (batch, history, visited, 0) }
@@ -96,14 +112,14 @@ internal class ToolCompletionMatching {
             var interactionMatches ([]PendingToolCall)? = nil
             if turnId == nil && interactionId != nil {
                 let compatible = affected.SelectMany(group -> group.Calls)
-                    .Where(call -> Compatible(call, turnId, interactionId, success, strict)).ToArray()
+                    .Where(call -> Compatible(call, turnId, interactionId, success, allowTurnless)).ToArray()
                 let selected = InteractionOccurrences(compatible, success, strict)
                 if selected == nil { return (batch, history, visited, 0) }
                 interactionMatches = selected
                 if selected.Length == 1 { let _ = affected.RemoveAll(group -> !group.Calls.Contains(selected[0])) }
             }
             let calls = affected.SelectMany(group -> group.Calls).OrderBy(call -> call.IssuedAt).ToArray()
-            let eligible = interactionMatches ?? calls.Where(call -> Compatible(call, turnId, interactionId, success, strict)).ToArray()
+            let eligible = interactionMatches ?? calls.Where(call -> Compatible(call, turnId, interactionId, success, allowTurnless)).ToArray()
             if strict && turnId != nil && !OneTurnOccurrence(eligible) { return (batch, history, visited, 0) }
             var untouched = batch
             for group in affected { untouched = untouched.Remove(group) }
@@ -121,13 +137,13 @@ internal class ToolCompletionMatching {
             return (untouched.RetireAnswered() with { CompletionCount = batch.CompletionCount + 1 }, chat, visited, scans)
         }
 
-        private func CanAffect(group PendingToolGroup, turnId string?, interactionId string?, success bool, requireExactTurn bool) bool ->
+        private func CanAffect(group PendingToolGroup, turnId string?, interactionId string?, success bool, allowTurnless bool) bool ->
             (!group.FullyAnswered || turnId != nil) && group.Calls.Exists(call ->
-                Compatible(call, turnId, interactionId, success, requireExactTurn) && (!group.FullyAnswered || call.TurnId == turnId))
+                Compatible(call, turnId, interactionId, success, allowTurnless) && (!group.FullyAnswered || call.TurnId == turnId))
 
-        private func Compatible(call PendingToolCall, turnId string?, interactionId string?, success bool, requireExactTurn bool) bool ->
+        private func Compatible(call PendingToolCall, turnId string?, interactionId string?, success bool, allowTurnless bool) bool ->
             (!success || call.Call.PrecomputedFailure == nil) &&
-            (turnId == nil || call.TurnId == turnId || (!requireExactTurn && call.TurnId == nil)) &&
+            (turnId == nil || call.TurnId == turnId || (allowTurnless && call.TurnId == nil)) &&
             (interactionId == nil || call.InteractionId == nil || call.InteractionId == interactionId)
 
         private func SamePhase(first PendingToolCall, other PendingToolCall) bool ->

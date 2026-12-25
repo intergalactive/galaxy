@@ -5,7 +5,6 @@ import Galaxy.Base.Tokens
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
-import System.Buffers
 import System.Globalization
 import System.IO
 import System.Net.Http
@@ -14,7 +13,10 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
-                                       Conversation SessionEventCore.RunConversation? = nil)
+                                       Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil,
+                                       CallId string? = nil) {
+    internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
+}
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
                                        Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false)
 
@@ -36,25 +38,13 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
-            let canonicalRequest = WithConversation(request(context), context.Conversation)
-            let attempt = turn.PrepareAttempt(canonicalRequest)
+            let canonicalRequest = HistoryPreparation.PrepareRequest(request(context), context.Conversation, turn.HistoryOptions)
+            let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem, logicalCallId: context.CallId)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(canonicalRequest).BaseCount
-            let pendingResponse = attempt.OpenAsync(httpToken)
-            using let response = await pendingResponse.ConfigureAwait(false)
-            if response.Status < 200 || response.Status >= 300 {
-                let pendingError = response.ReadWireErrorAsync(httpToken)
-                let error = await pendingError.ConfigureAwait(false)
-                let status = response.Status.ToString(CultureInfo.InvariantCulture)
-                let payload = JsonElement.Parse("{\"status\":$status}")
-                return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
-                    error.RequestId ?? attempt.Metadata.RequestId, error.Message), context.Continuation)
-            }
-            let pendingResult = reader.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken)
-            let result = await pendingResult.ConfigureAwait(false)
-            turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
-            return result
+            let pending = SendAsync(turn, attempt, count, context, onChunk, httpToken)
+            return await pending.ConfigureAwait(false)
         } catch (error ProviderHttpConfigurationException) {
             return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
         } catch (error MissingToolCallIdException) {
@@ -74,24 +64,26 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
     }
 
-    shared {
-        internal func WithConversation(body JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
-            if conversation == nil || body.ValueKind != JsonValueKind.Object || body.TryGetProperty("messages", out _) {
-                return body
-            }
-            let buffer = ArrayBufferWriter[uint8]()
-            using let writer = Utf8JsonWriter(buffer)
-            writer.WriteStartObject()
-            for field in body.EnumerateObject() {
-                writer.WritePropertyName(field.Name)
-                writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
-            }
-            writer.WritePropertyName("messages")
-            conversation.WriteModelMessages(writer)
-            writer.WriteEndObject()
-            writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+    private async func SendAsync(turn ProviderTurn, attempt ProviderAttempt, count TokenCount, context TurnAttemptContext,
+                                onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+        let pendingResponse = attempt.OpenAsync(httpToken)
+        using let response = await pendingResponse.ConfigureAwait(false)
+        if response.Status < 200 || response.Status >= 300 {
+            let pendingError = response.ReadWireErrorAsync(httpToken)
+            let error = await pendingError.ConfigureAwait(false)
+            // A repeated rejection can still refer to the indexes of the original inline request.
+            let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
+            let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
+            let status = response.Status.ToString(CultureInfo.InvariantCulture)
+            let payload = JsonElement.Parse("{\"status\":$status}")
+            return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
+                error.RequestId ?? attempt.Metadata.RequestId, error.Message, wire: error, rejectedInlineIndices: placement),
+                context.Continuation)
         }
+        let pendingResult = reader.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken)
+        let result = await pendingResult.ConfigureAwait(false)
+        turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
+        return result
     }
 
     private func NetworkFailure(context TurnAttemptContext, error Exception, fallback string) ModelAttemptResult ->

@@ -118,18 +118,20 @@ public class EventEnvelopeReader {
                     break
                 }
             }
-            if !missing || ContractValidation.HasDuplicateMembers(data) { return data }
+            if !missing || ContractValidation.HasDuplicateMembers(data, ContractWire.EventNestingLimit) { return data }
 
             // The wire field remains required; an empty name preserves the malformed call for projection.
             let emptyName = JsonElement.Parse("\"\"")
             let normalized = List[string]()
             for request in requests.EnumerateArray() {
                 let item = if request.ValueKind == JsonValueKind.Object && !request.TryGetProperty("name", out _) {
-                    ContractWire.ReplacePropertyRaw(request, "name", emptyName)
+                    ContractWire.ReplacePropertyRaw(request, "name", emptyName, ContractWire.EventNestingLimit)
                 } else { request }
                 normalized.Add(item.GetRawText())
             }
-            return ContractWire.ReplacePropertyRaw(data, "toolRequests", JsonElement.Parse("[" + string.Join(",", normalized) + "]"))
+            let normalizedRequests = JsonElement.Parse("[" + string.Join(",", normalized) + "]",
+                JsonDocumentOptions{MaxDepth: ContractWire.EventNestingLimit})
+            return ContractWire.ReplacePropertyRaw(data, "toolRequests", normalizedRequests, ContractWire.EventNestingLimit)
         }
     }
 

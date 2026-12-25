@@ -141,9 +141,10 @@ internal shared class EmbeddedHostStart {
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                                 windows bool, standalone bool, connectionToken ConnectionToken?,
                                 executionLaunchers ExecutionLaunchers?) uint32 {
-        let (environment, startupProxy) = FetchStartupEnvironment.Capture(knobs, overrides, windows)
+        let startupEnvironment = if standalone { launch.StartupEnvironmentOverlay } else { nil }
+        let (environment, startupProxy) = FetchStartupEnvironment.Capture(knobs, overrides, windows, startupEnvironment)
         let captureProviderProxy Func[FetchProxyEnvironment]? =
-            if standalone { () -> FetchStartupEnvironment.CaptureLiveProxy(knobs, windows) } else { nil }
+            if standalone { () -> FetchStartupEnvironment.CaptureLiveProxy(knobs, windows, startupEnvironment) } else { nil }
         let data = launch.DataDirectory!!
         let logDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.LogDirectory ?? Path.Combine(data, "logs")))
         let settings = process.PrepareSettings(launch)

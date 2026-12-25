@@ -16,13 +16,26 @@ even when the user should not see the thinking text.
   `message_start` and `message_stop`, and resolve deltas against open provider
   block indexes. Block starts must be in ascending index order; gaps are
   allowed. Merge reported usage separately from canonical token arithmetic.
-- Buffer tool input until block stop and use the shared argument checker.
+- Buffer tool input until block stop. After `message_stop`, check every
+  assembled client tool call ID before running the shared argument checker.
+  If any ID is missing or empty, fail the attempt without retry, appending
+  the message, or dispatching siblings. A stream that never finalizes still
+  follows incomplete-stream recovery.
   Keep failed calls in the assistant history with cleared arguments and a
   precomputed tool result; only the separately returned runnable calls can be
-  dispatched. At an output-token or context-window limit, every unclosed
-  call and any terminal repaired or missing-input call becomes a truncation
-  failure. A closed call whose input could not be repaired keeps its parse
-  failure. Read [#331](https://github.com/intergalactive/galaxy/issues/331)
+  dispatched. A missing or empty tool name with a valid ID becomes
+  `invalid_tool_call` before truncation is considered. At an output-token or
+  context-window limit, a named unclosed call or a terminal named call whose
+  input needed a closing delimiter becomes a truncation failure. An exact
+  interruption sentinel also blocks a terminal call with no input or any
+  repaired input, even on a non-length stop. Without the sentinel, missing
+  input alone does not imply truncation. Non-length suppression is stored
+  on the call and excludes it from completion matching without reporting
+  truncation. A closed call whose input could not be repaired keeps its
+  failure; the event records a null function argument with redacted original
+  input and parser detail so replay can restore the original failure without
+  treating it as executable. Read
+  [#331](https://github.com/intergalactive/galaxy/issues/331)
   conservatively: for terminal-call detection, ignore the exact interruption
   sentinel even if progress display is disabled.
 - Delay thinking output only while it could still be the interruption
@@ -32,9 +45,13 @@ even when the user should not see the thinking text.
   Decode text, thinking, and client and server tool-input deltas as UTF-16
   code units so surrogate pairs can span provider fragments.
   Preserve signed bytes during history and request serialization, and
-  retain ordinary tool placement in the ordered content. Copy untouched
+  retain ordinary tool placement in the ordered content. If event redaction
+  changes a thinking block, discard the native envelope rather than replaying
+  the altered block with its original signature. Copy untouched
   block members as raw JSON, and allow for response wrappers when parsing
   assembled blocks so they do not impose a lower tool-input depth limit.
+  Use the runtime record limit for event validation, redaction, and replay
+  so the event wrappers do not reduce that tool-input limit either.
   When history tool IDs are remapped, replace only their values in the
   matching native client tool blocks, including in the raw reasoning envelope written
   to history, so calls still match their results after reload.
@@ -68,3 +85,12 @@ prevents interleaved blocks from consuming each other's pending code units.
 Repair any still-pending surrogate when its block closes, without counting
 another token event. Use the same decoded text for the canonical response, but
 keep the raw thinking and signature fragments for native replay.
+
+Persist the normalized finish reason, any supplied refusal, and positional
+tool-request metadata on the assistant event
+([#419](https://github.com/intergalactive/galaxy/issues/419)). Missing names
+stay empty in the event; the original arguments are diagnostic text subject
+to normal redaction, never executable input. Only explicitly filtered
+responses without text or calls use the refusal or S18-057 as content.
+Append that text after any native thinking blocks so native replay retains it
+without changing the original thinking or signature.

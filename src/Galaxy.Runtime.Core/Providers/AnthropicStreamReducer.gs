@@ -1,13 +1,15 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Network
+import Galaxy.Base.Redaction
 import System
 import System.Collections.Generic
 import System.Globalization
 import System.Text
 import System.Text.Json
 
-internal sealed class AnthropicStreamReducer(streamingId string, thinking AnthropicThinkingPolicy? = nil) {
+internal sealed class AnthropicStreamReducer(streamingId string, thinking AnthropicThinkingPolicy? = nil,
+                                            redaction RedactionFilter? = nil) {
     private let chunks StreamingChunkBuilder = StreamingChunkBuilder(streamingId)
     private let blocks List[AnthropicStreamBlock] = List[AnthropicStreamBlock]()
     private let indexed Dictionary[int32, AnthropicStreamBlock] = Dictionary[int32, AnthropicStreamBlock]()
@@ -16,6 +18,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
     private var stopReason JsonElement?
     private var stopSequence JsonElement?
     private var stopDetails JsonElement?
+    private var refusal string?
     private var inputTransformations JsonElement?
     private var stopped bool
     private var previousProgress bool?
@@ -39,6 +42,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
             stopReason = AnthropicResponse.Property(message, "stop_reason")
             stopSequence = AnthropicResponse.Property(message, "stop_sequence")
             stopDetails = AnthropicResponse.Property(message, "stop_details")
+            refusal = AnthropicResponse.StringValue(message, "refusal")
             inputTransformations = AnthropicResponse.Property(start, "input_transformations") ??
                 AnthropicResponse.Property(message, "input_transformations")
             MergeUsage(AnthropicResponse.Property(message, "usage"), true)
@@ -57,6 +61,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 if delta.TryGetProperty("stop_reason", out let reason) { stopReason = reason }
                 if delta.TryGetProperty("stop_sequence", out let stopText) { stopSequence = stopText }
                 if delta.TryGetProperty("stop_details", out let details) { stopDetails = details }
+                refusal = AnthropicResponse.StringValue(delta, "refusal") ?? refusal
                 if data.TryGetProperty("input_transformations", out let transformations) {
                     inputTransformations = transformations
                 } else if delta.TryGetProperty("input_transformations", out let update) {
@@ -82,7 +87,12 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
     internal func Finish() AnthropicStreamResult {
         if !stopped { throw JsonException("Anthropic stream produced no assistant message: missing message_stop.") }
-        return AnthropicResponse.Normalize(message, blocks, usage, stopReason, stopSequence, stopDetails, inputTransformations)
+        // Validate the whole response before repairing any tools, including valid siblings.
+        for block in blocks {
+            if block.Kind == "tool_use" && block.Tool == nil { throw MissingToolCallIdException() }
+        }
+        for block in blocks { PrepareTool(block) }
+        return AnthropicResponse.Normalize(message, blocks, usage, stopReason, stopSequence, stopDetails, inputTransformations, refusal)
     }
 
     private func StartBlock(data JsonElement) IReadOnlyList[StreamingChunk] {
@@ -145,9 +155,9 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
             case "input_json_delta" when block.Kind is ("tool_use" or "server_tool_use") {
                 let part = block.AppendInput(delta.GetProperty("partial_json"))
                 block.HasInputDelta = true
-                if block.ToolId is string id && id != "" {
+                if let call = block.Tool {
                     return []StreamingChunk{chunks.Build(true, toolCallDeltas: []ToolCallDelta{
-                        ToolCallDelta(id, part, block.ToolName, StreamToolType.Function)
+                        ToolCallDelta(call.Id, part, call.Input.Name, StreamToolType.Function)
                     })}
                 }
             }
@@ -168,6 +178,42 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
             if !block.Interruption && remaining != "" { return []StreamingChunk{DisplayThinking(remaining, false)} }
         }
         return Array.Empty[StreamingChunk]()
+    }
+
+    private func PrepareTool(block AnthropicStreamBlock) {
+        if let tool = block.Tool {
+            let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
+            let missing = tool.Input.Name == ""
+            let original = if missing { RedactDiagnostic(raw) } else { raw }
+            let call = if missing {
+                tool with { Input = FunctionInput("invalid_tool_call", "{}"),
+                    PrecomputedFailure = ToolArguments.MissingNameFailure(original), MissingName = true }
+            } else { tool with { Input = FunctionInput(tool.Input.Name, raw) } }
+            let checked = ToolArguments.Check(call, ClientKind.Anthropic)
+            if let error = checked.ArgumentError {
+                let detail = RedactDiagnostic(error)
+                let arguments = RedactDiagnostic(raw)
+                let failure = checked.Failure!!
+                block.RawArguments = arguments
+                block.Checked = checked with { ArgumentError = detail,
+                    Failure = failure with { Content = TextContent(ToolArguments.AnthropicInputFailure(arguments, detail)) } }
+            } else {
+                block.RawArguments = original
+                block.Checked = checked
+            }
+        } else if block.Kind == "server_tool_use" && block.HasInputDelta {
+            let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
+            if checked.Failure == nil && checked.Call.Input is FunctionInput function {
+                block.ServerInput = function.Arguments
+            }
+        }
+    }
+
+    private func RedactDiagnostic(raw string) string {
+        var pending char = '\0'
+        let complete = StreamingChunkBuilder.CompleteScalars(raw, ref pending) ?? ""
+        let safe = complete + (StreamingChunkBuilder.TakeReplacement(ref pending) ?? "")
+        return (redaction ?? RedactionFilter(TimeProvider.System)).RedactLogText(safe)
     }
 
     private func Thinking(block AnthropicStreamBlock, fragment string?) StreamingChunk {
@@ -214,15 +260,27 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal let InitialInput JsonElement? = AnthropicResponse.FindProperty(raw, "input")
     internal let Input StringBuilder = StringBuilder()
     internal let Citations List[JsonElement] = List[JsonElement]()
-    internal prop ToolId string? -> if Kind == "tool_use" { AnthropicResponse.StringValue(Raw, "id") } else { nil }
-    internal prop ToolName string? -> AnthropicResponse.StringValue(Raw, "name")
-    internal prop MissingInput bool -> Input.Length == 0 && (InitialInput == nil ||
-        (InitialInput?.ValueKind == JsonValueKind.Object && InitialInput?.GetPropertyCount() == 0))
+    internal let Tool ToolCall? = if AnthropicResponse.StringValue(raw, "type") == "tool_use" {
+        let id = AnthropicResponse.StringValue(raw, "id")
+        if string.IsNullOrEmpty(id) { nil } else {
+            let name = if let value = AnthropicResponse.Property(raw, "name") {
+                if value.ValueKind != JsonValueKind.String { throw JsonException("Invalid Anthropic tool name.") }
+                value.GetString()!!
+            } else { "" }
+            ToolCall(id, FunctionInput(name, "{}"))
+        }
+    } else { nil }
+    internal var Checked CheckedToolCall?
+    internal var ServerInput string?
     internal var Signature StringBuilder?
     internal var Changed bool
     internal var HasInputDelta bool
     internal var Closed bool
     internal var Unclosed bool
+    internal var RawArguments string = ""
+    internal prop MissingInput bool ->
+        Input.Length == 0 && (InitialInput == nil ||
+            (InitialInput?.ValueKind == JsonValueKind.Object && InitialInput?.GetPropertyCount() == 0))
     internal var ShowingThinking bool
     internal var Interruption bool
     private var pendingText char = '\0'

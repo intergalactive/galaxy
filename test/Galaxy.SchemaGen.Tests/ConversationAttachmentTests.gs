@@ -1,6 +1,9 @@
 package Galaxy.SchemaGen.Tests
 
 import Galaxy.Contracts
+import Galaxy.Testing.Common
+import Json.Schema
+import System.IO
 import System.Text.Json
 import Xunit
 
@@ -35,7 +38,11 @@ public class ConversationAttachmentTests {
         Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", JsonElement.Parse(raw)).IsValid)
         let recorded = JsonSerializer.Deserialize(raw, context.UserMessageData)!!
         let encoded = JsonSerializer.SerializeToElement(recorded, context.UserMessageData)
-        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(durable), encoded.GetProperty("attachments")[0]))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(raw), encoded))
+        Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", encoded).IsValid)
+        let rebuilt = UserMessageEventBuilder(recorded.Content).WithAttachments(recorded.Attachments)
+            .WithGalaxyAttachmentShapes(recorded.GalaxyAttachmentShapes).BuildRawData()
+        Assert.True(JsonElement.DeepEquals(encoded, rebuilt))
     }
 
     @Fact
@@ -45,6 +52,26 @@ public class ConversationAttachmentTests {
         let data = JsonSerializer.Deserialize(json, SessionEventsJsonContext.Default.UserMessageData)!!
         let encoded = UserMessageEventBuilder("prompt").WithAttachments(data.Attachments).BuildRawData()
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), encoded))
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"directory\"}")
+    @InlineData("{\"type\":\"selection\",\"path\":\"log.txt\",\"startLine\":2,\"endLine\":3}")
+    @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"ext\"}")
+    public func WriterMarkerDisablesLegacyFallback(attachment string) {
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
+        let source = JsonElement.Parse(File.ReadAllText(path))
+        let payload = source.GetProperty("events").GetProperty("user.message").GetRawText()
+        let definitions = source.GetProperty("definitions").GetRawText()
+        let schema = JsonSchema.FromText("{\"$$schema\":" + source.GetProperty("$$schema").GetRawText() +
+            ",\"definitions\":$definitions," + payload.Substring(1),
+            BuildOptions{SchemaRegistry: SchemaRegistry()})
+        let legacy = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[$attachment]}")
+        let marked = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[$attachment],\"__galaxyAttachmentShapes\":1}")
+        Assert.True(schema.Evaluate(legacy).IsValid)
+        Assert.False(schema.Evaluate(marked).IsValid)
+        Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", legacy).IsValid)
+        Assert.False(SessionEventRecordValidator.ValidatePayload("user.message", marked).IsValid)
     }
 
     @Theory

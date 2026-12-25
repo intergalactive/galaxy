@@ -6,7 +6,18 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal data class StartupEnvironmentChanges(Values IReadOnlyDictionary[string, string]?,
-                                             Remove IReadOnlyList[string]?, AppliedProxyForLog string? = nil)
+                                             Remove IReadOnlyList[string]?, AppliedProxyForLog string? = nil) {
+    internal func CreateOverlay(windows bool) IReadOnlyDictionary[string, string?] {
+        let overlay = Dictionary[string, string?](if windows { StringComparer.OrdinalIgnoreCase } else { StringComparer.Ordinal })
+        for name in Remove!! { overlay[name] = nil }
+        for entry in Values!! {
+            // Replace the spelling too when a Windows removal and assignment name the same variable.
+            let _ = overlay.Remove(entry.Key)
+            overlay[entry.Key] = entry.Value
+        }
+        return overlay
+    }
+}
 
 internal shared class StandaloneStartupEnvironment {
     private const Spn string = "GALAXY_PROXY_KERBEROS_SPN"

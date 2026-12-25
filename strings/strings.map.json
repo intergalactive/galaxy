@@ -431,6 +431,24 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "UnknownToolCatalogTextsAndRecognizerNormalizeEqual"
   },
+  "S05-003": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
+  "S05-004": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
+  "S05-005": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
   "S05-006": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
@@ -442,6 +460,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.Protocol.SendQueueTests",
     "testMethod": "PromptErrorUsesExactInterfaceText"
+  },
+  "S05-008": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
+  "S05-009": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
   },
   "S05-033": {
     "sliceId": "P01.14",
@@ -466,6 +496,18 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
+  },
+  "S06-084": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.AnthropicRequestTests",
+    "testMethod": "UserPartsAndSchemaKeepOrderAndExactFallbacks"
+  },
+  "S06-085": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.AnthropicRequestTests",
+    "testMethod": "UserPartsAndSchemaKeepOrderAndExactFallbacks"
   },
   "S06-087": {
     "sliceId": "P03.22",

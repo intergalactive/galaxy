@@ -5,6 +5,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Collections.Immutable
 import System.Threading
 import System.Threading.Tasks
 
@@ -49,6 +50,7 @@ internal sealed class SessionModelState(providers ProviderRegistry, selectedMode
     // Providers own the runtime-only ProviderCredential, never the incoming JSON.
     internal let Providers ProviderRegistry = providers
     internal let SelectedModel string? = selectedModel
+    internal var InitialSelection EventModelSelection? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -58,30 +60,46 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
     internal let Repository RepositorySettings = repository
     internal let FeatureFlags SessionFeatureFlags = flags
     internal let SessionDirectory LocalSessionContext? = directory
+    internal var SkipCustomInstructions bool = true
+    internal var SkipEmbeddingRetrieval bool = true
+    internal var InfiniteSessions bool = true
 }
 
-internal sealed class SessionToolState { internal let Slots ScopeSlots = ScopeSlots() }
-internal sealed class SessionPermissionState { internal let Slots ScopeSlots = ScopeSlots() }
+internal sealed class SessionToolState {
+    internal let Slots ScopeSlots = ScopeSlots()
+    internal var Policy SessionToolPolicy = SessionToolPolicy.Empty
+    internal var Active ImmutableArray[string] = ImmutableArray[string].Empty
+}
+internal sealed class SessionPermissionState {
+    internal let Slots ScopeSlots = ScopeSlots()
+    internal var Initial InitialPermissionMode = InitialPermissionMode.Manual
+}
 
 // The workspace slice supplies the resolved model; no workspace is inferred here.
 internal interface IResolvedSessionWorkspace {}
 
 internal sealed class SessionWorkingDirectoryState(cwd string?) {
     internal let Cwd string? = cwd
+    internal var Trusted bool
     internal let Workspace SetOnce[IResolvedSessionWorkspace] = SetOnce[IResolvedSessionWorkspace]()
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
-                                              driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer) {
+                                              driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer,
+                                              admission SessionSendAdmission) {
     internal let Config TurnLoopConfig = config
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
     internal let Queue SessionQueue = queue
     internal let Drainer SessionQueueDrainer = drainer
+    internal let Admission SessionSendAdmission = admission
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
-internal sealed class SessionAgentTreeState { internal let Slots ScopeSlots = ScopeSlots() }
+internal sealed class SessionAgentTreeState {
+    internal let Slots ScopeSlots = ScopeSlots()
+    internal var Depth int32
+}
 internal sealed class SessionPendingRequestState(store PendingRequestStore) {
     internal let Store PendingRequestStore = store
     internal let Slots ScopeSlots = ScopeSlots()
@@ -160,7 +178,11 @@ internal sealed class LiveSession : IDisposable {
     // Routing counters are protected by the registry map lock, not the state lock.
     internal var ActiveReferences int32
     internal var Retentions int32
-    internal var Retiring bool
+    private var retiring bool
+    internal prop Retiring bool {
+        get -> Volatile.Read(in retiring)
+        set -> Volatile.Write(ref retiring, value)
+    }
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
@@ -176,11 +198,11 @@ internal sealed class LiveSession : IDisposable {
             reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
             admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
             workerScope: engine.CreateOwnedTaskScope(), redaction: engine.Process.Redaction,
-            selection: () -> if let selected = Model.SelectedModel {
+            selection: () -> Model.InitialSelection ?? (if let selected = Model.SelectedModel {
                 EventModelSelection(selected, nil, nil, nil, nil, nil)
             } else {
                 nil
-            }, admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery)
+            }), admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery)
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
@@ -195,8 +217,12 @@ internal sealed class LiveSession : IDisposable {
             }, engine.HostEvents.DrainPendingAsync,
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
             beginSetup: session.TurnCancellation.BeginSetup)
+        // The event writer already holds an admission lease for this route's generation.
+        let admission = SessionSendAdmission(key, queue, drainer,
+            () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing,
+            () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer)
+            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

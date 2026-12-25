@@ -5562,6 +5562,11 @@ public partial class UserMessageData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CodeContext MessageCodeContext?
 
+    @JsonPropertyName("__galaxyAttachmentShapes")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GalaxyAttachmentShapes int64?
+
     public init() {
         _v_Content = ""
         _hasContent = false
@@ -5582,6 +5587,7 @@ public partial class UserMessageData {
         HasSubmittedTask = nil
         ResponsesReasoning = nil
         CodeContext = nil
+        GalaxyAttachmentShapes = nil
     }
 }
 
@@ -5922,6 +5928,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 }
 
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
+    MaxDepth = 1000,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter), typeof(ContractUInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
 @JsonSerializable(typeof(AccountingSnapshot))

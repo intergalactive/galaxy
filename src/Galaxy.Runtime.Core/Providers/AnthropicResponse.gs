@@ -2,6 +2,8 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
+import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -10,29 +12,31 @@ import System.Text.Json
 
 internal data class AnthropicStreamResult(WireResponse JsonElement, Completion CanonicalCompletion,
                                          ToolChecks IReadOnlyList[CheckedToolCall], RunnableTools IReadOnlyList[ToolCall],
-                                         ToolFailures IReadOnlyList[CanonicalMessage])
+                                         ToolFailures IReadOnlyList[CanonicalMessage],
+                                         ToolMetadata IReadOnlyList[AnthropicToolMetadata])
+
+internal data class AnthropicToolMetadata(Name string, RawArguments string?, ArgumentsTruncated bool)
 
 internal sealed class MissingToolCallIdException : JsonException(InterfaceStrings.Format(StringKeys.S05_034)) {}
 
 internal class AnthropicResponse {
     shared {
         private const SalvagedIds string = "galaxy_salvaged_tool_input_ids"
-        private const InvalidToolName string = "invalid_tool_call"
         // The response object, content array, and content block wrap the tool input.
         private const ResponseNesting int32 = Limits.MaxJsonNestingDepth + 3
 
         internal func Normalize(message JsonElement, blocks IReadOnlyList[AnthropicStreamBlock],
                                 usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
-                                stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?) AnthropicStreamResult {
-            var terminal AnthropicStreamBlock? = nil
-            for block in blocks {
-                if block.Kind == "tool_use" && string.IsNullOrEmpty(block.ToolId) { throw MissingToolCallIdException() }
-                if !block.Interruption { terminal = block }
-            }
+                                stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?,
+                                refusal string?) AnthropicStreamResult {
             let reason = if let value = stopReason { value.GetString() } else { nil }
             let finish = FinishReason(reason)
             let atLimit = finish == "length"
             let interrupted = blocks.Count != 0 && blocks[blocks.Count - 1].Interruption
+            var terminal AnthropicStreamBlock? = nil
+            for block in blocks {
+                if !block.Interruption { terminal = block }
+            }
             let salvagedIds = List[string]()
             let text = StringBuilder()
             let reasoning = StringBuilder()
@@ -43,42 +47,36 @@ internal class AnthropicResponse {
             let runnable = List[ToolCall]()
             let checks = List[CheckedToolCall]()
             let failures = List[CanonicalMessage]()
+            let metadata = List[AnthropicToolMetadata]()
             var native = false
             for block in blocks {
-                var call CheckedToolCall? = nil
-                var serverInput string? = nil
-                var repairName = false
-                if let id = block.ToolId {
-                    let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
-                    let name = block.ToolName
-                    repairName = string.IsNullOrEmpty(name)
-                    let tool = if repairName {
-                        ToolCall(id, FunctionInput(InvalidToolName, "{}"), PrecomputedFailure:
-                            InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", raw)}))
-                    } else { ToolCall(id, FunctionInput(name!!, raw)) }
-                    call = ToolArguments.Check(tool, ClientKind.Anthropic)
-                } else if block.Kind == "server_tool_use" && block.HasInputDelta {
-                    let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
-                    if checked.Failure == nil && checked.Call.Input is FunctionInput function { serverInput = function.Arguments }
-                }
-                let wireBlock = WriteBlock(block, (call?.Call.Input as FunctionInput)?.Arguments ?? serverInput)
+                var call = block.Checked
+                let wireBlock = WriteBlock(block, call)
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
-                    let terminalIncomplete = block == terminal &&
-                        (block.Unclosed || block.MissingInput || call.Status == ToolArgumentStatus.Repaired)
+                    let name = block.Tool!!.Input.Name
+                    let missing = name == ""
+                    let terminalIncomplete = block == terminal && (block.Unclosed || call.AddedClosingDelimiter ||
+                        (interrupted && (block.MissingInput || call.Status == ToolArgumentStatus.Repaired)))
                     let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
-                    if incomplete { salvagedIds.Add(call.Call.Id) }
-                    if atLimit && incomplete && !repairName {
+                    let truncated = atLimit && incomplete && !missing
+                    if incomplete && !missing { salvagedIds.Add(call.Call.Id) }
+                    if truncated {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
+                        canonicalBlock = WriteBlock(block, call)
+                    } else if missing {
+                        canonicalBlock = WriteBlock(block, call, call.Call.Input.Name)
                     }
-                    if (atLimit && incomplete) || repairName {
-                        canonicalBlock = WriteBlock(block, (call.Call.Input as FunctionInput)?.Arguments, repairName)
+                    let suppressed = interrupted && terminalIncomplete && call.Failure == nil
+                    if suppressed {
+                        call = call with { Call = call.Call with { ExecutionSuppressed = true } }
                     }
+                    metadata.Add(AnthropicToolMetadata(name, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }
-                    else if !interrupted || !terminalIncomplete { runnable.Add(call.Call) }
+                    else if !suppressed { runnable.Add(call.Call) }
                 }
                 ordered.Add(canonicalBlock)
                 switch block.Kind {
@@ -99,7 +97,7 @@ internal class AnthropicResponse {
                 writer.WriteStartObject()
                 for property in message.EnumerateObject() {
                     if property.Name is ("content" or "usage" or "stop_reason" or "stop_sequence" or "stop_details" or
-                        "input_transformations" or SalvagedIds) {
+                        "input_transformations" or "refusal" or SalvagedIds) {
                         continue
                     }
                     writer.WritePropertyName(property.Name)
@@ -112,6 +110,7 @@ internal class AnthropicResponse {
                 WriteProperty(writer, "stop_sequence", stopSequence)
                 WriteProperty(writer, "stop_details", stopDetails)
                 WriteProperty(writer, "input_transformations", inputTransformations)
+                if refusal != nil { writer.WriteString("refusal", refusal) }
                 if usage.Count != 0 {
                     writer.WriteStartObject("usage")
                     for entry in usage { WriteProperty(writer, entry.Key, entry.Value) }
@@ -124,10 +123,23 @@ internal class AnthropicResponse {
                 }
                 writer.WriteEndObject()
             })
+            let visible = if text.Length == 0 && calls.Count == 0 && finish == "content_filter" {
+                let fallback = if string.IsNullOrEmpty(refusal) { InterfaceStrings.Format(StringKeys.S18_057) } else { refusal }
+                if native {
+                    ordered.Add(Render(writer -> {
+                        writer.WriteStartObject()
+                        writer.WriteString("type", "text")
+                        writer.WriteString("text", fallback)
+                        writer.WriteEndObject()
+                    }))
+                }
+                fallback
+            } else { text.ToString() }
             let assistant = CanonicalMessage(MessageRole.Assistant,
-                if text.Length == 0 { nil } else { TextContent(text.ToString()) },
+                if visible == "" { nil } else { TextContent(visible) },
                 ToolCalls: if calls.Count == 0 { nil } else { calls.AsReadOnly() },
                 ReasoningText: if reasoning.Length == 0 { nil } else { reasoning.ToString() },
+                Refusal: refusal,
                 ReasoningBlocks: if native {
                     ReasoningEnvelope(ReasoningFamily.AnthropicMessages, thinking.AsReadOnly(), ordered.AsReadOnly())
                 } else { nil })
@@ -135,7 +147,77 @@ internal class AnthropicResponse {
             let completion = CanonicalCompletion(StringValue(message, "id") ?? "", StringValue(message, "model") ?? "",
                 Count(message, "created") ?? 0L, []CompletionChoice{CompletionChoice(0, assistant, finish)},
                 normalized, reported)
-            return AnthropicStreamResult(wire, completion, checks.AsReadOnly(), runnable.AsReadOnly(), failures.AsReadOnly())
+            return AnthropicStreamResult(wire, completion, checks.AsReadOnly(), runnable.AsReadOnly(),
+                failures.AsReadOnly(), metadata.AsReadOnly())
+        }
+
+        internal func AssistantEvent(result AnthropicStreamResult, messageId string, chunkIndex int64? = nil,
+                                     chunkCount int64? = nil) EventEmission {
+            let choice = result.Completion.Choices[0]
+            let message = choice.Message
+            let data = Render(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("messageId", messageId)
+                writer.WriteString("content", (message.Content as TextContent)?.Value ?? "")
+                writer.WriteString("model", result.Completion.Model)
+                writer.WriteString("finishReason", choice.FinishReason)
+                if let index = chunkIndex { writer.WriteNumber("chunkIndex", index) }
+                if let count = chunkCount { writer.WriteNumber("chunkCount", count) }
+                if let refusal = message.Refusal { writer.WriteString("refusal", refusal) }
+                if let reasoning = message.ReasoningText { writer.WriteString("reasoningText", reasoning) }
+                if let envelope = message.ReasoningBlocks {
+                    writer.WriteStartObject("reasoningBlocks")
+                    writer.WriteString("provider", envelope.Provider)
+                    writer.WriteStartArray("blocks")
+                    for block in envelope.Blocks { Raw(writer, block) }
+                    writer.WriteEndArray()
+                    writer.WriteStartArray("orderedBlocks")
+                    for block in envelope.OrderedBlocks!! { Raw(writer, block) }
+                    writer.WriteEndArray()
+                    writer.WriteEndObject()
+                }
+                let checks = result.ToolChecks
+                let metadata = result.ToolMetadata
+                if checks.Count != 0 {
+                    writer.WriteStartArray("toolRequests")
+                    var hasMetadata = false
+                    for i in 0 ... checks.Count {
+                        let check = checks[i]
+                        let call = check.Call
+                        let details = metadata[i]
+                        writer.WriteStartObject()
+                        writer.WriteString("toolCallId", call.Id)
+                        writer.WriteString("type", "function")
+                        writer.WriteString("name", details.Name)
+                        writer.WritePropertyName("arguments")
+                        if check.Failure != nil && !details.ArgumentsTruncated && details.Name != "" {
+                            // Keep an invalid JSON shape for a failed function call, not the cleared input.
+                            writer.WriteNullValue()
+                        } else {
+                            writer.WriteRawValue((call.Input as FunctionInput)!!.Arguments, skipInputValidation: true)
+                        }
+                        writer.WriteEndObject()
+                        hasMetadata = hasMetadata || details.RawArguments != nil || details.ArgumentsTruncated || call.ExecutionSuppressed
+                    }
+                    writer.WriteEndArray()
+                    if hasMetadata {
+                        writer.WriteStartArray("toolRequestMetadata")
+                        for i in 0 ... metadata.Count {
+                            let item = metadata[i]
+                            let check = checks[i]
+                            writer.WriteStartObject()
+                            if item.ArgumentsTruncated { writer.WriteBoolean("argumentsTruncated", true) }
+                            if let raw = item.RawArguments { writer.WriteString("rawArguments", raw) }
+                            if let error = check.ArgumentError { writer.WriteString("argumentError", error) }
+                            if check.Call.ExecutionSuppressed { writer.WriteBoolean("executionSuppressed", true) }
+                            writer.WriteEndObject()
+                        }
+                        writer.WriteEndArray()
+                    }
+                }
+                writer.WriteEndObject()
+            }, ResponseNesting + 1)
+            return EventEmission("assistant.message", data)
         }
 
         internal func FinishReason(reason string?) string ->
@@ -146,8 +228,32 @@ internal class AnthropicResponse {
                 default: "stop"
             }
 
+        internal func KeepSafeReplay(original JsonElement, redacted JsonElement) JsonElement {
+            let envelope = ProjectionField.Member(original, "reasoningBlocks")
+            if ProjectionField.Text(envelope, "provider") != ReasoningFamily.AnthropicMessages { return redacted }
+            let originalBlocks = ProjectionField.Member(envelope, "orderedBlocks")
+            if originalBlocks.ValueKind != JsonValueKind.Array { return redacted }
+            let safe = ProjectionField.Member(ProjectionField.Member(redacted, "reasoningBlocks"), "orderedBlocks")
+            if safe.ValueKind != JsonValueKind.Array { return ContractWire.RemoveEventProperty(redacted, "reasoningBlocks") }
+            var safeBlocks = safe.EnumerateArray()
+            for block in originalBlocks.EnumerateArray() {
+                let hasSafeBlock = safeBlocks.MoveNext()
+                if ProjectionField.Text(block, "type") is not ("thinking" or "redacted_thinking") { continue }
+                // Do not retain the native envelope if a signed or opaque block was changed by redaction.
+                if !hasSafeBlock || !SameThinking(block, safeBlocks.Current) {
+                    return ContractWire.RemoveEventProperty(redacted, "reasoningBlocks")
+                }
+            }
+            return redacted
+        }
+
+        private func SameThinking(original JsonElement, redacted JsonElement) bool {
+            try { return JsonElement.DeepEquals(original, redacted) }
+            catch (InvalidOperationException) { return false }
+        }
+
         internal func TryWriteReplayContent(writer Utf8JsonWriter, assistant CanonicalMessage) bool {
-            let envelope = ReasoningReplay.NativeEnvelope(assistant, ReasoningFamily.AnthropicMessages, nil, nil)
+            let envelope = ReasoningReplay.NativeEnvelope(assistant, ReasoningFamily.AnthropicMessages, nil)
             if assistant.Role != MessageRole.Assistant || envelope?.OrderedBlocks is not IReadOnlyList[JsonElement] blocks {
                 return false
             }
@@ -272,7 +378,8 @@ internal class AnthropicResponse {
             return if (write ?? 0L) > 0L { "5m" } else { nil }
         }
 
-        private func WriteBlock(block AnthropicStreamBlock, arguments string?, repairName bool = false) JsonElement {
+        private func WriteBlock(block AnthropicStreamBlock, call CheckedToolCall?, name string? = nil) JsonElement {
+            let arguments = (call?.Call.Input as FunctionInput)?.Arguments ?? block.ServerInput
             if !block.Changed && arguments == nil { return block.Raw }
             let output = StringBuilder("{")
             let textKey = if block.Kind == "thinking" { "thinking" } else { "text" }
@@ -280,6 +387,7 @@ internal class AnthropicResponse {
                 else if block.Kind == "thinking" { "\"" + block.RawThinking.ToString() + "\"" }
                 else { "\"" + JsonEncodedText.Encode(block.Text.ToString()).ToString() + "\"" }
             let signature = if let escaped = block.Signature { "\"" + escaped.ToString() + "\"" } else { nil }
+            let encodedName = if name == nil { nil } else { "\"name\":\"" + JsonEncodedText.Encode(name).ToString() + "\"" }
             var textWritten = false
             var inputWritten = false
             var nameWritten = false
@@ -292,8 +400,8 @@ internal class AnthropicResponse {
                 } else if arguments != nil && IsBlockMember(property, "input") {
                     AppendBlockItem(output, "\"input\":" + arguments)
                     inputWritten = true
-                } else if repairName && IsBlockMember(property, "name") {
-                    AppendBlockItem(output, "\"name\":\"" + InvalidToolName + "\"")
+                } else if encodedName != nil && IsBlockMember(property, "name") {
+                    AppendBlockItem(output, encodedName)
                     nameWritten = true
                 } else if signature != nil && IsBlockMember(property, "signature") {
                     AppendBlockItem(output, "\"signature\":" + signature)
@@ -309,7 +417,7 @@ internal class AnthropicResponse {
                 AppendBlockItem(output, "\"" + textKey + "\":" + text)
             }
             if arguments != nil && !inputWritten { AppendBlockItem(output, "\"input\":" + arguments) }
-            if repairName && !nameWritten { AppendBlockItem(output, "\"name\":\"" + InvalidToolName + "\"") }
+            if encodedName != nil && !nameWritten { AppendBlockItem(output, encodedName) }
             if signature != nil && !signatureWritten { AppendBlockItem(output, "\"signature\":" + signature) }
             if block.Citations.Count != 0 {
                 let items = StringBuilder("[")
@@ -376,12 +484,12 @@ internal class AnthropicResponse {
         internal func Raw(writer Utf8JsonWriter, value JsonElement) ->
             writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
 
-        private func Render(write Action[Utf8JsonWriter]) JsonElement {
+        private func Render(write Action[Utf8JsonWriter], depth int32 = ResponseNesting) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
             write(writer)
             writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: ResponseNesting})
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: depth})
         }
     }
 }

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Protocol
+import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.Text
@@ -17,8 +18,9 @@ internal shared class HostEventEmitBridge {
 
     private func Parse(raw ReadOnlyMemory[uint8], fromExtension bool) (string, EventEmission) {
         try {
-            using let document = JsonDocument.Parse(JsonSurrogateRepair.Repair(raw),
-                JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+            let options = JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}
+            let repaired = JsonSurrogateRepair.Repair(raw)
+            using let document = JsonDocument.Parse(repaired, options)
             let value = document.RootElement
             if value.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an event object.") }
             let names = HashSet[string](StringComparer.Ordinal)
@@ -47,11 +49,46 @@ internal shared class HostEventEmitBridge {
             if fromExtension && (ephemeral == false || agentId != nil) {
                 throw EventEmissionException("Extension notifications must be ephemeral and have no agentId.")
             }
-            let emission = EventEmission(type, data.Clone(), if fromExtension { true } else { ephemeral }, agentId)
+            let payload = if type == "user.message" && !repaired.Equals(raw) {
+                NormalizeUserSource(raw, data, options)
+            } else { data.Clone() }
+            let emission = EventEmission(type, payload, if fromExtension { true } else { ephemeral }, agentId)
             return (sessionId, emission)
         } catch (error JsonException) {
             throw EventEmissionException("Expected a valid event object.", error)
         }
+    }
+
+    private func NormalizeUserSource(raw ReadOnlyMemory[uint8], data JsonElement,
+                                     options JsonDocumentOptions) JsonElement {
+        if ProjectionField.Member(data, "source").ValueKind != JsonValueKind.String { return data.Clone() }
+        using let original = JsonDocument.Parse(raw, options)
+        let originalData = OriginalMember(original.RootElement, "data")
+        let originalSource = OriginalMember(originalData, "source")
+        if ContractValidation.ReadString(originalSource) != nil { return data.Clone() }
+
+        // An empty source keeps the event schema-valid without granting the authority of an absent source.
+        let output = StringBuilder("{")
+        for member in data.EnumerateObject() {
+            if output.Length > 1 { let _ = output.Append(',') }
+            let _ = output.Append(if member.NameEquals("source") { "\"source\":\"\"" } else { member.ToString() })
+        }
+        let _ = output.Append('}')
+        return JsonElement.Parse(output.ToString(), options)
+    }
+
+    private func OriginalMember(value JsonElement, name string) JsonElement {
+        var result = default(JsonElement)
+        if value.ValueKind != JsonValueKind.Object { return result }
+        for member in value.EnumerateObject() {
+            try {
+                if member.NameEquals(name) { result = member.Value }
+            } catch (InvalidOperationException) {
+                // An undecodable property name cannot match this ASCII name.
+                continue
+            }
+        }
+        return result
     }
 
     internal func EmitAsync(core SessionEventCore, value JsonElement,

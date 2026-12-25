@@ -67,6 +67,26 @@ internal shared class ModelCatalogEntryReader {
         }
     }
 
+    internal func ReadConfiguredCount(row JsonElement, name string) int64? {
+        try {
+            let count = ReadTierLimit(row, name)
+            return if count == 0L { nil } else { count }
+        } catch (JsonException) {
+            throw ProviderHttpConfigurationException("$name must be a whole number from 0 to 4294967295.")
+        }
+    }
+
+    internal func ReadConfiguredPrices(prices JsonElement) ModelCatalogPrices {
+        try {
+            for field in []string{"cacheRead", "cacheWrite", "cacheWrite1h"} {
+                if Field(prices, field).ValueKind == JsonValueKind.Null { throw JsonException("Invalid price.") }
+            }
+            return ReadPrices(prices)
+        } catch (JsonException) {
+            throw ProviderHttpConfigurationException("Invalid model prices.")
+        }
+    }
+
     private func ReadSupports(item JsonElement, adaptive AdaptiveThinking) ModelCatalogSupports {
         let toolCalls = BoolField(item, "tool_calls") ?? BoolField(item, "toolCalls")
         let declaration = Field(item, "adaptive_thinking")

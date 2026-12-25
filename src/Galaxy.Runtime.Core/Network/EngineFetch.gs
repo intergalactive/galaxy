@@ -198,7 +198,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                     createConverter Func[string, IProviderConverter?]) ProviderTurn {
         let selected = selection.RequireIdentity()
         let matched = if selected.Provider == nil { providers.ResolveModel(selected.SelectionId) } else { nil }
-        let model = if matched == nil { selected } else { matched.Identity with { SelectionId = selected.SelectionId } }
+        let model = if matched == nil { selected } else {
+            matched.Identity with { SelectionId = selected.SelectionId, CatalogSelectionId = matched.Entry.Id }
+        }
         let key = model.Provider ?? throw ProviderHttpConfigurationException("The selected model has no bound provider.")
         return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil)
     }
@@ -208,18 +210,20 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                    clientName string?, userAgent ProviderUserAgent?,
                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ProviderTurn {
         let config = provider.Configuration
-        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides)
+        let row = provider.FindRow(model)
+        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)
         let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
+            (if let cap = row?.Limits.MaxOutputTokens { float64(cap) } else { nil }) ??
             (if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil })
         let estimator = ModelTokenEstimator(providers.TokenCounts, provider.Key, model.WireModel,
             ModelTokenPolicy.Resolve(model.BehaviorId, config.Type))
         return ProviderTurn(route, model,
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
-            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType))
+            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row))
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

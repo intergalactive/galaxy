@@ -1,0 +1,32 @@
+# ADR-0137: Named provider registry and model queries
+
+- **Status:** Accepted
+- **Date:** 2026-12-25
+
+## Context
+
+A session may use a single explicit provider or a layered set of named
+providers. The model catalog describes behavior, not an inference service.
+
+## Decision
+
+- Read `providers.json` only in the runtime's named configuration directories.
+  Do not infer a configuration source from the working directory, repository,
+  or workspace. Do not rewrite files. Session rows precede files in the
+  declared source order. The first name and selection ID win; a duplicate
+  within one file is an error. A single `provider` uses neither named rows
+  nor files.
+- Keep the registry and its credentials scoped to the session. `models.list`
+  uses only the runtime's configuration sources; `session.model.list` and
+  `session.model.getCurrent` use the session's registry and selection. No
+  credentials or provider configuration are returned in the model records.
+- Split a selection at the first slash only when the prefix names a provider.
+  Keep selection, behavior and wire IDs separate. A configured long-context
+  prompt limit supplies the existing tier override; zero falls through, and
+  prices do not supply limits.
+- Skip GitHub Copilot and Claude Agent rows and the models that reference them.
+  When their gates are off, emit the gate's warning once per skipped provider
+  per registry build. Forcing the flag on does not enable either provider.
+- Do not add provider mutation, model switching, gated inference, or fallback
+  inference. The resume contract can describe provider rows independently of
+  a host implementing resume.

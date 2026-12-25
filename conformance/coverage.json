@@ -29,6 +29,9 @@
     "sessions-002",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.WireCreateReplyPrecedesFilteredSessionEvents"
   ],
+  "02-U040": [
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.ModelRpcsAdvertiseTheirFeatureAndListPricedRowsInProviderOrder"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
@@ -549,6 +552,13 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.UnknownTypeUsesExactCatalogText",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability"
+  ],
+  "06-3-U005": [
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.ConfiguredLongContextLimitIsValidatedAndNeverComesFromPricing",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.CreateRejectsSingleAndNamedProvidersAndSessionRowsWin",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.DuplicateWithinOneFileIsARegistryError",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.GatedNamedProviderWarnsOnceAndSkipsItsModels",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.SelectionSplitsOnlyAtAConfiguredProviderName"
   ],
   "06-3-U006": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ProviderMetadataUsesBehaviorRowAndDeclaredLimits"

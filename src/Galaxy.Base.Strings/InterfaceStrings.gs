@@ -18,6 +18,8 @@ public shared class StringKeys {
     public let S05_008 string = "S05-008"
     public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
+    public let S06_024 string = "S06-024"
+    public let S06_062 string = "S06-062"
     public let S06_084 string = "S06-084"
     public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
@@ -190,6 +192,10 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
+            "", []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry(StringKeys.S06_062, "Skipped provider \"<name>\": the claude-agent provider type is off (feature flag CLAUDE_AGENT_PROVIDER).",
+            "", []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_084, "[Unsupported image format: <media type>]", "",
             []SlotBinding{SlotBinding("media type", "media type")}),
         StringEntry(StringKeys.S06_085, "[Unsupported file attachment: <name>]", "",

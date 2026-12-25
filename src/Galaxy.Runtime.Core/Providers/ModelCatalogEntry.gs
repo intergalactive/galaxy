@@ -38,7 +38,8 @@ internal data class ModelCatalogPrices(Input float64, Output float64, CacheRead 
 
 internal data class CataloguedProviderModel(
     NativeId string, Identity ModelIdentity, Entry ModelCatalogEntry, Profile string,
-    UnavailableReason string? = nil, SubagentOnly bool = false, Excluded bool = false) {
+    UnavailableReason string? = nil, SubagentOnly bool = false, Excluded bool = false,
+    ContextProfile string? = nil, SystemMessage JsonElement = default(JsonElement)) {
     internal prop Executable bool -> UnavailableReason == nil
     internal prop PromptLimit int64 -> Entry.Capabilities?.Limits?.MaxPromptTokens ?? 128000L
 }
@@ -71,7 +72,8 @@ internal shared class ModelCatalogSynthesis {
                          declaredCapabilities JsonElement = default(JsonElement), tier string? = nil,
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
                          planUsage bool = false, modelFamily string? = nil, sourceCatalog ModelCatalog? = nil,
-                         unavailableReason string? = nil) CataloguedProviderModel {
+                         unavailableReason string? = nil, contextProfile string? = nil,
+                         systemMessage JsonElement = default(JsonElement)) CataloguedProviderModel {
         let catalog = sourceCatalog ?? ModelCatalog.BuiltIn
         let (row, match) = catalog.FindBehaviorMatch(model.BehaviorId, providerType)
         let policies = ModelPolicyCatalog.BuiltIn
@@ -122,7 +124,8 @@ internal shared class ModelCatalogSynthesis {
             ModelProviderId: providerId, ModelProviderOrdering: ordering,
             StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens,
             ConfiguredLongContextPromptTokens: configuredLimits?.LongContextPromptTokens)
-        return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded)
+        return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded,
+            contextProfile, systemMessage)
     }
 
     internal func AdaptiveDefault(behaviorId string, row CatalogRow?, match ModelCatalog.MatchKind) AdaptiveThinking {

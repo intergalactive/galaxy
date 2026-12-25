@@ -453,6 +453,18 @@
       "xunit:Galaxy.Base.Tests.HistoryPreparationTests.NonVisionToolResultKeepsAnExistingNoticeBeforeTrailingText",
       "xunit:Galaxy.Base.Tests.HistoryPreparationTests.VisionCapCountsImagesAcrossUserAndToolMessages"
     ],
+    "07a-U006": [
+      "xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests.AssemblerAndSharedTrimHaveNoAmbientAccess",
+      "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.SegmentsReconstructPromptWithNullDefaultsAndNoVersionSeparator"
+    ],
+    "07a-U008": [
+      "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+      "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.TrimsPromptWhitespaceAtBothEnds"
+    ],
+    "07a-U009": [
+      "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+      "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.ModelDisplayCopyIsOneLineOfEightyCharactersBeforeEscaping"
+    ],
     "08a-U002": ["xunit:Galaxy.Base.Tests.ToolVocabularyTests.EditClassExcludesNonRuntimeEffects"],
     "08a-U003": ["xunit:Galaxy.Architecture.Tests.ToolPlanningTests.ToolPlanningHasNoFileNetworkOrClockAccess"],
     "08a-U004": ["xunit:Galaxy.Base.Tests.ToolVocabularyTests.BuiltinFreeformProjectsGrammarWithoutParameters"],

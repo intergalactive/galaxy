@@ -76,8 +76,13 @@ public class ProviderDispatchTests {
         Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
     }
 
-    @Fact
-    public async func DefaultDispatchKeepsTheWinningProvidersEndpointCredentialAndWireModelTogether() Task {
+    @Theory
+    @InlineData(nil, "default", "second", "claude-sonnet-5-5")
+    @InlineData("first/claude-sonnet-4.6", "config", "first", "first-deployment")
+    @InlineData("second/claude-sonnet-5-5", "client", "second", "claude-sonnet-5-5")
+    @InlineData("first/claude-sonnet-4.6", "session", "first", "first-deployment")
+    public async func DispatchUsesTheSelectedProvidersEndpointAndWireModel(requested string?, source string,
+                                                                           owner string, wireModel string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let redaction = RedactionFilter(TimeProvider.System)
@@ -91,14 +96,20 @@ public class ProviderDispatchTests {
                 ModelId: "claude-sonnet-5-5"
             }, redaction, _ -> {}))
         })
-        let selection = ModelSelection.Resolve(ModelCatalog.BuiltIn, true, availableModels: registry.ListModels())
-        Assert.Equal("claude-sonnet-5.5", selection.Model)
+        let selection = ModelSelection.Resolve(ModelCatalog.BuiltIn, true, availableModels: registry.ListModels(),
+            sessionModel: if source == "client" { requested } else { nil },
+            persistedModel: if source == "session" { requested } else { nil },
+            configModel: if source == "config" { requested } else { nil })
+        Assert.Equal(source, selection.Source)
+        let selectedId = requested ?? "claude-sonnet-5.5"
+        Assert.Equal(selectedId, selection.Model)
         using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        Assert.Equal(selectedId, turn.Model.SelectionId)
         using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
         let request = Assert.Single(handler.Requests)
-        Assert.Equal("https://second.invalid/v1/messages", request.Url.AbsoluteUri)
-        Assert.Equal("second-fixture", request.Headers["x-api-key"])
-        Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
+        Assert.Equal("https://$owner.invalid/v1/messages", request.Url.AbsoluteUri)
+        Assert.Equal("$owner-fixture", request.Headers["x-api-key"])
+        Assert.Equal(wireModel, JsonElement.Parse(request.Body).GetProperty("model").GetString())
     }
 
     @Fact

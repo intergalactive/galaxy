@@ -17,6 +17,9 @@ a model available or determine its endpoint.
   provider's key and its wire ID together. Dispatch uses the bound provider's
   endpoint and credentials and writes the wire ID to the request's `model`
   field, even when the input used the canonical ID.
+- Before dispatch, bind a selection without a provider key through the session
+  registry. Use the matched row's provider and wire ID without changing the
+  session's selected ID.
 - A session may exist without a model provider. Requiring a model for a turn
   reports SX-010 when no provider is configured or when neither a model nor
   a credential source is available. If a credential source is configured but

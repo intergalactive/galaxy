@@ -6,6 +6,7 @@ import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.ComponentModel
+import System.Diagnostics
 import System.IO
 import System.IO.Pipes
 import System.Text
@@ -26,6 +27,29 @@ public class ContainmentDecisionsTests {
         let failure = IOException("I/O error", 5)
         let thrown = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadText("/proc/42/stat", _ -> throw failure) })
         Assert.Same(failure, thrown)
+    }
+
+    @OsFact(TestOs.Linux, "A procfs stat descriptor can still be opened after its process is reaped.")
+    public async func ProcfsReadTreatsReapedChildAsAbsentAfterSuccessfulOpen() Task {
+        let start = ProcessStartInfo("/bin/cat")
+        start.UseShellExecute = false
+        start.RedirectStandardInput = true
+        using let child = Process.Start(start)!!
+        using let input = child.StandardInput
+        using let held = File.OpenHandle("/proc/${child.Id}/stat")
+        input.Close()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        await child.WaitForExitAsync(deadline.Token)
+
+        let path = "/proc/self/fd/${held.DangerousGetHandle()}"
+        using let reopened = File.OpenHandle(path)
+        Assert.Null(LinuxProcfs.ReadText(path))
+    }
+
+    @OsFact(TestOs.Linux, "The existing procfs descriptor directory only contains numeric entries.")
+    public func ProcfsReadPreservesMissingChildrenErrorInExistingDirectory() {
+        let failure = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadThreadChildren("/proc/self/fd") })
+        Assert.Equal(2, failure.HResult) // ENOENT
     }
 
     @OsFact(TestOs.Linux, "Uses the native error from a non-directory procfs path component.")

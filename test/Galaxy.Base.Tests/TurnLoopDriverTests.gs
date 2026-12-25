@@ -163,7 +163,8 @@ public class TurnLoopDriverTests {
             await blocked.Task
             Assert.True(run.MainToken.IsCancellationRequested)
             await rig.Cancellation.InterruptAttemptAsync()
-            Assert.IsType[AttemptOutcome.SteeringInterrupted](await seen.Task)
+            let observed = Assert.IsType[AttemptOutcome.UserAbort](await seen.Task)
+            Assert.Equal(TurnCancellationSource.Main, observed.Source)
         } finally { release.SetResult() }
         await abort
         let result = Assert.IsType[RunResult.Failed](await completed)

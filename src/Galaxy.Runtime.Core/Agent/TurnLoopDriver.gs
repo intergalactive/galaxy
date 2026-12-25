@@ -195,7 +195,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private async func AttemptAsync(work TurnRunWork, context TurnAttemptContext,
                                     cancellation RunCancellation) Task[AttemptResult] {
         let attempt = await DispatchAsync(work, context, cancellation).ConfigureAwait(false)
-        if !attempt.ProviderDispatched { return attempt }
+        if !attempt.Started { return attempt }
         if let finish = work.FinishAttempt {
             let result = await finish(context, attempt.Result).ConfigureAwait(false)
             return attempt with { Result = result }
@@ -206,18 +206,21 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private async func DispatchAsync(work TurnRunWork, context TurnAttemptContext,
                                      cancellation RunCancellation) Task[AttemptResult] {
         using let attempt = cancellation.BeginAttempt()
-        if cancellation.MainToken.IsCancellationRequested { return AttemptResult(Abort(context), ProviderDispatched: false) }
+        if cancellation.MainToken.IsCancellationRequested {
+            return AttemptResult(Abort(context), Started: false, ProviderDispatched: false)
+        }
+        let dispatch = RequestWriteMarker()
         try {
-            let pending = work.Model.AttemptAsync(context, work.OnChunk ?? IgnoreChunk, attempt.HttpToken)
+            let pending = work.Model.AttemptAsync(context, work.OnChunk ?? IgnoreChunk, attempt.HttpToken, dispatch)
             let result = await pending.ConfigureAwait(false)
-            return AttemptResult(result, ProviderDispatched: true)
+            return AttemptResult(result, Started: true, ProviderDispatched: dispatch.IsDispatched)
         } catch (OperationCanceledException) {
             if !attempt.HttpToken.IsCancellationRequested { rethrow }
-            let origin = attempt.FiredSource
+            let origin = if cancellation.MainToken.IsCancellationRequested { TurnCancellationSource.Main } else { attempt.FiredSource }
             let result = if origin == TurnCancellationSource.Main {
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
-            return AttemptResult(result, ProviderDispatched: true, TransportSource: origin)
+            return AttemptResult(result, Started: true, ProviderDispatched: dispatch.IsDispatched, TransportSource: origin)
         }
     }
 
@@ -244,7 +247,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return writer.EmitAsync(EventEmission("model.call_failure", EventEmissionFields.Payload(fields), true, work.AgentId))
     }
 
-    private data class AttemptResult(Result ModelAttemptResult, ProviderDispatched bool,
+    private data class AttemptResult(Result ModelAttemptResult, Started bool, ProviderDispatched bool,
                                      TransportSource TurnCancellationSource = TurnCancellationSource.None)
 
     private abstract class RetryResult(continuation ContinuationState) {

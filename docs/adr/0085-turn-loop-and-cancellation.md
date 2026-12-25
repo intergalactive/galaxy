@@ -22,12 +22,16 @@ finish before the attempt finished recording its effects.
 - The main source signals an HTTP registration, not the attempt task.
   Each attempt combines that registration with its own interrupt source.
   The callbacks record their sources before signalling the request. A
-  transport-only interruption can continue the run. If both callbacks
-  have fired when the attempt observes cancellation, prefer main.
-  A later main abort stops the run without changing the attempt's observed
-  cause. A main abort reports S05-006. Check for main cancellation before
-  dispatch and after completion work. Once dispatched, await the attempt
-  and its completion work without cancelling either wait.
+  transport-only interruption can continue the run. Before passing a
+  cancelled attempt to completion work, prefer a cancelled main token
+  even if only the interrupt callback has signalled HTTP. Check again
+  after completion work so an abort during completion also stops the run.
+  A main abort reports S05-006. Await each started attempt and its
+  completion work without cancelling either wait.
+- Track dispatch independently of whether an attempt started. Mark dispatch
+  at the first provider HTTP request write, not during request preparation,
+  credential acquisition, or connection setup. Cancellation before that
+  boundary does not emit `model.call_failure`.
 - A run starts at turn zero, or at the supplied previous turn count plus
   one. Emit a durable start and exactly one durable end per started turn;
   report failure before the end and settle after it. An abort during

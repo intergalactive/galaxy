@@ -56,7 +56,8 @@ internal sealed class ProviderHttpClient {
 
     internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
                                            body ReadOnlyMemory[uint8]?, token CancellationToken,
-                                           requestRegistration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
+                                           requestRegistration FetchCancellation.Registration? = nil,
+                                           dispatch RequestWriteMarker? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         RequireLive()
         fetch.Admission.Demand(url)
@@ -69,7 +70,7 @@ internal sealed class ProviderHttpClient {
         }
         let registration = config.RegisterRequestCredentials(requestHeaders)
         try {
-            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration)
+            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatch)
             let response = await pending.ConfigureAwait(false)
             response.RetainCredentials(registration)
             return response
@@ -94,7 +95,8 @@ internal sealed class ProviderHttpClient {
     // The caller owns credential acquisition and its redaction leases.
     internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
                                   body ReadOnlyMemory[uint8]?, cancellation CancellationToken,
-                                  registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
+                                  registration FetchCancellation.Registration? = nil,
+                                  dispatch RequestWriteMarker? = nil) Task[ProviderHttpResponse] {
         let normalized = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         ProviderHeaders.Apply(normalized, headers)
         let request = FetchRequest(url)
@@ -112,6 +114,7 @@ internal sealed class ProviderHttpClient {
         request.NetworkingId = NetworkingId
         request.ProxyEnv = proxy
         request.Registration = registration
+        request.Dispatch = dispatch
         try {
             let pending = fetch.OpenAsync(request, cancellation)
             let response = await pending.ConfigureAwait(false)

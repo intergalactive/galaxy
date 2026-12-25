@@ -8,11 +8,39 @@ import System.Net.Sockets
 import System.Threading
 import System.Threading.Tasks
 
+internal sealed class RequestWriteMarker {
+    private var dispatched int32
+    internal prop IsDispatched bool -> Volatile.Read(in dispatched) != 0
+    internal func MarkDispatched() -> Volatile.Write(ref dispatched, 1)
+}
+
 internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRoots,
                                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
                                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                                   shutdown CancellationToken = default(CancellationToken)) {
     private let pinsKey HttpRequestOptionsKey[[]IPAddress] = HttpRequestOptionsKey[[]IPAddress]("Galaxy.Fetch.Pins")
+    private let writing AsyncLocal[DispatchScope?] = AsyncLocal[DispatchScope?]()
+
+    internal func TrackDispatch(dispatch RequestWriteMarker?, token CancellationToken) IDisposable? {
+        let previous = writing.Value
+        if dispatch == nil && previous == nil { return nil }
+        let tracking = DispatchScope(writing, previous, dispatch, token)
+        writing.Value = tracking
+        return tracking
+    }
+
+    private sealed class DispatchScope(context AsyncLocal[DispatchScope?], previous DispatchScope?,
+                                       dispatch RequestWriteMarker?, token CancellationToken) : IDisposable {
+        internal func BeforeWrite() {
+            if let marker = dispatch {
+                if marker.IsDispatched { return }
+                token.ThrowIfCancellationRequested()
+                marker.MarkDispatched()
+            }
+        }
+
+        public func Dispose() { context.Value = previous }
+    }
 
     internal func AttachPins(message HttpRequestMessage, addresses []IPAddress) { message.Options.Set(pinsKey, addresses) }
 
@@ -25,7 +53,13 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                 DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
             } else { DecompressionMethods.None }
         }
-        if key.NetworkingId != nil { handler.ActivityHeadersPropagator = nil }
+        if key.NetworkingId != nil {
+            handler.ActivityHeadersPropagator = nil
+            // Observe provider writes after TCP, proxy tunneling, and TLS setup.
+            handler.PlaintextStreamFilter = (context, _) -> ValueTask[Stream](
+                if context.InitialRequestMessage.Method == HttpMethod.Connect { context.PlaintextStream }
+                else { RequestWriteStream(context.PlaintextStream, writing) })
+        }
         try {
             if let route = key.Proxy {
                 let url = Uri(route)
@@ -40,6 +74,53 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         } catch (Exception) {
             handler.Dispose()
             rethrow
+        }
+    }
+
+    private sealed class RequestWriteStream(inner Stream, writing AsyncLocal[DispatchScope?]) : Stream {
+        public override prop CanRead bool -> inner.CanRead
+        public override prop CanSeek bool -> inner.CanSeek
+        public override prop CanWrite bool -> inner.CanWrite
+        public override prop Length int64 -> inner.Length
+        public override prop Position int64 {
+            get { return inner.Position }
+            set { inner.Position = value }
+        }
+
+        public override func Flush() -> inner.Flush()
+        public override func FlushAsync(token CancellationToken) Task -> inner.FlushAsync(token)
+        public override func Seek(offset int64, origin SeekOrigin) int64 -> inner.Seek(offset, origin)
+        public override func SetLength(value int64) -> inner.SetLength(value)
+        public override func Read(buffer []uint8, offset int32, count int32) int32 -> inner.Read(buffer, offset, count)
+        public override func Read(buffer Span[uint8]) int32 -> inner.Read(buffer)
+        public override func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] -> inner.ReadAsync(buffer, token)
+        public override func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] ->
+            inner.ReadAsync(buffer, offset, count, token)
+
+        // The stream is pooled. Use the sending request's scope, not the request that opened the connection.
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            if !buffer.IsEmpty { writing.Value?.BeforeWrite() }
+            return inner.WriteAsync(buffer, token)
+        }
+
+        public override func WriteAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task {
+            if count > 0 { writing.Value?.BeforeWrite() }
+            return inner.WriteAsync(buffer, offset, count, token)
+        }
+
+        public override func Write(buffer ReadOnlySpan[uint8]) {
+            if !buffer.IsEmpty { writing.Value?.BeforeWrite() }
+            inner.Write(buffer)
+        }
+
+        public override func Write(buffer []uint8, offset int32, count int32) {
+            if count > 0 { writing.Value?.BeforeWrite() }
+            inner.Write(buffer, offset, count)
+        }
+
+        protected override func Dispose(disposing bool) {
+            if disposing { inner.Dispose() }
+            base.Dispose(disposing)
         }
     }
 

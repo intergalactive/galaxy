@@ -17,16 +17,17 @@ internal enum ProviderAttemptMode { Generation, MessagesCacheKeepAlive }
 internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri, method HttpMethod,
                                       headers []FetchHeader, body []uint8,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
-                                                FetchCancellation.Registration?,
+                                                FetchCancellation.Registration?, RequestWriteMarker?,
                                                 Task[ProviderHttpResponse]]) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
     private var opened int32
 
-    internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
+    internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil,
+                            dispatch RequestWriteMarker? = nil) Task[ProviderHttpResponse] {
         if Interlocked.Exchange(ref opened, 1) != 0 { throw InvalidOperationException("The provider attempt has already started.") }
-        return send(Url, Method, headers, body, token, registration)
+        return send(Url, Method, headers, body, token, registration, dispatch)
     }
 }
 
@@ -130,8 +131,9 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
-                           token CancellationToken, registration FetchCancellation.Registration?) Task[ProviderHttpResponse] ->
-        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration)
+                           token CancellationToken, registration FetchCancellation.Registration?,
+                           dispatch RequestWriteMarker?) Task[ProviderHttpResponse] ->
+        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration, dispatch)
 
     private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
 

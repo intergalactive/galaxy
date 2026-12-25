@@ -20,7 +20,7 @@ internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation Cont
 
 internal interface IModelClient {
     func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
-                      httpToken CancellationToken) Task[ModelAttemptResult];
+                      httpToken CancellationToken, dispatch RequestWriteMarker) Task[ModelAttemptResult];
 }
 
 internal interface IProviderStreamReader {
@@ -32,7 +32,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                           request Func[TurnAttemptContext, JsonElement],
                                           reader IProviderStreamReader) : IModelClient {
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
-                                   httpToken CancellationToken) Task[ModelAttemptResult] {
+                                   httpToken CancellationToken, dispatch RequestWriteMarker? = nil) Task[ModelAttemptResult] {
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
@@ -41,7 +41,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(canonicalRequest).BaseCount
-            let pendingResponse = attempt.OpenAsync(httpToken)
+            let pendingResponse = attempt.OpenAsync(httpToken, dispatch: dispatch)
             using let response = await pendingResponse.ConfigureAwait(false)
             if response.Status < 200 || response.Status >= 300 {
                 let pendingError = response.ReadWireErrorAsync(httpToken)

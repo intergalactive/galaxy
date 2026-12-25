@@ -639,6 +639,97 @@ public class ProviderDispatchTests {
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
 
+    @Fact
+    public async func RunAbortDuringCredentialAcquisitionDoesNotReportProviderFailure() Task {
+        let fixture = CommandFixture("cancelled")
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        try {
+            await CheckRunAbortAtDispatchAsync(fetch, registry, key, fixture.Target.Waiting.Task, dispatched: false)
+            Assert.Equal(0, handler.Attempts)
+        } finally { await fixture.Router.CloseAsync() }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RunAbortOnConnectedTransportReportsFailureOnlyAfterRequestWrite(writeRequest bool) Task {
+        using let stream = DispatchProbeStream()
+        // HTTPS stalls in the handshake after connecting; HTTP reaches the request write.
+        let scheme = if writeRequest { "http" } else { "https" }
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "$scheme://127.0.0.1:12345"})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](stream))
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, stream.FirstWrite.Task, dispatched: writeRequest)
+        let bytes = await stream.FirstWrite.Task
+        if writeRequest { Assert.StartsWith("POST ", Encoding.ASCII.GetString(bytes)) }
+        else { Assert.Equal(uint8(0x16), bytes[0]) }
+    }
+
+    private async func CheckRunAbortAtDispatchAsync(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,
+                                                   reached Task, dispatched bool) Task {
+        let clock = ManualTimeProvider()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        using let events = SessionEventCore(RegistryKey.Issue("dispatch"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        let driver = TurnLoopDriver(events, cancellation)
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FailingReader())
+        var finished AttemptOutcome? = nil
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()) with {
+            FinishAttempt = (_, result) -> {
+                finished = result.Outcome
+                return Task.FromResult(result)
+            }
+        }
+        let timeout = TimeSpan.FromSeconds(10)
+        let pending = driver.RunAsync(work, run)
+        try { Assert.Same(reached, await Task.WhenAny(reached, pending).WaitAsync(timeout)) }
+        finally {
+            await cancellation.AbortAsync()
+            let _ = await pending.WaitAsync(timeout)
+        }
+        let result = Assert.IsType[RunResult.Failed](await pending)
+        let failure = Assert.IsType[FailedRun.AbortedRun](result.Failure)
+        let abort = Assert.IsType[AttemptOutcome.UserAbort](failure.LastAttempt)
+        Assert.Same(abort, finished)
+        Assert.Equal(TurnCancellationSource.Main, abort.Source)
+        Assert.Null(abort.ResultClass)
+        Assert.True(subscription.TryRead(out let start))
+        Assert.Equal("assistant.turn_start", start.Type)
+        if dispatched {
+            Assert.True(subscription.TryRead(out let error))
+            Assert.Equal("model.call_failure", error.Type)
+            Assert.Equal("transport", error.Snapshot().Data.GetProperty("failureKind").GetString())
+        }
+        Assert.True(subscription.TryRead(out let end))
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(subscription.TryRead(out _))
+    }
+
+    private sealed class DispatchProbeStream : MemoryStream {
+        internal let FirstWrite TaskCompletionSource[[]uint8] = TaskCompletionSource[[]uint8](TaskCreationOptions.RunContinuationsAsynchronously)
+        private let closed TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            token.ThrowIfCancellationRequested()
+            let _ = FirstWrite.TrySetResult(buffer.ToArray())
+            return ValueTask.CompletedTask
+        }
+
+        public override func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] ->
+            ValueTask[int32](closed.Task.WaitAsync(token))
+
+        protected override func Dispose(disposing bool) {
+            if disposing { let _ = closed.TrySetResult(0) }
+            base.Dispose(disposing)
+        }
+    }
+
     @Theory
     @InlineData(false, false, 2)
     @InlineData(true, false, 0)

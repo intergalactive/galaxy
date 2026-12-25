@@ -120,7 +120,15 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                 verbosity string?, hostedWebSearch bool, effort CatalogEffort?,
                                 summary ReasoningSummary?, generation bool, allowInlineSystem bool = true) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
-        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
+        let tools = RequestToolOptions.Project(canonicalRequest, allowedTools)
+        let forcedChoice = if canonicalRequest.ValueKind == JsonValueKind.Object &&
+            canonicalRequest.TryGetProperty("tool_choice", out let choice) { RequestToolOptions.ReadForcedChoice(choice) } else { nil }
+        if forcedChoice != nil {
+            RequestToolOptions.ValidateModel(Model.BehaviorId, provider.Configuration.Type)
+            RequestToolOptions.ValidateOffers(forcedChoice, tools, Route.ClientKind)
+        }
+        let filteredTools = if allowedTools != nil { tools } else { nil }
+        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, filteredTools)
         let reasoning = Policy.Reasoning
         let resolved = if generation { reasoning.ResolveEffort(effort) } else { nil }
         let disablesThinking = resolved == CatalogEffort.None
@@ -133,11 +141,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
             if anthropic { reasoning.Anthropic } else { nil }, Route.ToolResultDocumentTypes,
             AnthropicCacheControl: if anthropic { true } else { nil }))
-        return if chat {
-                   ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
-               } else if anthropic && disablesThinking {
-                   ReasoningRequestOptions.DisableAnthropicThinking(wire)
-               } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
+        let prepared = if chat {
+                           ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
+                       } else if anthropic && disablesThinking {
+                           ReasoningRequestOptions.DisableAnthropicThinking(wire)
+                       } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
+        if forcedChoice != nil { RequestToolOptions.ValidateWireChoice(forcedChoice, prepared, Route.ClientKind) }
+        return prepared
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,

@@ -521,6 +521,12 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "ModelAdapterReportsDistinctIncompleteStreamReasons"
   },
+  "S06-093": {
+    "sliceId": "P03.56",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "UnavailableForcedToolFailsBeforeOmission"
+  },
   "S07-001": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

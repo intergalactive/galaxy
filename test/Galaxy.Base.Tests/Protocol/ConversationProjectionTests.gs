@@ -647,6 +647,34 @@ public class ConversationProjectionTests {
         Assert.Equal(ModelBytes(live), ModelBytes(replay))
     }
 
+    @Fact
+    public func LargePendingBatchWithIdenticalCandidatesUsesBoundedAssignmentScans() {
+        let count = 64
+        let requests = string.Join(",", Enumerable.Repeat("{\"toolCallId\":\"x\",\"name\":\"read\"}", count))
+        let replay = ConversationReducer.Replay([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[$requests]}")})
+        let calls = Assert.Single(replay.ChatMessages).ToolCalls!!
+        Assert.Equal(count, calls.Count)
+        var pending = replay.PendingToolCalls[ToolPairKey("x", nil)]
+        var history = replay.ChatMessages
+        var scans int64 = 0
+        for i in 0 ... count {
+            let result = CanonicalMessage(MessageRole.Tool, TextContent("output $i"), ToolCallId: "x")
+            let (remaining, assigned, _, inspected) = ToolCompletionMatching.Complete(pending, result, nil, true, history)
+            pending = remaining
+            history = assigned
+            scans += inspected
+        }
+
+        Assert.InRange[int64](scans, 1, count * (count + 1))
+        Assert.Empty(pending.Groups)
+        Assert.Equal(count + 1, history.Count)
+        for i in 0 ... count {
+            Assert.Same(calls[i], history[i + 1].PairedCall)
+            Assert.Equal("output $i", Assert.IsType[TextContent](history[i + 1].Content).Value)
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -667,7 +695,7 @@ public class ConversationProjectionTests {
         let result = CanonicalMessage(MessageRole.Tool, TextContent("output"), ToolCallId: "x", Caller: ProgramCaller("p"))
         for i in 0 ... turns / 2 {
             let turn = turns - 1 - i
-            let (remaining, assigned, visited) = ToolCompletionMatching.Complete(pending, result, "t$turn", true, history)
+            let (remaining, assigned, visited, _) = ToolCompletionMatching.Complete(pending, result, "t$turn", true, history)
             Assert.Same(replay.ChatMessages[2 * turn].ToolCalls!![0], assigned[assigned.Count - 1].PairedCall)
             groupsVisited += visited
             pending = remaining
@@ -704,7 +732,7 @@ public class ConversationProjectionTests {
         var groupsVisited = 0
         for i in 0 ... repetitions {
             let malformed = ToolCall("x", FunctionInput("invalid_tool_call", "{}"), caller, PrecomputedFailure: "invalid")
-            let (remaining, assigned, visited) = ToolCompletionMatching.Complete(pending.Issue(malformed, "t1"), failure, "t1", false, history)
+            let (remaining, assigned, visited, _) = ToolCompletionMatching.Complete(pending.Issue(malformed, "t1"), failure, "t1", false, history)
             Assert.Same(malformed, assigned[assigned.Count - 1].PairedCall)
             groupsVisited += visited
             pending = remaining
@@ -714,7 +742,7 @@ public class ConversationProjectionTests {
         Assert.Equal(backlog + 1, pending.Groups.Count)
 
         let tagged = failure with { Content = TextContent("t1 output") }
-        let (_, rematched, visited) = ToolCompletionMatching.Complete(pending, tagged, "t1", true, history)
+        let (_, rematched, visited, _) = ToolCompletionMatching.Complete(pending, tagged, "t1", true, history)
         Assert.Equal(1, visited)
         Assert.Same(provisional.PairedCall, rematched[rematched.Count - 2].PairedCall)
         Assert.Same(connected, rematched[rematched.Count - 1].PairedCall)

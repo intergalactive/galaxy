@@ -33,6 +33,9 @@ call IDs.
   augmenting paths. Untagged failures prefer precomputed failures if their
   candidates at arrival all belong to one known turn; other ties break by
   issue order and then completion order. These inferred matches are provisional.
+  When interchangeable untagged results can answer every pending occurrence
+  in the affected batch, pair them directly in issue and completion order
+  instead of searching for augmenting paths.
   Retain failures with different cross-turn eligibility separately so
   rematching preserves that priority. Index pending groups by turn so a
   tagged result rematches its own groups, including any connected turnless

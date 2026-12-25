@@ -125,7 +125,10 @@ internal class ConversationReducer {
         private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {
             guard let display = ProjectionField.Text(data, "content") else { return state }
             let text = ProjectionField.Text(data, "transformedContent") ?? display
-            let source = ProjectionField.Text(data, "source") ?? ""
+            let sourceField = ProjectionField.Member(data, "source")
+            let decodedSource = ContractValidation.ReadString(sourceField)
+            let human = sourceField.ValueKind == JsonValueKind.Undefined || IsHumanSource(decodedSource)
+            let source = decodedSource ?? ProjectionField.DecodeString(sourceField) ?? ""
             let attribution = if source.StartsWith("skill-", StringComparison.Ordinal) {
                 MessageSource("skill", source.Substring(6))
             } else if source == "memory" { MessageSource("memory") }
@@ -135,12 +138,12 @@ internal class ConversationReducer {
             let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text, rejectRenderedAttachments),
                 ResponsesReasoning: ReadReasoningBaseline(data), Source: attribution)
             let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
-            let original = !string.IsNullOrWhiteSpace(display) && (IsHumanSource(source) ||
+            let original = !string.IsNullOrWhiteSpace(display) && (human ||
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
                 ChatMessages = state.ChatMessages.Add(message),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
-                AutoApprovalHumanUserMessages = if original && IsHumanSource(source) {
+                AutoApprovalHumanUserMessages = if original && human {
                     state.AutoApprovalHumanUserMessages.Add(entry)
                 } else { state.AutoApprovalHumanUserMessages }
             }
@@ -154,9 +157,9 @@ internal class ConversationReducer {
             } else { nil }
         }
 
-        private func IsHumanSource(source string) bool ->
-            source == "" || source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
-            source.StartsWith("schedule-", StringComparison.Ordinal)
+        private func IsHumanSource(source string?) bool ->
+            source != nil && (source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
+                source.StartsWith("schedule-", StringComparison.Ordinal))
 
         private func SystemContext(state ConversationProjection, data JsonElement) ConversationProjection {
             let role = ProjectionField.Text(data, "role")
@@ -199,9 +202,7 @@ internal class ConversationReducer {
                     let call = ReadCall(request, details, id)
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
-                    let key = ToolPairKey(id, call.Caller?.CallerId)
-                    let pending = index.GetValueOrDefault(key) ?? PendingToolMatches.Empty
-                    index = index.SetItem(key, pending.Issue(call, turnId))
+                    index = ToolCompletionMatching.Issue(index, call, turnId)
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
                     let refusal = ProjectionField.Text(data, "refusal")
@@ -225,6 +226,7 @@ internal class ConversationReducer {
                 ToolCalls: if calls.Count == 0 { nil } else { calls.ToImmutable() },
                 ReasoningText: ProjectionField.Text(data, "reasoningText"),
                 ReasoningOpaque: ProjectionField.Text(data, "reasoningOpaque"),
+                Refusal: ProjectionField.Text(data, "refusal"),
                 ReasoningBlocks: reasoning, ServerTools: tools,
                 ApiCallId: ProjectionField.Text(data, "apiCallId"), ProviderId: ProjectionField.Text(data, "providerId"),
                 Phase: ProjectionField.Text(data, "phase"), EncryptedContent: ProjectionField.Text(data, "encryptedContent"),
@@ -249,6 +251,7 @@ internal class ConversationReducer {
             let arguments = ProjectionField.Member(request, "arguments")
             let truncated = ProjectionField.Flag(metadata, "argumentsTruncated") == true
             let missing = string.IsNullOrEmpty(rawName)
+            let originalArguments = ProjectionField.Text(metadata, "rawArguments")
             let customText = if custom { ProjectionField.DecodeString(arguments) } else { nil }
             if custom && arguments.ValueKind != JsonValueKind.Undefined && customText == nil && !missing && !truncated {
                 throw JsonException("Custom tool arguments must be a string.")
@@ -256,17 +259,22 @@ internal class ConversationReducer {
             let raw = if arguments.ValueKind == JsonValueKind.Undefined { if custom { "" } else { "{}" } }
                 else { customText ?? ProjectionField.Compact(arguments) }
             let failure = if missing {
-                let original = ProjectionField.Text(metadata, "rawArguments") ?? customText ??
+                let original = originalArguments ?? customText ??
                     (if arguments.ValueKind == JsonValueKind.Undefined { raw } else { arguments.GetRawText() })
-                InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", original)})
+                ToolArguments.MissingNameFailure(original)
             } else if truncated {
                 InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", name)})
+            } else if !custom && arguments.ValueKind == JsonValueKind.Null && originalArguments != nil {
+                // A failed function input retains diagnostics, not the cleared input used for native replay.
+                let detail = ProjectionField.Text(metadata, "argumentError") ?? "Expected a JSON object"
+                ToolArguments.AnthropicInputFailure(originalArguments, detail)
             } else { nil }
-            let input ToolInput = if custom { CustomInput(name, if truncated { "" } else { raw }) }
-                else { FunctionInput(name, if truncated { "{}" } else { raw }) }
+            let input ToolInput = if custom { CustomInput(name, if failure != nil { "" } else { raw }) }
+                else { FunctionInput(name, if failure != nil { "{}" } else { raw }) }
             let callerData = ProjectionField.Member(request, "caller")
             let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
-            return ToolCall(id, input, caller, PrecomputedFailure: failure)
+            return ToolCall(id, input, caller, PrecomputedFailure: failure, MissingName: missing,
+                ExecutionSuppressed: ProjectionField.Flag(metadata, "executionSuppressed") == true)
         }
 
         private func CompleteTool(state ConversationProjection, data JsonElement) ConversationProjection {
@@ -291,7 +299,7 @@ internal class ConversationReducer {
                     ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, state.ChatMessages)
                 if object.ReferenceEquals(remaining, pending) { return state }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
-                let index = if remaining.Groups.IsEmpty { state.PendingToolCalls.Remove(key) }
+                let index = if remaining.Groups.IsEmpty && remaining.SuppressedTurns.IsEmpty { state.PendingToolCalls.Remove(key) }
                     else { state.PendingToolCalls.SetItem(key, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }

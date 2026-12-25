@@ -115,6 +115,14 @@ reaches the 30-minute ceiling during publish after its tests pass (for example
 [run 51658884329][linux-timeout]), so it joins the 45-minute group as a
 stopgap. Separating publish-form selection is tracked in #433.
 
+### macOS ARM64 publish headroom
+
+Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
+`linux-musl-arm64`, and `win-x64`. The other supported RIDs stay at 30
+minutes. In #504, 16 successful Mac PR legs took 20–29 minutes and six
+legs hit the 30-minute ceiling during ReadyToRun publishing. This is a
+stopgap to avoid reruns, not a budget target or a publish policy change.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

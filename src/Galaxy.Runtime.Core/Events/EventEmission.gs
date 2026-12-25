@@ -18,7 +18,9 @@ internal data class UserMessageControls(ContinuationCount JsonElement, Continuat
                                         OriginatingMessageId string?)
 
 internal data class EventModelSelection(Model string?, ProviderId string?, ReasoningEffortModel string?,
-                                        ReasoningEffortManaged bool?, ContextTierManaged bool?, SessionWasActive bool?)
+                                        ReasoningEffortManaged bool?, ContextTierManaged bool?, SessionWasActive bool?,
+                                        ReasoningEffort string? = nil, ReasoningSummary string? = nil,
+                                        Verbosity string? = nil, ContextTier JsonElement = default(JsonElement))
 
 internal shared class EventEmissionFields {
     private data class DurabilityRule(Type string, Field string?, Category string?, Ephemeral bool)

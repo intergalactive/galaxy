@@ -139,6 +139,11 @@ internal data class CanonicalMessage(
     ResponsesReasoning ResponsesReasoningBaseline? = nil,
     Source MessageSource? = nil,
     Durability MessageDurability = MessageDurability.Durable,
+    Caller ProgramCaller? = nil,
+    Synthetic bool = false,
+    ReplayPlaceholder bool = false,
+    PairedCall ToolCall? = nil,
+    PrecomputedPlaceholder bool = false,
     GalaxyCompactionInstruction bool = false
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->

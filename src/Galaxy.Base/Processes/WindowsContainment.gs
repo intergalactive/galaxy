@@ -161,7 +161,7 @@ internal shared class WindowsContainment {
         }
     }
 
-    private func DrainOwnedJobAsync(job SafeFileHandle) Task[int32] {
+    internal func DrainOwnedJobAsync(job SafeFileHandle) Task[int32] {
         let clock = Stopwatch.StartNew()
         let drain = WindowsJobDrain.ConfirmAsync(
             () -> Check(WindowsNative.TerminateJob(job, 1)),

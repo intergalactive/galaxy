@@ -218,6 +218,7 @@ public shared class SessionEventPersistence {
         "session.tools_updated",
         "session.usage_info",
         "session.warning",
+        "skill.invoked",
         "subagent.completed",
         "subagent.failed",
         "subagent.started",

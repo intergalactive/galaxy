@@ -50,6 +50,7 @@ internal class CanonicalMessageJson {
                 EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),
                 Citations: ReadObject(value, "citations")?.Clone(), OutputTokens: tokens,
                 GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source,
+                Caller: ToolRecords.ReadCaller(value),
                 GalaxyCompactionInstruction: ProjectionField.Flag(value, "galaxyCompactionInstruction") == true)
         }
 
@@ -78,6 +79,7 @@ internal class CanonicalMessageJson {
                 writer.WriteEndArray()
             }
             WriteString(writer, "tool_call_id", message.ToolCallId)
+            ToolRecords.WriteCaller(writer, message.Caller)
             WriteString(writer, "reasoning_text", message.ReasoningText)
             WriteString(writer, "reasoning_opaque", message.ReasoningOpaque)
             if let envelope = message.ReasoningBlocks {

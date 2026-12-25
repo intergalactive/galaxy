@@ -80,10 +80,11 @@
   protection; an archive is never protected. “Newest” uses mtime, with ordinal
   path ordering to break ties. Retention and heartbeat are best-effort.
 - Allow up to 200 ms of retry delays while acquiring the directory lock at
-  startup or before a background append. Once acquired, rotation and append
-  run only once, even after partial failure. Reserve truncation marker space
-  before accepting a complete record. A truncated batch ends at a UTF-8
-  scalar boundary.
+  startup or before a background append. On Unix, explicitly unlock before
+  closing: a concurrent process launch can briefly retain a copy of the
+  descriptor. Once acquired, rotation and append run only once, even after
+  partial failure. Reserve truncation marker space before accepting a
+  complete record. A truncated batch ends at a UTF-8 scalar boundary.
 - The spec requires nonblocking, counted drops but does not choose host queue
   sizes. Reject records conservatively estimated above 64 KiB before
   serialization, check the actual serialized size, and cap queued payload and

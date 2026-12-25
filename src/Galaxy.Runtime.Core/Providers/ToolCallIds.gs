@@ -32,7 +32,7 @@ internal class ToolCallIds {
                         }
                     }
                 }
-                if message.Role == MessageRole.Tool && message.ToolCallId != nil {
+                if message.Role == MessageRole.Tool && message.ToolCallId != nil && message.Caller == nil {
                     let id = message.ToolCallId
                     if outstanding.TryGetValue(id, out let count) && count > 0 {
                         outstanding[id] = count - 1
@@ -89,7 +89,7 @@ internal class ToolCallIds {
                         projected = projected with { ReasoningBlocks = AnthropicResponse.RemapReplayToolIds(envelope, calls, mapped) }
                     }
                 }
-                if message.Role == MessageRole.Tool && message.ToolCallId != nil &&
+                if message.Role == MessageRole.Tool && message.ToolCallId != nil && message.Caller == nil &&
                    pending.TryGetValue(message.ToolCallId, out let matching) && matching.Count != 0 {
                     projected = projected with { ToolCallId = matching.Dequeue() }
                 }

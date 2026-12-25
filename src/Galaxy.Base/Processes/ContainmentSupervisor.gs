@@ -181,26 +181,18 @@ internal class ContainmentSupervisor : ContainmentBackend {
         internal func StartAsync(driver ContainmentLaunch, hostStart ContainmentLaunch,
                                  token CancellationToken, unixPipeDirectory string?) Task[ContainmentBackend] {
             let name = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
-            var pipeName = name
-            if unixPipeDirectory != nil && !OperatingSystem.IsWindows() {
-                if !Path.IsPathFullyQualified(unixPipeDirectory) {
-                    throw ArgumentException("The containment socket directory must be absolute.", nameof(unixPipeDirectory))
-                }
-                pipeName = Path.Combine(unixPipeDirectory, name)
-            }
-            let launch = PrepareHost(hostStart, pipeName)
-            let pipes = SupervisorChannels.Create(pipeName)
+            let pipes = SupervisorChannels.Create(name, unixPipeDirectory)
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
             // A cold supervisor startup and all four pipe connections share this
             // budget. The caller can still enforce an earlier deadline.
             deadline.CancelAfter(TimeSpan.FromSeconds(30))
             var host SupervisorHost
             try {
-                host = SupervisorHost.Start(launch)
+                host = SupervisorHost.Start(PrepareHost(hostStart, pipes.SocketPath.Name))
             } catch (ex Win32Exception) {
                 pipes.Dispose()
                 deadline.Dispose()
-                throw IOException("Could not start the containment supervisor '${launch.FileName}': ${ex.Message}", ex)
+                throw IOException("Could not start the containment supervisor '${hostStart.FileName}': ${ex.Message}", ex)
             } catch (Exception) {
                 pipes.Dispose()
                 deadline.Dispose()
@@ -229,6 +221,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             await pipes.Input.WaitForConnectionAsync(token)
             await pipes.Output.WaitForConnectionAsync(token)
             await pipes.Error.WaitForConnectionAsync(token)
+            pipes.SocketPath.UnlinkConnected([]string{"", "-i", "-o", "-e"})
             token.ThrowIfCancellationRequested()
             // A cancelled write can still deliver the complete command.
             pipes.StartMayHaveBeenSent = true
@@ -376,7 +369,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             return reply
         }
 
-        private func Encode(driver ContainmentLaunch) string {
+        internal func Encode(driver ContainmentLaunch) string {
             let fields = List[string]{driver.FileName, driver.WorkingDirectory,
                                      driver.Arguments.Count.ToString(CultureInfo.InvariantCulture)}
             fields.AddRange(driver.Arguments)
@@ -561,13 +554,20 @@ internal class SupervisorHost : IDisposable {
     }
 
     shared {
-        internal func Start(launch ContainmentLaunch) SupervisorHost {
+        internal func Start(launch ContainmentLaunch, initializeStdio bool = false) SupervisorHost {
             using let image = launch.OpenVerifiedImage()
             if OperatingSystem.IsWindows() {
                 return SupervisorHost(nil, WindowsContainment.StartHost(launch, image))
             }
             let start = ProcessStartInfo(image?.SpawnPath ?? launch.FileName)
             start.WorkingDirectory = launch.WorkingDirectory
+            // A native embedder may have closed standard descriptors. In
+            // particular, CoreCLR cannot start its owner with stdin closed.
+            if initializeStdio {
+                start.RedirectStandardInput = true
+                start.RedirectStandardOutput = true
+                start.RedirectStandardError = true
+            }
             let environment = start.Environment
             environment.Clear()
             for entry in launch.EnvironmentForSpawn() {
@@ -649,6 +649,7 @@ internal class UnixObservation : IDisposable {
 }
 
 internal class SupervisorChannels : IDisposable {
+    internal let SocketPath ContainmentSocketPath
     internal let Control NamedPipeServerStream
     internal let Input NamedPipeServerStream
     internal let Output NamedPipeServerStream
@@ -656,11 +657,12 @@ internal class SupervisorChannels : IDisposable {
     internal var StartMayHaveBeenSent bool
 
     private init(control NamedPipeServerStream, input NamedPipeServerStream,
-                 output NamedPipeServerStream, error NamedPipeServerStream) {
+                 output NamedPipeServerStream, error NamedPipeServerStream, socketPath ContainmentSocketPath) {
         Control = control
         Input = input
         Output = output
         Error = error
+        SocketPath = socketPath
     }
 
     public func Dispose() {
@@ -668,32 +670,32 @@ internal class SupervisorChannels : IDisposable {
         Input.Dispose()
         Output.Dispose()
         Error.Dispose()
+        SocketPath.Dispose()
     }
 
     shared {
-        internal func Create(name string) SupervisorChannels {
-            let control = Server(name, PipeDirection.InOut)
+        internal func Create(name string, unixDirectory string?) SupervisorChannels {
+            let path = ContainmentSocketPath(name, unixDirectory, suffixBytes: 2)
+            var control NamedPipeServerStream? = nil
             var input NamedPipeServerStream? = nil
             var output NamedPipeServerStream? = nil
             var error NamedPipeServerStream? = nil
             try {
-                input = Server("$name-i", PipeDirection.Out)
-                output = Server("$name-o", PipeDirection.In)
-                error = Server("$name-e", PipeDirection.In)
-                return SupervisorChannels(control, input, output, error)
+                control = path.OpenServer("", PipeDirection.InOut)
+                input = path.OpenServer("-i", PipeDirection.Out)
+                output = path.OpenServer("-o", PipeDirection.In)
+                error = path.OpenServer("-e", PipeDirection.In)
+                return SupervisorChannels(control, input, output, error, path)
             } catch (Exception) {
-                control.Dispose()
+                control?.Dispose()
                 input?.Dispose()
                 output?.Dispose()
                 error?.Dispose()
+                path.Dispose()
                 rethrow
             }
         }
 
-        private func Server(name string, direction PipeDirection) NamedPipeServerStream {
-            return NamedPipeServerStream(name, direction, 1, PipeTransmissionMode.Byte,
-                                         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
-        }
     }
 }
 

@@ -110,6 +110,7 @@
         "requestId": {"type": "string"},
         "clientRequestId": {"type": "string"},
         "toolRequests": {"type": "array", "items": {"$ref": "#/definitions/AssistantToolRequest"}},
+        "toolRequestMetadata": {"type": "array", "items": {"$ref": "#/definitions/AssistantToolRequestMetadata"}, "x-stability": "experimental"},
         "reasoningOpaque": {"type": "string", "x-stability": "experimental"},
         "reasoningBlocks": {"type": "object", "x-raw-json": true, "x-stability": "experimental"},
         "serverTools": {"type": "object", "x-raw-json": true, "x-stability": "experimental"},
@@ -117,7 +118,60 @@
         "chunkIndex": {"type": "integer"},
         "chunkCount": {"type": "integer"},
         "outputTokens": {"type": "integer"},
+        "finishReason": {"type": "string", "x-stability": "experimental"},
+        "refusal": {"type": "string", "x-stability": "experimental"},
         "interrupted": {"type": "boolean"}
+      }
+    },
+    "tool.execution_start": {
+      "stability": "stable",
+      "type": "object",
+      "description": "Begins execution of an issued or user-requested tool.",
+      "required": ["toolCallId", "toolName"],
+      "properties": {
+        "toolCallId": {"type": "string", "minLength": 1},
+        "toolName": {"type": "string"},
+        "arguments": {"x-raw-json": true},
+        "toolTitle": {"type": "string"},
+        "readOnly": {"type": "boolean"},
+        "shellToolInfo": {"$ref": "#/definitions/ToolExecutionShellInfo"},
+        "turnId": {"type": "string"},
+        "model": {"type": "string"},
+        "mcpServerName": {"type": "string"},
+        "mcpServerDisplayName": {"type": "string"},
+        "mcpToolName": {"type": "string"},
+        "mcpTransport": {"type": "string"},
+        "mcpConfigSource": {"type": "string"},
+        "displayVerbatim": {"type": "boolean"},
+        "toolDescription": {"type": "object", "x-raw-json": true},
+        "programToolCallId": {"type": "string"}
+      }
+    },
+    "tool.execution_complete": {
+      "stability": "stable",
+      "type": "object",
+      "description": "Records a tool outcome and its model-facing result.",
+      "required": ["toolCallId", "success"],
+      "properties": {
+        "toolCallId": {"type": "string", "minLength": 1},
+        "success": {"type": "boolean"},
+        "result": {"$ref": "#/definitions/ToolExecutionResult"},
+        "error": {"$ref": "#/definitions/ToolExecutionError"},
+        "isUserRequested": {"type": "boolean"},
+        "model": {"type": "string"},
+        "interactionId": {"type": "string"},
+        "turnId": {"type": "string"},
+        "toolUsage": {"type": "object", "x-raw-json": true},
+        "mcpMeta": {"x-raw-json": true},
+        "toolDescription": {"type": "object", "x-raw-json": true},
+        "sandboxed": {"type": "boolean"},
+        "shellExecution": {"type": "object", "x-raw-json": true},
+        "fileEdits": {"type": "array", "items": {"$ref": "#/definitions/ToolExecutionFileEdit"}},
+        "causalDependencies": {"type": "array", "items": {"type": "string"}},
+        "programToolCallId": {"type": "string"},
+        "parentToolCallId": {"type": "string"},
+        "verifier": {"type": "object", "x-raw-json": true, "x-stability": "experimental"},
+        "codeIndex": {"type": "object", "x-raw-json": true, "x-stability": "experimental"}
       }
     },
     "assistant.turn_start": {
@@ -254,6 +308,55 @@
         "arguments": {"x-raw-json": true},
         "type": {"type": "string", "enum": ["function", "custom"]},
         "caller": {"type": "object", "x-raw-json": true}
+      }
+    },
+    "AssistantToolRequestMetadata": {
+      "type": "object",
+      "description": "Malformed-call metadata at the matching position in toolRequests.",
+      "properties": {
+        "rawArguments": {"type": "string"},
+        "argumentsTruncated": {"type": "boolean"}
+      }
+    },
+    "ToolExecutionShellInfo": {
+      "type": "object",
+      "required": ["possiblePaths", "hasWriteFileRedirection"],
+      "properties": {
+        "possiblePaths": {"type": "array", "items": {"type": "string"}},
+        "hasWriteFileRedirection": {"type": "boolean"},
+        "displayCommand": {"type": "string"}
+      }
+    },
+    "ToolExecutionError": {
+      "type": "object",
+      "required": ["message"],
+      "properties": {
+        "message": {"type": "string"},
+        "code": {"type": "string"},
+        "remediation": {"x-raw-json": true}
+      }
+    },
+    "ToolExecutionFileEdit": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"type": "string"},
+        "source": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "ToolExecutionResult": {
+      "type": "object",
+      "required": ["content"],
+      "properties": {
+        "content": {"type": "string"},
+        "detailedContent": {"type": "string"},
+        "contents": {"type": "array", "items": {"x-raw-json": true}},
+        "binaryResultsForLlm": {"type": "array", "items": {"type": "object", "x-raw-json": true}},
+        "uiResource": {"type": "object", "x-raw-json": true},
+        "structuredContent": {"x-raw-json": true},
+        "mcpResultMeta": {"type": "object", "x-raw-json": true},
+        "citableSources": {"type": "array", "items": {"x-raw-json": true}}
       }
     },
     "MessageAttachment": {

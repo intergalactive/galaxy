@@ -372,13 +372,15 @@ public class ToolWirePolicyTests {
         let repaired = ToolArguments.Check(call, ClientKind.Anthropic)
         Assert.Equal(ToolArgumentStatus.Repaired, repaired.Status)
         Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](repaired.Call.Input).Arguments)
-        let truncated = ToolArguments.Check(call, ClientKind.Anthropic, true)
-        Assert.Equal(ToolArgumentStatus.Failed, truncated.Status)
-        Assert.Equal("{}", Assert.IsType[FunctionInput](truncated.Call.Input).Arguments)
-        Assert.Equal(InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}),
-            Assert.IsType[TextContent](truncated.Failure!!.Content).Value)
-        for wire in []string{ClientKind.Responses, ClientKind.WebSocketResponses, ClientKind.Interactions} {
-            Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(call, wire, true).Status)
+        for candidate in []ToolCall{call, call with { PrecomputedFailure = "precomputed failure" }} {
+            let truncated = ToolArguments.Check(candidate, ClientKind.Anthropic, true)
+            Assert.Equal(ToolArgumentStatus.Failed, truncated.Status)
+            Assert.Equal("{}", Assert.IsType[FunctionInput](truncated.Call.Input).Arguments)
+            Assert.Equal(InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}),
+                Assert.IsType[TextContent](truncated.Failure!!.Content).Value)
+            for wire in []string{ClientKind.Responses, ClientKind.WebSocketResponses, ClientKind.Interactions} {
+                Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(candidate, wire, true).Status)
+            }
         }
     }
 

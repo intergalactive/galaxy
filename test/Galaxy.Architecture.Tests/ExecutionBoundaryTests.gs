@@ -112,7 +112,7 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.Processes.UnixSpawnNative": name is "Spawn" or "MacSpawn" or "LinuxSpawn"
             case "Galaxy.Base.Processes.WindowsContainment": name is "StartHost" or "SuperviseAsync" or "StartProbe"
             case "Galaxy.Base.Processes.WindowsNative": name is "CreateProcess" or "OpenFile"
-            case "Galaxy.Base.Processes.ContainmentProbe": name == "Run"
+            case "Galaxy.Base.Processes.ContainmentProbe": name is "Run" or "RunOwnerAsync"
             case "Galaxy.Base.Processes.ExecutableImage": name is "Open" or "OpenHelper" or "OpenVerified"
             case "Galaxy.Runtime.Core.ContainmentHelper": name == "Resolve"
             case "Galaxy.Runtime.Core.IExecutionTarget" or "Galaxy.Runtime.Core.LocalExecutionTarget": name is "SpawnAsync" or "Files"
@@ -190,6 +190,9 @@ public class ExecutionBoundaryTests {
             if call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" {
                 return method == "Main" && call.MethodName == "RunSupervisorAsync"
             }
+            if call.DeclaringType == "Galaxy.Base.Processes.ContainmentProbe" {
+                return method == "Main" && call.MethodName == "RunOwnerAsync"
+            }
             // Standalone startup applies the wrapper's -C option before starting the runtime.
             return owner == "Galaxy.Runtime.Host.WrapperCommand" && method == "Run" &&
                 call.DeclaringType == "System.IO.Directory" && call.MethodName == "SetCurrentDirectory"
@@ -205,17 +208,19 @@ public class ExecutionBoundaryTests {
                 owner == "Galaxy.Base.Processes.ProcessContainment" &&
                 ((method == "StartAsync" && call.MethodName == "StartAsync") ||
                  (method == "RunSupervisorAsync" && call.MethodName == "SuperviseUnixAsync"))
-            case "Galaxy.Base.Processes.SupervisorHost": owner == "Galaxy.Base.Processes.ContainmentSupervisor" && method == "StartAsync"
+            case "Galaxy.Base.Processes.SupervisorHost":
+                (owner == "Galaxy.Base.Processes.ContainmentSupervisor" && method == "StartAsync") ||
+                (owner == "Galaxy.Base.Processes.ContainmentProbe" && method == "RequestAsync" && call.MethodName == "Start")
             case "Galaxy.Base.Processes.UnixTree":
                 (owner == "Galaxy.Base.Processes.ContainmentSupervisor" && method == "StartTree" && call.MethodName == "Start") ||
-                (call.MethodName == "SpawnGroup" && (owner == "Galaxy.Base.Processes.ContainmentProbe" && method == "RunUnix" ||
-                 owner == call.DeclaringType && method == "Start"))
+                (owner == "Galaxy.Base.Processes.ContainmentProbe" && method == "StartUnix" && call.MethodName == "Start") ||
+                (owner == call.DeclaringType && method == "Start" && call.MethodName == "SpawnGroup")
             case "Galaxy.Base.Processes.UnixSpawnNative":
                 (owner == "Galaxy.Base.Processes.UnixTree" && method == "SpawnGroup") ||
                 (owner == call.DeclaringType && method == "Spawn")
             case "Galaxy.Base.Processes.WindowsContainment":
                 (owner == "Galaxy.Base.Processes.SupervisorHost" && method == "Start" && call.MethodName == "StartHost") ||
-                (owner == "Galaxy.Base.Processes.ContainmentProbe" && method == "RunWindows" && call.MethodName == "StartProbe") ||
+                (owner == "Galaxy.Base.Processes.ContainmentProbe" && method == "RunWindowsAsync" && call.MethodName == "StartProbe") ||
                 (owner == "Galaxy.Base.Processes.ProcessContainment" && method == "RunSupervisorAsync" && call.MethodName == "SuperviseAsync")
             case "Galaxy.Base.Processes.WindowsNative":
                 owner == "Galaxy.Base.Processes.WindowsContainment" &&
@@ -230,6 +235,7 @@ public class ExecutionBoundaryTests {
         if call.DeclaringType == "Galaxy.Base.Processes.ContainmentProbe" { return false }
         if call.DeclaringType == "Galaxy.Base.Processes.ExecutableImage" {
             return (owner == "Galaxy.Base.Processes.ContainmentLaunch" && method == "OpenVerifiedImage" && call.MethodName == "OpenVerified") ||
+                (owner == "Galaxy.Base.Processes.ContainmentProbe" && method == "ExchangeAsync" && call.MethodName == "OpenVerified") ||
                 (owner == call.DeclaringType && (method is "VerifyUnchanged" or "OpenVerified" or "OpenHelper") && call.MethodName == "Open")
         }
         if owner == "Galaxy.Base.Processes.ExecutableImage" {
@@ -237,6 +243,13 @@ public class ExecutionBoundaryTests {
         }
         if owner == "Galaxy.Base.Processes.SupervisorHost" {
             return method == "Start" && call.DeclaringType == "System.Diagnostics.Process"
+        }
+        if owner == "Galaxy.Base.Processes.ContainmentSocketPath" {
+            return ((method is "CreateShortDirectory" or "Dispose" or "UnlinkConnected") &&
+                    call.DeclaringType == "System.IO.Directory" && call.MethodName == "Delete" && call.Signature == "(String):Void") ||
+                (call.DeclaringType == "System.IO.File" &&
+                 (((method is "CreateShortDirectory" or "OpenServer") && call.MethodName == "SetUnixFileMode") ||
+                  (method == "UnlinkConnected" && call.MethodName == "Delete" && call.Signature == "(String):Void")))
         }
         if owner == "Galaxy.Base.Processes.ProcessContainment" && call.DeclaringType == owner {
             return method == "StartAsync"

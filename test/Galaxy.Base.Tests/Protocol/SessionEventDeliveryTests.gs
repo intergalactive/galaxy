@@ -10,6 +10,7 @@ import System.Linq
 import System.Runtime.CompilerServices
 import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -31,10 +32,10 @@ public class SessionEventDeliveryTests {
             let id = "088f4191-14d0-4093-a980-d1cbe5049afd"
             let timestamp = "2026-12-23T00:00:00.000Z"
             let _ = await session.Route!!.Events.EmitAsync(session.PublicId,
-                EventEmission("fixture.event", JsonElement.Parse("{\"value\":1}"), Ephemeral: false, Id: id, Timestamp: timestamp),
+                EventEmission("session.info", JsonElement.Parse("{\"infoType\":\"notification\",\"message\":\"m\"}"), Ephemeral: false, Id: id, Timestamp: timestamp),
                 CancellationToken.None)
             let golden = "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"wire\",\"event\":" +
-                "{\"type\":\"fixture.event\",\"data\":{\"value\":1},\"id\":\"$id\",\"timestamp\":\"$timestamp\",\"parentId\":null}}}"
+                "{\"type\":\"session.info\",\"data\":{\"infoType\":\"notification\",\"message\":\"m\"},\"id\":\"$id\",\"timestamp\":\"$timestamp\",\"parentId\":null}}}"
             for peer in peers {
                 let frame = await Next(peer)
                 Assert.Equal(golden, Encoding.UTF8.GetString(frame.Span))
@@ -43,6 +44,25 @@ public class SessionEventDeliveryTests {
         } finally {
             for connection in connections { connection.Dispose() }
         }
+    }
+
+    @Fact
+    public async func LiveDeliveryPreservesPublicOpaqueNamesAndStripsPrivateOnes() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        using let lease = engine.Process.Redaction.Register("fixture-secret")
+        let _ = await Emit(session, "session.info", "{\"infoType\":\"notification\",\"message\":\"opaque\"," +
+            "\"public\\udC00\":\"fixture-secret\"," +
+            "\"\\u005f_galaxy\\uDFFF\":1,\"__galaxyInternal\":2,\"nested\":{\"__galaxyCaller\":3}}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("session.info", delivered.GetProperty("type").GetString())
+        Assert.Equal("{\"infoType\":\"notification\",\"message\":\"opaque\",\"public\\udC00\":\"******\",\"nested\":{\"__galaxyCaller\":3}}",
+            delivered.GetProperty("data").GetRawText())
     }
 
     @Fact
@@ -95,6 +115,28 @@ public class SessionEventDeliveryTests {
 
     private func ReadAttachmentData(data JsonElement) string? ->
         data.GetProperty("attachments")[0].GetProperty("data").GetString()
+
+    @Fact
+    public async func LiveToolResultInlinesAssetPastOpaquePrefixSiblings() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        let _ = await Emit(session, "session.binary_asset",
+            "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}")
+        let _ = await Emit(session, "tool.execution_complete",
+            "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"assetId\":\"asset\"}],\"bina\\ud800ryResultsForLlm\":[]}," +
+            "\"res\\ud800ult\":false}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("tool.execution_complete", delivered.GetProperty("type").GetString())
+        let expected = "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}]," +
+            "\"bina\\ud800ryResultsForLlm\":[]},\"res\\ud800ult\":false}"
+        Assert.Equal(expected, delivered.GetProperty("data").GetRawText())
+        Assert.Equal(expected, session.Route!!.Events.ReadPublicHistory()[0].Data.GetRawText())
+    }
 
     @Fact
     public async func FiltersStreamingAndExternalizesReferences() Task {
@@ -386,6 +428,113 @@ public class SessionEventDeliveryTests {
     }
 
     @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func AdmissionOverflowFencesBlockedSelection(countBytes bool, includePending bool) Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let data = "{\"text\":\"" + String('x', 1_050) + "\"}"
+        // Two publications fit even when one has the full wire envelope; three raw payloads do not.
+        if countBytes { session.EventDelivery.MaxPendingBytes = 3_000 }
+        else { session.EventDelivery.MaxPendingEntries = 2 }
+
+        let unobserved = await Emit(session, "fixture.unobserved", data, true)
+        await unobserved.Publication.WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        using let _ = ready.AttachSession(session)
+        using let pendingAttachment = if includePending { stalled.AttachSession(session) } else { nil }
+        if includePending {
+            let _ = await Emit(session, "fixture.pending", data, true)
+            Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+        }
+
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        try {
+            let active = await Emit(session, "fixture.selecting", data, true).WaitAsync(watchdog)
+            await active.Publication.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+            await entered.Task.WaitAsync(watchdog)
+            if !includePending {
+                let queued = await Emit(session, "fixture.queued", data, true).WaitAsync(watchdog)
+                await queued.Publication.WaitAsync(watchdog)
+            }
+            Assert.False(session.EventDelivery.HasFailed)
+            let overflow = await Emit(session, "fixture.overflow", data, true).WaitAsync(watchdog)
+            await overflow.Publication.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.Null(engine.FindSession(session.PublicId))
+        } finally { release.SetResult() }
+        Assert.True(ready.RequestOutput.Complete())
+        await ready.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(frames.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData("__galaxyNonObjectiveContinuationCount")
+    @InlineData("__galaxyContinuationLease")
+    @InlineData("__galaxyOriginatingMessageId")
+    public async func PrivateUserControlsCountTowardAdmissionBytes(field string) Task {
+        await using let engine = Open(ManualTimeProvider())
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        session.EventDelivery.MaxPendingBytes = 1_000
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        try {
+            let active = await Emit(session, "fixture.selecting", ephemeral: true).WaitAsync(watchdog)
+            await Task.WhenAll(active.Publication, entered.Task).WaitAsync(watchdog)
+
+            let data = "{\"content\":\"\",\"" + field + "\":\"" + String('x', 1_100) + "\"}"
+            let queued = await Emit(session, "user.message", data, true).WaitAsync(watchdog)
+            await queued.Publication.WaitAsync(watchdog)
+            Assert.False(queued.Snapshot().Data.TryGetProperty(field, out _))
+            Assert.True(session.EventDelivery.HasFailed)
+            await session.CloseCompletion.WaitAsync(watchdog)
+        } finally { release.SetResult() }
+    }
+
+    @Fact
+    public async func DetachingDuringEncodingReleasesTheRawReservation() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let attachment = connection.AttachSession(session, borrowed: true)
+        let encoded = Counter()
+        session.EventDelivery.MaxPendingBytes = 450
+        session.EventDelivery.OnEncodeForTest = () -> {
+            encoded.Increment()
+            attachment.Dispose()
+        }
+
+        let data = "{\"text\":\"" + String('x', 300) + "\"}"
+        let record = await Emit(session, "fixture.detached", data, true)
+        await record.Publication.WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        Assert.Equal(1, encoded.Value)
+        Assert.False(session.EventDelivery.HasFailed)
+
+        session.EventDelivery.OnEncodeForTest = nil
+        using let _ = connection.AttachSession(session, borrowed: true)
+        let _ = await Emit(session, "fixture.after_detach", ephemeral: true)
+        Assert.Equal("fixture.after_detach", (await NextEvent(frames)).GetProperty("type").GetString())
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public async func RetainedBacklogOverflowFailsClosed(countBytes bool) Task {
@@ -461,8 +610,29 @@ public class SessionEventDeliveryTests {
 
     private func Emit(session SessionScope, tag string, data string = "{}", ephemeral bool? = nil,
                       agentId string? = nil) Task[RecordedSessionEvent] ->
-        session.Route!!.Events.EmitAsync(session.PublicId, EventEmission(tag, JsonElement.Parse(data), ephemeral, agentId),
-            CancellationToken.None)
+        session.Route!!.Events.EmitAsync(session.PublicId,
+            EventEmission(FixtureType(tag), FixtureData(tag, data), ephemeral, agentId), CancellationToken.None)
+
+    // Only catalog-public types are delivered, so fixture markers travel as session.info and are restored on receipt.
+    private func FixtureType(tag string) string -> if tag.StartsWith("fixture.", StringComparison.Ordinal) { "session.info" } else { tag }
+
+    private func FixtureData(tag string, data string) JsonElement {
+        if !tag.StartsWith("fixture.", StringComparison.Ordinal) { return JsonElement.Parse(data) }
+        let node = JsonNode.Parse(data)!!.AsObject()
+        node["infoType"] = JsonValue.Create("notification")
+        node["message"] = JsonValue.Create(tag)
+        return JsonElement.Parse(node.ToJsonString())
+    }
+
+    private func FixtureView(event JsonElement) JsonElement {
+        if event.GetProperty("type").GetString() != "session.info" || !event.TryGetProperty("data", out let data) ||
+           !data.TryGetProperty("message", out let marker) || !(marker.GetString()?.StartsWith("fixture.", StringComparison.Ordinal) ?? false) {
+            return event
+        }
+        let node = JsonNode.Parse(event.GetRawText())!!.AsObject()
+        node["type"] = JsonValue.Create(marker.GetString())
+        return JsonElement.Parse(node.ToJsonString())
+    }
 
     private func Capture(connection ConnectionScope) ChannelReader[ReadOnlyMemory[uint8]] {
         let sink = GatedSink(Task.CompletedTask)
@@ -479,7 +649,7 @@ public class SessionEventDeliveryTests {
         let frame = await Next(frames)
         let message = JsonElement.Parse(frame.Span)
         Assert.Equal("session.event", message.GetProperty("method").GetString())
-        return message.GetProperty("params").GetProperty("event")
+        return FixtureView(message.GetProperty("params").GetProperty("event"))
     }
 
     private class Counter {

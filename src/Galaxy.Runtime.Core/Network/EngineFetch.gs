@@ -180,7 +180,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             ModelTokenPolicy.Resolve(model.BehaviorId, config.Type))
         return ProviderTurn(route, model,
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
-            userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay)
+            userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
+            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType))
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

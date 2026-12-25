@@ -469,8 +469,6 @@ public class ProviderDispatchTests {
         let key = Key(provider)
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
         let converter = RecordingConverter()
-        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
-            _ -> converter, userAgent: fixtureAgent)
         let session = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
@@ -486,9 +484,10 @@ public class ProviderDispatchTests {
         using let admitted = core.AdmitRun()!!
         using let conversation = admitted.BeginConversation()
         let option = "{ \"nested\" : [\"\\udc00\", 3.00] }"
-        let input = ProviderModelClient.WithConversation(JsonElement.Parse("{\"opaqueOption\":$option}"), conversation)
-        let attempt = turn.PrepareAttempt(input)
-        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> converter, userAgent: fixtureAgent), _ -> JsonElement.Parse("{\"opaqueOption\":$option}"), FailingReader())
+        let context = ModelContext() with { Conversation = conversation }
+        let _ = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
         let marker = converter.LastRequest.GetProperty("messages")[0]
         if provider == "anthropic" {
             Assert.Equal(MessageRole.ResponsesReasoningBoundary, marker.GetProperty("role").GetString())
@@ -497,7 +496,8 @@ public class ProviderDispatchTests {
         let body = JsonElement.Parse(Assert.Single(handler.Requests).Body, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         let output = Assert.Single(body.GetProperty("messages").EnumerateArray())
         Assert.Equal("assistant", output.GetProperty("role").GetString())
-        Assert.Equal(shape, output.GetProperty("reasoningBlocks").GetRawText())
+        if provider == "anthropic" { Assert.Equal(shape, output.GetProperty("reasoningBlocks").GetRawText()) }
+        else { Assert.False(output.TryGetProperty("reasoningBlocks", out _)) }
         Assert.Equal(option, body.GetProperty("opaqueOption").GetRawText())
         Assert.True(body.GetProperty("stream").GetBoolean())
     }

@@ -191,14 +191,19 @@ internal class ModelConversation {
         }
 
         internal func Write(writer Utf8JsonWriter, state ConversationProjection,
-                            requestOnly IReadOnlyList[CanonicalMessage]? = nil) {
+                            requestOnly IReadOnlyList[CanonicalMessage]? = nil, options HistoryPreparationOptions? = nil) {
             var history = state.ChatMessages
             if requestOnly != nil {
                 history = history.AddRange(requestOnly.Select(message -> message with { Durability = MessageDurability.RequestOnly }))
             }
+            let prefix = state.SystemContextMessages.OrderBy(entry -> if entry.Key.Role == MessageRole.System { 0 } else { 1 })
+                .ThenBy(entry -> entry.Key.Name, StringComparer.Ordinal)
+            if options != nil {
+                HistoryPreparation.WriteMessages(writer, history.InsertRange(0, prefix.Select(slot -> slot.Value.Message)), options)
+                return
+            }
             writer.WriteStartArray()
-            for slot in state.SystemContextMessages.OrderBy(entry -> if entry.Key.Role == MessageRole.System { 0 } else { 1 })
-                .ThenBy(entry -> entry.Key.Name, StringComparer.Ordinal) {
+            for slot in prefix {
                 CanonicalMessageJson.Write(writer, slot.Value.Message, modelVisible: true)
             }
             for message in RepairToolPairs(history).Messages {

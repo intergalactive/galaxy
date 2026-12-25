@@ -1,0 +1,238 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Linq
+import System.Text.Json
+
+internal data class HistoryPreparationOptions(Wire string, ProviderType string, WireModel string, Vision bool,
+                                              CustomTools bool = false,
+                                              IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard,
+                                              InlineSystem bool = false,
+                                              SourceProviderType Func[string, string?]? = nil)
+
+internal shared class HistoryPreparation {
+    private const FallbackImageLimit int32 = 50
+
+    internal func WriteMessages(writer Utf8JsonWriter, history ImmutableList[CanonicalMessage],
+                                options HistoryPreparationOptions) {
+        writer.WriteStartArray()
+        for message in Prepare(history, options) { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+        writer.WriteEndArray()
+    }
+
+    internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
+                                 options HistoryPreparationOptions) JsonElement {
+        if body.ValueKind != JsonValueKind.Object { return body }
+        let hasMessages = body.TryGetProperty("messages", out _)
+        if !hasMessages && conversation == nil && !body.TryGetProperty("tools", out _) { return body }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in body.EnumerateObject() {
+            writer.WritePropertyName(field.Name)
+            if field.NameEquals("messages") && field.Value.ValueKind == JsonValueKind.Array {
+                let messages = ImmutableList.CreateBuilder[CanonicalMessage]()
+                for message in field.Value.EnumerateArray() { messages.Add(CanonicalMessageJson.Read(message)) }
+                WriteMessages(writer, messages.ToImmutable(), options)
+            } else if field.NameEquals("tools") && field.Value.ValueKind == JsonValueKind.Array {
+                WriteTools(writer, field.Value, options.Wire)
+            } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
+        }
+        if !hasMessages && conversation != nil {
+            writer.WritePropertyName("messages")
+            conversation.WriteModelMessages(writer, options: options)
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+    }
+
+    private func WriteTools(writer Utf8JsonWriter, tools JsonElement, wire string) {
+        writer.WriteStartArray()
+        for tool in tools.EnumerateArray() {
+            if tool.ValueKind == JsonValueKind.Object && tool.TryGetProperty("function", out let function) &&
+               function.ValueKind == JsonValueKind.Object && function.TryGetProperty("parameters", out let schema) {
+                let clean = SanitizeSchema(schema, wire)
+                let definition = ProviderRequestJson.RewriteMembers(function,
+                    []KeyValuePair[string, string?]{KeyValuePair[string, string?]("parameters", clean.GetRawText())})
+                let item = ProviderRequestJson.RewriteMembers(tool,
+                    []KeyValuePair[string, string?]{KeyValuePair[string, string?]("function", definition.GetRawText())})
+                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
+            } else { writer.WriteRawValue(tool.GetRawText(), skipInputValidation: true) }
+        }
+        writer.WriteEndArray()
+    }
+
+    internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
+        IReadOnlyList[CanonicalMessage] {
+        let chunks = AssistantChunkCoalescer.Coalesce(history, options.Wire)
+        let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList()).Messages
+        let placed = PlaceInstructions(repaired, options)
+        let projected = List[CanonicalMessage](placed.Count)
+        var imageCount = 0
+        for message in placed {
+            let current = ProjectProviderHistory(message, options)
+            let content = ProjectImages(current, options.Vision, ref imageCount)
+            projected.Add(if object.ReferenceEquals(content, current.Content) {
+                current
+            } else { current with { Content = content } })
+        }
+        let style = if options.Wire == ClientKind.Chat { options.IdStyle } else { ToolCallIdStyle.Standard }
+        return ToolCallIds.Remap(projected, options.Wire, style)
+    }
+
+    private func PlaceInstructions(history IReadOnlyList[CanonicalMessage], options HistoryPreparationOptions)
+        IReadOnlyList[CanonicalMessage] {
+        let singleSlot = options.Wire == ClientKind.Interactions
+        if options.Wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses) ||
+           (options.Wire == ClientKind.Anthropic && options.InlineSystem && InlinePositionsAllowed(history)) {
+            return history
+        }
+        let system = List[CanonicalMessage]()
+        let rest = List[CanonicalMessage]()
+        for message in history {
+            if IsInstruction(message) {
+                system.Add(if message.Role == MessageRole.System { message } else { message with { Role = MessageRole.System } })
+            } else { rest.Add(message) }
+        }
+        if singleSlot && system.Count > 0 {
+            let text = string.Join("\n\n", system.Select(message -> InstructionText(message.Content)))
+            system.Clear()
+            system.Add(CanonicalMessage(MessageRole.System, TextContent(text), Durability: MessageDurability.RequestOnly))
+        }
+        system.AddRange(rest)
+        return system
+    }
+
+    private func IsInstruction(message CanonicalMessage) bool -> message.Role is (MessageRole.System or MessageRole.Developer)
+
+    private func InlinePositionsAllowed(history IReadOnlyList[CanonicalMessage]) bool {
+        var leading = true
+        var previous string? = nil
+        for message in history {
+            if IsInstruction(message) {
+                if !leading && previous is not (MessageRole.User or MessageRole.Tool) { return false }
+            } else if message.Role != MessageRole.ResponsesReasoningBoundary {
+                leading = false
+            } else { continue }
+            previous = message.Role
+        }
+        return true
+    }
+
+    private func InstructionText(content MessageContent?) string -> switch content {
+        case text is TextContent: text.Value
+        case blocks is SegmentedSystemContent: blocks.Flatten()
+        case parts is PartsContent: string.Concat(parts.Value.OfType[TextPart]().Select(part -> part.Text))
+        default: ""
+    }
+
+    private func ProjectProviderHistory(message CanonicalMessage, options HistoryPreparationOptions) CanonicalMessage {
+        if let update = message.ToolSetUpdate {
+            let additions = update.Additions.Select(definition -> SanitizeDefinition(definition, options.Wire)).ToArray()
+            return message with { ToolSetUpdate = update with { Additions = additions } }
+        }
+        if message.Role != MessageRole.Assistant { return message }
+        let family = switch options.Wire {
+            case ClientKind.Responses or ClientKind.WebSocketResponses: ReasoningFamily.OpenAiResponses
+            case ClientKind.Anthropic: ReasoningFamily.AnthropicMessages
+            case ClientKind.Interactions: ReasoningFamily.GeminiInteractions
+            case ClientKind.Chat when options.ProviderType == ProviderType.OpenRouter: ReasoningFamily.OpenRouterChat
+            default: ""
+        }
+        let copilotChat = options.Wire == ClientKind.Chat && options.ProviderType == ProviderType.GitHubCopilot
+        let source = if family == ReasoningFamily.GeminiInteractions || copilotChat {
+            if let id = message.ProviderId { options.SourceProviderType?.Invoke(id) } else { nil }
+        } else { nil }
+        let envelope = ReasoningReplay.NativeEnvelope(message, family, source, options.ProviderType)
+        let hosted = message.ServerTools?.ForReplay(family, options.WireModel)
+        let responses = family == ReasoningFamily.OpenAiResponses
+        let keepOpaque = (responses && envelope != nil) ||
+            (copilotChat && source == ProviderType.GitHubCopilot && message.ReasoningBlocks == nil)
+        var calls = message.ToolCalls
+        if !options.CustomTools && calls != nil && calls.Any(call -> call.Input is CustomInput) {
+            calls = calls.Select(FunctionFallback).ToArray()
+        }
+        return message with {
+            ReasoningBlocks = envelope,
+            ReasoningOpaque = if keepOpaque { message.ReasoningOpaque } else { nil },
+            EncryptedContent = if responses && envelope != nil { message.EncryptedContent } else { nil },
+            Phase = if responses { message.Phase } else { nil },
+            ResponsesMessageStatus = if responses { message.ResponsesMessageStatus } else { nil },
+            ServerTools = hosted,
+            ToolCalls = calls
+        }
+    }
+
+    private func FunctionFallback(call ToolCall) ToolCall {
+        if call.Input is not CustomInput custom { return call }
+        return call with {
+            Input = FunctionInput(custom.Name, "{\"input\":\"" + JsonEncodedText.Encode(custom.Input).ToString() + "\"}")
+        }
+    }
+
+    private func ProjectImages(message CanonicalMessage, vision bool, ref imageCount int32) MessageContent? {
+        if message.Content is not PartsContent parts { return message.Content }
+        var kept List[ContentPart]? = nil
+        var omittedForVision = false
+        for i in 0 ... parts.Value.Count {
+            let part = parts.Value[i]
+            if part is not ImagePart image {
+                kept?.Add(part)
+                continue
+            }
+            if IsSvg(image.Url) {
+                if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
+                continue
+            }
+            if vision && imageCount < FallbackImageLimit {
+                imageCount++
+                kept?.Add(part)
+                continue
+            }
+            if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
+            if !vision {
+                omittedForVision = true
+                if message.Role != MessageRole.Tool { kept.Add(TextPart(ImageOmission())) }
+            }
+        }
+        if kept == nil { return parts }
+        if omittedForVision && message.Role == MessageRole.Tool { AppendImageOmission(kept) }
+        return if kept.Count == 0 { TextContent("") } else { PartsContent(kept.AsReadOnly()) }
+    }
+
+    private func IsSvg(url string) bool ->
+        url.StartsWith("data:image/svg+xml;", StringComparison.OrdinalIgnoreCase) ||
+        url.StartsWith("data:image/svg+xml,", StringComparison.OrdinalIgnoreCase)
+
+    private func ImageOmission() string -> InterfaceStrings.Format("S18-013")
+
+    private func AppendImageOmission(parts List[ContentPart]) {
+        let notice = ImageOmission()
+        if parts.Count > 0 && parts[parts.Count - 1] is TextPart last {
+            let end = last.Text.TrimEnd('\r', '\n')
+            if end == notice || end.EndsWith("\n" + notice, StringComparison.Ordinal) { return }
+            let separator = if last.Text == "" || last.Text.EndsWith('\n') { "" } else { "\n" }
+            parts[parts.Count - 1] = TextPart(last.Text + separator + notice)
+        } else { parts.Add(TextPart(notice)) }
+    }
+
+    internal func SanitizeSchema(schema JsonElement, wire string) JsonElement -> switch wire {
+        case ClientKind.Anthropic: ToolSchemas.Anthropic(schema)
+        case ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses: ToolSchemas.OpenAi(schema)
+        default: schema
+    }
+
+    private func SanitizeDefinition(definition ToolDefinition, wire string) ToolDefinition {
+        if definition.Shape is not FunctionTool shape { return definition }
+        return definition with {
+            Shape = FunctionTool(shape.Name, shape.Description, SanitizeSchema(shape.Parameters, wire),
+                shape.Strict, shape.OutputSchema)
+        }
+    }
+}

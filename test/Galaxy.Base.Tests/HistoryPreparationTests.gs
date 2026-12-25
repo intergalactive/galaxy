@@ -1,0 +1,179 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Time
+import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Linq
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class HistoryPreparationTests {
+    private const Interrupted string = "The execution of this tool, or a previous tool was interrupted."
+    private const ImageOmitted string = "<an image attachment was omitted from this request because image input is unavailable for the current model>"
+
+    @Fact
+    public async func RequestSynthesizesDanglingResultWithoutChangingTheEventLog() Task {
+        let session = RegistryKey.Issue("history")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let request = JsonElement.Parse("{\"messageId\":\"a\",\"content\":\"\",\"toolRequests\":" +
+            "[{\"toolCallId\":\"pending\",\"name\":\"read\",\"arguments\":{}}]}")
+        let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", request), CancellationToken.None)
+        using let writer = core.AdmitRun()!!
+        using let run = writer.BeginConversation()
+        let before = core.ReadConversation()
+        let log = core.Tail(10).Select(record -> record.Snapshot().Data.GetRawText()).ToArray()
+        let canonical = HistoryPreparation.PrepareRequest(JsonElement.Parse("{\"model\":\"fixture\"}"), run,
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false))
+        let messages = canonical.GetProperty("messages")
+        Assert.Equal(2, messages.GetArrayLength())
+        Assert.Equal("assistant", messages[0].GetProperty("role").GetString())
+        Assert.Equal("pending", messages[1].GetProperty("tool_call_id").GetString())
+        Assert.Equal(Interrupted, messages[1].GetProperty("content").GetString())
+        Assert.Same(before, core.ReadConversation())
+        Assert.Single(before.ChatMessages)
+        let records = core.Tail(10).Select(record -> record.Snapshot()).ToArray()
+        Assert.Equal[string](log, records.Select(event -> event.Data.GetRawText()))
+        Assert.Single(ConversationReducer.Replay(records).ChatMessages)
+    }
+
+    @Theory
+    @InlineData("chat", 1)
+    @InlineData("responses", 2)
+    public func CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence(wire string, assistantCount int32) {
+        let first = ToolCall("same", FunctionInput("read", "{}"))
+        let second = ToolCall("same", FunctionInput("read", "{}"))
+        let a = CanonicalMessage(MessageRole.Assistant, TextContent("first "), ToolCalls: []ToolCall{first},
+            ApiCallId: "batch", ProviderId: "fixture")
+        let b = a with { Content = TextContent("second"), ToolCalls = []ToolCall{second} }
+        let injection = CanonicalMessage(MessageRole.User, TextContent("post-tool context"))
+        let cancel = CanonicalMessage(MessageRole.Tool, TextContent("Tool cancelled itself."), ToolCallId: "same", PairedCall: first)
+        let done = CanonicalMessage(MessageRole.Tool, TextContent("done"), ToolCallId: "same", PairedCall: second)
+        let orphan = done with { ToolCallId = "orphan", PairedCall = nil }
+        let history = ImmutableList.Create[CanonicalMessage](a, b, injection, done, orphan, cancel)
+
+        let outgoing = HistoryPreparation.Prepare(history, HistoryPreparationOptions(wire, ProviderType.OpenAi, "fixture", true))
+        Assert.Equal(assistantCount, outgoing.Count(message -> message.Role == MessageRole.Assistant))
+        let calls = outgoing.Where(message -> message.Role == MessageRole.Assistant).SelectMany(message -> message.ToolCalls!!).ToArray()
+        Assert.NotEqual(calls[0].Id, calls[1].Id)
+        let firstResult = outgoing[1]
+        let secondResult = outgoing[outgoing.Count - 2]
+        Assert.Equal(calls[0].Id, firstResult.ToolCallId)
+        Assert.Equal(calls[1].Id, secondResult.ToolCallId)
+        Assert.Equal("Tool cancelled itself.", Assert.IsType[TextContent](firstResult.Content).Value)
+        Assert.Equal("done", Assert.IsType[TextContent](secondResult.Content).Value)
+        Assert.Same(injection, outgoing[outgoing.Count - 1])
+        Assert.Equal(assistantCount + 3, outgoing.Count)
+        if assistantCount == 1 { Assert.Equal("first second", Assert.IsType[TextContent](outgoing[0].Content).Value) }
+        Assert.Equal("same", second.Id)
+        Assert.Equal("orphan", history[4].ToolCallId)
+    }
+
+    @Fact
+    public func VisionCapCountsImagesAcrossUserAndToolMessages() {
+        let first = List[ContentPart]()
+        for i in 0 ... 30 { first.Add(ImagePart("https://example.test/user/$i", nil)) }
+        first.Add(FilePart("drawing.svg", "data:image/svg+xml;base64,PHN2Zy8+"))
+        first.Add(ImagePart("data:image/svg+xml;base64,PHN2Zy8+", nil))
+        let second = List[ContentPart]()
+        for i in 0 ... 30 { second.Add(ImagePart("https://example.test/tool/$i", nil)) }
+        second.Add(TextPart("trailing text"))
+        let result = CanonicalMessage(MessageRole.Tool, PartsContent(second), ToolCallId: "image")
+        let history = ImmutableList.Create[CanonicalMessage](CanonicalMessage(MessageRole.User, PartsContent(first)),
+            Call("image"), result)
+        let outgoing = HistoryPreparation.Prepare(history,
+            HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "fixture", true))
+        let user = Assert.IsType[PartsContent](outgoing[0].Content).Value
+        let tool = Assert.IsType[PartsContent](outgoing[2].Content).Value
+        Assert.Equal(30, user.OfType[ImagePart]().Count())
+        Assert.Equal("drawing.svg", Assert.Single(user.OfType[FilePart]()).Filename)
+        Assert.Equal(20, tool.OfType[ImagePart]().Count())
+        Assert.Equal("https://example.test/tool/19", tool.OfType[ImagePart]().Last().Url)
+        Assert.Equal("trailing text", Assert.IsType[TextPart](tool[tool.Count - 1]).Text)
+        Assert.Equal(30, second.OfType[ImagePart]().Count())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func NonVisionReplacesEveryUserImageAndAppendsOneToolNotice(alreadyNoted bool) {
+        let image = ImagePart("data:image/png;base64,AA==", nil)
+        let user = CanonicalMessage(MessageRole.User, PartsContent([]ContentPart{image, TextPart("between"), image}))
+        let resultText = if alreadyNoted { "output\n" + ImageOmitted } else { "output" }
+        let result = CanonicalMessage(MessageRole.Tool, PartsContent([]ContentPart{TextPart(resultText), image, image}),
+            ToolCallId: "image")
+        let outgoing = HistoryPreparation.Prepare(ImmutableList.Create[CanonicalMessage](user, Call("image"), result),
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false))
+        let userParts = Assert.IsType[PartsContent](outgoing[0].Content).Value
+        Assert.Equal[string]([]string{ImageOmitted, "between", ImageOmitted}, userParts.Select(part -> Assert.IsType[TextPart](part).Text))
+        let resultPart = Assert.Single(Assert.IsType[PartsContent](outgoing[2].Content).Value)
+        Assert.Equal("output\n" + ImageOmitted, Assert.IsType[TextPart](resultPart).Text)
+        Assert.Equal(resultText, Assert.IsType[TextPart](Assert.IsType[PartsContent](result.Content).Value[0]).Text)
+    }
+
+    @Theory
+    @InlineData("anthropic", false, 4)
+    @InlineData("anthropic", true, 4)
+    @InlineData("interactions", false, 2)
+    @InlineData("responses", false, 4)
+    public func PlacesInstructionsForDestinationWithoutRewritingHistory(wire string, allowInline bool, count int32) {
+        let history = ImmutableList.Create[CanonicalMessage](CanonicalMessage(MessageRole.System, TextContent("first")),
+            CanonicalMessage(MessageRole.User, TextContent("prompt")),
+            CanonicalMessage(MessageRole.Developer, TextContent("second")),
+            CanonicalMessage(MessageRole.System, TextContent("third")))
+        let outgoing = HistoryPreparation.Prepare(history,
+            HistoryPreparationOptions(wire, ProviderType.Anthropic, "fixture", false, InlineSystem: allowInline))
+        Assert.Equal(count, outgoing.Count)
+        if wire == ClientKind.Responses {
+            Assert.Same(history[2], outgoing[2])
+            return
+        }
+        Assert.Same(history[1], outgoing[outgoing.Count - 1])
+        Assert.All(outgoing.Take(outgoing.Count - 1), message -> Assert.Equal(MessageRole.System, message.Role))
+        let expected = if count == 2 { []string{"first\n\nsecond\n\nthird"} } else { []string{"first", "second", "third"} }
+        Assert.Equal[string](expected, outgoing.Take(outgoing.Count - 1).Select(message -> Assert.IsType[TextContent](message.Content).Value))
+        Assert.Equal(MessageRole.Developer, history[2].Role)
+        if allowInline {
+            let legal = HistoryPreparation.Prepare(history.RemoveAt(3),
+                HistoryPreparationOptions(wire, ProviderType.Anthropic, "fixture", true, InlineSystem: true))
+            Assert.Same(history[2], legal[2])
+        }
+    }
+
+    @Fact
+    public func ProjectsCompatibleReasoningAndSanitizesOnlySchemaNodes() {
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"content\":\"text\",\"reasoning_opaque\":\"secret\"," +
+            "\"reasoningBlocks\":{\"provider\":\"gemini-interactions\",\"blocks\":[{\"signature\":\"opaque\"}]}," +
+            "\"tool_calls\":[{\"id\":\"patch\",\"type\":\"custom\",\"custom\":{\"name\":\"patch\",\"input\":\"a\\nb\"}}]}]," +
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"patch\",\"parameters\":{\"type\":\"object\"," +
+            "\"unknown\":true,\"properties\":{\"unknown\":{\"const\":{\"unknown\":true},\"unknown\":true}}}}}]}")
+        let next = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "fixture", false))
+        let assistant = next.GetProperty("messages")[0]
+        Assert.False(assistant.TryGetProperty("reasoningBlocks", out _))
+        Assert.False(assistant.TryGetProperty("reasoning_opaque", out _))
+        let function = assistant.GetProperty("tool_calls")[0].GetProperty("function")
+        Assert.Equal("a\nb", JsonElement.Parse(function.GetProperty("arguments").GetString()!!).GetProperty("input").GetString())
+        let parameters = next.GetProperty("tools")[0].GetProperty("function").GetProperty("parameters")
+        Assert.False(parameters.TryGetProperty("unknown", out _))
+        let property = parameters.GetProperty("properties").GetProperty("unknown")
+        Assert.False(property.TryGetProperty("unknown", out _))
+        Assert.True(property.GetProperty("const").GetProperty("unknown").GetBoolean())
+        Assert.True(body.GetProperty("messages")[0].TryGetProperty("reasoningBlocks", out _))
+
+        let message = CanonicalMessageJson.Read(body.GetProperty("messages")[0]) with { ProviderId = "source" }
+        let native = HistoryPreparationOptions(ClientKind.Interactions, ProviderType.Google, "fixture", false,
+            SourceProviderType: (_ string) -> ProviderType.Google)
+        let history = ImmutableList.Create[CanonicalMessage](message)
+        Assert.Same(message.ReasoningBlocks, HistoryPreparation.Prepare(history, native)[0].ReasoningBlocks)
+        Assert.Null(HistoryPreparation.Prepare(history, native with { ProviderType = ProviderType.GoogleVertex })[0].ReasoningBlocks)
+    }
+
+    private func Call(id string) CanonicalMessage ->
+        CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{ToolCall(id, FunctionInput("view", "{}"))})
+}

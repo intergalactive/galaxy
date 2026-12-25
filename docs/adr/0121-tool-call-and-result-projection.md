@@ -23,8 +23,10 @@ call IDs.
   refusal text, and positional tool-request metadata for truncation and raw
   arguments rather than guessing from empty text or incomplete JSON
   (intergalactive/galaxy#419).
-- Pair durable completions by occurrence. Assistant messages without a turn
-  ID inherit the active turn until its matching end event. For a reused ID,
+- Pair durable completions by occurrence, within each call ID and caller.
+  A direct completion has no caller and cannot answer a programmatic call.
+  Assistant messages without a turn ID inherit the active turn until its
+  matching end event. For a reused ID,
   assign exact-turn completions in arrival order to eligible occurrences in
   issue order, with precomputed failures preceding executable results in
   that turn. Then match as many remaining results as possible using
@@ -37,16 +39,18 @@ call IDs.
   only answer executable occurrences.
   Keep precomputed results provisional until a durable completion matches.
   At a replayed resume boundary, synthesize placeholders unless work is
-  still active or will continue. Later durable results replace these
-  placeholders before filling newer occurrences. A completion never
-  synthesizes results for running siblings.
+  still active or will continue. A late durable result replaces the
+  placeholder for its occurrence, even if a newer occurrence has already
+  completed. A completion never synthesizes results for running siblings.
 - Use one pure repair function for the request copy and the reducer. It
   returns synthesis, move and drop counts, and keeps the original list when
   unchanged. Remove UI-only calls and their results but keep real assistant
   text. Only a result bound to a UI-only occurrence can match it. Match
-  programmatic results by ID and caller, copy the caller on
-  synthetic results, and ignore program-owned completions in root replay
-  (intergalactive/galaxy#420).
+  explicit programmatic results to the originating occurrence and turn,
+  checking the ID and `responses_caller` even on an already bound result.
+  Copy the caller on synthetic results. Keep programmatic calls in root
+  history, but ignore `programToolCallId` completions and never consult a
+  program's private journal (intergalactive/galaxy#420).
 - Project inline images after text and omission notes. Use the default
   10 MiB limit until the asset path provides its session limit. Project PDFs
   as omissions until provider-specific document routing is available.

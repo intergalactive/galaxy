@@ -195,7 +195,7 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Same(message.ToolCalls!![1], Assert.Single(Assert.Single(next.PendingToolCalls["b"].Groups).Calls).Call)
+                Assert.Same(message.ToolCalls!![1], Assert.Single(Assert.Single(next.PendingToolCalls[ToolPairKey("b", nil)].Groups).Calls).Call)
             }
             default { Assert.Same(initial, next) }
         }
@@ -286,8 +286,75 @@ public class ConversationProjectionTests {
         Assert.Equal("same", remapped[1].ToolCallId)
         Assert.NotEqual("same", remapped[2].ToolCallId)
         Assert.Equal(remapped[0].ToolCalls!![1].Id, remapped[2].ToolCallId)
-        let ignored = Apply(state, "tool.execution_complete", "{\"toolCallId\":\"same\",\"success\":true,\"programToolCallId\":\"owner\"}")
-        Assert.Same(state, ignored)
+    }
+
+    @Fact
+    public func ProgramResultAndDirectSiblingWithSameIdMatchIndependently() {
+        let assistant = ReplayEvent("assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"same\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}," +
+            "{\"toolCallId\":\"same\",\"name\":\"native\"}]}")
+        let native = ReplayEvent("tool.execution_complete",
+            "{\"toolCallId\":\"same\",\"success\":true,\"result\":{\"content\":\"native output\"}}")
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{assistant, native})
+        Assert.Equal(2, state.ChatMessages.Count)
+        let calls = state.ChatMessages[0].ToolCalls!!
+        Assert.Same(calls[1], state.ChatMessages[1].PairedCall)
+        Assert.Null(state.ChatMessages[1].Caller)
+
+        let program = "{\"toolCallId\":\"same\",\"success\":true,\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"}," +
+            "\"result\":{\"content\":\"program output\"}"
+        Assert.Same(state, Apply(state, "tool.execution_complete", program + ",\"programToolCallId\":\"owner\"}"))
+        Assert.Same(state, Apply(state, "tool.execution_complete", program + "}", "private-program"))
+
+        let active = ConversationReducer.Replay([]SessionEventEnvelope{assistant, native,
+            ReplayEvent("session.resume", "{\"sessionWasActive\":true}")})
+        Assert.Equal(2, active.ChatMessages.Count)
+        let resumed = ConversationReducer.Replay([]SessionEventEnvelope{assistant, native, ReplayEvent("session.resume", "{}")})
+        let placeholder = resumed.ChatMessages[1]
+        Assert.True(placeholder.ReplayPlaceholder)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), Assert.IsType[TextContent](placeholder.Content).Value)
+        Assert.Equal("p", JsonElement.Parse(CanonicalText(placeholder)).GetProperty("responses_caller").GetProperty("callerId").GetString())
+
+        let completed = Apply(resumed, "tool.execution_complete", program + "}")
+        Assert.Equal(3, completed.ChatMessages.Count)
+        Assert.Same(completed.ChatMessages[0].ToolCalls!![0], completed.ChatMessages[1].PairedCall)
+        Assert.Equal("program output", Assert.IsType[TextContent](completed.ChatMessages[1].Content).Value)
+        Assert.Equal("p", completed.ChatMessages[1].Caller!!.CallerId)
+        Assert.False(completed.ChatMessages[1].Synthetic)
+        Assert.Equal("native output", Assert.IsType[TextContent](completed.ChatMessages[2].Content).Value)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func LateProgramResultsReplaceThePlaceholderForTheirOwnTurn(laterCompletesFirst bool) {
+        let request = "{\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}]}"
+        let events = []SessionEventEnvelope{
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("assistant.message", request),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("session.resume", "{}"),
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"t2\"}"),
+            ReplayEvent("assistant.message", request)}
+        let earlier = ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true," +
+            "\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"},\"result\":{\"content\":\"first output\"}}")
+        let later = ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true," +
+            "\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"},\"result\":{\"content\":\"second output\"}}")
+        let state = ConversationReducer.Replay(events)
+        let first = ConversationReducer.Apply(state, if laterCompletesFirst { later } else { earlier })
+        if laterCompletesFirst {
+            Assert.Same(state.ChatMessages[1], first.ChatMessages[1])
+            Assert.Equal("second output", Assert.IsType[TextContent](first.ChatMessages[3].Content).Value)
+        } else {
+            Assert.Equal(3, first.ChatMessages.Count)
+            Assert.Equal("first output", Assert.IsType[TextContent](first.ChatMessages[1].Content).Value)
+        }
+        let completed = ConversationReducer.Apply(first, if laterCompletesFirst { earlier } else { later })
+        Assert.Equal(4, completed.ChatMessages.Count)
+        Assert.Equal("first output", Assert.IsType[TextContent](completed.ChatMessages[1].Content).Value)
+        Assert.Equal("second output", Assert.IsType[TextContent](completed.ChatMessages[3].Content).Value)
+        Assert.Same(completed.ChatMessages[0].ToolCalls!![0], completed.ChatMessages[1].PairedCall)
+        Assert.Same(completed.ChatMessages[2].ToolCalls!![0], completed.ChatMessages[3].PairedCall)
     }
 
     @Fact
@@ -521,7 +588,7 @@ public class ConversationProjectionTests {
             events.Add(issue)
             live = ConversationReducer.Apply(live, issue)
             for j in 0 ... 2 {
-                let pending = live.PendingToolCalls["x"]
+                let pending = live.PendingToolCalls[ToolPairKey("x", nil)]
                 let calls = pending.Groups.Sum(group -> group.Calls.Count)
                 let results = pending.Groups.Sum(group -> group.Completions.Count) + 1
                 Assert.InRange(calls * results, 1, 4)
@@ -707,6 +774,25 @@ public class ConversationProjectionTests {
         Assert.Same(assistant, repair.Messages[0])
         Assert.Same(first, repair.Messages[1].PairedCall)
         Assert.Same(earlier, repair.Messages[2])
+    }
+
+    @Theory
+    @InlineData("wrong", "p", false)
+    @InlineData("x", "wrong", true)
+    @InlineData("x", "wrong", false)
+    public func RepairRejectsExplicitBindingWithMismatchedIdOrCaller(id string, callerId string, resultFirst bool) {
+        let call = ToolCall("x", FunctionInput("program", "{}"), ProgramCaller("p"))
+        let sibling = ToolCall(id, FunctionInput("sibling", "{}"), ProgramCaller(callerId))
+        let assistant = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{call, sibling})
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("wrong"), ToolCallId: id,
+            Caller: sibling.Caller, PairedCall: call)
+        let history = if resultFirst { ImmutableList.Create[CanonicalMessage](result, assistant) }
+            else { ImmutableList.Create[CanonicalMessage](assistant, result) }
+        let repair = ModelConversation.RepairToolPairs(history)
+        Assert.Equal(1, repair.Dropped)
+        Assert.Equal(2, repair.Synthetic)
+        Assert.Same(call, repair.Messages[1].PairedCall)
+        Assert.Same(sibling, repair.Messages[2].PairedCall)
     }
 
     @Fact

@@ -340,7 +340,7 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         let nextOrdinal = ordinal + 1L
         if envelope.Type == Externalizer.SkillRef {
-            if let id = EventEmissionFields.Text(envelope.Data, "contentId") {
+            if let id = ProjectionField.Text(envelope.Data, "contentId") {
                 // A writer may address a body by its pre-redaction text. Rebind such a reference to the stored body
                 // so the durable log resolves on its own; exact stored matches are never rewritten.
                 if FindSkillBody(id, nextOrdinal) == nil {
@@ -379,8 +379,8 @@ internal class SessionEventCore : IDisposable {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
                 if record.Type is "skill.invoked" or "skill.context_delivered" {
-                    if let body = EventEmissionFields.Text(envelope.Data, "content") {
-                        let original = EventEmissionFields.Text(input.Data, "content") ?? body
+                    if let body = ProjectionField.Text(envelope.Data, "content") {
+                        let original = ProjectionField.Text(input.Data, "content") ?? body
                         let inline = InlineSkillBody(record.Ordinal, body, original.Length)
                         let _ = skillBodies.TryAdd(SkillContentId(body), inline)
                         if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }

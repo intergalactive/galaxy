@@ -1,11 +1,14 @@
 package Galaxy.Base.Redaction
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Shared
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 
@@ -50,8 +53,12 @@ internal class JsonRedactor {
         }
     }
 
-    internal func Redact(element JsonElement) string {
-        return Encode(element, 0, nil)
+    internal func Redact(element JsonElement) string -> Encode(element, 0, nil)
+
+    internal func RedactStructure(element JsonElement) ReadOnlyMemory[byte] {
+        let output = ArrayBufferWriter[byte]()
+        WriteStructure(output, element)
+        return output.WrittenMemory
     }
 
     internal func RedactLogText(text string) string {
@@ -77,24 +84,11 @@ internal class JsonRedactor {
 
     private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?,
                        proxyValue bool = false) {
-        // JSON nested inside a string stays on the string-value redaction path.
-        let rejectStructuralMatches = preserveStructure && depth == 0
         switch element.ValueKind {
             case JsonValueKind.Object {
-                if rejectStructuralMatches && HasOpaqueName(element) {
-                    WriteOpaqueObject(writer, element, depth, budget)
-                    return
-                }
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
-                    if rejectStructuralMatches {
-                        let name = field.Name
-                        let encoded = JsonEncodedText.Encode(name)
-                        RequireSafeStructuralText(name)
-                        let serialized = encoded.ToString()
-                        if serialized != name { RequireSafeStructuralText(serialized) }
-                        writer.WritePropertyName(encoded)
-                    } else if logFields && !preserveStructure {
+                    if logFields && !preserveStructure {
                         let name = SafeName(field.Name, budget ?? MatchBudget())
                         writer.WritePropertyName(name)
                     } else {
@@ -126,22 +120,12 @@ internal class JsonRedactor {
                 if path != nil && binaryPaths.Contains(path) {
                     element.WriteTo(writer)
                 } else if let sharedBudget = budget {
-                    WriteString(writer, element, depth, sharedBudget, proxyValue)
+                    writer.WriteStringValue(EncodeString(element, depth, sharedBudget, proxyValue))
                 } else {
-                    // A nested failure invalidates the outer string that owns
-                    // the buffer, not the surrounding record or its siblings.
-                    try {
-                        WriteString(writer, element, depth, MatchBudget(), proxyValue)
-                    } catch (RedactionLimitException) {
-                        writer.WriteStringValue(RedactionFilter.Marker)
-                    } catch (InvalidOperationException) {
-                        // JsonElement cannot decode isolated UTF-16 surrogates.
-                        writer.WriteStringValue(RedactionFilter.Marker)
-                    }
+                    writer.WriteStringValue(EncodeOuterString(element, depth, proxyValue))
                 }
             }
             case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null {
-                if rejectStructuralMatches { RequireSafeStructuralText(element.GetRawText()) }
                 if logFields && !preserveStructure && index.HasMatch(element.GetRawText()) {
                     writer.WriteStringValue(RedactionFilter.Marker)
                 } else {
@@ -152,43 +136,81 @@ internal class JsonRedactor {
         }
     }
 
+    private func WriteStructure(output ArrayBufferWriter[byte], element JsonElement, nesting int32 = 0,
+                                proxyValue bool = false) {
+        // Utf8JsonWriter cannot emit opaque property names. Write delimiters
+        // directly so every child writes into the same buffer.
+        if nesting >= Limits.MaxJsonNestingDepth && (element.ValueKind is JsonValueKind.Object or JsonValueKind.Array) {
+            throw JsonException("JSON structure exceeds the redaction nesting limit.")
+        }
+        switch element.ValueKind {
+            case JsonValueKind.Object {
+                WriteByte(output, uint8('{'))
+                var separator = false
+                for field in element.EnumerateObject() {
+                    if separator { WriteByte(output, uint8(',')) }
+                    let name = WriteStructuralName(output, field)
+                    WriteByte(output, uint8(':'))
+                    WriteStructure(output, field.Value, nesting + 1,
+                        name != nil && logFields && ProxyLogRedaction.IsProxyField(name))
+                    separator = true
+                }
+                WriteByte(output, uint8('}'))
+            }
+            case JsonValueKind.Array {
+                WriteByte(output, uint8('['))
+                var separator = false
+                for item in element.EnumerateArray() {
+                    if separator { WriteByte(output, uint8(',')) }
+                    WriteStructure(output, item, nesting + 1, proxyValue)
+                    separator = true
+                }
+                WriteByte(output, uint8(']'))
+            }
+            case JsonValueKind.String {
+                let encoded = EncodeOuterString(element, 0, proxyValue)
+                WriteQuoted(output, encoded.EncodedUtf8Bytes)
+            }
+            default {
+                RequireSafeStructuralText(element.GetRawText())
+                output.Write(JsonMarshal.GetRawUtf8Value(element))
+            }
+        }
+    }
+
     private func ReadName(field JsonProperty) string? {
         try { return field.Name }
         catch (InvalidOperationException) { return nil }
     }
 
-    private func HasOpaqueName(element JsonElement) bool {
-        for field in element.EnumerateObject() {
-            if ReadName(field) == nil { return true }
+    private func WriteStructuralName(output ArrayBufferWriter[byte], field JsonProperty) string? {
+        let name = ReadName(field)
+        if name != nil {
+            RequireSafeStructuralText(name)
+            let encoded = JsonEncodedText.Encode(name)
+            let serialized = encoded.ToString()
+            if serialized != name { RequireSafeStructuralText(serialized) }
+            WriteQuoted(output, encoded.EncodedUtf8Bytes)
+        } else {
+            let raw = JsonMarshal.GetRawUtf8PropertyName(field)
+            let body = UTF8Encoding(false, true).GetString(raw)
+            RequireSafeStructuralText(body)
+            RequireSafeStructuralText(JsonStringCodeUnits.Read(JsonElement.Parse("\"" + body + "\""))!!)
+            WriteQuoted(output, raw)
         }
-        return false
+        return name
     }
 
-    private func WriteOpaqueObject(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?) {
-        // The writer cannot write an opaque name separately. Rebuild the object
-        // from checked names and recursively redacted values, never raw values.
-        let output = StringBuilder("{")
-        for field in element.EnumerateObject() {
-            let name = ReadName(field)
-            var body string
-            if name == nil {
-                var reader = Utf8JsonReader(Encoding.UTF8.GetBytes("{" + field.ToString() + "}"))
-                let _ = reader.Read()
-                let _ = reader.Read()
-                body = Encoding.UTF8.GetString(reader.ValueSpan)
-                let decoded = JsonStringCodeUnits.Read(JsonElement.Parse("\"" + body + "\""))!!
-                RequireSafeStructuralText(decoded)
-            } else {
-                RequireSafeStructuralText(name)
-                body = JsonEncodedText.Encode(name).ToString()
-            }
-            RequireSafeStructuralText(body)
-            if output.Length > 1 { let _ = output.Append(',') }
-            let _ = output.Append('"').Append(body).Append("\":").Append(
-                Encode(field.Value, depth, budget, name != nil && logFields && ProxyLogRedaction.IsProxyField(name)))
-        }
-        let _ = output.Append('}')
-        writer.WriteRawValue(output.ToString(), skipInputValidation: true)
+    private func WriteQuoted(output ArrayBufferWriter[byte], body ReadOnlySpan[byte]) {
+        WriteByte(output, uint8('"'))
+        output.Write(body)
+        WriteByte(output, uint8('"'))
+    }
+
+    private func WriteByte(output ArrayBufferWriter[byte], value byte) {
+        let destination = output.GetSpan(1)
+        destination[0] = value
+        output.Advance(1)
     }
 
     private func RequireSafeStructuralText(text string) {
@@ -211,7 +233,16 @@ internal class JsonRedactor {
         }
     }
 
-    private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget, proxyValue bool) {
+    private func EncodeOuterString(element JsonElement, depth int32, proxyValue bool) JsonEncodedText {
+        // A nested failure masks its owning string, not the surrounding record.
+        try {
+            return EncodeString(element, depth, MatchBudget(), proxyValue)
+        } catch (e Exception) when (e is RedactionLimitException or InvalidOperationException) {
+            return JsonEncodedText.Encode(RedactionFilter.Marker)
+        }
+    }
+
+    private func EncodeString(element JsonElement, depth int32, budget MatchBudget, proxyValue bool) JsonEncodedText {
         let decoded = element.GetString()!!
         let safe = StringValue(decoded, depth, budget, proxyValue)
         CheckOriginalBody(element.GetRawText(), decoded, safe)
@@ -220,7 +251,7 @@ internal class JsonRedactor {
         if serialized != safe && index.HasMatch(serialized) {
             throw RedactionLimitException()
         }
-        writer.WriteStringValue(encoded)
+        return encoded
     }
 
     private func CheckOriginalBody(raw string, decoded string, safe string) {

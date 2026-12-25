@@ -52,7 +52,6 @@ internal sealed class SessionCreatePlan(
     internal let EmitStart bool = emitStart
     internal let Dispatch RequestDispatch? = dispatch
     internal let Model string? = SessionCreate.Text(options, "model")
-    internal let Provider string? = SessionCreate.Text(options, "providerId")
     internal let Effort string? = SessionCreate.Text(options, "reasoningEffort")
     internal let Summary string? = SessionCreate.OptionalEnum(options, "reasoningSummary", []string{"none", "concise", "detailed"})
     internal let Verbosity string? = SessionCreate.OptionalEnum(options, "verbosity", []string{"low", "medium", "high"})
@@ -84,7 +83,7 @@ internal sealed class SessionCreatePlan(
         let providerId = if selected == nil { nil } else {
             route.Model.Providers.ResolveModel(selected)?.Entry.ModelProviderId
         }
-        route.Model.InitialSelection = EventModelSelection(selected, providerId ?? Provider, nil, nil, nil, nil,
+        route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
             Effort, Summary, Verbosity, Tier)
         Descriptor = Describe(route, EnableDiscovery)
         if !route.TryReplaceMetadata(SessionRouteMetadata(Descriptor: Descriptor)) {

@@ -29,6 +29,19 @@ public class GenerationTests {
     }
 
     @Fact
+    public func SessionCreateParamsSerializeContextTierAndStreamingOptions() {
+        let parameters = SessionCreateParams()
+        parameters.AvailableTools = List[string]()
+        parameters.ContextTier = SessionCreateParamsContextTier("long_context")
+        parameters.Streaming = true
+        parameters.IncludeSubAgentStreamingEvents = false
+        let wire = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionCreateParams)
+        Assert.Equal("long_context", wire.GetProperty("contextTier").GetString())
+        Assert.True(wire.GetProperty("streaming").GetBoolean())
+        Assert.False(wire.GetProperty("includeSubAgentStreamingEvents").GetBoolean())
+    }
+
+    @Fact
     public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,

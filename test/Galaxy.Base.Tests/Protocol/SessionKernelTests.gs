@@ -186,6 +186,25 @@ public class SessionKernelTests {
         Assert.Equal("long_context", recorded.Data.GetProperty("contextTier").GetString())
     }
 
+    @Fact
+    public async func LifecycleEventsDoNotRecordAnUnresolvedProviderIdFromCreate() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"provider-events\",\"availableTools\":[],\"providerId\":\"ghost\"}")
+        let session = engine.FindSession("provider-events")!!
+        let events = session.Route!!.Events
+        let start = Assert.Single(events.Tail(1)).Snapshot()
+        Assert.Equal("session.start", start.Type)
+        Assert.False(start.Data.TryGetProperty("providerId", out _))
+
+        let resume = JsonElement.Parse("{\"sessionId\":\"provider-events\",\"eventType\":\"session.resume\"," +
+            "\"data\":{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":1}}")
+        let _ = await session.InvokeHostEffectAsync("emit_event", resume, CancellationToken.None).WaitAsync(watchdog)
+        let recorded = Assert.Single(events.Tail(1)).Snapshot()
+        Assert.Equal("session.resume", recorded.Type)
+        Assert.False(recorded.Data.TryGetProperty("providerId", out _))
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -945,6 +964,53 @@ public class SessionKernelTests {
         await using let retry = engine.OpenSession(CancellationToken.None, publicId: "public",
             nativeId: "native", allowNativeAlias: true)
         Assert.Same(retry, engine.Routes.FindByNative("native")!!.Scope)
+    }
+
+    @Fact
+    public async func FailedConstructionRunsAllCloseHooksAndReleasesBothIdsDespiteFaults() Task {
+        let host = FaultingRollbackHost()
+        await using let engine = OpenTestEngine(host)
+        let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(CancellationToken.None,
+            publicId: "public", nativeId: "native", allowNativeAlias: true))
+        let error = await Assert.ThrowsAsync[AggregateException](() -> opening.WaitAsync(watchdog))
+        Assert.Equal[string]([]string{"Host preparation failed.", "Host destroy failed."},
+            error.InnerExceptions.Select(failure -> failure.Message))
+        Assert.Equal[string]([]string{"destroy", "cleanup", "finalize"}, host.Hooks)
+
+        await using let retry = engine.OpenSession(CancellationToken.None,
+            publicId: "public", nativeId: "native", allowNativeAlias: true)
+        Assert.Same(retry, engine.FindSession("public"))
+        Assert.Same(retry, engine.Routes.FindByNative("native")!!.Scope)
+    }
+
+    private sealed class FaultingRollbackHost : SessionHost, IHostProtocolEngine {
+        internal let Hooks List[string] = List[string]()
+        private var staged SessionScope?
+
+        public prop FeatureId string -> "rollback-hooks-test"
+        public func CreateSessionHost() SessionHost -> this
+
+        internal override func PrepareSessionRoute(session SessionScope) {
+            if staged != nil { return }
+            staged = session
+            throw InvalidOperationException("Host preparation failed.")
+        }
+
+        internal override func DestroySessionAsync(session SessionScope, token CancellationToken) Task {
+            Hooks.Add("destroy")
+            throw InvalidOperationException("Host destroy failed.")
+        }
+
+        internal override func CleanupSessionAsync(session SessionScope) Task {
+            if session != staged { return Task.CompletedTask }
+            Hooks.Add("cleanup")
+            return Task.FromException(InvalidOperationException("Host cleanup failed."))
+        }
+
+        internal override func FinalizeSessionCloseAsync(session SessionScope) Task {
+            if session == staged { Hooks.Add("finalize") }
+            return Task.CompletedTask
+        }
     }
 
     @Fact

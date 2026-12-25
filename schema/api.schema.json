@@ -54,6 +54,9 @@
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },
+          "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
+          "streaming": { "type": "boolean", "default": false },
+          "includeSubAgentStreamingEvents": { "type": "boolean", "default": true },
           "infiniteSessions": {
             "description": "Enable the session state directory. Defaults to enabled, including when the object omits enabled.",
             "oneOf": [

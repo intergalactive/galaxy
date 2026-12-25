@@ -1586,6 +1586,23 @@ public class OptionalSessionCreateParamsSessionIdConverter : JsonConverter[Optio
     }
 }
 
+@JsonConverter(typeof(SessionCreateParamsContextTierConverter))
+public partial class SessionCreateParamsContextTier {
+    public const Default string = "default"
+    public const LongContext string = "long_context"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionCreateParamsContextTierConverter : JsonConverter[SessionCreateParamsContextTier] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionCreateParamsContextTier {
+        return SessionCreateParamsContextTier(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionCreateParamsContextTier, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
 @JsonConverter(typeof(SessionCreateParamsPermissionModeConverter))
 public partial class SessionCreateParamsPermissionMode {
     public const Manual string = "manual"
@@ -1639,43 +1656,58 @@ public partial class SessionCreateParams {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ReasoningEffort string?
 
-    @JsonPropertyName("infiniteSessions")
+    @JsonPropertyName("contextTier")
     @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ContextTier SessionCreateParamsContextTier?
+
+    @JsonPropertyName("streaming")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Streaming bool?
+
+    @JsonPropertyName("includeSubAgentStreamingEvents")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IncludeSubAgentStreamingEvents bool?
+
+    @JsonPropertyName("infiniteSessions")
+    @JsonPropertyOrder(10)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop InfiniteSessions JsonElement
 
     @JsonPropertyName("permissionMode")
-    @JsonPropertyOrder(8)
+    @JsonPropertyOrder(11)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop PermissionMode SessionCreateParamsPermissionMode?
 
     @JsonPropertyName("includedBuiltinAgents")
-    @JsonPropertyOrder(9)
+    @JsonPropertyOrder(12)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IncludedBuiltinAgents List[string]?
 
     @JsonPropertyName("excludedBuiltinAgents")
-    @JsonPropertyOrder(10)
+    @JsonPropertyOrder(13)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExcludedBuiltinAgents List[string]?
 
     @JsonPropertyName("enableConfigDiscovery")
-    @JsonPropertyOrder(11)
+    @JsonPropertyOrder(14)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableConfigDiscovery bool?
 
     @JsonPropertyName("skipCustomInstructions")
-    @JsonPropertyOrder(12)
+    @JsonPropertyOrder(15)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipCustomInstructions bool?
 
     @JsonPropertyName("skipEmbeddingRetrieval")
-    @JsonPropertyOrder(13)
+    @JsonPropertyOrder(16)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipEmbeddingRetrieval bool?
 
     @JsonPropertyName("trustWorkingDirectory")
-    @JsonPropertyOrder(14)
+    @JsonPropertyOrder(17)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TrustWorkingDirectory bool?
 
@@ -1687,6 +1719,9 @@ public partial class SessionCreateParams {
         WorkingDirectory = nil
         Model = nil
         ReasoningEffort = nil
+        ContextTier = nil
+        Streaming = nil
+        IncludeSubAgentStreamingEvents = nil
         InfiniteSessions = default(JsonElement)
         PermissionMode = nil
         IncludedBuiltinAgents = nil
@@ -1871,6 +1906,7 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SendResult))
 @JsonSerializable(typeof(SendSource))
 @JsonSerializable(typeof(SessionCreateParams))
+@JsonSerializable(typeof(SessionCreateParamsContextTier))
 @JsonSerializable(typeof(SessionCreateParamsPermissionMode))
 @JsonSerializable(typeof(SessionCreateResult))
 @JsonSerializable(typeof(SessionCreateResultConventions))

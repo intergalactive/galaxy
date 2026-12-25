@@ -293,6 +293,7 @@ public class SessionEventDeliveryTests {
         lock engine.SessionGate {
             clock.Advance(TimeSpan.FromSeconds(seconds))
             attachment.Dispose()
+            Assert.Equal(expired, session.EventDelivery.HasFailed)
             clock.Advance(TimeSpan.FromSeconds(120 - seconds))
         }
         if expired {
@@ -518,6 +519,53 @@ public class SessionEventDeliveryTests {
         await session.CloseCompletion.WaitAsync(watchdog)
         Assert.True(session.EventDelivery.HasFailed)
         Assert.Null(engine.FindSession(session.PublicId))
+    }
+
+    @Fact
+    public async func WithdrawalLedgerOverflowFencesIdleWhileSelectionIsBlocked() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let first = engine.OpenConnection()
+        using let second = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let events = session.Route!!.Events
+        let _ = await Emit(session, "user.message", "{\"content\":\"\",\"messageId\":\"waiting\"}")
+        let waiting = events.WaitForMessageAsync("waiting", CancellationToken.None)
+        await events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+
+        let selection = HoldPoint()
+        let closing = HoldPoint()
+        session.EventDelivery.BeforeSelectionForTest = selection.Hold
+        session.EventDelivery.BeforeFailureCloseForTest = closing.Hold
+        try {
+            // Each publication contributes two withdrawals but takes only one backlog entry.
+            for _ in 0 ... (EventCoreLimits.PendingDeliveryEntries / 2) {
+                using let _ = first.AttachSession(session, borrowed: true)
+                using let _ = second.AttachSession(session, borrowed: true)
+                let record = await Emit(session, "fixture.unselected", ephemeral: true).WaitAsync(watchdog)
+                await record.Publication.WaitAsync(watchdog)
+            }
+            await selection.Entered.Task.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+
+            {
+                using let _ = first.AttachSession(session, borrowed: true)
+                let record = await Emit(session, "fixture.overflow", ephemeral: true).WaitAsync(watchdog)
+                await record.Publication.WaitAsync(watchdog)
+            }
+            let lastRecorded = events.LastRecordedSequence
+            Assert.False(await events.TryEmitSessionIdleAsync(false, "interactive", commit -> commit(), CancellationToken.None)
+                .WaitAsync(watchdog))
+            Assert.Equal(lastRecorded, events.LastRecordedSequence)
+            Assert.False(waiting.IsCompleted)
+            Assert.True(session.EventDelivery.HasFailed)
+            await closing.Entered.Task.WaitAsync(watchdog)
+        } finally {
+            selection.Resume()
+            closing.Resume()
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiting.WaitAsync(watchdog))
     }
 
     @Fact

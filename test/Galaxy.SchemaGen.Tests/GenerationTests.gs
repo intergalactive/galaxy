@@ -4,6 +4,7 @@ import Galaxy.Contracts
 import Galaxy.Testing.Common
 import Galaxy.Tools.SchemaGen
 import System
+import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Text.Json
@@ -13,6 +14,32 @@ import Xunit
 
 public class GenerationTests {
     private let fixture string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts")
+
+    @Theory
+    @InlineData("false")
+    @InlineData("{\"enabled\":false}")
+    public func SessionCreateParamsRoundTripsInfiniteSessions(option string) {
+        let parameters = SessionCreateParams()
+        parameters.AvailableTools = List[string]()
+        parameters.InfiniteSessions = JsonElement.Parse(option)
+        let wire = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionCreateParams)
+        Assert.Equal(option, wire.GetProperty("infiniteSessions").GetRawText())
+        let replayed = JsonSerializer.Deserialize(wire, RpcJsonContext.Default.SessionCreateParams)!!
+        Assert.Equal(option, replayed.InfiniteSessions.GetRawText())
+    }
+
+    @Fact
+    public func SessionCreateParamsSerializeContextTierAndStreamingOptions() {
+        let parameters = SessionCreateParams()
+        parameters.AvailableTools = List[string]()
+        parameters.ContextTier = SessionCreateParamsContextTier("long_context")
+        parameters.Streaming = true
+        parameters.IncludeSubAgentStreamingEvents = false
+        let wire = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionCreateParams)
+        Assert.Equal("long_context", wire.GetProperty("contextTier").GetString())
+        Assert.True(wire.GetProperty("streaming").GetBoolean())
+        Assert.False(wire.GetProperty("includeSubAgentStreamingEvents").GetBoolean())
+    }
 
     @Fact
     public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {

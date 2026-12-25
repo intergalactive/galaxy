@@ -341,14 +341,18 @@ internal class UnixTree : IDisposable {
                 let id = UnixSpawnNative.GetPid()
                 try {
                     VerifyProcNamespace(id, File.ResolveLinkTarget("/proc/self", false)?.FullName,
-                                        File.ReadAllText("/proc/self/status"))
+                                        LinuxProcfs.ReadText("/proc/self/status"))
                 } catch (ex IOException) {
                     throw PlatformNotSupportedException("Could not verify the procfs PID namespace.", ex)
                 } catch (ex UnauthorizedAccessException) {
                     throw PlatformNotSupportedException("Could not verify the procfs PID namespace.", ex)
                 }
-                if !File.Exists("/proc/$id/task/$id/children") {
-                    throw PlatformNotSupportedException("Containment requires visible procfs child lists.")
+                try {
+                    if LinuxProcfs.ReadThreadChildren("/proc/$id/task/$id") == nil {
+                        throw PlatformNotSupportedException("Containment requires visible procfs child lists.")
+                    }
+                } catch (ex IOException) {
+                    throw PlatformNotSupportedException("Containment requires visible procfs child lists.", ex)
                 }
                 if UnixSpawnNative.Prctl(36, 1, 0, 0, 0) != 0 {
                     throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not enable child subreaping.")
@@ -480,21 +484,15 @@ internal class UnixTree : IDisposable {
 
         private func LinuxChildren(parent int32) List[int32] {
             let result = List[int32]()
-            try {
-                for thread in Directory.EnumerateDirectories("/proc/$parent/task") {
-                    try {
-                        for item in File.ReadAllText("$thread/children").Split(' ', StringSplitOptions.RemoveEmptyEntries) {
-                            if Int32.TryParse(item, out let pid) {
-                                result.Add(pid)
-                            }
+            for thread in LinuxProcfs.ReadTaskDirectories("/proc/$parent/task") {
+                if let children = LinuxProcfs.ReadThreadChildren(thread) {
+                    for item in children.Split(' ', StringSplitOptions.RemoveEmptyEntries) {
+                        if Int32.TryParse(item, out let pid) {
+                            result.Add(pid)
                         }
-                    } catch (FileNotFoundException) {
-                        if Directory.Exists(thread) {
-                            rethrow
-                        }
-                    } catch (DirectoryNotFoundException) { }
+                    }
                 }
-            } catch (DirectoryNotFoundException) { }
+            }
             return result
         }
 
@@ -531,7 +529,11 @@ internal class UnixTree : IDisposable {
         private func TryReadLinuxIdentity(pid int32, out gone bool) UnixIdentity? {
             gone = false
             try {
-                let stat = File.ReadAllText("/proc/$pid/stat")
+                let stat = LinuxProcfs.ReadText("/proc/$pid/stat")
+                if stat == nil {
+                    gone = true
+                    return nil
+                }
                 let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
                 // State is for the leader; num_threads describes the whole
                 // group even when the leader called pthread_exit.
@@ -543,13 +545,8 @@ internal class UnixTree : IDisposable {
                     Int32.Parse(fields[2], CultureInfo.InvariantCulture),
                     Int32.Parse(fields[3], CultureInfo.InvariantCulture),
                     live)
-            } catch (FileNotFoundException) {
-                gone = true
-                return nil
-            } catch (DirectoryNotFoundException) {
-                gone = true
-                return nil
             } catch (IOException) {
+                // Unreadable identities still block cleanup, unlike vanished entries.
                 return nil
             } catch (UnauthorizedAccessException) {
                 return nil

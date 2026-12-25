@@ -316,7 +316,7 @@
     },
     "AssistantToolRequestMetadata": {
       "type": "object",
-      "description": "Malformed-call metadata at the matching position in toolRequests.",
+      "description": "Tool-call metadata at the matching position in toolRequests. Runtime extensions may include argumentError (redacted validation detail) and executionSuppressed (the call cannot receive a tool completion).",
       "properties": {
         "rawArguments": {"type": "string"},
         "argumentsTruncated": {"type": "boolean"}

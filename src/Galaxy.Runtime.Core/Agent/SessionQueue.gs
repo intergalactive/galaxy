@@ -124,6 +124,8 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     internal func PrepareSend(request ValidatedSend) ValidatedSend -> SendRequests.AdmitAttachments(request, sessionName)
 
+    internal var BeforeSteeringCommitForTest Action? = nil
+
     internal func AdmitSendAsync(fence SendAdmissionFence, isCurrent Func[uint64, bool],
                                  plan Func[SendQueueStatus, SendPlan], messageId string, visible bool,
                                  submission SendSubmission?, waiter SendDrainWait?, token CancellationToken) Task[SendDecision] ->
@@ -135,22 +137,34 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                 fifo.Count != 0 || pauses.Count != 0))
             let route = planned.Route
             if let earlier = planned.Preparation {
-                return PendingMessageChange[SendDecision](SendDecision(route, Preparation: earlier))
+                return PendingMessageChange[SendDecision](SendDecision(route, preparation: earlier))
             }
             let request = planned.Request
-            if route == SendRoute.Steering {
-                let entry = ImmediateEntry(NextOrder(), messageId, request,
+            let order = NextOrder()
+            let decision = SendDecision(route, order)
+            let consumer = planned.SteeringConsumer
+            let steering = if consumer != nil {
+                ImmediateEntry(order, messageId, request,
                     if visible { ImmediateClass.Visible } else { ImmediateClass.Hidden },
                     ImmediateDelivery.Steering, false, false, request.Options.Traceparent,
                     request.Options.Tracestate, false, nil, submission, waiter)
-                return PendingMessageChange[SendDecision](SendDecision(route, entry.Order), () -> AppendImmediate(entry))
-            }
+            } else { nil }
             let background = route == SendRoute.Background
             let delivery = if route == SendRoute.Start { FifoDelivery.Idle } else { FifoDelivery.Queued }
-            let item = FifoItem.Message(NextOrder(), messageId, request.ParamsJson, request.Message.DisplayText, visible, delivery, nil)
+            let item = FifoItem.Message(order, messageId, request.ParamsJson, request.Message.DisplayText, visible, delivery, nil)
             let work = FifoWork(item, request.Options, submission, waiter, background)
-            return PendingMessageChange[SendDecision](SendDecision(route, item.Order),
-                () -> AppendFifo(work, request.Options.Prepend), SuppressPreview: background)
+            return PendingMessageChange[SendDecision](decision, () -> {
+                if steering != nil && consumer != nil {
+                    BeforeSteeringCommitForTest?.Invoke()
+                    // The run can finish while the event writer stages the queue change.
+                    if !consumer.IsCompleted {
+                        AppendImmediate(steering)
+                        decision.Route = SendRoute.Steering
+                        return
+                    }
+                }
+                AppendFifo(work, request.Options.Prepend)
+            }, SuppressPreview: background)
         }, token)
 
     internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),

@@ -17,6 +17,18 @@ public class SendAdmissionTests {
         public func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] -> run(work, token)
     }
 
+    private sealed class HeldScheduler : TaskScheduler {
+        internal let Queued TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        protected override func QueueTask(task Task) -> Queued.SetResult(task)
+        protected override func TryExecuteTaskInline(task Task, taskWasPreviouslyQueued bool) bool -> false
+        protected override func GetScheduledTasks() IEnumerable[Task] -> Array.Empty[Task]()
+
+        internal func Release() {
+            if Queued.Task.IsCompletedSuccessfully { let _ = TryExecuteTask(Queued.Task.Result) }
+        }
+    }
+
     private sealed class Fixture : IAsyncDisposable {
         private let tasks OwnedTaskScope
         internal let Events SessionEventCore
@@ -26,13 +38,13 @@ public class SendAdmissionTests {
         internal var Current bool = true
         internal var Mode SessionMode = SessionMode.Interactive
 
-        internal init(nameOf Func[string, string?]? = nil) {
+        internal init(nameOf Func[string, string?]? = nil, scheduler TaskScheduler? = nil) {
             let clock = ManualTimeProvider()
             let key = RegistryKey.Issue("send")
             let stateLock = RecursiveReadWriteLock.CreateSessionLock(clock)
             Events = SessionEventCore(key, stateLock, clock, () -> Current)
             Queue = SessionQueue(Events, stateLock, nameOf)
-            tasks = OwnedTaskScope(clock)
+            tasks = if scheduler == nil { OwnedTaskScope(clock) } else { OwnedTaskScope(scheduler, nil) }
             Drainer = SessionQueueDrainer(Queue, Events, tasks, () -> Current, () -> false,
                 () -> "interactive", _ -> Task.CompletedTask, _ -> {})
             Admission = SessionSendAdmission(key, Queue, Drainer, () -> Current, () -> Mode, clock)
@@ -64,6 +76,7 @@ public class SendAdmissionTests {
         }))
         let _ = await fixture.Send("initial").WaitAsync(timeout)
         await started.Task.WaitAsync(timeout)
+        Assert.True(SpinWait.SpinUntil(() -> fixture.Drainer.SteeringConsumer != nil, timeout))
         fixture.Mode = SessionMode.Autopilot
         let sending = fixture.Send("steer", ",\"mode\":\"immediate\",\"wait\":true,\"agentMode\":\"shell\"")
         let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
@@ -281,6 +294,84 @@ public class SendAdmissionTests {
         await drained.WaitAsync(timeout)
         Assert.Equal(if cancelCaller { []string{"pending"} } else { Array.Empty[string]() }, seen.ToArray())
         Assert.Empty((await fixture.Queue.SnapshotAsync()).Items)
+    }
+
+    @Fact
+    public async func IdleWaitingSendStartsWithoutTheDeferredScheduler() Task {
+        let scheduler = HeldScheduler()
+        await using let fixture = Fixture(scheduler: scheduler)
+        let deferredRan = Gate()
+        fixture.Drainer.Driver.SetOrThrow(Driver((work FifoWork, _ CancellationToken) -> {
+            if Assert.IsType[FifoItem.Message](work.Item).DisplayText == "deferred" { deferredRan.SetResult() }
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted())
+        }))
+        try {
+            let inlineSend = fixture.Send("inline", ",\"wait\":true")
+            Assert.Same(inlineSend, await Task.WhenAny(inlineSend, scheduler.Queued.Task).WaitAsync(timeout))
+            let _ = await inlineSend.WaitAsync(timeout)
+            Assert.False(scheduler.Queued.Task.IsCompleted)
+
+            let _ = await fixture.Send("deferred").WaitAsync(timeout)
+            let _ = await scheduler.Queued.Task.WaitAsync(timeout)
+            Assert.False(deferredRan.Task.IsCompleted)
+        } finally {
+            scheduler.Release()
+        }
+        await deferredRan.Task.WaitAsync(timeout)
+    }
+
+    @Fact
+    public async func ImmediateDuringDriverInvocationDoesNotEnterSteeringBeforeATaskIsPublished() Task {
+        await using let fixture = Fixture()
+        let entered = Gate()
+        using let release = ManualResetEventSlim()
+        let complete = Task.FromResult[DrainStep](DrainStep.TurnCompleted())
+        fixture.Drainer.Driver.SetOrThrow(Driver((work FifoWork, _ CancellationToken) -> {
+            if Assert.IsType[FifoItem.Message](work.Item).DisplayText == "initial" {
+                entered.SetResult()
+                Assert.True(release.Wait(timeout))
+            }
+            return complete
+        }))
+        let _ = await fixture.Send("initial").WaitAsync(timeout)
+        await entered.Task.WaitAsync(timeout)
+        var sending Task[string]
+        var queued FifoItem.Message
+        try {
+            sending = fixture.Send("next", ",\"mode\":\"immediate\",\"wait\":true")
+            let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
+            Assert.Empty(snapshot.Immediate)
+            queued = Assert.IsType[FifoItem.Message](Assert.Single(snapshot.Items).Item)
+            Assert.Equal(FifoDelivery.Queued, queued.Delivery)
+        } finally {
+            release.Set()
+        }
+        Assert.Equal(queued.MessageId, await sending.WaitAsync(timeout))
+    }
+
+    @Fact
+    public async func ImmediateFallsBackToFifoIfItsConsumerCompletesBeforeCommit() Task {
+        await using let fixture = Fixture()
+        let running = TaskCompletionSource[DrainStep](TaskCreationOptions.RunContinuationsAsynchronously)
+        let seen = List[string]()
+        fixture.Drainer.Driver.SetOrThrow(Driver((work FifoWork, _ CancellationToken) -> {
+            let item = Assert.IsType[FifoItem.Message](work.Item)
+            seen.Add(item.DisplayText)
+            if item.DisplayText == "initial" { return running.Task }
+            Assert.Equal(FifoDelivery.Queued, item.Delivery)
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted())
+        }))
+        let _ = await fixture.Send("initial").WaitAsync(timeout)
+        Assert.True(SpinWait.SpinUntil(() -> fixture.Drainer.SteeringConsumer != nil, timeout))
+        fixture.Queue.BeforeSteeringCommitForTest = () -> running.SetResult(DrainStep.TurnCompleted())
+        try {
+            let _ = await fixture.Send("next", ",\"mode\":\"immediate\",\"wait\":true").WaitAsync(timeout)
+            Assert.True(running.Task.IsCompletedSuccessfully)
+            Assert.Equal([]string{"initial", "next"}, seen.ToArray())
+            Assert.Empty((await fixture.Queue.SnapshotAsync().WaitAsync(timeout)).Immediate)
+        } finally {
+            let _ = running.TrySetResult(DrainStep.TurnCompleted())
+        }
     }
 
     @Fact

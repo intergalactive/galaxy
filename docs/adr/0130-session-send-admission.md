@@ -11,13 +11,15 @@ message. Under the queue writer, it checks that fence before choosing a lane
 and committing the item. Even idle sends must enter the FIFO before the
 single-flight drainer can invoke the run driver.
 
-An immediate send can join a live consumer. When there is no consumer and
-an older send is still preparing, the immediate send waits for the earlier
-admission decision rather than buffering steering for a turn that might
-never start. It checks the fence again on retry.
+An immediate send can join a published, incomplete run task. The queue checks
+that task again at commit and uses the FIFO if it has completed. When there is
+no consumer and an older send is still preparing, the immediate send waits for
+the earlier admission decision rather than buffering steering for a turn that
+might never start. It checks the fence again on retry.
 
-A send with `wait: true` observes its receipt independently of the
-session-owned drain. Clearing a pending item ends its wait even during setup.
+An idle send with `wait: true` starts the drain inline under session ownership;
+an idle send without a wait schedules it. The caller observes its receipt
+independently of the drain. Clearing a pending item ends its wait even during setup.
 Cancelling the wait does not cancel admitted work. A declined pop may be
 restored only if no full clear intervened. When abort cleanup clears the queue,
 retirement replays admission wakes only for work newer than that clear.

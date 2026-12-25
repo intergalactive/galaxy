@@ -180,7 +180,7 @@ internal sealed class LiveSession : IDisposable {
                 EventModelSelection(selected, nil, nil, nil, nil, nil)
             } else {
                 nil
-            }, admitFromBridge: () -> engine.TryAdmitRawHostEvent(session))
+            }, admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery)
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
@@ -194,8 +194,7 @@ internal sealed class LiveSession : IDisposable {
                 case SessionMode.Autopilot: "autopilot"
             }, engine.HostEvents.DrainPendingAsync,
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
-            beginSetup: session.TurnCancellation.BeginSetup,
-            deliveryFailed: () -> session.EventDelivery.HasFailed)
+            beginSetup: session.TurnCancellation.BeginSetup)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)

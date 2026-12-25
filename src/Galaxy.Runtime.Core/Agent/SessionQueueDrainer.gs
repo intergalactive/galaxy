@@ -68,7 +68,6 @@ internal sealed class SessionQueueDrainer {
     private let flushWriter Func[CancellationToken, Task]
     private let reportFault Action[Exception]
     private let beginSetup Func[CancellationToken]?
-    private let deliveryFailed Func[bool]?
     private let gate object = Object()
     private let scheduled Channel[Scheduled] = Channel.CreateUnbounded[Scheduled](UnboundedChannelOptions{
         SingleReader: true, AllowSynchronousContinuations: false
@@ -93,8 +92,7 @@ internal sealed class SessionQueueDrainer {
     internal init(queue SessionQueue, events SessionEventCore, tasks OwnedTaskScope,
                   isCurrent Func[bool], turnActive Func[bool], mode Func[string?],
                   flushDetached Func[CancellationToken, Task], reportFault Action[Exception],
-                  flushWriter Func[CancellationToken, Task]? = nil, beginSetup Func[CancellationToken]? = nil,
-                  deliveryFailed Func[bool]? = nil) {
+                  flushWriter Func[CancellationToken, Task]? = nil, beginSetup Func[CancellationToken]? = nil) {
         this.queue = queue
         this.events = events
         this.tasks = tasks
@@ -104,7 +102,6 @@ internal sealed class SessionQueueDrainer {
         this.flushDetached = flushDetached
         this.reportFault = reportFault
         this.beginSetup = beginSetup
-        this.deliveryFailed = deliveryFailed
         this.flushWriter = flushWriter ?? FlushEventWriterAsync
         queue.WakeDrainer.SetOrThrow(Wake)
     }
@@ -498,19 +495,17 @@ internal sealed class SessionQueueDrainer {
         let decide = hooks.SessionIdle
         if decide != nil && await decide(token).ConfigureAwait(false) { return }
         if !isCurrent() { return }
-        let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(), () -> ClaimIdle(epoch), token).ConfigureAwait(false)
+        let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(), commit -> ClaimIdle(epoch, commit), token).ConfigureAwait(false)
     }
 
-    private func ClaimIdle(epoch uint64) bool {
+    private func ClaimIdle(epoch uint64, commit Func[bool]) bool {
         lock gate {
             if !idleOwed || queue.HasIdleBlockingWork || turnActive() { return false }
             if HasBackgroundWork() {
                 state = SessionProcessingState.IdleDeferred
                 return false
             }
-            // Both records are staged under the writer. Order this claim against the
-            // generation's failure latch without taking the routing lock.
-            if deliveryFailed?.Invoke() == true || !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) { return false }
+            if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) || !commit() { return false }
             idleOwed = false
             aborted = false
             state = SessionProcessingState.Idle

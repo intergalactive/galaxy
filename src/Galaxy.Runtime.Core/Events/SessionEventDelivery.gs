@@ -47,6 +47,7 @@ internal class SessionEventDelivery(session SessionScope) {
     private var stopped bool
     private var failed int32
     private prop Bounded bool -> session.Engine.Process.SessionHost.BoundsEventDelivery
+    internal let IdleCommitGate object = Object()
     internal prop HasFailed bool -> Volatile.Read(in failed) != 0
     internal var OnEncodeForTest Action? = nil
     internal var BeforeSelectionForTest Action? = nil
@@ -294,8 +295,10 @@ internal class SessionEventDelivery(session SessionScope) {
 
     private func FailLocked(error Exception) {
         if stopped { return }
-        stopped = true
-        Volatile.Write(ref failed, 1)
+        lock IdleCommitGate {
+            stopped = true
+            Volatile.Write(ref failed, 1)
+        }
         // Close must not run on the publisher or depend on the selection worker.
         let _ = StartWork(_ -> {
             CloseAfterFailure(error)

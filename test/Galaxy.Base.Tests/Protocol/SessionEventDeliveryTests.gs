@@ -521,7 +521,7 @@ public class SessionEventDeliveryTests {
     }
 
     @Fact
-    public async func DeliveryOverflowRejectsAnAdmittedIdleClaimBeforeClose() Task {
+    public async func DeliveryOverflowWinsAfterIdleEligibilityBeforeCommit() Task {
         await using let engine = Open(ManualTimeProvider())
         using let connection = engine.OpenConnection()
         let _ = Capture(connection)
@@ -529,6 +529,8 @@ public class SessionEventDeliveryTests {
         let route = session.Route!!
         let drainer = route.QueueAndTurn.Drainer
         let _ = await route.QueueAndTurn.Queue.EnqueueResumePendingAsync()
+        let _ = await Emit(session, "user.message", "{\"content\":\"\",\"messageId\":\"waiting\"}")
+        let waiting = route.Events.WaitForMessageAsync("waiting", CancellationToken.None)
         await route.Events.DrainAsync().WaitAsync(watchdog)
         await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
         drainer.Driver.SetOrThrow(ContinueDriver())
@@ -537,10 +539,10 @@ public class SessionEventDeliveryTests {
         session.EventDelivery.MaxPendingBytes = 600
 
         let encoding = HoldPoint()
-        let idleClaim = HoldPoint()
+        let idleCommit = HoldPoint()
         let closing = HoldPoint()
         session.EventDelivery.OnEncodeForTest = encoding.Hold
-        route.Events.BeforeIdleClaimForTest = idleClaim.Hold
+        route.Events.BeforeIdleCommitForTest = idleCommit.Hold
         session.EventDelivery.BeforeFailureCloseForTest = closing.Hold
         try {
             // The raw publication and the drainer's small events fit, but the encoded body does not.
@@ -548,25 +550,29 @@ public class SessionEventDeliveryTests {
             let _ = await Emit(session, "fixture.oversize", data, true).WaitAsync(watchdog)
             await encoding.Entered.Task.WaitAsync(watchdog)
             let draining = drainer.TryDrainAsync()
-            await idleClaim.Entered.Task.WaitAsync(watchdog)
+            await idleCommit.Entered.Task.WaitAsync(watchdog)
             Assert.False(session.EventDelivery.HasFailed)
+            let lastRecorded = route.Events.LastRecordedSequence
 
             encoding.Resume()
             await closing.Entered.Task.WaitAsync(watchdog)
             Assert.True(session.EventDelivery.HasFailed)
             Assert.Same(session, engine.FindSession(session.PublicId))
-            idleClaim.Resume()
+            idleCommit.Resume()
             Assert.True(await draining.WaitAsync(watchdog))
             Assert.True(drainer.IsProcessing)
+            Assert.Equal(lastRecorded, route.Events.LastRecordedSequence)
+            Assert.False(waiting.IsCompleted)
             while feed.TryRead(out let record) {
                 Assert.False(record.Type is "session.idle" or "session.run_settled", record.Type)
             }
         } finally {
             encoding.Resume()
-            idleClaim.Resume()
+            idleCommit.Resume()
             closing.Resume()
         }
         await session.CloseCompletion.WaitAsync(watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiting.WaitAsync(watchdog))
     }
 
     @Theory

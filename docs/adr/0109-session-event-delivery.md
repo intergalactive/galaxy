@@ -85,8 +85,9 @@ handing it to any recipient, even a ready one. Equality fits for both limits.
 On raw admission, encoded-byte, or pending-entry overflow, latch the
 generation's delivery failure under the routing lock and schedule one close
 independently of the selection worker; publication does not wait for
-selection or close. The final idle claim checks that latch after staging the
-idle and settlement records under the session writer, without taking the
-routing lock. A prior failure rejects both records even if close has not
-started. This is a delivery failure under Protocol §10.3, not a resync under
-§10.7.
+selection or close. A generation-local gate serializes fencing with the
+commit of both the idle and settlement records. The event writer does not
+take the routing lock for this commit. Message completion and listener
+callbacks run after the pair is stored and outside the gate. If the fence
+wins, neither record is stored, even if close has not started. This is a
+delivery failure under Protocol §10.3, not a resync under §10.7.

@@ -40,7 +40,7 @@ public class SystemPromptAssemblerTests {
     public func TrimsPromptWhitespaceAtBothEnds() {
         let result = Assemble("{\"systemMessageContent\":\"\\ufeff\\u3000body\\u3000\\ufeff\"}")
         Assert.Equal("body", result.SystemMessage)
-        Assert.Equal("body", Assert.Single(result.Segments).Content)
+        Assert.Equal("body", Assert.Single[PromptSegment](result.Segments).Content)
     }
 
     @Fact

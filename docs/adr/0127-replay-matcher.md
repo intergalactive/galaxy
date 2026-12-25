@@ -17,11 +17,17 @@ Keep the matcher in `Galaxy.Runtime.Replay`. The leaf now references
 depend on the leaf, and no new public API is needed.
 
 Project recorded messages into the same canonical JSON shape as live model
-requests. Redact both sides with the active filter. Use the already-normalized
-input path for format-1 recordings so an inner success envelope stored as
-tool content is not unwrapped again. Apply per-test callbacks only to the
-live request; recordings already include their output. Apply the same
-session path settings to both sides.
+requests. Redact both sides with the active filter. Format-1 tool content is
+the final text, so do not rerun content rules or per-test callbacks on it.
+Use the same session settings for the fields that still need normalization.
+At comparison, join normalized text-only tool parts with newlines to match
+the format-1 string. Do not discard non-text parts to force a match.
+
+The optional tool-message boolean `toolInterrupted` records the interruption
+classification before any callback can change the text. An explicit `false`
+means ordinary output even when the text equals the interruption sentence.
+When the field is absent, use exact equality with the canonical interruption
+text for legacy recordings.
 
 Every tool call retains the required format-1 `arguments` string. Omitted
 `type` defaults to `function`, which uses JSON `arguments`. A custom call
@@ -40,8 +46,9 @@ after a successful `view`: adjacency and `[image]` do not establish origin. See
 [intergalactive/galaxy#499](https://github.com/intergalactive/galaxy/issues/499).
 
 Compare response formats using format-1 numbers: fractions use the shortest
-round-trip double representation, whole numbers retain their exact value,
-and quoted numbers remain strings. Prefer a canonical format match to an
+round-trip double representation, mathematically integral values remain
+exact even when written with a decimal point or exponent, and quoted numbers
+remain strings. Prefer a canonical format match to an
 unformatted fallback, preserving file order within each class. Atomically
 claim each terminal error or hold once per run. Assistant replies remain
 reusable, with their original file index and payload. Miss diagnostics come

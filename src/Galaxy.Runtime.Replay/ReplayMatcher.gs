@@ -46,11 +46,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
 
     internal func Match(body JsonObject, options ReplayNormalizationOptions, shellToolName string) ReplayMatch {
         let live = ReplayRequestNormalizer.NormalizeJson(Redact(body), options)
-        let recordedOptions = if options.ExtraToolNormalizers.Count == 0 { options } else {
-            ReplayNormalizationOptions(workingDirectory: options.WorkingDirectory, sessionDirectory: options.SessionDirectory,
-                windowsPathFlavor: options.WindowsPathFlavor)
-        }
-        let messages = FoldUserRuns(live, nil, ImmutableArray[RecordedMessage].Empty)
+        let messages = ProjectMessages(live, nil, ImmutableArray[RecordedMessage].Empty)
         let mappings = ReplayRenderMappings(options.WorkingDirectory, shellToolName, "read_$shellToolName", live.Mappings)
         let actualFormat = ReplayRequestComparer.NormalizeRecordingFormat(live.ResponseFormat)
         let fallbacks = List[ReplayMatch]()
@@ -58,8 +54,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
 
         for i in 0 ... index.Recording.Conversations.Length {
             let conversation = index.Recording.Conversations[i]
-            let recorded = NormalizeRecording(conversation, recordedOptions)
-            let expected = FoldUserRuns(recorded, messages, conversation.Messages)
+            let recorded = NormalizeRecording(conversation, options)
+            let expected = ProjectMessages(recorded, messages, conversation.Messages)
             let position = EqualPrefix(expected, messages)
             let exactFormat = recorded.HasResponseFormat == live.HasResponseFormat &&
                 ReplayRequestComparer.ValuesEqual(ReplayRequestComparer.NormalizeRecordingFormat(recorded.ResponseFormat), actualFormat)
@@ -92,13 +88,13 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
         let interruptions = HashSet[int32]()
         let interrupted = CatalogRecognizers.InterruptedToolText()
         for i in 0 ... messages.Count {
-            let message = messages[i]!!.AsObject()
-            if Role(message) == "tool" && ReplayJson.GetStringOrEmpty(message, "content") == interrupted {
+            let entry = conversation.Messages[i]
+            if entry.Role == RecordedRole.Tool &&
+               (entry.ToolInterrupted ?? (ReplayJson.GetStringOrEmpty(messages[i]!!.AsObject(), "content") == interrupted)) {
                 let _ = interruptions.Add(i)
             }
         }
-        // A stored result is already past transport-envelope unwrapping and per-test callbacks.
-        return ReplayRequestNormalizer.Normalize(ReplayRequestInput(body, interruptions.ToFrozenSet()), options)
+        return ReplayRequestNormalizer.NormalizeRecording(ReplayRequestInput(body, interruptions.ToFrozenSet()), options)
     }
 
     private func TryAnswer(answer ReplayMatch) bool {
@@ -176,8 +172,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
             return body
         }
 
-        private func FoldUserRuns(request NormalizedReplayRequest, live List[MatchMessage]?,
-                                  original ImmutableArray[RecordedMessage]) List[MatchMessage] {
+        private func ProjectMessages(request NormalizedReplayRequest, live List[MatchMessage]?,
+                                      original ImmutableArray[RecordedMessage]) List[MatchMessage] {
             let normalized = request.Messages
             let result = List[MatchMessage](normalized.Count)
             var assistantIndex = 0
@@ -209,6 +205,9 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                 }
                 if node is JsonObject message {
                     if message["content"] == nil { message["content"] = JsonValue.Create("") }
+                    if role == "tool" && message["content"] is JsonArray parts {
+                        if let text = JoinToolTextParts(parts) { message["content"] = JsonValue.Create(text) }
+                    }
                     if message["tool_calls"] is JsonArray calls && calls.Count == 0 {
                         let _ = message.Remove("tool_calls")
                     }
@@ -217,6 +216,17 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                 i++
             }
             return result
+        }
+
+        private func JoinToolTextParts(parts JsonArray) string? {
+            let text = StringBuilder()
+            for i in 0 ... parts.Count {
+                if !(parts[i] is JsonObject part) || ReplayJson.GetStringOrEmpty(part, "type") != "text" ||
+                   !ReplayJson.TryGetString(part["text"], out let value) { return nil }
+                if i > 0 { let _ = text.Append('\n') }
+                let _ = text.Append(value)
+            }
+            return text.ToString()
         }
 
         private func FoldUserRun(parts List[UserRunPart], liveNode JsonNode?) JsonObject? {

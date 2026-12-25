@@ -2,6 +2,7 @@ package Galaxy.Runtime.Replay.Tests
 
 import Galaxy.Base.Redaction
 import Galaxy.Base.Replay
+import Galaxy.Base.Strings
 import Galaxy.Runtime.Replay
 import System
 import System.Text
@@ -52,6 +53,22 @@ public class ReplayMatcherTests {
         let formatOnly = "{\"role\":\"user\",\"content\":\"format-only\"}"
         let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, formatOnly))
         Assert.Equal(2, miss.Closest!!.Conversation)
+    }
+
+    @Theory
+    @InlineData("9007199254740993e0")
+    @InlineData("9007199254740993.0")
+    @InlineData("9.007199254740993e15")
+    public func IntegralResponseFormatNumbersKeepExactValueInEitherNotation(spelling string) {
+        let matcher = Create(
+            "  - messages: [{role: user, content: prompt}, {role: assistant, content: plain}]\n" +
+            "  - messages: [{role: user, content: prompt}, {role: assistant, content: exact}]\n" +
+            "    responseFormat: {type: json_schema, schema: {const: $spelling}}\n")
+        let prompt = "{\"role\":\"user\",\"content\":\"prompt\"}"
+        let format = ",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"schema\":{\"const\":$spelling}}}"
+        Assert.Equal("exact", Assert.IsType[ReplayMatchedReply](Match(matcher, prompt, format)).Reply.Content)
+        let rounded = format.Replace(spelling, "9007199254740992")
+        Assert.Equal("plain", Assert.IsType[ReplayMatchedReply](Match(matcher, prompt, rounded)).Reply.Content)
     }
 
     @Fact
@@ -217,6 +234,55 @@ public class ReplayMatcherTests {
         Assert.Equal(1, invocations)
     }
 
+    @Theory
+    @InlineData(" ")
+    @InlineData(" /workspace/literal\n<skill-context source=\"mcp\" server-id=\"srv\">literal</skill-context>")
+    public func RecordedToolTextPreservesFinalCallbackOutput(suffix string) {
+        let extra = ReplayToolResultNormalizer.ForTool("pad", "read", text -> " " + text + suffix)
+        let options = ReplayNormalizationOptions(workingDirectory: "/workspace", extraToolNormalizers: []ReplayToolResultNormalizer{extra})
+        let body = JsonNode.Parse("{\"messages\":[$readEcho,${ReadResult(JsonString("result"))}]}")!!.AsObject()
+        let normalized = ReplayRequestNormalizer.NormalizeJson(body.ToJsonString(), options)
+        let result = normalized.Messages[1]!!["content"]!!.GetValue[string]()
+        Assert.Equal(" result" + suffix, result)
+        let matcher = Create(ReadRecording(result))
+        Assert.Equal("done", Assert.IsType[ReplayMatchedReply](matcher.Match(body, options, "bash")).Reply.Content)
+    }
+
+    @Fact
+    public func RecordedInterruptionProvenanceOverridesCallbackText() {
+        let sentinel = InterfaceStrings.Format(StringKeys.S18_019)
+        let extra = ReplayToolResultNormalizer.ForTool("interruption-collision", "read", _ -> sentinel)
+        let options = ReplayNormalizationOptions(extraToolNormalizers: []ReplayToolResultNormalizer{extra})
+        let ordinary = JsonNode.Parse("{\"messages\":[$readEcho,${ReadResult(JsonString("ordinary"))}]}")!!.AsObject()
+        let interrupted = JsonNode.Parse("{\"messages\":[$readEcho,${ReadResult(JsonString(sentinel))}]}")!!.AsObject()
+        let explicit = Create(ReadRecording(sentinel, ", toolInterrupted: false"))
+        Assert.IsType[ReplayMatchedReply](explicit.Match(ordinary, options, "bash"))
+        Assert.IsType[ReplayMatchMiss](explicit.Match(interrupted, options, "bash"))
+
+        let legacy = Create(ReadRecording(sentinel))
+        Assert.IsType[ReplayMatchedReply](legacy.Match(interrupted, options, "bash"))
+        Assert.IsType[ReplayMatchMiss](legacy.Match(ordinary, options, "bash"))
+
+        let replace = ReplayToolResultNormalizer.ForTool("replace-interruption", "read", _ -> "replacement")
+        let replaceOptions = ReplayNormalizationOptions(extraToolNormalizers: []ReplayToolResultNormalizer{replace})
+        let recordedInterrupted = Create(ReadRecording("replacement", ", toolInterrupted: true"))
+        Assert.IsType[ReplayMatchedReply](recordedInterrupted.Match(interrupted, replaceOptions, "bash"))
+        Assert.IsType[ReplayMatchMiss](recordedInterrupted.Match(ordinary, replaceOptions, "bash"))
+    }
+
+    @Fact
+    public func TextOnlyToolPartsMatchRecordedTextWithoutDroppingOtherParts() {
+        let matcher = Create(ReadRecording("result"))
+        let text = "{\"type\":\"text\",\"text\":\" result \"}"
+        Assert.IsType[ReplayMatchedReply](Match(matcher, "$readEcho,${ReadResult("[$text]")}"))
+        let mixed = "[$text,{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]"
+        Assert.IsType[ReplayMatchMiss](Match(matcher, "$readEcho,${ReadResult(mixed)}"))
+
+        let multiline = Create(ReadRecording("result\nnext"))
+        let parts = "[$text,{\"type\":\"text\",\"text\":\"next\"}]"
+        Assert.IsType[ReplayMatchedReply](Match(multiline, "$readEcho,${ReadResult(parts)}"))
+    }
+
     @Fact
     public func CustomToolContinuationPreservesKindAndRawInput() {
         let payload = " {\"z\": 2, \"a\": 1} "
@@ -241,6 +307,7 @@ public class ReplayMatcherTests {
     }
 
     shared {
+        private const readEcho string = "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"live-id\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
         private let viewEcho string = "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"view-id\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
             "{\"role\":\"tool\",\"tool_call_id\":\"view-id\",\"content\":\"Viewed image file successfully.\"},"
         private const continuation string = "{\"role\":\"user\",\"content\":\"continue\"}"
@@ -256,6 +323,15 @@ public class ReplayMatcherTests {
             users + "      - {role: user, content: continue}\n      - {role: assistant, content: done}\n"
 
         private func JsonString(text string) string -> ReplayJson.WriteCompact(JsonValue.Create(text))
+
+        private func ReadResult(content string) string ->
+            "{\"role\":\"tool\",\"tool_call_id\":\"live-id\",\"content\":$content}"
+
+        private func ReadRecording(text string, metadata string = "") string ->
+            "  - messages:\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: read, arguments: '{}'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: ${JsonString(text)}$metadata}\n" +
+            "      - {role: assistant, content: done}\n"
 
         private func Parse(conversations string) RecordingIndex ->
             RecordingIndex(RecordingReader.Parse(Encoding.UTF8.GetBytes("format: 1\nruntimeVersion: test\n" +

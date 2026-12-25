@@ -3,7 +3,6 @@ package Galaxy.Runtime.Replay
 import Galaxy.Base.Yaml
 import System
 import System.Collections.Generic
-import System.Numerics
 import System.Text
 import System.Text.Json
 import System.Text.Json.Nodes
@@ -71,7 +70,7 @@ public shared class ReplayRequestComparer {
         }
         if format is JsonValue scalar && scalar.GetValueKind() == JsonValueKind.Number {
             let raw = ReplayJson.WriteCompact(scalar)
-            let (_, _, exponent) = CanonicalizeJsonNumber(raw)
+            let (_, _, exponent) = YamlNumbers.DecomposeDecimal(raw)
             // Whole numbers do not pass through a double, even when written with an exponent.
             if exponent.Sign < 0 && YamlNumbers.TryParseDecimal(raw, out let value) && double.IsFinite(value) {
                 return JsonNode.Parse(YamlNumbers.FormatDecimal(value))
@@ -275,49 +274,9 @@ public shared class ReplayRequestComparer {
         if left == right {
             return true
         }
-        let (lNeg, lDigits, lExp) = CanonicalizeJsonNumber(left)
-        let (rNeg, rDigits, rExp) = CanonicalizeJsonNumber(right)
+        let (lNeg, lDigits, lExp) = YamlNumbers.DecomposeDecimal(left)
+        let (rNeg, rDigits, rExp) = YamlNumbers.DecomposeDecimal(right)
         return lNeg == rNeg && lDigits == rDigits && lExp == rExp
-    }
-
-    private func CanonicalizeJsonNumber(raw string) (bool, string, BigInteger) {
-        var s = raw.Trim()
-        var negative = false
-        if s.StartsWith('-') {
-            negative = true
-            s = s.Substring(1)
-        } else if s.StartsWith('+') {
-            s = s.Substring(1)
-        }
-        var mantissa = s
-        var exp = BigInteger.Zero
-        let expIdx = s.IndexOfAny([]char{'e', 'E'})
-        if expIdx >= 0 {
-            mantissa = s.Substring(0, expIdx)
-            let expText = s.Substring(expIdx + 1)
-            exp = BigInteger.Parse(expText, System.Globalization.CultureInfo.InvariantCulture)
-        }
-        var digits = mantissa
-        let dotIdx = mantissa.IndexOf('.')
-        if dotIdx >= 0 {
-            let intPart = mantissa.Substring(0, dotIdx)
-            let fracPart = mantissa.Substring(dotIdx + 1)
-            digits = intPart + fracPart
-            exp -= BigInteger(fracPart.Length)
-        }
-        var start = 0
-        while start < digits.Length && digits[start] == '0' {
-            start += 1
-        }
-        if start == digits.Length {
-            return (false, "0", BigInteger.Zero)
-        }
-        var end = digits.Length
-        while end > start && digits[end - 1] == '0' {
-            end -= 1
-            exp += BigInteger.One
-        }
-        return (negative, digits.Substring(start, end - start), exp)
     }
 
     private func FormatPreview(node JsonNode?) string -> ReplayJson.WriteCompact(node)

@@ -129,6 +129,8 @@ public class RecordingReaderTests {
         "expected a finite number")
     @InlineData("format: 1\nruntimeVersion: test\nconversations: [{messages: [{role: assistant, toolCalls: [{id: c, name: edit, type: custom, input: text}]}]}]\n",
         "missing required field 'arguments'")
+    @InlineData("format: 1\nruntimeVersion: test\nconversations: [{messages: [{role: tool, toolInterrupted: 'false'}]}]\n",
+        "expected a boolean")
     public func RejectsAmbiguousOrIllTypedData(yaml string, reason string) {
         let bytes = Encoding.UTF8.GetBytes(yaml)
         let error = Assert.Throws[InvalidDataException](() -> { let _ = RecordingReader.Parse(bytes) })

@@ -697,6 +697,7 @@
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.ExactErrorAnswersOnceThenTheAssistantCanAnswerRepeatedly",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.FormatsPreferCanonicalEqualityAndDoNotMatchWhenOmitted",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.HoldAnswersOncePerRunWithoutConsumingTheRecording",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.IntegralResponseFormatNumbersKeepExactValueInEitherNotation",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.KeepsLiveMappingsAndTheRecordedReplyPayload",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.MissReportsLongestPrefixThenFileOrderAndTheEndOfEitherSide"
   ],
@@ -737,8 +738,11 @@
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.IdenticalRelocatedImageDoesNotConsumeRequiredAttachment",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.NestedToolEnvelopeRoundTripsWithoutASecondUnwrap",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.PreservesUnmarkedAttachmentAfterView",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedInterruptionProvenanceOverridesCallbackText",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedToolResultDoesNotRepeatPerTestNormalization",
-    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RedactsBothBodiesBeforeMatchingOrReportingAMiss"
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedToolTextPreservesFinalCallbackOutput",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RedactsBothBodiesBeforeMatchingOrReportingAMiss",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.TextOnlyToolPartsMatchRecordedTextWithoutDroppingOtherParts"
   ],
   "19-U003@P03": [
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",

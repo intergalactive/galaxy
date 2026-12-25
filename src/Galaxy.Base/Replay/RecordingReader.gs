@@ -103,8 +103,13 @@ internal shared class RecordingReader {
         let stamps = if let value = Optional(fields, "stamps") { ReadStamps(value) } else { nil }
         let content = if let value = Get(fields, "content") { Text(value) } else { "" }
         let relocatedToolImage = role == RecordedRole.User && OptionalBoolean(fields, "relocatedToolImage")
+        var toolInterrupted bool? = nil
+        if role == RecordedRole.Tool && Get(fields, "toolInterrupted") is YamlNode value {
+            toolInterrupted = Boolean(value)
+        }
         return RecordedMessage(role, content, ReadArray(Get(fields, "toolCalls"), ReadToolCall),
-            OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps, relocatedToolImage)
+            OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps,
+            relocatedToolImage, toolInterrupted)
     }
 
     private func ReadToolCall(node YamlNode) RecordedToolCall {
@@ -177,8 +182,15 @@ internal shared class RecordingReader {
                 case YamlScalarKind.Boolean: writer.WriteBooleanValue(Boolean(node))
                 case YamlScalarKind.Integer:
                     writer.WriteRawValue(DecimalInteger(node).ToString(CultureInfo.InvariantCulture))
-                case YamlScalarKind.Float:
-                    writer.WriteRawValue(YamlNumbers.FormatDecimal(Number(node)))
+                case YamlScalarKind.Float: {
+                    let (negative, digits, exponent) = YamlNumbers.DecomposeDecimal(node.Value!!)
+                    if exponent.Sign >= 0 {
+                        let sign = if negative { "-" } else { "" }
+                        writer.WriteRawValue(sign + digits + String('0', int32(exponent)))
+                    } else {
+                        writer.WriteRawValue(YamlNumbers.FormatDecimal(Number(node)))
+                    }
+                }
                 default: throw Invalid(node, "expected a JSON value")
             }
         }

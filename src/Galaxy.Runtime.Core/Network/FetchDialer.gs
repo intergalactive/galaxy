@@ -157,18 +157,25 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
             send.Completed += (_, _) -> { let _ = completed.TrySetResult() }
             using let registration = token.Register(() -> socket.Dispose())
             if socket.SendAsync(send) { await completed.Task.ConfigureAwait(false) }
-            // The event args retain the accepted prefix even if the remaining send fails.
             let count = send.BytesTransferred
-            if count > 0 { marker.MarkDispatched() }
-            if send.SocketError != SocketError.Success {
-                token.ThrowIfCancellationRequested()
-                throw IOException("HTTP transport write failed.", SocketException(int32(send.SocketError)))
-            }
-            if count == 0 { throw IOException("HTTP transport accepted no bytes.") }
+            CheckSendResult(count, send.SocketError, token, marker)
             if count < buffer.Length {
                 token.ThrowIfCancellationRequested()
                 let remaining = base.WriteAsync(buffer.Slice(count), token)
                 await remaining.ConfigureAwait(false)
+            }
+        }
+
+        shared {
+            internal func CheckSendResult(count int32, error SocketError, token CancellationToken,
+                                          marker RequestWriteMarker) {
+                // Record any reported prefix before interpreting the completion status.
+                if count > 0 { marker.MarkDispatched() }
+                if error != SocketError.Success {
+                    token.ThrowIfCancellationRequested()
+                    throw IOException("HTTP transport write failed.", SocketException(int32(error)))
+                }
+                if count == 0 { throw IOException("HTTP transport accepted no bytes.") }
             }
         }
     }

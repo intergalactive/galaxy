@@ -1031,14 +1031,11 @@ public class ProviderDispatchTests {
     }
 
     @Fact
-    public async func SocketWriteKeepsConfirmedPrefixWhenCancelled() Task {
+    public async func CompletedSocketWriteConfirmsDispatch() Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
-        using let cancellation = CancellationTokenSource()
         using let listener = TcpListener(IPAddress.Loopback, 0)
-        listener.Server.ReceiveBufferSize = 4096
         listener.Start()
         using let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
-        socket.SendBufferSize = 4096
         await socket.ConnectAsync(listener.LocalEndpoint, watchdog.Token)
         using let peer = await listener.AcceptTcpClientAsync(watchdog.Token)
         using let reader = peer.GetStream()
@@ -1046,15 +1043,25 @@ public class ProviderDispatchTests {
         let writing = AsyncLocal[RequestWriteMarker?]()
         writing.Value = marker
         using let stream = FetchDialer.RequestSocketStream(socket, writing)
-        let buffer = [8388608]uint8
-        let pending = stream.WriteAsync(buffer.AsMemory(), cancellation.Token).AsTask()
-        let prefix = [1]uint8
-        try {
-            await reader.ReadExactlyAsync(prefix.AsMemory(), watchdog.Token)
-            Assert.False(pending.IsCompleted)
-        } finally { cancellation.Cancel() }
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(watchdog.Token))
+        let buffer = []uint8{0x47}
+        await stream.WriteAsync(buffer.AsMemory(), watchdog.Token)
+        let received = [1]uint8
+        await reader.ReadExactlyAsync(received.AsMemory(), watchdog.Token)
+        Assert.Equal(buffer[0], received[0])
         Assert.True(marker.IsDispatched)
+    }
+
+    @Theory
+    @InlineData(0, false)
+    @InlineData(1, true)
+    public func CancelledSocketWriteKeepsOnlyReportedProgress(count int32, dispatched bool) {
+        let marker = RequestWriteMarker()
+        let token = CancellationToken(true)
+        let failure = Assert.Throws[OperationCanceledException](() -> {
+            FetchDialer.RequestSocketStream.CheckSendResult(count, SocketError.OperationAborted, token, marker)
+        })
+        Assert.Equal(token, failure.CancellationToken)
+        Assert.Equal(dispatched, marker.IsDispatched)
     }
 
     private async func CheckRunAbortAtDispatchAsync(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,

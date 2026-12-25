@@ -104,7 +104,7 @@ public class QueueDrainerTests {
         finish.SetResult()
         await Task.WhenAll(completions).WaitAsync(timeout)
         let settled = await UntilSettledAsync(feed)
-        Assert.Equal([]string{"assistant.idle", "session.idle", "session.run_settled"}, settled.Select(item -> item.Type))
+        Assert.Equal([]string{"session.idle", "session.run_settled"}, settled.Select(item -> item.Type))
         Assert.Equal(SessionProcessingState.Idle, fixture.Drainer.State)
         Assert.False(fixture.Drainer.IsProcessing)
         await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
@@ -200,11 +200,53 @@ public class QueueDrainerTests {
         let draining = fixture.Drainer.TryDrainAsync()
         await started.Task.WaitAsync(timeout)
         let prepended = await fixture.Queue.EnqueueResumePendingAsync(prepend: true)
+        Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true))
         release.SetResult()
         Assert.True(await draining.WaitAsync(timeout))
         let snapshot = await fixture.Queue.SnapshotAsync()
         Assert.Equal([]int64{prepended.Order, first.Order, second.Order}, snapshot.Items.Select(item -> item.Item.Order))
         Assert.DoesNotContain(TakeEvents(feed), item -> item.Type == "session.idle")
+    }
+
+    @Theory
+    @InlineData("admission", 2)
+    @InlineData("process", 2)
+    @InlineData("none", 1)
+    @InlineData("idle check", 1)
+    @InlineData("paused admission", 1)
+    public async func DeclinedRetirementRescansOnlyForEligibleWake(wake string, expectedAttempts int32) Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let first = await fixture.Queue.EnqueueResumePendingAsync()
+        let retiring = Gate()
+        let release = Gate()
+        var attempts = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            Assert.Equal(first.Order, work.Item.Order)
+            attempts++
+            return Task.FromResult[DrainStep](DrainStep.NotProcessed())
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(Retire: async (_ int64?, token CancellationToken) -> {
+            let _ = retiring.TrySetResult()
+            await release.Task.WaitAsync(token)
+            return false
+        }))
+
+        let draining = fixture.Drainer.TryDrainAsync()
+        await retiring.Task.WaitAsync(timeout)
+        if wake is "process" or "paused admission" { Assert.False(await fixture.Drainer.TryDrainAsync()) }
+        if wake == "paused admission" { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
+        if wake is "admission" or "paused admission" { let _ = await fixture.Queue.EnqueueResumePendingAsync() }
+        if wake == "idle check" { fixture.Queue.WakeDrainer.Value.Invoke(QueueWake.IdleCheck, 0L) }
+        release.SetResult()
+
+        Assert.True(await draining.WaitAsync(timeout))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal(expectedAttempts, attempts)
+        Assert.True(fixture.Drainer.IsProcessing)
+        Assert.Equal(first.Order, (await fixture.Queue.SnapshotAsync()).Items[0].Item.Order)
+        Assert.DoesNotContain(TakeEvents(feed), item -> item.Type is "session.idle" or "session.run_settled")
+        Assert.Empty(fixture.Faults)
     }
 
     @Fact
@@ -501,17 +543,18 @@ public class QueueDrainerTests {
         let error = await Record.ExceptionAsync(async () -> {
             let _ = await fixture.Drainer.TryDrainAsync().WaitAsync(timeout)
         })
+        let records = List[RecordedSessionEvent]()
         if failures == 1 { Assert.Same(fault, error) }
         else {
             let aggregate = Assert.IsType[AggregateException](error)
             Assert.Equal([]Exception{fault, fault}, aggregate.InnerExceptions)
             Assert.True(fixture.Drainer.IsProcessing)
-            let beforeRetry = TakeEvents(feed)
-            Assert.DoesNotContain(beforeRetry, item -> item.Type is "session.idle" or "session.run_settled")
-            Assert.Single(beforeRetry, item -> item.Type == "assistant.idle")
+            records.AddRange(TakeEvents(feed))
+            Assert.DoesNotContain(records, item -> item.Type is "session.idle" or "session.run_settled")
+            Assert.Single(records, item -> item.Type == "assistant.idle")
             Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
         }
-        let records = await UntilSettledAsync(feed)
+        records.AddRange(await UntilSettledAsync(feed))
         Assert.Equal([]string{"assistant.idle", "session.idle", "session.run_settled"},
             records.TakeLast(3).Select(item -> item.Type))
         Assert.Single(records, item -> item.Type == "assistant.idle")
@@ -820,15 +863,21 @@ public class QueueDrainerTests {
         }))
         Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
         Assert.True(fixture.Drainer.IsProcessing)
+        let foregroundIdle = TakeEvents(feed)
+        Assert.Single(foregroundIdle, item -> item.Type == "assistant.idle")
+        Assert.DoesNotContain(foregroundIdle, item -> item.Type is "session.idle" or "session.run_settled")
         if paused { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
         Assert.Equal(1, await fixture.Queue.RemoveAsync(last.Order))
         Assert.Equal(1, await fixture.Queue.RemoveAsync(first.Order))
         let records = await UntilSettledAsync(feed)
         await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        records.AddRange(TakeEvents(feed))
         Assert.Equal(1, attempts)
         Assert.False(fixture.Drainer.IsProcessing)
         Assert.Equal(paused, fixture.Queue.IsPaused)
+        Assert.DoesNotContain(records, item -> item.Type == "assistant.idle")
         Assert.Single(records, item -> item.Type == "session.idle")
+        Assert.Single(records, item -> item.Type == "session.run_settled")
     }
 
     private func Gate() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

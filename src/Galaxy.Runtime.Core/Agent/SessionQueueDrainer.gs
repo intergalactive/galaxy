@@ -56,12 +56,11 @@ internal sealed class SessionQueueDrainer {
     private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool, AdmissionOrder int64)
     private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
                                  ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false,
-                                 RateLimited bool = false)
+                                 RateLimited bool = false, Declined bool = false)
     private data class CycleResult(Recheck bool = false, Restart bool = false,
                                    ClearedThrough int64? = nil, Failure Exception? = nil, ScanStopped bool = false)
     private sealed class IdleProgress {
         internal var NeedsDetachedFlush bool = true
-        internal var AssistantAnnounced bool
         internal var PolicyAttempted bool
         internal var LateAbort DrainAbortRequest?
     }
@@ -92,6 +91,7 @@ internal sealed class SessionQueueDrainer {
     private var state SessionProcessingState
     private var workerStarted bool
     private var reservedUntil TaskCompletionSource?
+    private var retiring bool
     private var admittedOrder int64
     private var ignoreAdmissionsThrough int64
     private var resumePending bool
@@ -99,6 +99,7 @@ internal sealed class SessionQueueDrainer {
     private var backgroundReleased bool
     private var backgroundBlockedQueue bool
     private var idleOwed bool
+    private var foregroundIdleAnnounced bool
     private var aborted bool
     private var attemptedAbort DrainAbortRequest?
 
@@ -192,7 +193,7 @@ internal sealed class SessionQueueDrainer {
         lock gate {
             if kind == QueueWake.Admission && order <= ignoreAdmissionsThrough { return false }
             if reservedUntil != nil {
-                if completion == nil { RememberWake(kind, order) }
+                if completion == nil || retiring { RememberWake(kind, order) }
                 return false
             }
             if idleOnly && !idleOwed { return false }
@@ -257,6 +258,7 @@ internal sealed class SessionQueueDrainer {
             lock gate {
                 released = reservedUntil
                 reservedUntil = nil
+                retiring = false
                 if !idleOwed { state = SessionProcessingState.Idle }
                 // Admission callbacks run after their writer commits and can arrive after the clear.
                 if let boundary = result.ClearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
@@ -284,18 +286,22 @@ internal sealed class SessionQueueDrainer {
             }
             let _ = released?.TrySetResult()
             if failure != nil { reportFault(failure) }
-            if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
-            else { let _ = work.Completion?.TrySetException(failure) }
             if resume { Wake(QueueWake.Resume, 0L) }
             else if order != 0L { Wake(QueueWake.Admission, order) }
             if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
+            if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
+            else { let _ = work.Completion?.TrySetException(failure) }
         }
     }
 
     private async func RunCycleAsync(hooks DrainHooks, idleOnly bool, token CancellationToken) Task[CycleResult] {
         lock gate {
             state = SessionProcessingState.Draining
-            if !idleOnly { backgroundBlockedQueue = false }
+            if idleOnly { retiring = true }
+            else {
+                backgroundBlockedQueue = false
+                if !idleOwed { foregroundIdleAnnounced = false }
+            }
         }
         if idleOnly {
             let stop = GetStop(hooks)
@@ -321,6 +327,7 @@ internal sealed class SessionQueueDrainer {
     }
 
     private async func RetireEpochAsync(hooks DrainHooks, result PopResult, idleOnly bool, token CancellationToken) Task[CycleResult] {
+        lock gate { retiring = true }
         let terminal = CycleResult(ClearedThrough: result.ClearedThrough, Failure: result.Failure)
         if !isCurrent() { return terminal }
         let retire = hooks.Retire
@@ -359,7 +366,7 @@ internal sealed class SessionQueueDrainer {
             !queue.IsPaused && !GetStop(hooks).IsPending {
             restart = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
         }
-        let recheck = !result.Halted || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
+        let recheck = !result.Halted || result.Declined || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
         return CycleResult(recheck, restart, result.ClearedThrough, retirementFailure,
             ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted)
     }
@@ -449,7 +456,7 @@ internal sealed class SessionQueueDrainer {
             let stop = GetStop(hooks)
             if halted || stop.IsPending {
                 return PopResult(stop, salvage, halted, boundary, PartialClear: step is DrainStep.StopAndClearThrough,
-                    RateLimited: step is DrainStep.RateLimited)
+                    RateLimited: step is DrainStep.RateLimited, Declined: step is DrainStep.NotProcessed)
             }
         }
         return PopResult(DrainStop.None, salvage, false)
@@ -516,6 +523,7 @@ internal sealed class SessionQueueDrainer {
 
     private func MarkActivity(next SessionProcessingState) {
         lock gate {
+            if next == SessionProcessingState.RunActive { foregroundIdleAnnounced = false }
             if !idleOwed { let _ = epochs.BeginActivity() }
             idleOwed = true
             state = next
@@ -549,9 +557,9 @@ internal sealed class SessionQueueDrainer {
             progress.NeedsDetachedFlush = false
         }
         if !isCurrent() { return }
-        if !progress.AssistantAnnounced {
+        if !foregroundIdleAnnounced {
             let _ = await events.EmitAssistantIdleAsync(wasAborted, token).ConfigureAwait(false)
-            progress.AssistantAnnounced = true
+            foregroundIdleAnnounced = true
             let foreground = hooks.ForegroundIdle
             if foreground != nil { await foreground(token).ConfigureAwait(false) }
         }

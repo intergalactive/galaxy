@@ -40,10 +40,13 @@ agents, or the host can report background work.
   failed preparation leaves the epoch available for another check.
 - Do not announce session idle with parked FIFO items. Keep the epoch open
   until the queue makes progress or is cleared. A declined item stays in its
-  prior FIFO position relative to older admissions and is not retried in a
-  tight loop. Removing the last blocking item requests an idle check without
-  a pop, even while paused. An idle check shares epoch retirement with a
-  regular cycle, so an outstanding abort runs aftermath before settling.
+  prior FIFO position relative to older admissions. Later admissions and
+  eligible wakes, including an internal process request during retirement,
+  request one generation-checked rescan without bypassing a pause. An idle
+  check alone does not retry declined work. Removing the last blocking item
+  requests an idle check without a pop, even while paused. That check does
+  not repeat `assistant.idle` if no foreground work has run since it was
+  announced, but still runs outstanding abort aftermath before settling.
   A failed run can leave untouched work for a fresh cycle, but never restores
   the item that failed. A retirement-hook failure is reported without
   bypassing the same queue and background checks for idle. See

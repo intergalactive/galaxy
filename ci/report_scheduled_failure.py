@@ -205,6 +205,10 @@ def spike_compile_failed(leg, job):
     return leg in {SPIKE_JOB, "linux-x64"} and failed_step(job).get("name") == SPIKE_STEP
 
 
+def matches_spike_identity(workflow, key, compile_failed):
+    return (key == spike_issue_key(workflow)) == compile_failed
+
+
 def spike_recovery_jobs(jobs):
     if SPIKE_JOB not in jobs and (linux := jobs.get("linux-x64")):
         for step in linux.get("steps", ()):
@@ -480,7 +484,8 @@ def nightly_plan(repo, run, ref):
         leg_key = nightly_key(workflow, leg, "leg", "")
         for kind, identifier, display, alias in job_failures(job, log, tests):
             alias_key = nightly_key(workflow, leg, "console", alias) if alias else ""
-            matches = aliases.get((leg_key, alias_key), ()) if kind == "console" else ()
+            matches = ([key for key in aliases.get((leg_key, alias_key), ())
+                        if matches_spike_identity(workflow, key, False)] if kind == "console" else ())
             key = (leg_key, nightly_key(workflow, leg, kind, identifier))
             if len(matches) == 1:
                 key = next(iter(matches))

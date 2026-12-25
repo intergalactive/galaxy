@@ -70,14 +70,19 @@ public shared class ReplayRequestNormalizer {
     public func Normalize(
         input ReplayRequestInput,
         options ReplayNormalizationOptions? = nil
-    ) NormalizedReplayRequest {
+    ) NormalizedReplayRequest -> NormalizeCore(input, options ?? ReplayNormalizationOptions.Default, false)
+
+    internal func NormalizeRecording(input ReplayRequestInput, options ReplayNormalizationOptions) NormalizedReplayRequest ->
+        NormalizeCore(input, options, true)
+
+    private func NormalizeCore(input ReplayRequestInput, options ReplayNormalizationOptions,
+                               hasStoredToolText bool) NormalizedReplayRequest {
         ArgumentNullException.ThrowIfNull(input)
-        let effective = options ?? ReplayNormalizationOptions.Default
-        let state = ReplayNormalizationState(input, effective)
+        let state = ReplayNormalizationState(input, options, hasStoredToolText)
         ApplyBuiltIns(state, false)
         StabilizeBuiltInContent(state)
         state.CompleteMcpSkillAliases?.Invoke()
-        extraNormalizers.Apply(state)
+        if !hasStoredToolText { extraNormalizers.Apply(state) }
         return state.BuildNormalizedRequest()
     }
 
@@ -85,6 +90,9 @@ public shared class ReplayRequestNormalizer {
         for rule in rules {
             if rule is PerTestExtraNormalizersRule {
                 break
+            }
+            if state.HasStoredToolText && (rule is ToolNonJsonTrimRule || rule.Section == ReplayRuleSection.ToolResults) {
+                continue
             }
             if contentReplay && (rule.Section == ReplayRuleSection.RequestComparison ||
                 rule is ToolCallIdNormalizationRule || rule is McpSkillContextAliasRule) {

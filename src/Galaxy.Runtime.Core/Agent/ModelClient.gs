@@ -5,7 +5,6 @@ import Galaxy.Base.Tokens
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
-import System.Buffers
 import System.Globalization
 import System.IO
 import System.Net.Http
@@ -39,7 +38,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
-            let canonicalRequest = WithConversation(request(context), context.Conversation)
+            let canonicalRequest = HistoryPreparation.PrepareRequest(request(context), context.Conversation, turn.HistoryOptions)
             let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem, logicalCallId: context.CallId)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
@@ -83,26 +82,6 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         let result = await pendingResult.ConfigureAwait(false)
         turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
         return result
-    }
-
-    shared {
-        internal func WithConversation(body JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
-            if conversation == nil || body.ValueKind != JsonValueKind.Object || body.TryGetProperty("messages", out _) {
-                return body
-            }
-            let buffer = ArrayBufferWriter[uint8]()
-            using let writer = Utf8JsonWriter(buffer)
-            writer.WriteStartObject()
-            for field in body.EnumerateObject() {
-                writer.WritePropertyName(field.Name)
-                writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
-            }
-            writer.WritePropertyName("messages")
-            conversation.WriteModelMessages(writer)
-            writer.WriteEndObject()
-            writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
-        }
     }
 
     private func NetworkFailure(context TurnAttemptContext, error Exception, fallback string) ModelAttemptResult ->

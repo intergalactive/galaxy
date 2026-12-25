@@ -46,9 +46,9 @@ the projected message. The request mapping does not define that comparison.
 - Convert canonical client tools to Messages definitions. A free-form tool
   becomes a function with one required string `input` (S08-050). The converter
   does not create hosted tools or a server-side tool-search definition.
-- Validate the original forced choice against the resolved behavior model and
-  projected callable tools before omission or conversion, and verify the
-  converted choice and offer before dispatch. Reject unsatisfiable choices
+- Before omission or conversion, validate the original forced choice against
+  the resolved behavior and wire model IDs and projected callable tools.
+  Verify the converted choice and offer before dispatch. Reject unsatisfiable choices
   with S06-093; do not send, retry, or substitute `auto`. Fable 5.1/5.2,
   Opus 5.5, and Sonnet 5.5 cannot honor forced choices, including via catalog
   aliases. On Messages, canonical `required` maps to `any`, and both named

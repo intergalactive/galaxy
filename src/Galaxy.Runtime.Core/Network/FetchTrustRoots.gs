@@ -95,14 +95,30 @@ internal sealed class FetchTrustRoots {
     private func CheckAcceptedChain(chain X509Chain) bool ->
         !HasKnownRevocation(chain.ChainStatus) && (!OperatingSystem.IsMacOS() || AppleCachedRevocation.Accepts(chain))
 
+    internal func ValidateApplePeer(peer X509Certificate2Collection, host string, accept Func[X509Chain, bool]) bool {
+        let leaf = peer[0]
+        if !leaf.MatchesHostname(host.TrimEnd('.'), true, true) { return false }
+        using let platform = X509Chain()
+        let policy = NewChainPolicy()
+        let _ = policy.ApplicationPolicy.Add(Oid("1.3.6.1.5.5.7.3.1"))
+        for i in 1 ... peer.Count { let _ = policy.ExtraStore.Add(peer[i]) }
+        platform.ChainPolicy = policy
+        let trusted = platform.Build(leaf)
+        return ValidateChain(leaf, platform, trusted, accept)
+    }
+
     internal func Validate(sender object, certificate X509Certificate?, platform X509Chain?, errors SslPolicyErrors) bool {
         if (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None ||
             certificate == nil || platform == nil { return false }
         let peer = certificate as X509Certificate2
         using let ownedLeaf = if peer == nil { X509Certificate2(certificate) } else { nil }
         let leaf = peer ?? ownedLeaf!!
+        return ValidateChain(leaf, platform, errors == SslPolicyErrors.None, CheckAcceptedChain)
+    }
+
+    private func ValidateChain(leaf X509Certificate2, platform X509Chain, trusted bool, accept Func[X509Chain, bool]) bool {
         if IsDenied(leaf) || HasDeniedRoot(platform) || HasKnownRevocation(platform.ChainStatus) { return false }
-        if !replaceSystem && errors == SslPolicyErrors.None { return CheckAcceptedChain(platform) }
+        if !replaceSystem && trusted { return accept(platform) }
         if roots.Count == 0 { return false }
 
         using let chain = X509Chain()
@@ -116,7 +132,7 @@ internal sealed class FetchTrustRoots {
         policy.ExtraStore.AddRange(platform.ChainPolicy.ExtraStore)
         try {
             for bytes in roots { let _ = policy.CustomTrustStore.Add(X509CertificateLoader.LoadCertificate(bytes)) }
-            return chain.Build(leaf) && !HasDeniedRoot(chain) && CheckAcceptedChain(chain)
+            return chain.Build(leaf) && !HasDeniedRoot(chain) && !HasKnownRevocation(chain.ChainStatus) && accept(chain)
         } finally {
             for root X509Certificate2 in policy.CustomTrustStore { root.Dispose() }
         }

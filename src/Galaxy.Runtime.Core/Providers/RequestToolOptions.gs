@@ -37,12 +37,16 @@ internal shared class RequestToolOptions {
         return nil
     }
 
-    internal func ValidateModel(behaviorId string, providerType string) {
-        let model = ModelCatalog.BuiltIn.FindIdentityRow(behaviorId, providerType)
-        if model?.Id is ("claude-fable-5.1" or "claude-fable-5.2" or "claude-opus-5.5" or "claude-sonnet-5.5") {
+    internal func ValidateModel(model ModelIdentity, providerType string) {
+        if DisallowsForcedChoice(model.BehaviorId, providerType) ||
+            (model.WireModel != model.BehaviorId && DisallowsForcedChoice(model.WireModel, providerType)) {
             throw Unsatisfiable()
         }
     }
+
+    private func DisallowsForcedChoice(id string, providerType string) bool ->
+        ModelCatalog.BuiltIn.FindIdentityRow(id, providerType)?.Id is
+            ("claude-fable-5.1" or "claude-fable-5.2" or "claude-opus-5.5" or "claude-sonnet-5.5")
 
     internal func ValidateOffers(choice ForcedToolChoice, tools IReadOnlyList[JsonElement]?, client string?) {
         if tools != nil {

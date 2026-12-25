@@ -11,6 +11,11 @@ internal data class ProviderKey(Id string, Kind ProviderKind)
 
 internal sealed class ProviderInstance(id string, config ProviderConfiguration, sessionModel string? = nil,
                                        named bool = true) {
+    shared {
+        internal func Single(config ProviderConfiguration, sessionModel string? = nil) ProviderInstance ->
+            ProviderInstance(config.Type, config, sessionModel, named: false)
+    }
+
     internal let Key ProviderKey = ProviderKey(id, config.Binding.Kind)
     internal let Configuration ProviderConfiguration = config
     internal let SessionModel string? = sessionModel
@@ -54,8 +59,27 @@ internal sealed class ProviderRegistry : IDisposable {
         throw ProviderHttpConfigurationException("The selected provider is not registered in this session.")
     }
 
+    internal func FindProviderType(id string) string? {
+        var type string? = nil
+        for provider in ordered {
+            if provider.Key.Id != id { continue }
+            let candidate = provider.Configuration.Type
+            if type != nil && type != candidate { return nil }
+            type = candidate
+        }
+        return type
+    }
+
     internal func ListModels(includeHidden bool = false) ImmutableArray[CataloguedProviderModel] ->
         CollectModels(picker: true, includeHidden: includeHidden)
+
+    internal func UnreachableProviders() ImmutableArray[string] {
+        let result = ImmutableArray.CreateBuilder[string]()
+        for provider in ordered {
+            if admission?.RefusedHost(provider.ResolveBaseUrl()) != nil { result.Add(provider.Key.Id) }
+        }
+        return result.ToImmutable()
+    }
 
     private func CollectModels(picker bool, includeHidden bool = false) ImmutableArray[CataloguedProviderModel] {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -71,7 +95,7 @@ internal sealed class ProviderRegistry : IDisposable {
     }
 
     internal func ResolveModel(id string) CataloguedProviderModel? {
-        let model = ModelCatalogSynthesis.Select(CollectModels(picker: false), id, namedProviders)
+        let model = ModelCatalogSynthesis.Select(CollectModels(picker: false), id, namedProviders, catalog ?? ModelCatalog.BuiltIn)
         return if model != nil && model.Executable && !model.SubagentOnly { model } else { nil }
     }
 

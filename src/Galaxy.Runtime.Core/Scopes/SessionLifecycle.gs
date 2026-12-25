@@ -213,6 +213,7 @@ internal sealed class SessionConstructionOperation(locks SessionLifecycleLocks) 
     private var staged SessionScope?
     private var activate Action?
     private var preparation AdmissionLease?
+    private var rollback Func[Task]?
 
     internal func Stage(session SessionScope, publish Action) {
         staged = session
@@ -222,7 +223,10 @@ internal sealed class SessionConstructionOperation(locks SessionLifecycleLocks) 
     internal func HoldPreparation(lease AdmissionLease) { preparation = lease }
     internal func ReleasePreparation() { preparation?.Dispose() }
     internal func Commit() { activate?.Invoke() }
-    internal func ClaimRollback() Func[Task]? -> staged?.ClaimConstructionRollback()
+    internal func ClaimRollback() Func[Task]? {
+        rollback ??= staged?.ClaimConstructionRollback()
+        return rollback
+    }
 
     internal func RequireWriter(expected SessionLifecycleLocks) {
         if expected != locks || !locks.Lifecycle.IsWriteLockHeldByCurrentFlow {

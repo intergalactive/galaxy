@@ -106,14 +106,19 @@ public class NamedProviderTests {
     @Theory
     @InlineData("github-copilot", "GITHUB_COPILOT_PROVIDER")
     @InlineData("claude-agent", "CLAUDE_AGENT_PROVIDER")
-    public func GatedNamedProviderWarnsOnceAndSkipsItsModels(type string, flag string) {
+    public async func GatedNamedProviderWarnsOnceAndSkipsItsModels(type string, flag string) Task {
         using let source = TestTempDirectory("gated-provider")
         File.WriteAllText(source.ChildPath("providers.json"),
             "{\"providers\":[{\"name\":\"gated\",\"type\":\"$type\"}]," +
             "\"models\":[{\"provider\":\"gated\",\"id\":\"first\"},{\"provider\":\"gated\",\"id\":\"second\"}]}")
+        await using let engine = OpenEngine(source, captureHostLogs: true)
+        using let registry = engine.OpenServerProviderRegistry()
+        let logs = engine.HostEvents.LogRecords!!
         let warnings = List[string]()
-        using let registry = NamedProviderRows.Build([]string{source.Path}, nil, ModelCatalog.BuiltIn, nil,
-            _ -> throw InvalidOperationException("Gated rows must not reach provider validation."), warnings.Add, ProviderGates(false, false))
+        while logs.TryRead(out let record) {
+            let message = record.Payload.GetProperty("message").GetString()!!
+            if message.StartsWith("Skipped provider", StringComparison.Ordinal) { warnings.Add(message) }
+        }
         Assert.Equal("Skipped provider \"gated\": the $type provider type is off (feature flag $flag).", Assert.Single(warnings))
         Assert.Empty(registry.ListModels())
     }
@@ -160,10 +165,11 @@ public class NamedProviderTests {
         }
     }
 
-    private func OpenEngine(source TestTempDirectory) EngineScope {
+    private func OpenEngine(source TestTempDirectory, captureHostLogs bool = false) EngineScope {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
-        return process.OpenEngine(LaunchConfiguration(dataDirectory: source.Path, configSources: []string{source.Path}), knobs: knobs)
+        return process.OpenEngine(LaunchConfiguration(dataDirectory: source.Path, configSources: []string{source.Path}),
+            knobs: knobs, captureHostLogs: captureHostLogs)
     }
 
     private func Dispatch(connection ConnectionScope, method string, body string) Task[JsonElement] {

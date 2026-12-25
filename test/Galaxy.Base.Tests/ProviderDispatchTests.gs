@@ -282,6 +282,9 @@ public class ProviderDispatchTests {
     @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"disabled\"}},\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]}", "enabled")
     @InlineData("{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"render\"}},\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}]}", nil)
     @InlineData("{\"tool_choice\":{\"type\":\"custom\",\"name\":\"render\"},\"tools\":[{\"type\":\"function\",\"name\":\"render\"}]}", "render")
+    @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"tool_search\",\"execution\":\"client\"}]}", nil)
+    @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}", nil)
+    @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true},{\"function\":{\"name\":\"write\"}}]}", nil)
     public async func UnavailableForcedToolFailsBeforeOmission(json string, allowedName string?) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
@@ -312,8 +315,8 @@ public class ProviderDispatchTests {
     @Theory
     @InlineData("\"required\"", false)
     @InlineData("\"required\"", true)
-    @InlineData("\"auto\"", true)
-    public async func ResponsesKeepsToolChoiceWhenOnlyHostedSearchRemains(choice string, filterClientTools bool) Task {
+    @InlineData("{\"type\":\"function\",\"name\":\"web_search\"}", false)
+    public func ResponsesRejectsForcedChoiceWhenOnlyHostedSearchRemains(choice string, filterClientTools bool) {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("openai")
@@ -324,19 +327,21 @@ public class ProviderDispatchTests {
         let policy = config.ResolvePolicy(model.BehaviorId, nil)
         // Exercise the Responses preparation seam without enabling its dispatcher.
         let route = ProviderPlanning.Route(ProviderBinding("openai", key.Kind, "responses", "http"), policy.Capabilities)
-        using let turn = ProviderTurn(route, model, 42.0, RecordingConverter(), fetch.CreateProviderClient(), provider,
+        Assert.True(policy.Capabilities.AllowsHostedWebSearch(route.ClientKind))
+        let converter = RecordingConverter()
+        using let turn = ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
             DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
             ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
             replay: false)
         let clientTools = if filterClientTools { ",\"tools\":[{\"type\":\"function\",\"name\":\"disabled\"}]" } else { "" }
         let request = JsonElement.Parse("{\"tool_choice\":" + choice + clientTools + "}")
         let allowed = if filterClientTools { HashSet[string](StringComparer.Ordinal) } else { nil }
-        let attempt = turn.PrepareAttempt(request, allowedTools: allowed, hostedWebSearch: true)
-        using let response = await attempt.OpenAsync(CancellationToken.None)
-        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
-        Assert.Equal(choice, body.GetProperty("tool_choice").GetRawText())
-        let tool = Assert.Single(body.GetProperty("tools").EnumerateArray())
-        Assert.Equal("web_search", tool.GetProperty("type").GetString())
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = turn.PrepareAttempt(request, allowedTools: allowed, hostedWebSearch: true)
+        })
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+        Assert.Empty(converter.RequestOptions)
+        Assert.Equal(0, handler.Attempts)
     }
 
     @Fact

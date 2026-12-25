@@ -41,9 +41,13 @@ even when the user should not see the thinking text.
   Decode text, thinking, and client and server tool-input deltas as UTF-16
   code units so surrogate pairs can span provider fragments.
   Preserve signed bytes during history and request serialization, and
-  retain ordinary tool placement in the ordered content. Copy untouched
+  retain ordinary tool placement in the ordered content. If event redaction
+  changes a thinking block, discard the native envelope rather than replaying
+  the altered block with its original signature. Copy untouched
   block members as raw JSON, and allow for response wrappers when parsing
   assembled blocks so they do not impose a lower tool-input depth limit.
+  Use the runtime record limit for event validation, redaction, and replay
+  so the event wrappers do not reduce that tool-input limit either.
   When history tool IDs are remapped, replace only their values in the
   matching native client tool blocks, including in the raw reasoning envelope written
   to history, so calls still match their results after reload.

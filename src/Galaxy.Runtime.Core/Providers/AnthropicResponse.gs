@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
@@ -224,6 +225,30 @@ internal class AnthropicResponse {
                 case "refusal": "content_filter"
                 default: "stop"
             }
+
+        internal func KeepSafeReplay(original JsonElement, redacted JsonElement) JsonElement {
+            let envelope = ProjectionField.Member(original, "reasoningBlocks")
+            if ProjectionField.Text(envelope, "provider") != ReasoningFamily.AnthropicMessages { return redacted }
+            let originalBlocks = ProjectionField.Member(envelope, "orderedBlocks")
+            if originalBlocks.ValueKind != JsonValueKind.Array { return redacted }
+            let safe = ProjectionField.Member(ProjectionField.Member(redacted, "reasoningBlocks"), "orderedBlocks")
+            if safe.ValueKind != JsonValueKind.Array { return ContractWire.RemoveEventProperty(redacted, "reasoningBlocks") }
+            var safeBlocks = safe.EnumerateArray()
+            for block in originalBlocks.EnumerateArray() {
+                let hasSafeBlock = safeBlocks.MoveNext()
+                if ProjectionField.Text(block, "type") is not ("thinking" or "redacted_thinking") { continue }
+                // Do not retain the native envelope if a signed or opaque block was changed by redaction.
+                if !hasSafeBlock || !SameThinking(block, safeBlocks.Current) {
+                    return ContractWire.RemoveEventProperty(redacted, "reasoningBlocks")
+                }
+            }
+            return redacted
+        }
+
+        private func SameThinking(original JsonElement, redacted JsonElement) bool {
+            try { return JsonElement.DeepEquals(original, redacted) }
+            catch (InvalidOperationException) { return false }
+        }
 
         internal func TryWriteReplayContent(writer Utf8JsonWriter, assistant CanonicalMessage) bool {
             let envelope = ReasoningReplay.NativeEnvelope(assistant, ReasoningFamily.AnthropicMessages, nil, nil)

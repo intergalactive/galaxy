@@ -350,13 +350,31 @@ public class AnthropicStreamTests {
     @Theory
     @InlineData(62)
     @InlineData(64)
-    public func WrapsDeepAcceptedToolArgumentsWithoutReducingTheirDepth(depth int32) {
-        let arguments = "{\"nested\":" + String('[', depth - 1) + "0" + String(']', depth - 1) + "}"
+    public async func WrapsDeepAcceptedToolArgumentsWithoutReducingTheirDepth(depth int32) Task {
+        let registered = "registered-deep-tool-test-value"
+        let arguments = "{\"nested\":" + String('[', depth - 1) + "\"$registered\"" + String(']', depth - 1) + "}"
         let result = FinishToolInput("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}", arguments)
         Assert.Empty(result.ToolFailures)
         Assert.Equal(ToolArgumentStatus.Ready, Assert.Single(result.ToolChecks).Status)
         Assert.Equal(arguments, Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input).Arguments)
         Assert.Equal(arguments, result.WireResponse.GetProperty("content")[0].GetProperty("input").GetRawText())
+
+        let key = RegistryKey.Issue("anthropic")
+        let clock = ManualTimeProvider()
+        let redaction = RedactionFilter(clock)
+        using let secret = redaction.Register(registered)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: redaction)
+        let recorded = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(result, "deep"), CancellationToken.None)
+        Assert.DoesNotContain(registered, recorded.Snapshot().Data.GetRawText())
+        let redacted = arguments.Replace(registered, RedactionFilter.Marker, StringComparison.Ordinal)
+        let live = Assert.Single(core.ReadConversation().ChatMessages)
+        let replayed = Assert.Single(Replay([]RecordedSessionEvent{recorded}).ChatMessages)
+        for assistant in []CanonicalMessage{live, replayed} {
+            let call = Assert.Single(assistant.ToolCalls!!)
+            Assert.Equal(redacted, Assert.IsType[FunctionInput](call.Input).Arguments)
+            let native = assistant.ReasoningBlocks!!.OrderedBlocks!![0]
+            Assert.Equal(redacted, native.GetProperty("input").GetRawText())
+        }
     }
 
     @Fact
@@ -657,6 +675,50 @@ public class AnthropicStreamTests {
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(signed), replay[0]))
         Assert.Equal("text", replay[1].GetProperty("type").GetString())
         Assert.Equal(refusal ?? InterfaceStrings.Format(StringKeys.S18_057), replay[1].GetProperty("text").GetString())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NativeReplayOmitsThinkingWhenEventRedactionChangesIt(redactThinking bool) Task {
+        let registered = "registered-signed-thinking-test-value"
+        let thinking = if redactThinking { registered } else { "unchanged thought" }
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start",
+            "{\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"$thinking\",\"signature\":\"sig\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
+        let _ = Event(reducer, "content_block_start",
+            "{\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"reply $registered\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let key = RegistryKey.Issue("anthropic")
+        let clock = ManualTimeProvider()
+        let redaction = RedactionFilter(clock)
+        using let secret = redaction.Register(registered)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: redaction)
+        let recorded = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(reducer.Finish(), "thinking"), CancellationToken.None)
+        Assert.DoesNotContain(registered, recorded.Snapshot().Data.GetRawText())
+        let reply = "reply " + RedactionFilter.Marker
+        let live = Assert.Single(core.ReadConversation().ChatMessages)
+        let replayed = Assert.Single(Replay([]RecordedSessionEvent{recorded}).ChatMessages)
+        for assistant in []CanonicalMessage{live, replayed} {
+            Assert.Equal(reply, Assert.IsType[TextContent](assistant.Content).Value)
+            let request = Render(writer -> {
+                writer.WriteStartObject()
+                Assert.Equal(!redactThinking, AnthropicResponse.TryWriteReplayContent(writer, assistant))
+                writer.WriteEndObject()
+            })
+            if redactThinking {
+                Assert.Null(assistant.ReasoningBlocks)
+                Assert.Equal(RedactionFilter.Marker, assistant.ReasoningText)
+            } else {
+                let content = request.GetProperty("content")
+                Assert.Equal(thinking, content[0].GetProperty("thinking").GetString())
+                Assert.Equal("sig", content[0].GetProperty("signature").GetString())
+                Assert.Equal(reply, content[1].GetProperty("text").GetString())
+            }
+        }
     }
 
     @Theory

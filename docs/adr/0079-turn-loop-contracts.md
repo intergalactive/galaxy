@@ -50,8 +50,9 @@ without putting it in the session transcript. It builds on the
 - Accept integral JSON numbers from 100–599, including decimal and exponent
   notation, as statuses or inclusive range bounds. Interpret `[start]` as
   `[start, 599]`. A null bound or descending range such as `[599, 500]` is
-  malformed. The loader enforces ascending bounds; editor-schema parity is
-  tracked in [#294](https://github.com/intergalactive/galaxy/issues/294).
+  malformed. Both the loader and the Draft 2020-12 settings schema reject
+  descending ranges. The schema encodes their order with reusable status-bit
+  checks, without editor-specific keywords.
 - Keep provider result classifications and interruption reasons as internal
   labels. An outcome before provider dispatch has no provider result class,
   and its telemetry has no provider labels.

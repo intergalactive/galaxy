@@ -6,6 +6,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import Xunit
@@ -47,6 +48,47 @@ public class ModelCatalogEntryTests {
     }
 
     @Theory
+    @InlineData("0", "0", nil)
+    @InlineData("null", "\"unusable\"", nil)
+    @InlineData("-1", "105000", 105000L)
+    @InlineData("96000", "120000", 96000L)
+    @InlineData("120000", "96000", 120000L)
+    public func CopilotTierHintsPreserveOrdinaryCatalogData(capability string, billing string, expected int64?) {
+        let response = JsonElement.Parse("[{\"id\":\"fixture\",\"name\":\"Fixture\"," +
+            "\"capabilities\":{\"limits\":{\"max_prompt_tokens\":64000,\"max_output_tokens\":16000," +
+            "\"max_long_context_prompt_tokens\":" + capability + "}}," +
+            "\"billing\":{\"multiplier\":2,\"token_prices\":{\"long_context\":{\"max_prompt_tokens\":" +
+            billing + "}}}}]")
+        let copilot = Assert.Single(ModelCatalogEntryReader.ReadList(response, ProviderType.GitHubCopilot))
+        Assert.Equal(64000L, copilot.Capabilities!!.Limits!!.MaxPromptTokens)
+        Assert.Equal(16000L, copilot.Capabilities!!.Limits!!.MaxOutputTokens)
+        Assert.Equal(2.0, copilot.Billing!!.Multiplier)
+        Assert.Equal(expected, copilot.CatalogLongContextPromptTokens)
+        Assert.True(copilot.SupportedContextTiers.IsDefaultOrEmpty)
+
+        let openAi = Assert.Single(ModelCatalogEntryReader.ReadList(response, ProviderType.OpenAi))
+        Assert.Null(openAi.Billing)
+        Assert.Null(openAi.CatalogLongContextPromptTokens)
+    }
+
+    @Theory
+    @InlineData(false, "96000.0", 96000L)
+    @InlineData(true, "96000.0", 96000L)
+    @InlineData(false, "null", 110000L)
+    @InlineData(true, "0", 110000L)
+    public func CopilotTierLookupSkipsUndecodableSiblingNames(inLimits bool, capability string, expected int64) {
+        let caps = CapabilitiesWithUndecodableSibling(inLimits, capability)
+        let response = JsonElement.Parse("[{\"id\":\"fixture\",\"name\":\"Fixture\",\"capabilities\":" + caps +
+            ",\"billing\":{\"multiplier\":2,\"token_prices\":{\"long_context\":{\"max_prompt_tokens\":12," +
+            "\"max_prompt_tokens\":110000.0,\"\\uD800extension\":true},\"\\uD800extension\":true}," +
+            "\"\\uD800extension\":true}}]")
+        let entry = Assert.Single(ModelCatalogEntryReader.ReadList(response, ProviderType.GitHubCopilot))
+        Assert.Equal(expected, entry.CatalogLongContextPromptTokens)
+        Assert.Equal(64000L, entry.Capabilities!!.Limits!!.MaxPromptTokens)
+        Assert.Equal(2.0, entry.Billing!!.Multiplier)
+    }
+
+    @Theory
     @InlineData("gpt-oss:20b", nil, nil, "gpt-oss:20b", nil, 131072L, 131072L, 117964L, "o-series-text", false, nil)
     @InlineData("gpt-unlisted", nil, nil, "gpt-unlisted", nil, 200000L, nil, nil, "local", false, "small")
     @InlineData("configured", "gpt-6.1-sol", "provider-native", "configured", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
@@ -79,6 +121,67 @@ public class ModelCatalogEntryTests {
         let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
             "[{\"id\":\"bad\",\"name\":\"Bad\",\"\\uD800\":null},{\"id\":\"good\",\"name\":\"Good\"}]"))
         Assert.Equal("good", Assert.Single(list).Id)
+    }
+
+    @Theory
+    @InlineData("4294967295.0", 4294967295L)
+    @InlineData("0", 0L)
+    public func ConfiguredLongContextLimitSurvivesCatalogSynthesisWithoutCreatingTierSupport(value string, expected int64) {
+        let builtIn = ModelCatalog.BuiltIn
+        let row = builtIn.Rows["chat-latest"]
+        let limits = row.Limits with { LongContextPromptTokens = 320000L }
+        let fixture = row with { Limits = limits }
+        let catalog = ModelCatalog(builtIn.Rows.SetItem(row.Id, fixture), builtIn.EffortSets, builtIn.EndpointSets,
+            builtIn.Lists, builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
+        using let config = ProviderConfiguration.Validate(ProviderConfig{
+            ModelId: "chat-latest", ModelCapabilities: LongContextCapabilities(value)
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        let entry = config.CatalogModel("fixture", "chat-latest", 0, true, catalog, nil).Entry
+        Assert.Equal(expected, entry.Capabilities!!.Limits!!.LongContextPromptTokens)
+        Assert.Equal(expected, entry.ConfiguredLongContextPromptTokens)
+        Assert.Equal(320000L, entry.StaticLongContextPromptTokens)
+        Assert.True(entry.SupportedContextTiers.IsDefaultOrEmpty)
+    }
+
+    @Theory
+    @InlineData("-1")
+    @InlineData("4294967296")
+    @InlineData("1.5")
+    @InlineData("1.000000000000000000000000000001")
+    @InlineData("\"42\"")
+    @InlineData("null")
+    public func InvalidConfiguredLongContextLimitFailsValidation(value string) {
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let _ = ProviderConfiguration.Validate(ProviderConfig{
+                ModelCapabilities: LongContextCapabilities(value)
+            }, RedactionFilter(TimeProvider.System), _ -> {})
+        })
+        Assert.Contains("capabilities.limits.max_long_context_prompt_tokens", error.Message)
+    }
+
+    @Theory
+    @InlineData(false, "96000.0", 96000L)
+    @InlineData(true, "96000.0", 96000L)
+    @InlineData(false, nil, nil)
+    @InlineData(true, nil, nil)
+    public func ConfiguredTierLookupSkipsUndecodableSiblingNames(inLimits bool, value string?, expected int64?) {
+        using let config = ProviderConfiguration.Validate(ProviderConfig{
+            ModelId: "fixture",
+            ModelCapabilities: JsonElement.Parse(CapabilitiesWithUndecodableSibling(inLimits, value))
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        let entry = config.CatalogModel("fixture", "fixture", 0, true, ModelCatalog.BuiltIn, nil).Entry
+        Assert.Equal(expected, entry.ConfiguredLongContextPromptTokens)
+        Assert.Equal(64000L, entry.Capabilities!!.Limits!!.MaxPromptTokens)
+    }
+
+    @Fact
+    public func SdkProviderConfigRejectsExplicitNullLongContextLimit() {
+        let sdkConfig = JsonSerializer.Serialize(ProviderConfig{ModelCapabilities: LongContextCapabilities("null")},
+            RpcJsonContext.Default.ProviderConfig)
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let _ = ProviderConfiguration.Read(JsonElement.Parse(sdkConfig), RedactionFilter(TimeProvider.System), _ -> {})
+        })
+        Assert.Contains("capabilities.limits.max_long_context_prompt_tokens", error.Message)
     }
 
     @Fact
@@ -193,5 +296,17 @@ public class ModelCatalogEntryTests {
         let identity = ModelIdentity.Resolve(provider, native, nil, nil)
         return CataloguedProviderModel(native, identity, ModelCatalogEntry(identity.SelectionId, native,
             ModelProviderId: provider, ModelProviderOrdering: order), "local")
+    }
+
+    private func LongContextCapabilities(value string) JsonElement ->
+        JsonElement.Parse("{\"limits\":{\"max_long_context_prompt_tokens\":" + value + "}}")
+
+    private func CapabilitiesWithUndecodableSibling(inLimits bool, value string?) string {
+        let extension = ",\"\\uD800extension\":true"
+        let tier = if value == nil { "" } else {
+            ",\"max_long_context_prompt_tokens\":12,\"max_long_context_prompt_tokens\":" + value
+        }
+        return "{\"limits\":{\"max_long_context_prompt_tokens\":3},\"limits\":{\"max_prompt_tokens\":64000" +
+            tier + (if inLimits { extension } else { "" }) + "}" + (if inLimits { "" } else { extension }) + "}"
     }
 }

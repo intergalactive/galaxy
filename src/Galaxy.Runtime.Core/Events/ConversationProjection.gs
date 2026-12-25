@@ -16,7 +16,9 @@ internal data class ConversationSelection(Model string?, ProviderId string?, Rea
 internal data class SystemContextSlot(Role string, Name string?)
 internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
-internal data class ConversationTurnOutput(TurnId string, HasText bool = false, MessageCount int32 = 0)
+internal data class ConversationTurnOutput(TurnId string?, HasText bool = false, MessageCount int32 = 0, InteractionId string? = nil) {
+    internal prop Scope ReplayToolScope -> ReplayToolScope(TurnId, InteractionId)
+}
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
 
 internal data class ConversationProjection(
@@ -28,7 +30,7 @@ internal data class ConversationProjection(
     DurableOpenCanvases ImmutableDictionary[string, JsonElement],
     ToolSearchActivations ImmutableHashSet[string],
     PermissionRecovery ImmutableDictionary[string, JsonElement],
-    PendingToolCalls ImmutableDictionary[string, ImmutableList[ToolCall]],
+    PendingToolCalls ImmutableDictionary[ToolPairKey, PendingToolMatches],
     CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
@@ -47,7 +49,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, JsonElement].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
-            ImmutableDictionary[string, ImmutableList[ToolCall]].Empty,
+            ImmutableDictionary[ToolPairKey, PendingToolMatches].Empty,
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
@@ -66,10 +68,7 @@ internal class ConversationReducer {
         internal func Replay(events IEnumerable[SessionEventEnvelope]) ConversationProjection {
             var state = ConversationProjection.Empty
             let replay = ReplayToolIntake()
-            for envelope in events {
-                replay.ObserveTurn(envelope)
-                state = Apply(state, envelope, replay: replay)
-            }
+            for envelope in events { state = Apply(state, envelope, replay: replay) }
             return state
         }
 
@@ -78,9 +77,8 @@ internal class ConversationReducer {
             let replay = ReplayToolIntake()
             for classified in records {
                 if let envelope = classified.Envelope {
-                    replay.ObserveTurn(envelope)
                     state = Apply(state, envelope, replay: replay)
-                } else if let rejected = classified.RejectedTools { replay.Reject(rejected) }
+                } else if let rejected = classified.RejectedTools { replay.Reject(rejected, state.TurnOutput?.Scope) }
             }
             return state
         }
@@ -117,9 +115,12 @@ internal class ConversationReducer {
                     ProjectionField.Get(data, "contextTier"), ProjectionField.Flag(data, "contextTierManaged")) }
                 case "user.message": User(state, data, rejectRenderedAttachments)
                 case "system.message": SystemContext(state, data)
-                case "assistant.turn_start":
-                    if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
-                    else { state }
+                case "assistant.turn_start": {
+                    let correlation = ReplayToolScope.Read(data)
+                    state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, InteractionId: correlation.InteractionId) }
+                }
+                case "assistant.turn_end" when state.TurnOutput != nil &&
+                    state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId: state with { TurnOutput = nil }
                 case "assistant.message": Assistant(state, data, replay)
                 case "tool.execution_complete": CompleteTool(state, data, replay)
                 case "session.resume" when replay != nil && ProjectionField.Flag(data, "sessionWasActive") != true &&
@@ -193,20 +194,22 @@ internal class ConversationReducer {
         }
 
         private func Assistant(state ConversationProjection, data JsonElement, replay ReplayToolIntake?) ConversationProjection {
+            let turn = state.TurnOutput
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
             let requests = ProjectionField.Items(data, "toolRequests")
             if replay != nil && RejectedAssistantTools.Read(data, requests) is RejectedAssistantTools rejected {
-                replay.Reject(rejected)
+                replay.Reject(rejected, turn?.Scope)
                 return state
             }
             guard let rawText = ProjectionField.Text(data, "content") else { return state }
+            let correlation = ReplayToolScope.Read(data).Within(turn?.Scope)
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.PendingToolCalls
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
-                let correlation = if replay != nil { ReplayToolScope.Read(data) } else { nil }
+                let phase = if requests.Count > 1 && correlation.InteractionId != nil { Object() } else { nil }
                 for request in requests {
                     let id = ProjectionField.Text(request, "toolCallId")
                     if string.IsNullOrEmpty(id) {
@@ -216,12 +219,9 @@ internal class ConversationReducer {
                     let call = ReadCall(request, details, id)
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
-                    if call.Caller == nil {
-                        if correlation != nil { replay?.Issue(call, correlation) }
-                        let prior = index.GetValueOrDefault(id)
-                        let pending = prior ?? ImmutableList[ToolCall].Empty
-                        index = index.SetItem(id, pending.Add(call))
-                    }
+                    let key = ToolPairKey(id, call.Caller?.CallerId)
+                    let pending = index.GetValueOrDefault(key) ?? PendingToolMatches.Empty
+                    index = index.SetItem(key, pending.Issue(call, correlation.TurnId, correlation.InteractionId, phase))
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
                     let refusal = ProjectionField.Text(data, "refusal")
@@ -251,9 +251,7 @@ internal class ConversationReducer {
                 ReasoningWireField: ProjectionField.Text(data, "reasoningWireField"), Citations: ProjectionField.Get(data, "citations"),
                 OutputTokens: ProjectionField.Int(data, "outputTokens"),
                 GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
-            let turn = state.TurnOutput
-            let turnId = ProjectionField.Text(data, "turnId")
-            let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
+            let nextTurn = if turn == nil || correlation.ConflictsWith(turn.Scope) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
             let chat = state.ChatMessages.Add(message)
@@ -292,31 +290,32 @@ internal class ConversationReducer {
         }
 
         private func CompleteTool(state ConversationProjection, data JsonElement, replay ReplayToolIntake?) ConversationProjection {
-            if !string.IsNullOrEmpty(ProjectionField.Text(data, "programToolCallId")) { return state }
+            if ProjectionField.Text(data, "programToolCallId") != nil { return state }
             guard let id = ProjectionField.Text(data, "toolCallId") else { return state }
             if ProjectionField.Flag(data, "isUserRequested") == true {
                 let content = ToolResultProjection.RenderUserShell(data, state.UserRequestedCommands.GetValueOrDefault(id))
                 return state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(MessageRole.User, content)),
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
-            if state.PendingToolCalls.TryGetValue(id, out let pending) {
-                let success = ProjectionField.Flag(data, "success") == true
-                let correlation = if replay != nil { ReplayToolScope.Read(data) } else { nil }
-                if replay?.CanAccept(id, correlation!!) == false { return state }
-                let interactionMatch = replay?.MatchInteractionOnly(id, pending, correlation!!, success)
-                // The tool phase emits precomputed failures before executable results.
-                var occurrence = interactionMatch ?? pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success &&
-                    replay?.CanMatch(call, correlation!!) != false)
-                if interactionMatch == nil && !success && occurrence < 0 {
-                    occurrence = pending.FindIndex(call -> replay?.CanMatch(call, correlation!!) != false)
-                }
-                if occurrence < 0 { return state }
-                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
-                    ToolCallId: id, PairedCall: pending[occurrence])
-                replay?.Complete(pending[occurrence])
-                let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
-                let remaining = pending.RemoveAt(occurrence)
-                let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
+            let callerData = ProjectionField.Member(data, "responses_caller")
+            var caller ProgramCaller? = nil
+            if callerData.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) {
+                guard let callerId = ProjectionField.Text(callerData, "callerId") else { return state }
+                if ProjectionField.Text(callerData, "type") != "program" { return state }
+                caller = ProgramCaller(callerId)
+            }
+            let key = ToolPairKey(id, caller?.CallerId)
+            if state.PendingToolCalls.TryGetValue(key, out let pending) {
+                let correlation = ReplayToolScope.Read(data)
+                if replay?.CanAccept(key, correlation) == false { return state }
+                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id, Caller: caller)
+                let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
+                    correlation.TurnId, ProjectionField.Flag(data, "success") == true, state.ChatMessages,
+                    correlation.InteractionId, requireExactTurn: replay?.HasRejected(key) == true)
+                if object.ReferenceEquals(remaining, pending) { return state }
+                let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
+                let index = if remaining.Groups.IsEmpty { state.PendingToolCalls.Remove(key) }
+                    else { state.PendingToolCalls.SetItem(key, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }
             return state

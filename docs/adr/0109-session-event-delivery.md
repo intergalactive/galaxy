@@ -81,6 +81,16 @@ If no recipient remains eligible, release the raw reservation. Count each pendin
 hand-off, and keep at least one entry and one body charge until fan-out
 finishes. Both pools share one budget during the transition: if
 externalization grows the body beyond the remaining allowance, fail before
-handing it to any recipient, even a ready one. On admission overflow, fence
-delivery under the routing lock and schedule session close independently of
-the selection worker; publication does not wait for selection or close.
+handing it to any recipient, even a ready one. Equality fits for both limits.
+On raw admission, encoded-byte, pending-entry, or withdrawal-ledger overflow,
+latch the generation's delivery failure under the routing lock and schedule
+one close independently of the selection worker. An expired deadline is
+also latched as soon as the runtime confirms it under the routing lock.
+Publication does not wait for selection or close. A generation-local gate
+serializes fencing with the commit of both the idle and settlement records.
+The event writer does not take the routing lock for this commit. Message
+completion and listener callbacks run outside the gate after storing the
+pair. Publish one recording watermark so an attachment cannot seed its
+ledger between the two ordinals. If the fence wins, neither record is
+stored, even if close has not started. This is a delivery failure under
+Protocol §10.3, not a resync under §10.7.

@@ -55,3 +55,10 @@ possible without changing the existing ruleset.
 The base policy makes any PR that edits `ci.yml` a full-matrix change. Since
 GitHub still executes the PR's workflow definition, a change to that workflow
 can bypass its own enforcement and must be reviewed before merging.
+
+## Update (2026-12-24)
+
+The full matrix, including the fallback and `ci:full`, covers the seven RIDs
+in [ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24).
+`ci:osx-x64` no longer selects a target. The three default PR RIDs, the
+base-policy safety checks, and the required `gate` check are unchanged.

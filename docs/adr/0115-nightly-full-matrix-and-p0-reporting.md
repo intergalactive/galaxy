@@ -48,3 +48,11 @@ The full matrix consumes runner time once a night instead of being required on
 every PR. Repeated failures do not create an issue every night. Failures with no
 test identity available group by step, so distinct causes in the same step
 can share an issue.
+
+## Update (2026-12-24)
+
+Full nightlies cover the seven supported RIDs in
+[ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24).
+The reporter reconciles issues for supported RID legs and still reports
+other required nightly jobs. It does not file new Intel Mac issues or treat
+retirement as recovery. The P0 and deduplication policies are unchanged.

@@ -45,8 +45,8 @@ internal class RpcEmitter {
             output.Line("        let outgoing = LookupOutgoing(method)")
             output.Line("        return if incoming != nil && outgoing != nil { nil } else { incoming ?? outgoing }")
             output.Line("    }")
-            output.Line("    public func LookupIncoming(method string) $kind? -> entries.GetValueOrDefault((method, true))")
-            output.Line("    public func LookupOutgoing(method string) $kind? -> entries.GetValueOrDefault((method, false))")
+            output.Line("    public func LookupIncoming(method string) $kind? -> entries.TryGetValue((method, true), out let route) ? route : nil")
+            output.Line("    public func LookupOutgoing(method string) $kind? -> entries.TryGetValue((method, false), out let route) ? route : nil")
             output.Line("    private func Create() $dictionary {")
             output.Line("        let result = $dictionary()")
             for leaf in methods {

@@ -132,3 +132,12 @@ topology, and mechanically validate spike verdicts and result artifacts.
 - Silently unexecuted OS-gated tests cause CI failure in the `os-coverage` job.
 - Future spike slices (`P00.03+`) reuse `.github/workflows/spike.yml` and are
   mechanically gated by `galaxy-spikecheck` against `ci/runners.md`.
+
+## Update (2026-12-24)
+
+Galaxy no longer supports Intel Macs (`osx-x64`) because Apple is ending
+support for them. The supported build, test, publish, and spike matrix is now
+`linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `osx-arm64`,
+`win-x64`, and `win-arm64`. Future packages target only these seven RIDs.
+Historical spike verdicts and checkpoint evidence retain their original
+targets. They do not define the live runner matrix.

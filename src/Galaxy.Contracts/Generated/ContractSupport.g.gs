@@ -5,6 +5,7 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
@@ -15,6 +16,15 @@ import System.Text.RegularExpressions
 import System.Text.Unicode
 import System.Threading
 import System.Threading.Tasks
+
+internal class ContractReferenceComparer[T class] : IEqualityComparer[T] {
+    shared {
+        internal let Instance IEqualityComparer[T] = ContractReferenceComparer[T]()
+    }
+
+    public func Equals(x T?, y T?) bool -> Object.ReferenceEquals(x, y)
+    public func GetHashCode(value T) int32 -> RuntimeHelpers.GetHashCode(value)
+}
 
 // Requests and notifications enqueue synchronously, in call order. Undefined
 // means no params member. Registrations are keyed by method and optional session.
@@ -59,7 +69,8 @@ internal shared class ContractValidation {
     )
 
     internal func RequireWriterPayload(tag string, data JsonElement, parameter string) {
-        ArgumentException.ThrowIfNullOrEmpty(tag)
+        if tag == nil { throw ArgumentNullException("tag") }
+        if tag.Length == 0 { throw ArgumentException("Event tag must not be empty.", "tag") }
         if data.ValueKind != JsonValueKind.Object {
             throw ArgumentException("Event data must be an object.", parameter)
         }
@@ -82,21 +93,21 @@ internal shared class ContractValidation {
         if value.ValueKind != JsonValueKind.String { return true }
         guard let text = ReadString(value) else { return false }
         if !rfc3339.IsMatch(text) ||
-           !DateOnly.TryParseExact(text.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out let date) {
+           !DateTime.TryParseExact(text.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out let date) {
             return false
         }
         if text[17] != '6' { return true }
         // A leap second can occur only in the final UTC minute of a month.
         // The full calendar range exceeds Int32 when expressed in minutes.
-        var minute = int64(date.DayNumber) * 1440 + int64(TwoDigits(text, 11)) * 60 + int64(TwoDigits(text, 14))
+        var minute = date.Ticks / TimeSpan.TicksPerMinute + int64(TwoDigits(text, 11)) * 60 + int64(TwoDigits(text, 14))
         if !(text[text.Length - 1] is 'Z' or 'z') {
             let offset = text.Length - 6
             let minutes = int64(TwoDigits(text, offset + 1)) * 60 + int64(TwoDigits(text, offset + 4))
             minute += if text[offset] == '-' { minutes } else { -minutes }
         }
         let utcDay = minute / 1440
-        if minute < 0 || minute % 1440 != 1439 || utcDay > int64(DateOnly.MaxValue.DayNumber) { return false }
-        let utcDate = DateOnly.FromDayNumber(int32(utcDay))
+        if minute < 0 || minute % 1440 != 1439 || utcDay > DateTime.MaxValue.Ticks / TimeSpan.TicksPerDay { return false }
+        let utcDate = DateTime(utcDay * TimeSpan.TicksPerDay)
         return utcDate.Day == DateTime.DaysInMonth(utcDate.Year, utcDate.Month)
     }
 
@@ -126,7 +137,7 @@ internal shared class ContractValidation {
                     try {
                         name = "decoded:" + reader.GetString()!!
                     } catch (InvalidOperationException) {
-                        name = "opaque:" + Encoding.UTF8.GetString(reader.ValueSpan)
+                        name = "opaque:" + Encoding.UTF8.GetString(reader.ValueSpan.ToArray())
                     }
                     if !objects.Peek().Add(name) { return true }
                 }
@@ -198,9 +209,8 @@ internal shared class ContractValidation {
         if reader.TokenType != JsonTokenType.Number {
             throw JsonException("Expected 64-bit signed integer JSON number.")
         }
-        if reader.TryGetInt64(out let value) {
-            return value
-        }
+        try { return reader.GetInt64() }
+        catch (FormatException) { }
         let raw = JsonElement.ParseValue(ref reader)
         if ContractValidation.TryIntegralDecimal(raw, out let number) &&
            number >= decimal(int64.MinValue) &&
@@ -214,9 +224,8 @@ internal shared class ContractValidation {
         if reader.TokenType != JsonTokenType.Number {
             throw JsonException("Expected 64-bit unsigned integer JSON number.")
         }
-        if reader.TryGetUInt64(out let value) {
-            return value
-        }
+        try { return reader.GetUInt64() }
+        catch (FormatException) { }
         let raw = JsonElement.ParseValue(ref reader)
         if ContractValidation.TryIntegralDecimal(raw, out let number) &&
            number >= 0m &&
@@ -328,7 +337,7 @@ internal shared class EventDataTransform {
             }
             default: {
                 let raw = element.GetRawText()
-                node = JsonNode.Parse(if raw.Contains("\\u", StringComparison.Ordinal) { ContractWire.SanitizeLoneSurrogates(raw) } else { raw })
+                node = JsonNode.Parse(if raw.IndexOf("\\u", StringComparison.Ordinal) >= 0 { ContractWire.SanitizeLoneSurrogates(raw) } else { raw })
             }
         }
         if node != nil && origins != nil { origins.Add(node, element) }
@@ -336,7 +345,7 @@ internal shared class EventDataTransform {
     }
 
     internal func Apply(raw JsonElement, transform Func[JsonNode?, JsonNode?]) JsonElement {
-        let origins = Dictionary[JsonNode, JsonElement](ReferenceEqualityComparer.Instance)
+        let origins = Dictionary[JsonNode, JsonElement](ContractReferenceComparer[JsonNode].Instance)
         let edited = transform(Project(raw, origins))
         return JsonElement.Parse(Patch(edited, origins))
     }
@@ -464,7 +473,7 @@ internal shared class ContractWire {
             }
             return value!!
         } catch (JsonException) {
-            if !text.Contains("\\u", StringComparison.Ordinal) { rethrow }
+            if text.IndexOf("\\u", StringComparison.Ordinal) < 0 { rethrow }
             let sanitized = SanitizeLoneSurrogates(text)
             if sanitized == text { rethrow }
             let fallback = JsonSerializer.Deserialize(sanitized, info)
@@ -473,7 +482,7 @@ internal shared class ContractWire {
             }
             return fallback!!
         } catch (InvalidOperationException) {
-            if !text.Contains("\\u", StringComparison.Ordinal) { rethrow }
+            if text.IndexOf("\\u", StringComparison.Ordinal) < 0 { rethrow }
             let sanitized = SanitizeLoneSurrogates(text)
             if sanitized == text { rethrow }
             let fallback = JsonSerializer.Deserialize(sanitized, info)
@@ -518,7 +527,7 @@ internal shared class ContractWire {
                 name = reader.GetString()
             } catch (InvalidOperationException) {
                 // Decode a repaired name only for classification; retained bytes stay opaque.
-                let rawName = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
+                let rawName = "\"" + Encoding.UTF8.GetString(reader.ValueSpan.ToArray()) + "\""
                 name = JsonElement.Parse(SanitizeLoneSurrogates(rawName)).GetString()
             }
             let _ = reader.Read()
@@ -673,7 +682,7 @@ internal shared class ContractWire {
         ObserveFault(pending)
         // Register after WaitAsync so cancellation notifies the transport before
         // the cancelled wait can dispose the registration. Never cover decoding.
-        let response = pending.WaitAsync(token)
+        let response = pending.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token)
         // Register may invoke the notification synchronously and throw before the await.
         ObserveFault(response, pending)
         using let registration = token.Register(() -> {
@@ -778,9 +787,11 @@ internal shared class ContractWire {
 
     private func WriteMember(output Stream, name string, value []uint8) {
         output.WriteByte(34)
-        output.Write(JsonEncodedText.Encode(name).EncodedUtf8Bytes)
-        output.Write(Encoding.UTF8.GetBytes("\":"))
-        output.Write(value)
+        let encoded = JsonEncodedText.Encode(name).EncodedUtf8Bytes.ToArray()
+        output.Write(encoded, 0, encoded.Length)
+        output.WriteByte(34)
+        output.WriteByte(58)
+        output.Write(value, 0, value.Length)
     }
 
     internal async func CompleteAsync(result Task) Task[JsonElement] {

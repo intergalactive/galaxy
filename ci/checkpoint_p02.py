@@ -25,7 +25,7 @@ WIRE_SCENARIOS = frozenset({
 })
 RIDS = (
     "linux-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64",
-    "osx-x64", "osx-arm64", "win-x64", "win-arm64",
+    "osx-arm64", "win-x64", "win-arm64",
 )
 TRX = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 

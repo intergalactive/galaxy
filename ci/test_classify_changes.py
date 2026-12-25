@@ -29,7 +29,7 @@ class ClassifyChangesTests(unittest.TestCase):
 
     def test_docs_and_exact_maintainer_labels(self):
         docs = ["docs/adr/example.md", "README.md"]
-        self.assertEqual((), select_rids(docs, ["ci:unknown", "CI:full", "ci:osx-arm64-extra"]))
+        self.assertEqual((), select_rids(docs, ["ci:unknown", "CI:full", "ci:osx-arm64-extra", "ci:osx-x64"]))
         self.assertEqual(("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64", "win-arm64"),
                          select_rids(docs, ["ci:win-arm64", "ci:osx-arm64", "ci:win-x64"]))
         self.assertEqual(RIDS, select_rids(docs, ["ci:full"]))
@@ -69,7 +69,7 @@ class ClassifyChangesTests(unittest.TestCase):
             gated.write_text("example edit\n")
             head = commit()
             event = root / ".git/event.json"
-            event.write_text('{"pull_request":{"labels":[{"name":"ci:osx-x64"}]}}')
+            event.write_text('{"pull_request":{"labels":[{"name":"ci:osx-arm64"}]}}')
             output = root / ".git/plan-output"
 
             def plan(before, after):
@@ -86,7 +86,7 @@ class ClassifyChangesTests(unittest.TestCase):
 
             for before, after, expected in (
                 (base, untagged, RIDS), (untagged, renamed, RIDS),
-                (renamed, head, ("linux-x64", "linux-musl-arm64", "osx-x64", "win-x64")),
+                (renamed, head, ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")),
             ):
                 self.assertEqual(list(expected), json.loads(plan(before, after)["selected_rids"]))
 

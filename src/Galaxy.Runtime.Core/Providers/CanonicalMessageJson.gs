@@ -49,7 +49,8 @@ internal class CanonicalMessageJson {
                 ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"),
                 EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),
                 Citations: ReadObject(value, "citations")?.Clone(), OutputTokens: tokens,
-                GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source)
+                GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source,
+                Caller: ToolRecords.ReadCaller(value))
         }
 
         internal func Write(writer Utf8JsonWriter, message CanonicalMessage, modelVisible bool = false) {
@@ -77,6 +78,7 @@ internal class CanonicalMessageJson {
                 writer.WriteEndArray()
             }
             WriteString(writer, "tool_call_id", message.ToolCallId)
+            ToolRecords.WriteCaller(writer, message.Caller)
             WriteString(writer, "reasoning_text", message.ReasoningText)
             WriteString(writer, "reasoning_opaque", message.ReasoningOpaque)
             if let envelope = message.ReasoningBlocks {

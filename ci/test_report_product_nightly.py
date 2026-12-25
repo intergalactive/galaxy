@@ -332,11 +332,15 @@ class ProductNightlyTests(unittest.TestCase):
         self.open_issue(flaky=True)
         self.move(53, [job("linux-x64 (native)", "success"), job("win-x64 (native)", "failure", job_id=2)])
         self.history = [run(52, attempt=2)]
-        self.jobs[(52, 2)] = [job("osx-x64 (native)", "success")]
+        self.jobs[(52, 2)] = [job("osx-arm64 (native)", "success")]
         self.jobs[(52, 1)] = [job("linux-x64 (native)", "success"), job("win-x64 (native)", "success", job_id=521)]
         [(path, payload)] = self.plan()
         self.assertEqual("issues", path)
         self.assertIn("/job/521", payload["body"])
+
+    def test_retired_rid_does_not_open_a_nightly_issue(self):
+        self.move(53, [job("osx-x64 (native)", "failure"), job("osx-arm64 (native)", "success", job_id=2)])
+        self.assertEqual([], self.plan())
 
     def test_theory_rows_remain_distinct_and_match_console_fallback(self):
         self.trx = trx_archive("""<TestRun xmlns="urn:trx"><Results>

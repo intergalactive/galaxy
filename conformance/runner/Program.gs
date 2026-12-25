@@ -30,7 +30,7 @@ async func Main(args []string) Task[int32] {
         }
         if (!selftest && key == "--strict-coverage") || (args[0] == "validate" && key == "--write-coverage") {
             options.Add(key, "")
-        } else if (key == "--root" ||
+        } else if (key == "--root" || (args[0] == "validate" && key == "--coverage-fragment") ||
                    (run && (key == "--driver" || key == "--sdk" || key == "--junit" || key == "--peer" ||
                             key == "--tier" || key == "--step-timeout-ms")) ||
                    (selftest && (key == "--driver" || key == "--peer" || key == "--junit" || key == "--scenario" || key == "--schema-bundle"))) &&
@@ -99,7 +99,8 @@ func LoadSuite(options Dictionary[string, string]) ConformanceSuite? {
     try {
         let suite = ConformanceSuite(options.GetValueOrDefault("--root", "conformance"))
         let strict = options.ContainsKey("--strict-coverage")
-        suite.CheckCoverage(options.ContainsKey("--write-coverage"), strict)
+        suite.CheckCoverage(options.ContainsKey("--write-coverage"), strict, options.GetValueOrDefault("--coverage-fragment"))
+        // Keep the status line stable; coverage.json is the logical merged view.
         Console.WriteLine("Validated ${suite.Scenarios.Count} scenario(s); coverage.json verified.")
         if suite.Missing.Count > 0 {
             Console.WriteLine("Uncovered required sections (report only): " + string.Join(", ", suite.Missing))
@@ -144,7 +145,7 @@ async func ReportExitAsync(run Task[int32]) Task[int32] {
 
 func Usage() int32 {
     Console.Error.WriteLine("golden --update <capture.json> <name.request.golden.json>")
-    Console.Error.WriteLine("validate [--root conformance] [--write-coverage] [--strict-coverage]")
+    Console.Error.WriteLine("validate [--root conformance] [--write-coverage [--coverage-fragment <slice>.json]] [--strict-coverage]")
     Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] [--step-timeout-ms <ms>] --junit <file>")
     Console.Error.WriteLine("selftest [--root conformance] --driver <path> --peer <path> [--scenario <path>] [--schema-bundle <path>] --junit <file>")
     return 2

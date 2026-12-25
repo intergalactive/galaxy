@@ -575,6 +575,29 @@ public class SessionEventDeliveryTests {
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiting.WaitAsync(watchdog))
     }
 
+    @Fact
+    public async func AttachmentDuringIdleCommitReceivesBothRecords() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let events = session.Route!!.Events
+        let stored = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let resume = ManualResetEventSlim(false)
+        events.IdlePairPauseForTest = (stored, resume)
+        let writing = Task.Run[RecordedSessionEvent](() -> events.EmitSessionIdleAsync(false, "interactive", CancellationToken.None))
+        try {
+            await stored.Task.WaitAsync(watchdog)
+            let _ = await Task.Run[SessionAttachment](() -> connection.AttachSession(session)).WaitAsync(watchdog)
+        } finally {
+            resume.Set()
+            let _ = await writing.WaitAsync(watchdog)
+        }
+
+        Assert.Equal("session.idle", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.Equal("session.run_settled", (await NextEvent(frames)).GetProperty("type").GetString())
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

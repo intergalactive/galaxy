@@ -88,6 +88,8 @@ independently of the selection worker; publication does not wait for
 selection or close. A generation-local gate serializes fencing with the
 commit of both the idle and settlement records. The event writer does not
 take the routing lock for this commit. Message completion and listener
-callbacks run after the pair is stored and outside the gate. If the fence
-wins, neither record is stored, even if close has not started. This is a
-delivery failure under Protocol §10.3, not a resync under §10.7.
+callbacks run after the pair is stored and outside the gate. Publish the
+recording watermark once for the pair, so an attachment cannot seed its
+ledger between the two ordinals. If the fence wins, neither record is
+stored, even if close has not started. This is a delivery failure under
+Protocol §10.3, not a resync under §10.7.

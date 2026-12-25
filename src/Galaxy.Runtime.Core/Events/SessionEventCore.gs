@@ -61,6 +61,7 @@ internal class SessionEventCore : IDisposable {
     private var modifiedAt DateTimeOffset
     private var lastSteeringMessageId string?
     internal var BeforeIdleCommitForTest Action? = nil
+    internal var IdlePairPauseForTest (TaskCompletionSource, ManualResetEventSlim)? = nil
 
     internal init(key RegistryKey, writeLock RecursiveReadWriteLock, clock TimeProvider, isCurrent Func[bool],
                   publisher RecordedEventPublisher? = nil,
@@ -364,8 +365,17 @@ internal class SessionEventCore : IDisposable {
                                 timestamp DateTimeOffset, records List[RecordedSessionEvent]) {
         lock stateLock {
             modifiedAt = timestamp
-            records.Add(StoreRecord(idle, ticket, projected))
-            records.Add(StoreRecord(settlement, ticket, afterReceipt))
+            let idleOrdinal = ordinal + 1L
+            let settlementOrdinal = idleOrdinal + 1L
+            records.Add(StoreRecordLocked(idle, ticket, projected, idleOrdinal))
+            if let pause = IdlePairPauseForTest {
+                let (stored, resume) = pause
+                let _ = stored.TrySetResult()
+                resume.Wait()
+            }
+            records.Add(StoreRecordLocked(settlement, ticket, afterReceipt, settlementOrdinal))
+            // Attachments seed their delivery ledgers without taking the state lock.
+            Volatile.Write(ref ordinal, settlementOrdinal)
         }
     }
 
@@ -378,8 +388,8 @@ internal class SessionEventCore : IDisposable {
     private func Record(prepared Prepared, ticket PublicationTicket, projected ConversationProjection) RecordedSessionEvent {
         let input = prepared.Input
         let envelope = prepared.Envelope
+        let nextOrdinal = ordinal + 1L
         if envelope.Type == Externalizer.SkillRef {
-            let nextOrdinal = ordinal + 1L
             if let id = EventEmissionFields.Text(envelope.Data, "contentId") {
                 // A writer may address a body by its pre-redaction text. Rebind such a reference to the stored body
                 // so the durable log resolves on its own; exact stored matches are never rewritten.
@@ -403,41 +413,43 @@ internal class SessionEventCore : IDisposable {
             let messageId = EventEmissionFields.Text(input.Data, "messageId")
             if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
         }
-        let record = StoreRecord(prepared, ticket, projected)
+        var record RecordedSessionEvent
+        lock stateLock {
+            record = StoreRecordLocked(prepared, ticket, projected, nextOrdinal)
+            Volatile.Write(ref ordinal, nextOrdinal)
+        }
         NotifyRecorded(prepared, record)
         return record
     }
 
-    private func StoreRecord(prepared Prepared, ticket PublicationTicket, projected ConversationProjection) RecordedSessionEvent {
+    private func StoreRecordLocked(prepared Prepared, ticket PublicationTicket,
+                                   projected ConversationProjection, recordOrdinal int64) RecordedSessionEvent {
         let input = prepared.Input
         let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls, assets)
-        lock stateLock {
-            if record.Ephemeral {
-                if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
-                    let evicted = ephemeralEvents.Dequeue()
-                    evictedThrough = evicted.Ordinal
-                    if evicted.Publication.IsCompleted { let _ = ephemeralById.Remove(evicted.Id) }
-                }
-                ephemeralEvents.Enqueue(record)
-                ephemeralById[record.Id] = record
-            } else {
-                positions.Add(record.Id, durable.Count)
-                durable.Add(record)
-                if record.Type is "skill.invoked" or "skill.context_delivered" {
-                    if let body = EventEmissionFields.Text(envelope.Data, "content") {
-                        let original = EventEmissionFields.Text(input.Data, "content") ?? body
-                        let inline = InlineSkillBody(record.Ordinal, body, original.Length)
-                        let _ = skillBodies.TryAdd(SkillContentId(body), inline)
-                        if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
-                    }
-                }
-                if workingConversation != nil { workingConversation = projected }
-                else { conversation = projected }
+        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets)
+        if record.Ephemeral {
+            if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
+                let evicted = ephemeralEvents.Dequeue()
+                evictedThrough = evicted.Ordinal
+                if evicted.Publication.IsCompleted { let _ = ephemeralById.Remove(evicted.Id) }
             }
-            Volatile.Write(ref ordinal, record.Ordinal)
+            ephemeralEvents.Enqueue(record)
+            ephemeralById[record.Id] = record
+        } else {
+            positions.Add(record.Id, durable.Count)
+            durable.Add(record)
+            if record.Type is "skill.invoked" or "skill.context_delivered" {
+                if let body = EventEmissionFields.Text(envelope.Data, "content") {
+                    let original = EventEmissionFields.Text(input.Data, "content") ?? body
+                    let inline = InlineSkillBody(record.Ordinal, body, original.Length)
+                    let _ = skillBodies.TryAdd(SkillContentId(body), inline)
+                    if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
+                }
+            }
+            if workingConversation != nil { workingConversation = projected }
+            else { conversation = projected }
         }
         return record
     }

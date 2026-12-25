@@ -303,10 +303,13 @@ internal class ConversationReducer {
                 let success = ProjectionField.Flag(data, "success") == true
                 let correlation = if replay != nil { ReplayToolScope.Read(data) } else { nil }
                 if replay?.CanAccept(id, correlation!!) == false { return state }
+                let interactionMatch = replay?.MatchInteractionOnly(id, pending, correlation!!, success)
                 // The tool phase emits precomputed failures before executable results.
-                var occurrence = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success &&
+                var occurrence = interactionMatch ?? pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success &&
                     replay?.CanMatch(call, correlation!!) != false)
-                if !success && occurrence < 0 { occurrence = pending.FindIndex(call -> replay?.CanMatch(call, correlation!!) != false) }
+                if interactionMatch == nil && !success && occurrence < 0 {
+                    occurrence = pending.FindIndex(call -> replay?.CanMatch(call, correlation!!) != false)
+                }
                 if occurrence < 0 { return state }
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
                     ToolCallId: id, PairedCall: pending[occurrence])

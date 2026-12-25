@@ -431,13 +431,17 @@ public class ConversationProjectionTests {
         let records = []RecordReadResult{
             ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"valid\",\"content\":\"keep\",\"turnId\":\"old\"," +
                 "\"interactionId\":\"valid\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
-            ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"skipped\",\"content\":\"skip\"," +
+            ReplayRecord(reader, 1, "assistant.turn_start", "{\"turnId\":\"\",\"interactionId\":\"stale\"}"),
+            ReplayRecord(reader, 2, "assistant.turn_end", "{\"turnId\":\"\"}"),
+            ReplayRecord(reader, 3, "assistant.message", "{\"messageId\":\"skipped\",\"content\":\"skip\"," +
                 "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"},{\"name\":\"write\"}]" + rejectedScope + "}"),
-            ReplayRecord(reader, 2, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"old\",\"success\":true," +
+            ReplayRecord(reader, 4, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"old\",\"success\":true," +
                 "\"result\":{\"content\":\"ambiguous\"}}"),
-            ReplayRecord(reader, 3, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"old\",\"interactionId\":\"valid\"," +
+            ReplayRecord(reader, 5, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"old\",\"interactionId\":\"valid\"," +
                 "\"success\":true,\"result\":{\"content\":\"matched\"}}")
         }
+        Assert.Equal(RecordClassification.Keep, records[1].Classification)
+        Assert.Equal(RecordClassification.Keep, records[2].Classification)
         let state = ConversationReducer.ReplayDurable(records)
         let valid = Assert.Single(state.ChatMessages[0].ToolCalls!!)
         if canPair {
@@ -448,6 +452,51 @@ public class ConversationProjectionTests {
             Assert.Single(state.ChatMessages)
             Assert.Same(valid, Assert.Single(state.PendingToolCalls["x"]))
         }
+    }
+
+    @Theory
+    @InlineData(",\"interactionId\":\"other\"", "rejected", true)
+    @InlineData(",\"interactionId\":\"valid\"", "rejected", false)
+    @InlineData("", "rejected", false)
+    @InlineData(",\"interactionId\":\"other\"", "valid", false)
+    public func InteractionOnlyCompletionRequiresOneCompatibleOccurrence(otherInteraction string, rejectedInteraction string, canPair bool) {
+        let reader = EventEnvelopeReader()
+        let records = []RecordReadResult{
+            ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"other\",\"content\":\"other\",\"turnId\":\"old\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]" + otherInteraction + "}"),
+            ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"skipped\",\"content\":\"skip\",\"interactionId\":\"$rejectedInteraction\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"},{\"name\":\"write\"}]}"),
+            ReplayRecord(reader, 2, "assistant.message", "{\"messageId\":\"valid\",\"content\":\"valid\",\"interactionId\":\"valid\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 3, "tool.execution_complete", "{\"toolCallId\":\"x\",\"interactionId\":\"valid\",\"success\":true," +
+                "\"result\":{\"content\":\"matched\"}}")
+        }
+        let state = ConversationReducer.ReplayDurable(records)
+        Assert.Equal(if canPair { 3 } else { 2 }, state.ChatMessages.Count)
+        if canPair {
+            Assert.Equal("matched", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+            Assert.Same(Assert.Single(state.ChatMessages[1].ToolCalls!!), state.ChatMessages[2].PairedCall)
+            Assert.Same(Assert.Single(state.ChatMessages[0].ToolCalls!!), Assert.Single(state.PendingToolCalls["x"]))
+        } else { Assert.Equal(2, state.PendingToolCalls["x"].Count) }
+    }
+
+    @Fact
+    public func RejectedInterruptedAssistantDoesNotClaimCompletion() {
+        let reader = EventEnvelopeReader()
+        let records = []RecordReadResult{
+            ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"valid\",\"content\":\"keep\",\"turnId\":\"same\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"interrupted\",\"content\":\"skip\",\"turnId\":\"same\"," +
+                "\"interrupted\":true,\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"},{\"toolCallId\":\"\",\"name\":\"write\"}]}"),
+            ReplayRecord(reader, 2, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"same\",\"success\":true," +
+                "\"result\":{\"content\":\"matched\"}}")
+        }
+        Assert.Equal(RecordClassification.Invalid, records[1].Classification)
+        Assert.Null(records[1].Envelope)
+        let state = ConversationReducer.ReplayDurable(records)
+        Assert.Equal(2, state.ChatMessages.Count)
+        Assert.Equal("matched", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Same(Assert.Single(state.ChatMessages[0].ToolCalls!!), state.ChatMessages[1].PairedCall)
     }
 
     private func ReplayRecord(reader EventEnvelopeReader, position int32, kind string, data string) RecordReadResult {

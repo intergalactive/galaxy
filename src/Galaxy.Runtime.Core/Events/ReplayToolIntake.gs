@@ -34,10 +34,12 @@ internal data class RejectedAssistantTools(Scope ReplayToolScope, Ids IReadOnlyL
             }
             if !invalid { return nil }
             let ids = List[string]()
-            for request in requests {
-                let id = ProjectionField.Text(request, "toolCallId")
-                if !string.IsNullOrEmpty(id) && ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId") == nil {
-                    ids.Add(id)
+            if ProjectionField.Flag(data, "interrupted") != true {
+                for request in requests {
+                    let id = ProjectionField.Text(request, "toolCallId")
+                    if !string.IsNullOrEmpty(id) && ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId") == nil {
+                        ids.Add(id)
+                    }
                 }
             }
             return RejectedAssistantTools(ReplayToolScope.Read(data), ids.AsReadOnly())
@@ -53,7 +55,7 @@ internal sealed class ReplayToolIntake {
     internal func ObserveTurn(envelope SessionEventEnvelope) {
         if envelope.Ephemeral == true || !string.IsNullOrEmpty(envelope.AgentId) { return }
         if envelope.Type == "assistant.turn_start" { active = ReplayToolScope.Read(envelope.Data) }
-        else if envelope.Type == "assistant.turn_end" && ProjectionField.Text(envelope.Data, "turnId") == active?.TurnId {
+        else if envelope.Type == "assistant.turn_end" && ReplayToolScope.Read(envelope.Data).TurnId == active?.TurnId {
             active = nil
         }
     }
@@ -80,12 +82,11 @@ internal sealed class ReplayToolIntake {
 
     internal func Issue(call ToolCall, correlation ReplayToolScope) {
         let resolved = Resolve(correlation)
-        if resolved.TurnId != nil { issued.Add(call, resolved) }
+        if resolved.TurnId != nil || resolved.InteractionId != nil { issued.Add(call, resolved) }
     }
 
     internal func CanAccept(id string, completion ReplayToolScope) bool {
         if !rejected.TryGetValue(id, out let scopes) { return true }
-        if completion.TurnId == nil { return false }
         // Missing correlation is not evidence that the completion belongs to another occurrence.
         for skipped in scopes {
             if !skipped.ConflictsWith(completion) { return false }
@@ -96,6 +97,24 @@ internal sealed class ReplayToolIntake {
     internal func CanMatch(call ToolCall, completion ReplayToolScope) bool ->
         !rejected.ContainsKey(call.Id) || (issued.TryGetValue(call, out let correlation) &&
             correlation.TurnId == completion.TurnId && !correlation.ConflictsWith(completion))
+
+    internal func MatchInteractionOnly(id string, pending IReadOnlyList[ToolCall], completion ReplayToolScope,
+                                       success bool) int32? {
+        // A nil result leaves ordinary occurrence matching in place; -1 is an inconclusive match.
+        if completion.TurnId != nil || completion.InteractionId == nil || !rejected.ContainsKey(id) { return nil }
+        var match = -1
+        for i in 0 ... pending.Count {
+            let call = pending[i]
+            if success && call.PrecomputedFailure != nil { continue }
+            let interaction = issued.GetValueOrDefault(call)?.InteractionId
+            if interaction == nil { return -1 }
+            if interaction == completion.InteractionId {
+                if match >= 0 { return -1 }
+                match = i
+            }
+        }
+        return match
+    }
 
     internal func Complete(call ToolCall) { let _ = issued.Remove(call) }
 }

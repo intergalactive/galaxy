@@ -27,7 +27,7 @@ import Xunit
 public class SessionKernelTests {
     private let watchdog TimeSpan = TestLiveness.Watchdog
     private let providerOptions JsonElement = JsonElement.Parse(
-        "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
+        "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
 
     private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil,
                                 dataDirectory string? = nil, requestHooks RequestPipelineHooks? = nil) EngineScope {
@@ -88,7 +88,8 @@ public class SessionKernelTests {
         using let owner = engine.OpenConnection(authenticated: true)
         using let requester = engine.OpenConnection(authenticated: true)
         let name = "provider-create"
-        let options = "{\"sessionId\":\"$name\",\"availableTools\":[],\"provider\":{\"modelId\":\"gpt-4o\"}"
+        let options = "{\"sessionId\":\"$name\",\"availableTools\":[]," +
+            "\"provider\":{\"modelId\":\"gpt-4o\",\"baseUrl\":\"https://provider.invalid/v1\"}"
         if adopt { let _ = await CreateAsync(owner, options + ",\"model\":\"gpt-4o\"}") }
         let existing = engine.FindSession(name)
         let model = if emptyModel { ",\"model\":\"\"" } else { "" }
@@ -1086,7 +1087,7 @@ public class SessionKernelTests {
             .Where(field -> field.FieldType == marker || field.FieldType.GetElementType() == marker).ToArray()
         Assert.NotEmpty(credentials)
         using let engine = OpenTestEngine()
-        let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\",\"headers\":{\"X-Private\":\"test-header\"}}}")
+        let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\",\"headers\":{\"X-Private\":\"test-header\"}}}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let configuration = session.Route!!.Model.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration
         let json = JsonSerializerOptions{TypeInfoResolver: DefaultJsonTypeInfoResolver()}

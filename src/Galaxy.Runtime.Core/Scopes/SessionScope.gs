@@ -80,7 +80,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Repository = repository
         ModelSelection = selection
         Providers = ProviderRegistry(if provider == nil { Array.Empty[ProviderInstance]() } else {
-            []ProviderInstance{ProviderInstance(provider.Type, provider, selection.Model, named: false)}
+            []ProviderInstance{ProviderInstance.Single(provider, selection.Model)}
         }, engine.Fetch.Admission, engine.Process.Catalog)
         TurnLoop = turnLoop
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }

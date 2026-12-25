@@ -303,7 +303,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let requested = provider?.Model ?? SessionProviderOptions.ExplicitModel(sessionOptions) ?? construction?.Model
             SessionProviderOptions.RequireTopLevelModel(requested, plan, Process.Catalog)
             let selection = ModelSelection.Resolve(Process.Catalog, plan != nil, sessionModel: requested,
-                singleProvider: plan, configModel: settingsResolution.NamedModel)
+                singleProvider: if plan == nil { nil } else { ProviderInstance.Single(plan) },
+                configModel: settingsResolution.NamedModel)
             if selection.Model != requested {
                 SessionProviderOptions.RequireTopLevelModel(selection.Model, plan, Process.Catalog)
             }

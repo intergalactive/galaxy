@@ -112,7 +112,8 @@ public class NamedProviderTests {
             "{\"providers\":[{\"name\":\"gated\",\"type\":\"$type\"}]," +
             "\"models\":[{\"provider\":\"gated\",\"id\":\"first\"},{\"provider\":\"gated\",\"id\":\"second\"}]}")
         await using let engine = OpenEngine(source, captureHostLogs: true)
-        using let registry = engine.OpenServerProviderRegistry()
+        Assert.True(engine.Process.Logging.TryRegisterHostSink())
+        let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let logs = engine.HostEvents.LogRecords!!
         let warnings = List[string]()
         while logs.TryRead(out let record) {
@@ -120,7 +121,7 @@ public class NamedProviderTests {
             if message.StartsWith("Skipped provider", StringComparison.Ordinal) { warnings.Add(message) }
         }
         Assert.Equal("Skipped provider \"gated\": the $type provider type is off (feature flag $flag).", Assert.Single(warnings))
-        Assert.Empty(registry.ListModels())
+        Assert.Empty(session.Providers.ListModels())
     }
 
     @Fact

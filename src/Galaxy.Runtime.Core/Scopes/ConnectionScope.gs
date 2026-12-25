@@ -711,7 +711,10 @@ internal class ConnectionScope : IDisposable {
         switch output.TryEnqueueForDelivery(ReadOnlyMemory[uint8]((body.Clone() as []uint8)!!), clock, start,
             Limits.SessionHostEventDeliveryDeadline, CancellationToken.None, CancellationToken.None) {
             case OutboundEnqueueResult.Queued { target.LastDeliveredSequence = ordinal }
-            case OutboundEnqueueResult.Expired { throw SessionEventDelivery.DeadlineExceeded() }
+            case OutboundEnqueueResult.Expired {
+                target.Session.EventDelivery.FailAtDeadlineLocked()
+                return false
+            }
             default {}
         }
         return true

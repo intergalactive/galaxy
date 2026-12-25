@@ -58,7 +58,7 @@ internal class ModelConversation {
                             let slot = ToolPairSlot(call)
                             slots.Add(slot)
                             issued[call] = slot
-                            if !call.UiOnly && !call.ExecutionSuppressed {
+                            if !call.UiOnly && ToolCompletionMatching.CanReceiveCompletion(call) {
                                 Enqueue(pending, ToolPairKey(call.Id, call.Caller?.CallerId), slot)
                             }
                         }
@@ -69,7 +69,7 @@ internal class ModelConversation {
                     if let id = message.ToolCallId {
                         let key = ToolPairKey(id, message.Caller?.CallerId)
                         if message.PairedCall != nil {
-                            target = BoundSlot(issued, message)
+                            target = BoundSlot(issued, message, key)
                         } else {
                             target = NextPending(pending, key)
                         }
@@ -88,10 +88,11 @@ internal class ModelConversation {
             for i in unmatched {
                 let result = history[i]
                 if let id = result.ToolCallId {
+                    let key = ToolPairKey(id, result.Caller?.CallerId)
                     let slot = if result.PairedCall != nil {
-                        BoundSlot(issued, result)
+                        BoundSlot(issued, result, key)
                     } else {
-                        NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true)
+                        NextPending(pending, key, requireEmpty: true)
                     }
                     if slot != nil {
                         let provisional = result.ReplayPlaceholder || result.PrecomputedPlaceholder
@@ -172,10 +173,11 @@ internal class ModelConversation {
             default: true
         }
 
-        private func BoundSlot(issued Dictionary[ToolCall, ToolPairSlot], result CanonicalMessage) ToolPairSlot? {
+        private func BoundSlot(issued Dictionary[ToolCall, ToolPairSlot], result CanonicalMessage, key ToolPairKey) ToolPairSlot? {
             let call = result.PairedCall!!
-            // A replay placeholder may pair with a suppressed call to satisfy the native tool protocol.
-            if call.ExecutionSuppressed && !result.Synthetic && !result.PrecomputedPlaceholder { return nil }
+            if call.Id != key.Id || call.Caller?.CallerId != key.CallerId { return nil }
+            // A local placeholder may pair with a suppressed call to satisfy the native tool protocol.
+            if !ToolCompletionMatching.CanReceiveCompletion(call) && !result.Synthetic && !result.PrecomputedPlaceholder { return nil }
             return issued.GetValueOrDefault(call)
         }
 

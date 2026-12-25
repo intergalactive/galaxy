@@ -337,7 +337,7 @@ public class TurnLoopDriverTests {
     }
 
     @Fact
-    public async func RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome() Task {
+    public async func RollsOverWithoutACapAndStopsWhenDelayExceedsBudget() Task {
         using let rig = Rig()
         let state = ContinuationState(ConsecutiveEmptyResponses: 2U, RetryBudgetRemaining: false)
         let error = AttemptOutcome.NonApiRetry(nil, 20.0, "test-retry", "retryable error")
@@ -350,7 +350,8 @@ public class TurnLoopDriverTests {
         var settled bool = false
         let work = Work(model)
         Assert.True(rig.Driver.TryEnqueue(work with {
-            Config = work.Config with { InitialTurnCount = 6U },
+            Config = work.Config with { InitialTurnCount = 6U,
+                RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 10.0 } },
             Settle = _ -> {
                 AssertPairs(rig, Enumerable.Range(7, 101).Select(n -> n.ToString(CultureInfo.InvariantCulture)).ToArray())
                 settled = true
@@ -363,6 +364,8 @@ public class TurnLoopDriverTests {
         Assert.Same(error, failure.LastAttempt)
         Assert.Equal(0U, failure.RetryCount)
         Assert.Equal(TimeSpan.Zero, failure.TotalWait)
+        Assert.Equal("Error: Failed to get response from the AI model; retried 0 times (total retry wait time: 0.00 seconds)" +
+            " Last error: retryable error", result.Message)
         Assert.Equal(101, model.Calls.Length)
         Assert.True(model.Calls[1].Continuation.RetryBudgetRemaining)
         Assert.Equal(2U, model.Calls[1].Continuation.ConsecutiveEmptyResponses)

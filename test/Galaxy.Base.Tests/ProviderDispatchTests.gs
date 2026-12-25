@@ -603,11 +603,14 @@ public class ProviderDispatchTests {
     @Theory
     @InlineData("success")
     @InlineData("hoisted-503")
+    @InlineData("hoisted-timeout")
+    @InlineData("exhausted")
     @InlineData("subagent")
     @InlineData("repeat")
     @InlineData("cancel")
     @InlineData("veto")
     @InlineData("credits")
+    @InlineData("nested-credits")
     @InlineData("budget")
     @InlineData("delay-cap")
     public async func InlineSystemRejectionUsesTurnRetryPolicy(mode string) Task {
@@ -615,13 +618,20 @@ public class ProviderDispatchTests {
         let message = if mode == "credits" { "credit balance is too low; " + placement } else { placement }
         let error = RenderPlacementError(message)
         let handler = CaptureHandler(script: (attempt int32) -> {
-            let success = attempt >= 3 || (attempt == 2 && mode is ("success" or "subagent"))
-            let unavailable = attempt == 2 && mode == "hoisted-503"
+            if attempt == 2 && mode == "hoisted-timeout" { throw TimeoutException() }
+            let success = (attempt >= 3 && mode != "exhausted") || (attempt == 2 && mode is ("success" or "subagent"))
+            let unavailable = !success && attempt > 1 && mode is ("hoisted-503" or "exhausted")
             let status = if success { HttpStatusCode.OK } else if unavailable { HttpStatusCode.ServiceUnavailable }
-                         else { HttpStatusCode.BadRequest }
+                         else if mode == "nested-credits" { HttpStatusCode.TooManyRequests } else { HttpStatusCode.BadRequest }
             let response = HttpResponseMessage(status)
-            response.Content = StringContent(if success || unavailable { "{}" } else { error })
-            if mode != "repeat" {
+            response.Content = StringContent(if success { "{}" } else if unavailable {
+                "{\"error\":{\"message\":\"Unavailable\"}}"
+            } else if mode == "nested-credits" {
+                "{\"error\":{\"type\":\"rate_limit_error\",\"error\":{\"error\":{\"error\":{\"details\":" +
+                    "{\"error_code\":\"enforced_spend_limit_reached\"}}}}}}"
+            } else { error })
+            if unavailable { let _ = response.Headers.TryAddWithoutValidation("request-id", "last-503") }
+            if mode is not ("repeat" or "nested-credits") {
                 let _ = response.Headers.TryAddWithoutValidation("Retry-After", "999")
                 let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", if mode == "delay-cap" { "181000" } else { "200" })
             }
@@ -651,7 +661,7 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let pending = driver.RunAsync(work, run)
         let limit = TimeSpan.FromSeconds(15)
-        let retries = mode is ("success" or "hoisted-503" or "subagent" or "repeat" or "cancel")
+        let retries = mode is ("success" or "hoisted-503" or "hoisted-timeout" or "exhausted" or "subagent" or "repeat" or "cancel")
         if retries {
             let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(limit)
             if mode == "repeat" { Assert.InRange(delay.TotalMilliseconds, 400.0, 600.0) }
@@ -661,10 +671,11 @@ public class ProviderDispatchTests {
             if mode == "cancel" { await cancellation.AbortAsync() }
             else { clock.Advance(TimeSpan.FromMilliseconds(1)) }
         }
-        let extraRetry = mode == "hoisted-503"
-        if extraRetry {
+        let extraRetries = if mode == "exhausted" { int32(work.Config.MaxRetries) - 1 }
+                           else if mode is ("hoisted-503" or "hoisted-timeout") { 1 } else { 0 }
+        for i in Enumerable.Range(2, extraRetries) {
             let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(limit)
-            Assert.Equal(2, handler.Attempts)
+            Assert.Equal(i, handler.Attempts)
             Assert.Equal(TimeSpan.FromSeconds(1), delay)
             clock.Advance(delay)
         }
@@ -672,21 +683,34 @@ public class ProviderDispatchTests {
         await events.DrainAsync().WaitAsync(limit)
         let progress = List[RecordedSessionEvent]()
         let notices = List[RecordedSessionEvent]()
+        let failures = List[RecordedSessionEvent]()
         while subscription.Reader.TryRead(out let record) {
             if record.Type == "assistant.turn_retry" { progress.Add(record) }
             if record.Type == "session.info" { notices.Add(record) }
+            if record.Type == "model.call_failure" { failures.Add(record) }
         }
-        Assert.Equal(if extraRetry { 2 } else if retries && mode != "cancel" { 1 } else { 0 }, progress.Count)
+        Assert.Equal(if retries && mode != "cancel" { 1 + extraRetries } else { 0 }, progress.Count)
         Assert.Equal(if mode == "subagent" { 0 } else { progress.Count }, notices.Count)
-        for item in progress {
+        for i in Enumerable.Range(0, progress.Count) {
+            let item = progress[i]
             Assert.True(item.Ephemeral)
-            Assert.Equal("api_error", item.Snapshot().Data.GetProperty("reason").GetString())
+            let reason = if i == 1 && mode == "hoisted-timeout" { "streaming_error" } else { "api_error" }
+            Assert.Equal(reason, item.Snapshot().Data.GetProperty("reason").GetString())
         }
-        for item in notices {
+        for i in Enumerable.Range(0, notices.Count) {
+            let item = notices[i]
             Assert.True(item.Ephemeral)
             let data = item.Snapshot().Data
             Assert.Equal("model_retry", data.GetProperty("infoType").GetString())
-            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_009), data.GetProperty("message").GetString())
+            let key = if i == 1 && mode == "hoisted-timeout" { StringKeys.S05_008 } else { StringKeys.S05_009 }
+            Assert.Equal(InterfaceStrings.Format(key), data.GetProperty("message").GetString())
+        }
+        if mode is ("hoisted-503" or "hoisted-timeout" or "exhausted") {
+            Assert.Equal(if mode == "exhausted" { 2 + extraRetries } else { 2 }, failures.Count)
+            for i in Enumerable.Range(0, failures.Count) {
+                let expectedKind = if i == 1 && mode == "hoisted-timeout" { "transport" } else { "api" }
+                Assert.Equal(expectedKind, failures[i].Snapshot().Data.GetProperty("failureKind").GetString())
+            }
         }
         let first = JsonElement.Parse(handler.Requests[0].Body)
         Assert.Equal([]int32{1, 3}, AnthropicRequest.InlineSystemIndices(first))
@@ -699,7 +723,7 @@ public class ProviderDispatchTests {
             else { Assert.IsType[FailedRun.RawApiFailure](failed.Failure) }
             return
         }
-        let attempts = if extraRetry { 3 } else { 2 }
+        let attempts = 2 + extraRetries
         Assert.Equal(attempts, handler.Attempts)
         let retry = JsonElement.Parse(handler.Requests[1].Body)
         Assert.Empty(AnthropicRequest.InlineSystemIndices(retry))
@@ -709,13 +733,30 @@ public class ProviderDispatchTests {
             "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"}]}]",
             retry.GetProperty("messages").GetRawText())
         Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
-        if extraRetry { Assert.Equal(handler.Requests[1].Body, handler.Requests[2].Body) }
+        for i in Enumerable.Range(2, extraRetries) { Assert.Equal(handler.Requests[1].Body, handler.Requests[i].Body) }
         if mode == "repeat" {
             let failed = Assert.IsType[RunResult.Failed](result)
             let failure = Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
             Assert.Contains(message, failed.Message)
             Assert.Equal(handler.Requests[1].Headers["x-request-id"],
                 Assert.IsType[AttemptOutcome.ApiError](failure.LastAttempt).LastRequestId)
+        } else if mode == "exhausted" {
+            Assert.False(clock.Armed.Reader.TryRead(out _))
+            let failed = Assert.IsType[RunResult.Failed](result)
+            let failure = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+            Assert.Equal(5U, failure.RetryCount)
+            Assert.Equal(TimeSpan.FromSeconds(5), failure.TotalWait)
+            Assert.Equal("last-503", failure.LastRequestId)
+            let last = "503 Unavailable (Request ID: last-503)"
+            Assert.Equal(last, failure.LastMessage)
+            let summary = InterfaceStrings.Format(StringKeys.S05_003, 1, []StringSlot{
+                StringSlot("retries", "5"), StringSlot("seconds", "5.00"), StringSlot("request id", "last-503"),
+                StringSlot("last error", last)
+            })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", summary)}) +
+                InterfaceStrings.Format(StringKeys.S05_004, 1, []StringSlot{StringSlot("last API error message", last)}), failed.Message)
+            Assert.Equal("Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.00 seconds)" +
+                " (Request-ID last-503) Last error: " + last + " (Cause: " + last + ")", failed.Message)
         } else {
             Assert.IsType[RunResult.Completed](result)
             Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(limit))

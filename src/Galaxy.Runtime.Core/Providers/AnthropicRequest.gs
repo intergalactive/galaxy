@@ -12,7 +12,9 @@ import System.Text.Json
 
 internal shared class AnthropicRequest {
     private let locationStart Regex = Regex(
-        "\\$(?=[.\\[])|(?<![\\w:/])/(?=[a-z_~])|\\b(?:[a-z_]\\w*(?=\\[|\\.[a-z0-9_])|" +
+        "(?<url>\\bhttps?://[^\\s<>\"'`)]+)|\\$(?=[.\\[])|(?<![\\w:/])/(?=[a-z_~])|" +
+        "(?<![\\w.\\]])\\[(?=\\s*(?:\"[^\"]+\"|'[^']+'|[+-]?[0-9]+)\\s*\\])|" +
+        "\\b(?:[a-z_]\\w*(?=\\[|\\s+\\[\\s*[+-]?[0-9]|\\.[a-z0-9_])|" +
         "messages(?=\\s*(?:\\[|\\.(?=\\S|\\s*[0-9])|/)|['\"]\\s*\\]\\s*[.\\[]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
     private let instructionLocation Regex = Regex(
@@ -109,10 +111,11 @@ internal shared class AnthropicRequest {
         let explicitRejection = Mentions(message, "system messages are not allowed in the messages array") ||
             Mentions(message, "system messages in the messages array are not supported")
         if !explicitRejection && !Mentions(message, "unexpected role \"system\"") { return false }
-        let locations = locationStart.Matches(message)
-        if locations.Count == 0 { return explicitRejection || Mentions(message, "input message role") }
+        var found = false
         // Validate at every candidate start, including malformed paths rather than accepting a valid prefix.
-        for location in locations {
+        for location in locationStart.Matches(message) {
+            if location.Groups["url"].Success { continue }
+            found = true
             let path = instructionLocation.Match(message, location.Index)
             if !path.Success { return false }
             let digits = if path.Groups[1].Success { path.Groups[1].Value } else { path.Groups[2].Value }
@@ -121,7 +124,7 @@ internal shared class AnthropicRequest {
                 return false
             }
         }
-        return true
+        return found || explicitRejection || Mentions(message, "input message role")
     }
 
     private func Mentions(message string, phrase string) bool -> message.Contains(phrase, StringComparison.OrdinalIgnoreCase)

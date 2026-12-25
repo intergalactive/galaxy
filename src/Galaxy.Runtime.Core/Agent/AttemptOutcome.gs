@@ -1,8 +1,11 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Network
+import Galaxy.Base.Strings
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
+import System.Globalization
 import System.Text.Json
 
 internal sealed class AttemptOutcome {
@@ -92,7 +95,8 @@ internal shared class AttemptResults {
         default: nil
     }
 
-    internal func Exhaust(outcome AttemptOutcome, retryCount uint32, totalWait TimeSpan, messageOverride string? = nil) FailedRun ->
+    internal func Exhaust(outcome AttemptOutcome, retryCount uint32, totalWait TimeSpan,
+                          messageOverride string? = nil) FailedRun.RetriesExhausted ->
         switch outcome {
             case api is AttemptOutcome.ApiError:
                 FailedRun.RetriesExhausted(api, retryCount, totalWait, api.Payload, api.LastRequestId, api.Message, messageOverride)
@@ -100,4 +104,20 @@ internal shared class AttemptResults {
                 FailedRun.RetriesExhausted(other, retryCount, totalWait, nil, nil, other.LastErrorMessage, messageOverride)
             default: throw ArgumentException("Only a retry outcome can exhaust the retry budget.", nameof(outcome))
         }
+
+    internal func ExhaustionMessage(failure FailedRun.RetriesExhausted) string {
+        let last = if string.IsNullOrWhiteSpace(failure.LastMessage) { "Unknown error" } else { failure.LastMessage }
+        let slots = List[StringSlot]{
+            StringSlot("retries", failure.RetryCount.ToString(CultureInfo.InvariantCulture)),
+            StringSlot("seconds", failure.TotalWait.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture)),
+            StringSlot("last error", last)
+        }
+        let hasId = !string.IsNullOrEmpty(failure.LastRequestId)
+        if hasId { slots.Add(StringSlot("request id", failure.LastRequestId!!)) }
+        let message = failure.MessageOverride ?? InterfaceStrings.Format(StringKeys.S05_003, if hasId { 1 } else { 0 }, slots.ToArray())
+        let error = InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", message)})
+        return if failure.LastApiError == nil { error } else {
+            error + InterfaceStrings.Format(StringKeys.S05_004, 1, []StringSlot{StringSlot("last API error message", last)})
+        }
+    }
 }

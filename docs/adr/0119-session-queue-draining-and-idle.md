@@ -74,7 +74,10 @@ rather than claiming idle without a recorded event pair.
 Replay remembered admissions according to the stop state at reservation
 release, not the stop that triggered retirement. This includes the admission
 that started the cycle if a stop interrupted its scan and FIFO work remains.
-Retain the admission order when a resume wake shares the same rescan.
+Retain the admission order when a resume wake shares the same rescan, and
+leave it pending if a pause prevents the reservation. Before running a
+deferred decline retry, recheck FIFO work; an empty retry does not announce
+foreground idle again.
 If a stop remains pending, keep the wake for the next resume without
 scheduling a retry loop. If queued work prevents the idle claim from seeing
 a new abort, schedule idle-only recovery for that abort and keep the admission.

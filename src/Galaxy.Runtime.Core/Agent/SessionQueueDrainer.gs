@@ -53,12 +53,14 @@ internal data class DrainHooks(
     SessionIdle Func[CancellationToken, Task[bool]]? = nil)
 
 internal sealed class SessionQueueDrainer {
-    private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool, AdmissionOrder int64)
+    private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool, AdmissionOrder int64,
+                                 RequiresFifo bool)
     private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
                                  ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false,
                                  RateLimited bool = false, Declined bool = false)
     private data class CycleResult(Recheck bool = false, Restart bool = false,
-                                   ClearedThrough int64? = nil, Failure Exception? = nil, ScanStopped bool = false)
+                                   ClearedThrough int64? = nil, Failure Exception? = nil, ScanStopped bool = false,
+                                   Declined bool = false)
     private sealed class IdleProgress {
         internal var NeedsDetachedFlush bool = true
         internal var PolicyAttempted bool
@@ -205,11 +207,19 @@ internal sealed class SessionQueueDrainer {
                 catch (ObjectDisposedException) { return false }
                 workerStarted = true
             }
-            if !scheduled.Writer.TryWrite(Scheduled(completion, idleOnly, order)) { return false }
-            reservedUntil = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            if state == SessionProcessingState.Idle { state = SessionProcessingState.Draining }
-            return true
+            let carriedOrder = if idleOnly { 0L } else { admittedOrder }
+            return Reserve(Scheduled(completion, idleOnly, Math.Max(order, carriedOrder), carriedOrder != 0L))
         }
+    }
+
+    // The caller holds gate, so no other wake can take the pending admission between reservations.
+    private func Reserve(work Scheduled) bool {
+        if tasks.Token.IsCancellationRequested || (!work.IdleOnly && queue.IsPaused) { return false }
+        if !scheduled.Writer.TryWrite(work) { return false }
+        if work.AdmissionOrder != 0L { admittedOrder = 0L }
+        reservedUntil = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        if state == SessionProcessingState.Idle { state = SessionProcessingState.Draining }
+        return true
     }
 
     private async func PumpAsync(token CancellationToken) Task {
@@ -235,20 +245,25 @@ internal sealed class SessionQueueDrainer {
         var ran = false
         var result = CycleResult()
         var failure Exception? = nil
+        var restoreOrder = false
         let hooks = if Hooks.TryGet(out let installed) { installed } else { DrainHooks() }
         try {
             if CanStart(work.IdleOnly) {
                 using let admission = events.AdmitRun()
                 if admission != nil {
-                    ran = true
-                    result = await RunCycleAsync(hooks, work.IdleOnly, token).ConfigureAwait(false)
-                    failure = result.Failure
-                    if work.AdmissionOrder != 0L && result.ScanStopped &&
-                        await queue.HasQueuedFifoAsync(token).ConfigureAwait(false) {
-                        lock gate { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
+                    if work.RequiresFifo && !await queue.HasQueuedFifoAsync(token).ConfigureAwait(false) {
+                        result = CycleResult(Recheck: true)
+                    } else {
+                        ran = true
+                        result = await RunCycleAsync(hooks, work, token).ConfigureAwait(false)
+                        failure = result.Failure
+                        if work.AdmissionOrder != 0L && result.ScanStopped &&
+                            await queue.HasQueuedFifoAsync(token).ConfigureAwait(false) {
+                            lock gate { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
+                        }
                     }
                 }
-            }
+            } else { restoreOrder = work.RequiresFifo && work.AdmissionOrder != 0L }
         } catch (error Exception) {
             if error is OperationCanceledException && token.IsCancellationRequested { ran = false }
             else { failure = CombineFailures(failure, error) }
@@ -267,14 +282,15 @@ internal sealed class SessionQueueDrainer {
                 resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
                 idleCheck = idleOwed && (idleCheckPending ||
                     (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
+                if restoreOrder { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
                 if admittedOrder <= ignoreAdmissionsThrough {
                     admittedOrder = 0L
-                } else {
+                } else if !restoreOrder {
                     try {
                         let stop = GetStop(hooks)
                         if !stop.IsPending {
                             if result.Recheck || result.ClearedThrough != nil { order = admittedOrder }
-                            admittedOrder = 0L
+                            else { admittedOrder = 0L }
                         } else if ran && idleOwed && stop.AbortRequest != nil &&
                             !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
                             // Queued work can block the idle claim that would otherwise notice this abort.
@@ -285,32 +301,35 @@ internal sealed class SessionQueueDrainer {
                 resumePending = false
                 idleCheckPending = false
                 backgroundReleased = false
+                if order != 0L || (resume && result.Declined) {
+                    if order != 0L || idleOwed { let _ = Reserve(Scheduled(nil, false, order, true)) }
+                    resume = false
+                }
             }
             let _ = released?.TrySetResult()
             if failure != nil { reportFault(failure) }
-            if resume { Wake(QueueWake.Resume, order) }
-            else if order != 0L { Wake(QueueWake.Admission, order) }
+            if resume { Wake(QueueWake.Resume, 0L) }
             if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
             if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
             else { let _ = work.Completion?.TrySetException(failure) }
         }
     }
 
-    private async func RunCycleAsync(hooks DrainHooks, idleOnly bool, token CancellationToken) Task[CycleResult] {
+    private async func RunCycleAsync(hooks DrainHooks, work Scheduled, token CancellationToken) Task[CycleResult] {
         lock gate {
             state = SessionProcessingState.Draining
-            if idleOnly { retiring = true }
+            if work.IdleOnly { retiring = true }
             else {
                 backgroundBlockedQueue = false
-                if !idleOwed { foregroundIdleAnnounced = false }
+                if !idleOwed && !work.RequiresFifo { foregroundIdleAnnounced = false }
             }
         }
-        if idleOnly {
+        if work.IdleOnly {
             let stop = GetStop(hooks)
             if stop.AbortRequest == nil && await queue.HasIdleBlockingWorkAsync(token).ConfigureAwait(false) {
                 return CycleResult(Recheck: true)
             }
-            return await RetireEpochAsync(hooks, PopResult(stop, nil), idleOnly, token).ConfigureAwait(false)
+            return await RetireEpochAsync(hooks, PopResult(stop, nil), true, token).ConfigureAwait(false)
         }
         return await DrainAsync(hooks, token).ConfigureAwait(false)
     }
@@ -370,7 +389,7 @@ internal sealed class SessionQueueDrainer {
         }
         let recheck = !result.Halted || result.Declined || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
         return CycleResult(recheck, restart, result.ClearedThrough, retirementFailure,
-            ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted)
+            ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted, Declined: result.Declined)
     }
 
     private async func SettleEpochAsync(hooks DrainHooks, initialStop DrainStop, earlierFailure Exception?,

@@ -199,6 +199,47 @@ public class ExternalizerTests {
         AssertUnavailableError(failure.Error, input.Id, "ref")
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EphemeralSkillReferencesExpandLiveButStayOutOfHistory(redact bool) Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let key = RegistryKey.Issue("ephemeral-skill")
+        let timeout = TimeSpan.FromSeconds(10)
+        let liveReference = TaskCompletionSource[SessionEventEnvelope](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            redaction: filter, reportFault: error -> { let _ = liveReference.TrySetException(error) })
+        await using let tasks = OwnedTaskScope(clock)
+        let worker = core.StartDetachedHostDelivery(tasks, (record, _) -> {
+            if record.Ordinal == 2L { let _ = liveReference.TrySetResult(record.Envelope) }
+            return Task.CompletedTask
+        })
+        let content = "skill-test-secret"
+        let expected = if redact { "******" } else { content }
+        try {
+            using let registration = if redact { filter.Register(content) } else { nil }
+            let inline = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"$content\"}"),
+                false, nil, CancellationToken.None)
+            let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
+                JsonElement.Parse("{\"contentId\":\"${ContentId(content)}\",\"contentLength\":${content.Length}}"),
+                true, nil, CancellationToken.None)
+            let live = await liveReference.Task.WaitAsync(timeout)
+            Assert.Equal(reference.Id, live.Id)
+            Assert.Equal("skill.invoked", live.Type)
+            Assert.True(live.Ephemeral == true)
+            Assert.Equal(expected, live.Data.GetProperty("content").GetString())
+            Assert.False(live.Data.TryGetProperty("contentId", out _))
+            Assert.False(live.Data.TryGetProperty("contentLength", out _))
+            let history = Assert.Single(core.ReadPublicHistory())
+            Assert.Equal(inline.Id, history.Id)
+            Assert.Equal(expected, history.Data.GetProperty("content").GetString())
+        } finally {
+            core.Dispose()
+            await worker.Completion.WaitAsync(timeout)
+        }
+    }
+
     @Fact
     public async func ReferencesUseTheStoredRedactedBodyLengthWithoutRepairingMismatches() Task {
         let clock = ManualTimeProvider()

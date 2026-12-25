@@ -135,7 +135,7 @@ internal class ConnectionScope : IDisposable {
     private var transportClock TimeProvider?
     private var teardownReport Action[TeardownDiagnostic]?
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
-    private let closingOrphans HashSet[SessionScope] = HashSet[SessionScope]()
+    private let closingOwners Dictionary[SessionScope, OrphanRetirementClaim?] = Dictionary[SessionScope, OrphanRetirementClaim?]()
     private let pendingHostEvents Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
     private let settlements HashSet[SettlementRegistration] = HashSet[SettlementRegistration]()
     private let inbound Dictionary[(JsonValueKind, string), InboundRequestLifetime] =
@@ -152,7 +152,6 @@ internal class ConnectionScope : IDisposable {
     private let readStop CancellationTokenSource = CancellationTokenSource()
     private var callbackInputClosed bool
     private var closeReason ConnectionCloseReason?
-    private var couldOwnAtClose bool
     private let drained TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeDrain Task
@@ -207,8 +206,9 @@ internal class ConnectionScope : IDisposable {
                 if CanOwnForCleanupLocked() {
                     for entry in attachments {
                         if !entry.Value.Borrowed && Engine.IsSessionLiveLocked(entry.Key) {
-                            entry.Key.Attachments.SetReference(this, Engine.Routes.TryReference(entry.Key.Route!!.Key))
-                            entry.Key.OrphanNotifiedLocked = false
+                            let reference = Engine.Routes.TryReference(entry.Key.Route!!.Key)
+                            entry.Key.Attachments.SetReference(this, reference)
+                            if reference != nil { entry.Key.OwnerAttachedLocked() }
                         }
                     }
                 }
@@ -218,12 +218,10 @@ internal class ConnectionScope : IDisposable {
 
     private func MoveTo(next ConnectionPhase) {
         if !ConnectionLifecycle.Allows(phase, next) { throw InvalidOperationException("Invalid connection transition.") }
-        if next == ConnectionPhase.Closing && couldOwnAtClose {
-            for entry in attachments.Values {
-                if !entry.Borrowed { entry.Session.Attachments.SetReference(this, nil) }
-            }
-        }
         Volatile.Write(ref phaseValue, int32(next))
+        if next == ConnectionPhase.Closing {
+            for session in attachments.Keys { let _ = ReleaseOwnerLocked(session) }
+        }
     }
 
     internal prop CloseReason ConnectionCloseReason? {
@@ -628,7 +626,7 @@ internal class ConnectionScope : IDisposable {
         }
         attachments.Add(session, handle)
         session.Attachments.Add(this, reference)
-        if owns { session.OrphanNotifiedLocked = false }
+        if owns { session.OwnerAttachedLocked() }
         session.HostEvents.RoutingChanged()
         return handle
     }
@@ -694,12 +692,9 @@ internal class ConnectionScope : IDisposable {
                 if failedClaim != nil && !expected!!.ReleaseClaimLocked(failedClaim) { return }
                 if attachments.Remove(session, out let removed) {
                     WithdrawSessionEventsLocked(removed)
+                    if ReleaseOwnerLocked(session) { orphaned = ClaimOrphanNoticeLocked(session) }
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
-                    if !removed.Borrowed && (CanOwnForCleanupLocked() || couldOwnAtClose) && IsOrphanedLocked(session) {
-                        orphaned = ClaimOrphanNoticeLocked(session)
-                        if closeReason != nil { let _ = closingOrphans.Add(session) }
-                    }
                 }
             }
         }
@@ -758,7 +753,10 @@ internal class ConnectionScope : IDisposable {
         switch output.TryEnqueueForDelivery(ReadOnlyMemory[uint8]((body.Clone() as []uint8)!!), clock, start,
             Limits.SessionHostEventDeliveryDeadline, CancellationToken.None, CancellationToken.None) {
             case OutboundEnqueueResult.Queued { target.LastDeliveredSequence = ordinal }
-            case OutboundEnqueueResult.Expired { throw SessionEventDelivery.DeadlineExceeded() }
+            case OutboundEnqueueResult.Expired {
+                target.Session.EventDelivery.FailAtDeadlineLocked()
+                return false
+            }
             default {}
         }
         return true
@@ -868,7 +866,6 @@ internal class ConnectionScope : IDisposable {
         // Fence registrations without closing request admission during fatal drain.
         for attachment in attachments.Values { WithdrawSessionEventsLocked(attachment) }
         closeReason = reason
-        couldOwnAtClose = CanOwnForCleanupLocked()
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true
     }
@@ -880,7 +877,7 @@ internal class ConnectionScope : IDisposable {
 
     private func CleanupRegistrations() {
         let orphaned = List[SessionScope]()
-        var candidates []SessionScope
+        let candidates = List[KeyValuePair[SessionScope, OrphanRetirementClaim]]()
         lock Engine.SessionGate {
             SignalLifetimeLocked()
             let former = List[SessionAttachment](attachments.Values)
@@ -888,6 +885,8 @@ internal class ConnectionScope : IDisposable {
             pendingHostEvents.Clear()
             for entry in former {
                 try {
+                    // Fatal-frame cleanup can release references before the phase changes.
+                    let _ = ReleaseOwnerLocked(entry.Session)
                     entry.Session.Attachments.Remove(this)
                     entry.Session.HostEvents.RoutingChanged()
                 } catch (error Exception) {
@@ -901,31 +900,37 @@ internal class ConnectionScope : IDisposable {
             Registry.Providers.Clear()
             Registry.CallbackFlags.Clear()
             Registry.PendingCallbackOwnership.Clear()
-            if couldOwnAtClose {
-                for entry in former {
-                    if !entry.Borrowed && IsOrphanedLocked(entry.Session) {
-                        if ClaimOrphanNoticeLocked(entry.Session) { orphaned.Add(entry.Session) }
-                        let _ = closingOrphans.Add(entry.Session)
-                    }
-                }
+            let reap = !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
+                Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero
+            for entry in closingOwners {
+                let session = entry.Key
+                if !IsOrphanedLocked(session) { continue }
+                // Pruning may release the last peer after our own reference is already gone.
+                let claim = if session.Attachments.LastOwnerWasCollected { session.ClaimOrphanRetirementLocked() } else { entry.Value }
+                if claim == nil || claim.Token.IsCancellationRequested { continue }
+                if ClaimOrphanNoticeLocked(session) { orphaned.Add(session) }
+                if reap { candidates.Add(KeyValuePair[SessionScope, OrphanRetirementClaim](session, claim)) }
             }
-            candidates = if !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
-                Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero {
-                closingOrphans.ToArray()
-            } else { []SessionScope{} }
-            closingOrphans.Clear()
+            closingOwners.Clear()
         }
         using let independent = LockOwnerScope.ResetForIndependentWork()
-        orphanRetirement = Task.WhenAll(candidates.Select(session -> session.RetireOrphanAsync()))
+        orphanRetirement = Task.WhenAll(candidates.Select(claim -> claim.Key.RetireOrphanAsync(claim.Value)))
         for session in orphaned { NotifyOrphaned(session) }
+    }
+
+    private func ReleaseOwnerLocked(session SessionScope) bool {
+        if !session.Attachments.ReleaseReference(this) { return false }
+        let orphaned = Engine.IsSessionLiveLocked(session) && !session.Attachments.HasOwners
+        if closeReason != nil {
+            closingOwners[session] = if orphaned { session.ClaimOrphanRetirementLocked() } else { nil }
+        }
+        return orphaned
     }
 
     private func IsOrphanedLocked(session SessionScope) bool {
         if !Engine.IsSessionLiveLocked(session) { return false }
-        for connection in session.Attachments.Snapshot() {
-            if connection.KeepsSessionAliveLocked(session) { return false }
-        }
-        return true
+        session.Attachments.PruneCollected()
+        return !session.Attachments.HasOwners
     }
 
     private func ClaimOrphanNoticeLocked(session SessionScope) bool {
@@ -939,9 +944,6 @@ internal class ConnectionScope : IDisposable {
         try { Engine.Process.SessionHost.SessionOrphaned(session) }
         catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }
     }
-
-    internal func KeepsSessionAliveLocked(session SessionScope) bool ->
-        CanOwnForCleanupLocked() && attachments.TryGetValue(session, out let attachment) && !attachment.Borrowed
 
     private func SignalLifetimeLocked() {
         if LifetimeToken.IsCancellationRequested { return }

@@ -681,6 +681,9 @@
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsToSubscribersInOrder"
   ],
   "16a-U035": [
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BlockedBroadcastStartLoggerDoesNotDelayDispatchOrRpcReplies",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BlockedSubscriberDoesNotDelayLaterPermissionBroadcast",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BroadcastStartErrorLogBoundsBacklogAndReportsDrops",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BroadcastStartsBeforeSubscribersButDoesNotDelayThemUntilCompletion",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsToSubscribersInOrder",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"

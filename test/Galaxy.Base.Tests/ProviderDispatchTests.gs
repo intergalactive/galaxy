@@ -1544,9 +1544,9 @@ public class ProviderDispatchTests {
     private sealed class LimitReader : IProviderStreamReader {
         public async func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
                                    onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
-            using let parser = SseParser(8, 4)
+            using let parser = SseParser(8, 5)
             let _ = await response.ReadWireAsync(parser, _ -> ValueTask.CompletedTask, httpToken)
-            throw InvalidOperationException("The fixture stream should exceed a parser limit.")
+            throw InvalidOperationException("The fixture stream should hit a parser limit.")
         }
     }
 

@@ -56,51 +56,72 @@ public class WireTransportTests {
     }
 
     @Fact
-    public func ExactLimitsAcceptUtf8PayloadWithoutTrimmingSseFields() {
-        using let parser = SseParser(8, 5)
+    public func AcceptsUtf8PayloadBelowEventLimitWithoutTrimmingSseFields() {
+        using let parser = SseParser(8, 6)
         let result = parser.Push(Encoding.UTF8.GetBytes(" data:x\ndata: é\ndata: é\n\n"))
         Assert.Equal("é\né", Assert.Single(result).Data)
     }
 
     @Theory
-    @InlineData("\n\n")
-    @InlineData("\r\n\r\n")
-    @InlineData("")
-    @InlineData("x\n\n")
-    public func DefaultLineLimitAcceptsExactlyOneMiBOnlyWithATerminator(suffix string) {
+    @InlineData("\n\n", false, false)
+    @InlineData("\n\n", true, false)
+    @InlineData("\r\r", false, false)
+    @InlineData("\r\r", true, false)
+    @InlineData("\r\n\r\n", false, false)
+    @InlineData("\r\n\r\n", true, false)
+    @InlineData("\r", false, true)
+    @InlineData("", true, false)
+    @InlineData("x\n\n", true, false)
+    public func DefaultLineLimitAcceptsExactlyOneMiBOnlyWithATerminator(suffix string, split bool, splitCrlf bool) {
         using let parser = SseParser()
         let payload = String('é', (1_048_576 - 6) / 2)
-        Assert.Empty(parser.Push(Encoding.UTF8.GetBytes("data: " + payload)))
+        let line = "data: " + payload
+        if split { Assert.Empty(parser.Push(Encoding.UTF8.GetBytes(line))) }
+        let bytes = Encoding.UTF8.GetBytes(if split { suffix } else { line + suffix })
         if suffix == "" {
             let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.EndInput() })
             Assert.Equal(SseLimit.Line, failure.Limit)
-            Assert.Equal(SseEnd.LineLimitExceeded, parser.Complete(finalizable: true).Reason)
+            Assert.Equal("Stream line exceeded the 1 MiB limit without a line ending.", failure.Message)
+            let completion = parser.Complete(finalizable: true)
+            Assert.Equal(SseEnd.LineLimitExceeded, completion.Reason)
+            Assert.Equal(failure.Message, completion.LimitFailureMessage)
         } else if suffix == "x\n\n" {
-            let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(Encoding.UTF8.GetBytes(suffix)) })
+            let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(bytes) })
             Assert.Equal(SseLimit.Line, failure.Limit)
         } else {
-            let result = parser.Push(Encoding.UTF8.GetBytes(suffix))
+            let result = if splitCrlf {
+                Assert.Empty(parser.Push(bytes))
+                Assert.Empty(parser.Push(Encoding.UTF8.GetBytes("\n")))
+                parser.Push(Encoding.UTF8.GetBytes("\r\n"))
+            } else { parser.Push(bytes) }
             Assert.Equal(payload, Assert.Single(result).Data)
             Assert.Equal(SseEnd.Complete, parser.Complete(finalizable: true).Reason)
         }
     }
 
     @Theory
+    @InlineData(-1)
     @InlineData(0)
     @InlineData(1)
-    public func DefaultEventLimitAcceptsExactlyFourMiBIncludingJoinNewlines(extraBytes int32) {
+    public func DefaultEventLimitRejectsAtFourMiBIncludingJoinNewlines(extraBytes int32) {
         using let parser = SseParser()
         let payload = String('a', 1_048_576 - 6)
         let line = Encoding.UTF8.GetBytes("data: " + payload + "\n")
         for i in 0 ... 4 { Assert.Empty(parser.Push(line)) }
-        let tail = Encoding.UTF8.GetBytes("data: " + String('b', 20 + extraBytes) + "\n\n")
-        if extraBytes == 0 {
-            let result = parser.Push(tail)
-            Assert.Equal(4_194_304, Encoding.UTF8.GetByteCount(Assert.Single(result).Data))
+        let lastLine = "data: " + String('b', 20 + extraBytes) + "\n"
+        if extraBytes < 0 {
+            let result = parser.Push(Encoding.UTF8.GetBytes(lastLine + "\n"))
+            Assert.Equal(4_194_303, Encoding.UTF8.GetByteCount(Assert.Single(result).Data))
             Assert.Equal(SseEnd.Complete, parser.Complete(finalizable: true).Reason)
         } else {
+            let tail = Encoding.UTF8.GetBytes(lastLine)
             let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(tail) })
             Assert.Equal(SseLimit.Event, failure.Limit)
+            Assert.Equal("Stream event exceeded the 4 MiB limit.", failure.Message)
+            Assert.True(parser.IsStopped)
+            let completion = parser.Complete(finalizable: true)
+            Assert.Equal(SseEnd.EventLimitExceeded, completion.Reason)
+            Assert.Equal(failure.Message, completion.LimitFailureMessage)
         }
     }
 
@@ -120,7 +141,7 @@ public class WireTransportTests {
     @InlineData(false, "data: toolong\n", SseLimit.Event)
     @InlineData(true, "data: toolong\n", SseLimit.Event)
     public func LimitFailurePreservesCompletedFramesButPreventsCompletion(split bool, overflow string, limit SseLimit) {
-        using let parser = SseParser(if limit == SseLimit.Line { 8 } else { 16 }, 2)
+        using let parser = SseParser(if limit == SseLimit.Line { 8 } else { 16 }, 3)
         let delivered = List[SseEvent]()
         let valid = "data: ok\n\n"
         if split { delivered.AddRange(parser.Push(Encoding.UTF8.GetBytes(valid))) }

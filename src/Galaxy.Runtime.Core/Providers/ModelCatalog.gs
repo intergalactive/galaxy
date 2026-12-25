@@ -14,7 +14,7 @@ internal enum CatalogEffort { None, Minimal, Low, Medium, High, XHigh, Max }
 internal enum CatalogEffortKind { Levels, None, Fixed, Vendor }
 
 internal data class CatalogEffortSet(Code string, Kind CatalogEffortKind, Levels ImmutableArray[CatalogEffort])
-internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?) {
+internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?, LongContextPromptTokens int64? = nil) {
     internal prop HasLimits bool -> Prompt != nil || Context != nil || Output != nil
 }
 internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?, EndDate DateOnly?)

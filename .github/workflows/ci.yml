@@ -30,7 +30,7 @@ env:
   DOTNET_NOLOGO: "true"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
   MSBUILDDISABLENODEREUSE: "1"
-  PRODUCT_RIDS: '["linux-x64","linux-arm64","linux-musl-x64","linux-musl-arm64","osx-x64","osx-arm64","win-x64","win-arm64"]'
+  PRODUCT_RIDS: '["linux-x64","linux-arm64","linux-musl-x64","linux-musl-arm64","osx-arm64","win-x64","win-arm64"]'
 
 jobs:
   changes:
@@ -150,12 +150,6 @@ jobs:
             runner_mode: native
             alpine: true
             container_image: alpine:3.21
-          - rid: osx-x64
-            os_family: macos
-            runner: macos-15-intel
-            runner_mode: native
-            alpine: false
-            container_image: ""
           - rid: osx-arm64
             pr_publish: true
             os_family: macos

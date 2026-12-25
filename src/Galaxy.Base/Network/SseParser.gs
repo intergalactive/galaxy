@@ -188,7 +188,7 @@ public sealed class SseParser : IDisposable {
 
     private func CheckEventSize(existing int32, added int32, join bool) int32 {
         let total = int64(existing) + added + (if join { 1 } else { 0 })
-        if total > maxEventBytes { FailLimit(SseLimit.Event) }
+        if total >= maxEventBytes { FailLimit(SseLimit.Event) }
         return int32(total)
     }
 

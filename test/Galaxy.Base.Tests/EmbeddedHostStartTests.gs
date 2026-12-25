@@ -657,14 +657,8 @@ public class EmbeddedHostStartTests {
     }
 
     private func LinuxStatFields(pid int32) ([]string)? {
-        try {
-            let stat = File.ReadAllText("/proc/$pid/stat")
-            return stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
-        } catch (FileNotFoundException) {
-            return nil
-        } catch (DirectoryNotFoundException) {
-            return nil
-        }
+        let stat = LinuxProcfs.ReadText("/proc/$pid/stat")
+        return if stat == nil { nil } else { stat.Substring(stat.LastIndexOf(')') + 2).Split(' ') }
     }
 
     @OsFact(TestOs.Unix, "Uses a restrictive umask and Unix socket address length limits.")
@@ -772,13 +766,11 @@ public class EmbeddedHostStartTests {
     private func ProbeMemberIsLive(pid int32) bool {
         try {
             using let process = Process.GetProcessById(pid)
-            return !process.HasExited && (!OperatingSystem.IsLinux() ||
-                !File.ReadAllText("/proc/$pid/status").Contains("State:\tZ", StringComparison.Ordinal))
+            if process.HasExited { return false }
+            if !OperatingSystem.IsLinux() { return true }
+            let status = LinuxProcfs.ReadText("/proc/$pid/status")
+            return status != nil && !status.Contains("State:\tZ", StringComparison.Ordinal)
         } catch (ArgumentException) {
-            return false
-        } catch (FileNotFoundException) {
-            return false
-        } catch (DirectoryNotFoundException) {
             return false
         }
     }

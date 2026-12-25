@@ -44,7 +44,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
                  configuredHeaders []ProviderCredential, credential ProviderCredential?, credentialHeader string,
                  registration CredentialRegistration, warnRequest Action[string],
-                 modelFamily string?, policyFlags SessionFeatureFlags?) {
+                 modelFamily string?, policyFlags SessionFeatureFlags?, configuredLongContextPromptTokens int64?) {
         Binding = binding
         BaseUrl = baseUrl
         ServerKind = config.ServerKind?.Value
@@ -63,7 +63,8 @@ internal sealed class ProviderConfiguration : IDisposable {
         modelCapabilities = if config.ModelCapabilities.ValueKind == JsonValueKind.Undefined {
             default(JsonElement)
         } else { config.ModelCapabilities.Clone() }
-        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens)
+        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens,
+            LongContextPromptTokens: configuredLongContextPromptTokens)
         this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
@@ -104,13 +105,33 @@ internal sealed class ProviderConfiguration : IDisposable {
         let identity = PlanModel(selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
             subagentOnly: IsSubagentOnlySelection(nativeId, catalog),
-            limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
+            configuredLimits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
             toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
+
+    internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
+                                 sourceProviderType Func[string, string?]) HistoryPreparationOptions {
+        let declaration = ReasoningPolicy.Capability(modelCapabilities, "vision")
+        let vision = switch declaration.ValueKind {
+            case JsonValueKind.True: true
+            case JsonValueKind.False: false
+            default: CatalogSupportsVision(model.BehaviorId)
+        }
+        return HistoryPreparationOptions(wire, Type, model.WireModel, vision,
+            policy.Capabilities.CustomTools && wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses),
+            policy.Capabilities.ToolCallIds, sourceProviderType)
+    }
+
+    private func CatalogSupportsVision(behaviorId string) bool {
+        let (row, _) = ModelCatalog.BuiltIn.FindBehaviorMatch(behaviorId, Type)
+        if row == nil { return false }
+        let supports = ModelPolicyCatalog.BuiltIn.Build(row.Id).Supports
+        return supports.TryGetValue("vision", out let value) && value.ValueKind == JsonValueKind.True
+    }
 
     internal func RequireRequestOrigin(target Uri) {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -282,6 +303,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             ValidateLimit(config.MaxContextWindowTokens, "maxContextWindowTokens")
             ValidateLimit(config.MaxOutputTokens, "maxOutputTokens")
             ValidateLimit(config.MaxConcurrentRequests, "maxConcurrentRequests")
+            let configuredLongContextPromptTokens = ModelCatalogEntryReader.ReadConfiguredLongContextLimit(config.ModelCapabilities)
             if let provider = config.ModelProvider {
                 if provider.Value is not ("openai" or "anthropic" or "azure_openai" or "aws_bedrock" or
                     "google" or "google_vertex" or "openrouter" or "github_copilot" or "claude_agent" or
@@ -353,7 +375,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
             return ProviderConfiguration(config, binding, baseUrl,
                 origin, configured.ToArray(), if credential == nil { nil } else { ProviderCredential(credential) },
-                credentialHeader, registration, warnRequest, modelFamily, flags)
+                credentialHeader, registration, warnRequest, modelFamily, flags, configuredLongContextPromptTokens)
         }
 
         private func NormalizeBaseUrl(value string) string {

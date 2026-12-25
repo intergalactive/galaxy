@@ -1,10 +1,53 @@
-<Project Sdk="Gsharp.NET.Sdk">
+<Project TreatAsLocalProperty="RuntimeIdentifier;SelfContained;PublishAot;PublishTrimmed;PublishReadyToRun;PublishSingleFile">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0;net11.0;netstandard2.0</TargetFrameworks>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' != '' and '$(TargetFramework)' != 'net11.0'">
+    <RuntimeIdentifier />
+    <SelfContained>false</SelfContained>
+    <PublishAot>false</PublishAot>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
 
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <AssemblyName>Galaxy.Contracts</AssemblyName>
     <RootNamespace>Galaxy.Contracts</RootNamespace>
+    <LanguageTargets Condition="'$(TargetFramework)' == ''">$(MSBuildToolsPath)/Microsoft.Common.CrossTargeting.targets</LanguageTargets>
+    <GsharpNoExtensions>true</GsharpNoExtensions>
+    <GsharpNoChannelsRuntime>true</GsharpNoChannelsRuntime>
+    <GsharpNoValuesRuntime>true</GsharpNoValuesRuntime>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0' or '$(TargetFramework)' == 'netstandard2.0'">
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <PackageReference Include="Microsoft.Bcl.TimeProvider" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' != 'netstandard2.0'">
+    <Compile Remove="*.Portable.gs" />
+  </ItemGroup>
+
+  <Target Name="_UsePackageJsonGenerator" AfterTargets="_GsharpResolveAnalyzers" Condition="'$(TargetFramework)' == 'net8.0'">
+    <ItemGroup>
+      <GsharpAnalyzer Remove="@(GsharpAnalyzer)"
+                      Condition="'%(GsharpAnalyzer.Filename)' == 'System.Text.Json.SourceGeneration' and '%(GsharpAnalyzer.NuGetPackageId)' == 'Microsoft.NETCore.App.Ref'" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Runtime.Core" />
@@ -16,11 +59,11 @@
     <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
                       ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
                       Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"
-                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishSingleFile" />
+                      GlobalPropertiesToRemove="TargetFramework;RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishSingleFile" />
   </ItemGroup>
 
   <Target Name="_GenerateContractBundle" BeforeTargets="AssignTargetPaths;_GsharpPartitionForeignCompile"
-          DependsOnTargets="ResolveProjectReferences">
+          DependsOnTargets="ResolveProjectReferences" Condition="'$(TargetFramework)' != ''">
     <PropertyGroup>
       <_BuildContractBundle Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildingProject)' != 'false'">true</_BuildContractBundle>
       <_SchemaHost>$(DOTNET_HOST_PATH)</_SchemaHost>
@@ -44,4 +87,5 @@
     </ItemGroup>
   </Target>
 
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
 </Project>

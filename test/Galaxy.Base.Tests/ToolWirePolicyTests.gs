@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
@@ -12,6 +13,23 @@ import System.Text.Json
 import Xunit
 
 public class ToolWirePolicyTests {
+    @Theory
+    @InlineData("\"required\"", "\"any\"", true)
+    @InlineData("\"required\"", "\"auto\"", false)
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"allowed_tools\":{\"mode\":\"any\",\"tools\":[\"read\"]}}", true)
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"allowed_tools\":{\"mode\":\"any\",\"tools\":[\"write\"]}}", false)
+    public func InteractionsValidatesTheConvertedGenerationChoice(original string, converted string, preserves bool) {
+        let choice = RequestToolOptions.ReadForcedChoice(JsonElement.Parse(original))!!
+        let wire = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"name\":\"read\"}," +
+            "{\"type\":\"function\",\"name\":\"write\"}],\"generation_config\":{\"tool_choice\":$converted}}")
+        if preserves { RequestToolOptions.ValidateWireChoice(choice, wire, ClientKind.Interactions) }
+        else {
+            let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
+                RequestToolOptions.ValidateWireChoice(choice, wire, ClientKind.Interactions)
+            })
+        }
+    }
+
     @Theory
     @InlineData(0, "call_0", "call_1", nil)
     @InlineData(1, "functions.read:0", "functions.read:1", nil)
@@ -100,7 +118,9 @@ public class ToolWirePolicyTests {
     @InlineData("responses", "parameters")
     @InlineData("anthropic", "input_schema")
     public func SendsOpaqueLiteralsAndOmitsPrivateMembersInCompleteRequests(wire string, schemaKey string) {
-        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}}")
+        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}," +
+            "\"properties\":{\"reasoning_text\":{\"type\":\"string\"},\"__galaxyField\":{\"type\":\"string\"}}," +
+            "\"required\":[\"reasoning_text\",\"__galaxyField\"]}")
         let definition = ToolDefinition(FunctionTool("read", nil, schema, nil, nil), nil, nil, nil)
         let format = JsonElement.Parse("{\"type\":\"grammar\",\"grammar\":{\"__galaxyMessageSource\":{},\"syntax\":\"lark\",\"definition\":\"\\u0061\",\"version\":1.0}}")
         let custom = ToolDefinition(CustomTool("render", nil, format), nil, nil, nil)
@@ -115,7 +135,8 @@ public class ToolWirePolicyTests {
         }))
         let body = switch wire {
             case ClientKind.Chat: ChatRequestOptions.FinalizeWireBody(
-                ChatRequestOptions.Prepare(request, true, nil, HashSet[string](){"read", "render"}), "o3", false, nil)
+                ChatRequestOptions.Prepare(request, true, nil, RequestToolOptions.Project(request, HashSet[string](){"read", "render"})),
+                "o3", false, nil)
             case ClientKind.Anthropic: ReasoningRequestOptions.DisableAnthropicThinking(request)
             default: ResponsesRequestOptions.Apply(request, wire, ModelClientCapabilities(
                 false, false, false, false, false, ToolCallIdStyle.Standard, true, false, nil), "low", true)
@@ -126,6 +147,8 @@ public class ToolWirePolicyTests {
         let tool = if wire == ClientKind.Chat { definitionOnWire.GetProperty("function") } else { definitionOnWire }
         Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
         Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
+        Assert.Equal(schema.GetProperty("properties").GetRawText(), tool.GetProperty(schemaKey).GetProperty("properties").GetRawText())
+        Assert.Equal(schema.GetProperty("required").GetRawText(), tool.GetProperty(schemaKey).GetProperty("required").GetRawText())
         Assert.Equal("[{\"value\":\"keep\"}]", sent.GetProperty("provider_options").GetProperty("nested").GetRawText())
         if wire != ClientKind.Anthropic {
             let customOnWire = sent.GetProperty("tools")[1]
@@ -151,6 +174,16 @@ public class ToolWirePolicyTests {
         let unchanged = JsonElement.Parse(ProviderRequestJson.Serialize(body))
         Assert.Equal(expected, visible.GetProperty(name).GetRawText())
         Assert.Equal(raw, unchanged.GetProperty(name).GetRawText())
+    }
+
+    @Fact
+    public func OutboundSerializationStripsPrivateMembersAtEveryDepth() {
+        let body = JsonElement.Parse("{\"galaxyTop\":true,\"__galaxyTop\":false,\"responsesReasoning\":{}," +
+            "\"messages\":[{\"role\":\"user\",\"content\":\"galaxy\",\"reasoning_opaque\":\"hidden\"}]," +
+            "\"tools\":[{\"galaxy_tool_namespace\":{},\"keep\":{\"__galaxySecret\":true,\"value\":1.0}}]}")
+        let sent = JsonElement.Parse(ProviderRequestJson.Serialize(body, true, modelVisible: true))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"galaxy\"}],\"tools\":[{\"keep\":{\"value\":1}}],\"stream\":true}"), sent))
     }
 
     @Theory
@@ -293,8 +326,8 @@ public class ToolWirePolicyTests {
     public func DropsAnthropicSignaturesForOpenAiWithoutMovingNativeBlocks() {
         let message = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"assistant\",\"reasoning_opaque\":\"opaque\"," +
             "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\",\"signature\":\"sig\"}]}}"))
-        Assert.Null(ReasoningReplay.NativeEnvelope(message, ReasoningFamily.OpenAiResponses, nil, nil))
-        Assert.Same(message.ReasoningBlocks, ReasoningReplay.NativeEnvelope(message, ReasoningFamily.AnthropicMessages, nil, nil))
+        Assert.Null(ReasoningReplay.NativeEnvelope(message, ReasoningFamily.OpenAiResponses, nil))
+        Assert.Same(message.ReasoningBlocks, ReasoningReplay.NativeEnvelope(message, ReasoningFamily.AnthropicMessages, nil))
     }
 
     @Fact
@@ -358,14 +391,21 @@ public class ToolWirePolicyTests {
         let repaired = ToolArguments.Check(call, ClientKind.Anthropic)
         Assert.Equal(ToolArgumentStatus.Repaired, repaired.Status)
         Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](repaired.Call.Input).Arguments)
-        let truncated = ToolArguments.Check(call, ClientKind.Anthropic, true)
-        Assert.Equal(ToolArgumentStatus.Failed, truncated.Status)
-        Assert.Equal("{}", Assert.IsType[FunctionInput](truncated.Call.Input).Arguments)
-        Assert.Equal(InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}),
-            Assert.IsType[TextContent](truncated.Failure!!.Content).Value)
-        for wire in []string{ClientKind.Responses, ClientKind.WebSocketResponses, ClientKind.Interactions} {
-            Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(call, wire, true).Status)
+        for candidate in []ToolCall{call, call with { PrecomputedFailure = "precomputed failure" }} {
+            let truncated = ToolArguments.Check(candidate, ClientKind.Anthropic, true)
+            Assert.Equal(ToolArgumentStatus.Failed, truncated.Status)
+            Assert.Equal("{}", Assert.IsType[FunctionInput](truncated.Call.Input).Arguments)
+            Assert.Equal(InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}),
+                Assert.IsType[TextContent](truncated.Failure!!.Content).Value)
+            for wire in []string{ClientKind.Responses, ClientKind.WebSocketResponses, ClientKind.Interactions} {
+                Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(candidate, wire, true).Status)
+            }
         }
+        let repairedName = call with { Input = FunctionInput("invalid_tool_call", "{}"),
+            PrecomputedFailure = ToolArguments.MissingNameFailure("{\"path\":\"test\","), MissingName = true }
+        let failed = ToolArguments.Check(repairedName, ClientKind.Anthropic, true)
+        Assert.Equal(ToolArgumentStatus.Failed, failed.Status)
+        Assert.Equal(repairedName.PrecomputedFailure, Assert.IsType[TextContent](failed.Failure!!.Content).Value)
     }
 
     private func Render(write System.Action[Utf8JsonWriter]) string {

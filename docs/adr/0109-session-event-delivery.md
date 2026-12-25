@@ -66,3 +66,31 @@ make turn progress depend on client reads.
 The public schema includes `session.event`. Other notifications and
 additional delivery paths retain their existing owners. Multi-path
 deduplication, gap recovery and resync remain separate work.
+
+## Update — 2026-12-24
+
+[#380](https://github.com/intergalactive/galaxy/issues/380) applies the
+same 4,096-entry and 64 MiB budgets before selection rather than giving
+recorded publications a separate allowance. Every publication reserves
+one entry and the raw UTF-8 bytes of its recorded JSON data, type, agent ID,
+and private `user.message` control values, even if it is later filtered out.
+Compute the byte charge before taking the routing lock. Recheck eligibility
+under the routing lock after encoding. Replace the byte charge with the
+encoded body size just before the first eligible recipient's hand-off attempt.
+If no recipient remains eligible, release the raw reservation. Count each pending
+hand-off, and keep at least one entry and one body charge until fan-out
+finishes. Both pools share one budget during the transition: if
+externalization grows the body beyond the remaining allowance, fail before
+handing it to any recipient, even a ready one. Equality fits for both limits.
+On raw admission, encoded-byte, pending-entry, or withdrawal-ledger overflow,
+latch the generation's delivery failure under the routing lock and schedule
+one close independently of the selection worker. An expired deadline is
+also latched as soon as the runtime confirms it under the routing lock.
+Publication does not wait for selection or close. A generation-local gate
+serializes fencing with the commit of both the idle and settlement records.
+The event writer does not take the routing lock for this commit. Message
+completion and listener callbacks run outside the gate after storing the
+pair. Publish one recording watermark so an attachment cannot seed its
+ledger between the two ordinals. If the fence wins, neither record is
+stored, even if close has not started. This is a delivery failure under
+Protocol §10.3, not a resync under §10.7.

@@ -115,3 +115,35 @@ cache-only check runs, even in offline mode. Tracked in
 [intergalactive/galaxy#259](https://github.com/intergalactive/galaxy/issues/259).
 
 [apple-chain]: https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Security.Cryptography/src/System/Security/Cryptography/X509Certificates/ChainPal.Apple.cs#L628-L648
+
+## Update (2026-12-24): Apply cache-only policy at the macOS peer-auth break
+
+The shared-fetch adapter uses Apple's Secure Transport client for macOS
+HTTPS origins and HTTPS proxies. The public server-authentication break gives
+Galaxy the peer trust before Secure Transport evaluates it. Disabling network
+access on that object is mandatory before even reading its certificate count;
+failure to apply the policy terminates the handshake. Hostname, server
+certificate usage, roots and distrust are checked before the handshake may
+continue. The accepted path is then checked for revocation without network
+access. Intermediates from the configured bundle are added to the handshake
+trust so that this check can still use available stapled evidence.
+
+The macOS issuer test checks that validation rejects a missing intermediate
+without requesting it, whether or not the engine is offline. A separate URL
+on the same listener verifies that a real issuer download is recorded.
+[Security.framework permits, but does not guarantee, issuer retrieval][apple-fetch]
+when fetching is enabled, so the control does not depend on a native trust
+evaluation completing the chain.
+
+[apple-fetch]: https://github.com/apple-oss-distributions/Security/blob/main/trust/headers/SecTrust.h
+
+The adapter still uses .NET for HTTP/1.1 framing, pooling and CONNECT. The
+macOS TLS layer runs over the already-admitted TCP or CONNECT stream; it has
+no dial or resolver of its own. For a response delimited by connection close,
+an EOF between TLS records ends the body; an EOF inside a record fails the
+read. A proxy certificate failure remains a TLS error rather than a retryable
+connection error. Secure Transport supports TLS 1.2, the
+default .NET macOS backend's upper limit at the time of this decision.
+Galaxy does not select .NET's opt-in Network.framework backend for these
+connections: it also reads the peer trust before the managed callback.
+Windows and Linux keep their existing TLS path.

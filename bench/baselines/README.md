@@ -10,7 +10,6 @@ the [baseline procedure](../README.md#record-baselines-and-compare).
 | --- | --- | --- |
 | Linux | `linux-x64.json` | Pinned nightly |
 | Linux | `linux-arm64.json`, `linux-musl-x64.json`, `linux-musl-arm64.json` | Hosted matrix (advisory) |
-| macOS | `osx-x64.json` | Pinned nightly |
 | macOS | `osx-arm64.json` | Hosted matrix (advisory) |
 | Windows | `win-x64.json` | Pinned nightly |
 | Windows | `win-arm64.json` | Hosted matrix (advisory) |

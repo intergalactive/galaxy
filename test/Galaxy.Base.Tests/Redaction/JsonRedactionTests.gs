@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests.Redaction
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import System
 import System.Text
@@ -17,6 +18,31 @@ public class JsonRedactionTests {
     }
 
     private func Wrap(text string) string -> "{\"text\":${Quote(text)}}"
+
+    @Fact
+    public func StructuralRedactionPreservesDeeplyNestedOpaqueNames() {
+        using let lease = filter.Register("sensitive")
+        let prefix = "{\"\\uD800\":["
+        let suffix = ",{}],\"keep\":1e+02}"
+        var input = "{\"\\udfff\":\"sensitive\",\"HTTP_PROXY\":\"user:password@proxy.example\"}"
+        var expected = "{\"\\udfff\":\"******\",\"HTTP_PROXY\":\"http://******@proxy.example\"}"
+        let levels = (Limits.MaxJsonNestingDepth - 2) / 2
+        for i in 0 ... levels {
+            input = prefix + input + suffix
+            expected = prefix + expected + suffix
+        }
+        let payload = JsonElement.Parse("{\"root\":$input}", JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        Assert.Equal("{\"root\":$expected}", filter.RedactJsonValues(payload).GetRawText())
+    }
+
+    @Theory
+    @InlineData("hidden")
+    @InlineData("\\u0068idden")
+    public func StructuralRedactionRejectsSecretsInOpaqueNames(secret string) {
+        using let lease = filter.Register(secret)
+        let payload = JsonElement.Parse("{\"outer\":{\"\\ud800\\u0068idden\":false}}")
+        let _ = Assert.Throws[JsonException](() -> filter.RedactJsonValues(payload))
+    }
 
     @Fact
     public func RepeatedProxyAssignmentsScanTheUnhandledValueOnlyOnce() {

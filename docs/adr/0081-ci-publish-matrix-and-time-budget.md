@@ -101,9 +101,32 @@ main. OS-specific and architecture-specific runtime tests still run before
 merge on all eight native RIDs. Consumers of PR artifacts must choose a
 representative RID; main still provides all eight.
 
+## Update (2026-12-24)
+
+[ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24) retires
+`osx-x64`, including its 55-minute job exception. CI no longer queues or runs
+that leg or produces its publish artifacts. The rules for selecting publish
+forms on the seven remaining RIDs are unchanged. Compare future measurements
+against the seven-RID matrix; the eight-leg totals above remain historical.
+The 45-minute ceilings for `linux-musl-arm64` and `win-x64` from the earlier
+update still apply; removing the Intel leg doesn't shorten either of them.
+`linux-x64`, which publishes every NativeAOT and ReadyToRun form, now also
+reaches the 30-minute ceiling during publish after its tests pass (for example
+[run 51658884329][linux-timeout]), so it joins the 45-minute group as a
+stopgap. Separating publish-form selection is tracked in #433.
+
+### macOS ARM64 publish headroom
+
+Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
+`linux-musl-arm64`, and `win-x64`. The other supported RIDs stay at 30
+minutes. In #504, 16 successful Mac PR legs took 20–29 minutes and six
+legs hit the 30-minute ceiling during ReadyToRun publishing. This is a
+stopgap to avoid reruns, not a budget target or a publish policy change.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
 [first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297
 [win-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51587155620
+[linux-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51658884329/job/159683096499

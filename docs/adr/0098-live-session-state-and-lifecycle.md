@@ -20,7 +20,8 @@ run admission ([ADR-0085](0085-turn-loop-and-cancellation.md)).
   not write state to disk. The conversation group uses the event core's
   existing projection; the queue and turn group uses the existing turn driver.
 - Construction takes its own lifecycle write guard and rejects calls that
-  already own that guard. It reserves both IDs before host preparation. Public and native
+  already own that guard, unless they supply the matching construction operation
+  ([ADR-0110](0110-kernel-session-construction.md)). It reserves both IDs before host preparation. Public and native
   lookup and request/event admission ignore the reservation. Host preparation
   runs outside the registry transaction gate under a private lifetime lease
   that keeps resources alive during shutdown. The lease is released before

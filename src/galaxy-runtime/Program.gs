@@ -23,6 +23,6 @@ async func Main(args []string) Task[int32] {
         }
         return await ProcessContainment.RunSupervisorAsync(pipe).ConfigureAwait(false)
     }
-    return WrapperCommand.Run(args, Console.Out)
+    return WrapperProbe.RunCommand(args)
 }
 

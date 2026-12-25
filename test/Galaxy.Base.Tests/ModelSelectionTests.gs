@@ -29,7 +29,7 @@ public class ModelSelectionTests {
         let client = if step == 0 || source == "client" { "client-model" }
             else if step == 1 && source == "provider_config" { "native-sonnet" } else { " " }
         let result = ModelSelection.Resolve(ModelCatalog.BuiltIn, step != 0, sessionModel: client,
-            persistedModel: if step <= 1 { "persisted-model" } else { nil }, singleProvider: provider,
+            persistedModel: if step <= 1 { "persisted-model" } else { nil }, singleProvider: ProviderInstance.Single(provider),
             configModel: if step <= 3 { "config-model" } else { nil },
             availableModels: if step <= 4 { ImmutableArray.Create(Listed("gpt-6.1-sol")) }
                 else { default(ImmutableArray[CataloguedProviderModel]) },

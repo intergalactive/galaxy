@@ -11,13 +11,19 @@ import System.Text.Json
 
 internal class ProviderRequestJson {
     shared {
-        internal func Serialize(body JsonElement, stream bool? = nil, modelVisible bool = false) []uint8 {
+        internal func Serialize(body JsonElement, stream bool? = nil, modelVisible bool = false, wireModel string? = nil) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            if body.ValueKind == JsonValueKind.Object || stream != nil {
+            if body.ValueKind == JsonValueKind.Object || stream != nil || wireModel != nil {
                 writer.WriteStartObject()
+                var wroteModel = false
                 for property in body.EnumerateObject() {
                     if stream != nil && property.NameEquals("stream") { continue }
+                    if wireModel != nil && property.NameEquals("model") {
+                        if !wroteModel { writer.WriteString("model", wireModel) }
+                        wroteModel = true
+                        continue
+                    }
                     let name = property.Name
                     writer.WritePropertyName(name)
                     if name == "tools" { WriteToolTokens(writer, property.Value, modelVisible) }
@@ -33,6 +39,7 @@ internal class ProviderRequestJson {
                     }
                     else { Write(writer, property.Value) }
                 }
+                if wireModel != nil && !wroteModel { writer.WriteString("model", wireModel) }
                 if let streaming = stream { writer.WriteBoolean("stream", streaming) }
                 writer.WriteEndObject()
             } else { Write(writer, body) }

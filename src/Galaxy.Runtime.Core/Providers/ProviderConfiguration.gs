@@ -68,8 +68,9 @@ internal sealed class ProviderConfiguration : IDisposable {
         this.warnRequest = warnRequest
     }
 
-    internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
-        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
+    internal func PlanModel(providerId string, selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
+        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel),
+            ProviderKey(providerId, Binding.Kind))
 
     internal func MatchDeclaredModel(selectionId string, catalog ModelCatalog) string? {
         let declared = if string.IsNullOrWhiteSpace(DeclaredModelId) { nil } else { DeclaredModelId }
@@ -101,7 +102,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                                catalog ModelCatalog, admission NetworkAdmission?) CataloguedProviderModel {
         let selectionId = if named { providerId + "/" + nativeId } else { nativeId }
         let behaviorId = catalog.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
-        let identity = PlanModel(selectionId, behaviorId, nativeId)
+        let identity = PlanModel(providerId, selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
             subagentOnly: IsSubagentOnlySelection(nativeId, catalog),
             configuredLimits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,

@@ -447,6 +447,7 @@
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
   ],
   "06-3-U001": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.DefaultDispatchKeepsTheWinningProvidersEndpointCredentialAndWireModelTogether",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp"
   ],
   "06-3-U002": [

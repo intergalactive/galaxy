@@ -46,12 +46,12 @@ public class ProviderDispatchTests {
             Registry(key, ProviderConfig{ApiKey: apiKey})
         } else { ProviderRegistry(Array.Empty[ProviderInstance]()) }
         let selection = if configured {
-            ModelSelection.Resolve(ModelCatalog.BuiltIn, true, singleProvider: registry.Resolve(key).Configuration)
+            ModelSelection.Resolve(ModelCatalog.BuiltIn, true, singleProvider: registry.Resolve(key))
         } else { unconfigured.ModelSelection }
         let noProvider = InterfaceStrings.Format("SX-010")
         Assert.Equal("No model provider is configured. Supply provider configuration in the session or client options, or name a config source that contains providers.json.", noProvider)
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
-            using let _ = fetch.CreateProviderTurn(registry, key, selection, _ -> RecordingConverter())
+            using let _ = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
         })
         Assert.Equal(if apiKey == nil { noProvider } else { "Providers require an explicit model." }, error.Message)
         Assert.Equal(0, handler.Attempts)
@@ -62,15 +62,43 @@ public class ProviderDispatchTests {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("openai")
-        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:8000/v1/", ModelId: "gpt-6.1-sol"})
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:8000/v1/", ModelId: "claude-sonnet-5-5"})
         let selection = ModelSelection.Resolve(ModelCatalog.BuiltIn, true,
             availableModels: registry.ListModels())
-        using let turn = fetch.CreateProviderTurn(registry, key, selection, _ -> RecordingConverter())
-        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        Assert.Equal("claude-sonnet-5.5", selection.Model)
+        using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        let body = JsonElement.Parse("{\"model\":\"claude-sonnet-5.5\"}")
+        using let response = await turn.PrepareAttempt(body).OpenAsync(CancellationToken.None)
         let request = Assert.Single(handler.Requests)
         Assert.Equal("http://127.0.0.1:8000/v1/chat/completions", request.Url.ToString())
         Assert.False(request.Headers.ContainsKey("authorization"))
         Assert.Equal("text/event-stream", request.Headers["accept"])
+        Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
+    }
+
+    @Fact
+    public async func DefaultDispatchKeepsTheWinningProvidersEndpointCredentialAndWireModelTogether() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("first", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://first.invalid", ApiKey: "first-fixture",
+                ModelId: "claude-sonnet-4.6", WireModel: "first-deployment"
+            }, redaction, _ -> {})),
+            ProviderInstance("second", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://second.invalid", ApiKey: "second-fixture",
+                ModelId: "claude-sonnet-5-5"
+            }, redaction, _ -> {}))
+        })
+        let selection = ModelSelection.Resolve(ModelCatalog.BuiltIn, true, availableModels: registry.ListModels())
+        Assert.Equal("claude-sonnet-5.5", selection.Model)
+        using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal("https://second.invalid/v1/messages", request.Url.AbsoluteUri)
+        Assert.Equal("second-fixture", request.Headers["x-api-key"])
+        Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
     }
 
     @Fact
@@ -663,7 +691,7 @@ public class ProviderDispatchTests {
         let request = JsonElement.Parse("{\"system\":$system,\"max_tokens\":42.0}")
         let attempt = turn.PrepareAttempt(request)
         using let response = await attempt.OpenAsync(CancellationToken.None)
-        Assert.Equal[uint8](Encoding.UTF8.GetBytes("{\"system\":$system,\"max_tokens\":42,\"stream\":true}"),
+        Assert.Equal[uint8](Encoding.UTF8.GetBytes("{\"system\":$system,\"max_tokens\":42,\"model\":\"fixture\",\"stream\":true}"),
             Assert.Single(handler.Requests).BodyBytes)
     }
 
@@ -1395,7 +1423,7 @@ public class ProviderDispatchTests {
                                converter RecordingConverter, client string) ProviderTurn {
         let provider = registry.Resolve(key)
         let config = provider.Configuration
-        let model = config.PlanModel("fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
+        let model = config.PlanModel(key.Id, "fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
         let policy = config.ResolvePolicy(model.BehaviorId, nil)
         let transport = if client == ClientKind.WebSocketResponses { "websockets" } else { "http" }
         let route = ProviderPlanning.Route(ProviderBinding("openai", key.Kind, "responses", transport), policy.Capabilities)

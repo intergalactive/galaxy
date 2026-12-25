@@ -134,7 +134,7 @@ public class ModelCatalogEntryTests {
         let catalog = ModelCatalog(builtIn.Rows.SetItem(row.Id, fixture), builtIn.EffortSets, builtIn.EndpointSets,
             builtIn.Lists, builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
         using let config = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "chat-latest", ModelCapabilities: LongContextCapabilities(value)
+            BaseUrl: "https://provider.invalid", ModelId: "chat-latest", ModelCapabilities: LongContextCapabilities(value)
         }, RedactionFilter(TimeProvider.System), _ -> {})
         let entry = config.CatalogModel("fixture", "chat-latest", 0, true, catalog, nil).Entry
         Assert.Equal(expected, entry.Capabilities!!.Limits!!.LongContextPromptTokens)
@@ -166,7 +166,7 @@ public class ModelCatalogEntryTests {
     @InlineData(true, nil, nil)
     public func ConfiguredTierLookupSkipsUndecodableSiblingNames(inLimits bool, value string?, expected int64?) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "fixture",
+            BaseUrl: "https://provider.invalid", ModelId: "fixture",
             ModelCapabilities: JsonElement.Parse(CapabilitiesWithUndecodableSibling(inLimits, value))
         }, RedactionFilter(TimeProvider.System), _ -> {})
         let entry = config.CatalogModel("fixture", "fixture", 0, true, ModelCatalog.BuiltIn, nil).Entry

@@ -11,6 +11,11 @@ internal data class ProviderKey(Id string, Kind ProviderKind)
 
 internal sealed class ProviderInstance(id string, config ProviderConfiguration, sessionModel string? = nil,
                                        named bool = true) {
+    shared {
+        internal func Single(config ProviderConfiguration, sessionModel string? = nil) ProviderInstance ->
+            ProviderInstance(config.Type, config, sessionModel, named: false)
+    }
+
     internal let Key ProviderKey = ProviderKey(id, config.Binding.Kind)
     internal let Configuration ProviderConfiguration = config
     internal let SessionModel string? = sessionModel

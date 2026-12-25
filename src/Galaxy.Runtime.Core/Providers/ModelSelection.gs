@@ -24,7 +24,7 @@ internal data class ModelSelectionResult(Identity ModelIdentity?, Source string,
 
 internal shared class ModelSelection {
     internal func Resolve(catalog ModelCatalog, hasProvider bool, sessionModel string? = nil,
-                          persistedModel string? = nil, singleProvider ProviderConfiguration? = nil,
+                          persistedModel string? = nil, singleProvider ProviderInstance? = nil,
                           configModel string? = nil, availableModels ImmutableArray[CataloguedProviderModel] = default(ImmutableArray[CataloguedProviderModel]),
                           firstProviderConfigured ImmutableArray[ModelIdentity] = default(ImmutableArray[ModelIdentity]),
                           firstProviderDiscovered ImmutableArray[ModelIdentity] = default(ImmutableArray[ModelIdentity]),
@@ -32,12 +32,12 @@ internal shared class ModelSelection {
         if !hasProvider { return ModelSelectionResult(nil, "none", 0, FailureId: "SX-010") }
         let clientModel = NonBlank(sessionModel)
         if let requested = clientModel ?? NonBlank(persistedModel) {
-            if let matched = singleProvider?.MatchDeclaredModel(requested, catalog) {
+            if let matched = singleProvider?.Configuration.MatchDeclaredModel(requested, catalog) {
                 return Choose(Identity(catalog, matched, singleProvider), "provider_config", 1)
             }
             return Choose(Identity(catalog, requested, singleProvider), if clientModel == nil { "session" } else { "client" }, 1)
         }
-        if let declared = NonBlank(singleProvider?.DeclaredModelId) {
+        if let declared = NonBlank(singleProvider?.Configuration.DeclaredModelId) {
             return Choose(Identity(catalog, declared, singleProvider), "provider_config", 2)
         }
         if let saved = NonBlank(configModel) {
@@ -58,7 +58,7 @@ internal shared class ModelSelection {
                 }
             }
         }
-        let credential = hasUsableCredential || singleProvider?.HasCredential == true
+        let credential = hasUsableCredential || singleProvider?.Configuration.HasCredential == true
         return ModelSelectionResult(nil, "none", 6, FailureId: if credential { "SX-017" } else { "SX-010" })
     }
 
@@ -70,7 +70,7 @@ internal shared class ModelSelection {
                     IsRouter(model.Identity) { continue }
                 let behavior = model.Identity.BehaviorId
                 if behavior == id || catalog.FindClaudeAlias(behavior)?.Id == id {
-                    return ModelIdentity(id, id, model.Identity.WireModel)
+                    return ModelIdentity(id, id, model.Identity.WireModel, model.Identity.Provider)
                 }
             }
         }
@@ -79,10 +79,11 @@ internal shared class ModelSelection {
 
     private func NonBlank(id string?) string? -> if string.IsNullOrWhiteSpace(id) { nil } else { id }
 
-    private func Identity(catalog ModelCatalog, id string, provider ProviderConfiguration?) ModelIdentity {
+    private func Identity(catalog ModelCatalog, id string, provider ProviderInstance?) ModelIdentity {
         if provider == nil { return ModelIdentity(id, id, id) }
-        let behavior = catalog.ConfiguredBehaviorId(id, provider.DeclaredModelId, provider.Type)
-        return provider.PlanModel(id, behavior, id)
+        let config = provider.Configuration
+        let behavior = catalog.ConfiguredBehaviorId(id, config.DeclaredModelId, config.Type)
+        return config.PlanModel(provider.Key.Id, id, behavior, id)
     }
 
     private func IsRouter(model ModelIdentity) bool ->

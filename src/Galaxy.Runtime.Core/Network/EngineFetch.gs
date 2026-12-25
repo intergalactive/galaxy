@@ -168,14 +168,15 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                     userAgent ProviderUserAgent? = nil,
                                     toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ProviderTurn {
         let provider = providers.Resolve(key)
-        let model = provider.Configuration.PlanModel(selectionId, behaviorId, sessionModelId)
+        let model = provider.Configuration.PlanModel(provider.Key.Id, selectionId, behaviorId, sessionModelId)
         return CreateProviderTurn(providers, provider, model, maxOutputTokens, createConverter, clientName,
             userAgent, toolConfigOverrides)
     }
 
-    internal func CreateProviderTurn(providers ProviderRegistry, key ProviderKey, selection ModelSelectionResult,
+    internal func CreateProviderTurn(providers ProviderRegistry, selection ModelSelectionResult,
                                     createConverter Func[string, IProviderConverter?]) ProviderTurn {
         let model = selection.RequireIdentity()
+        let key = model.Provider ?? throw ProviderHttpConfigurationException("The selected model has no bound provider.")
         return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil)
     }
 

@@ -302,8 +302,22 @@ internal class ConversationReducer {
 
 internal class ProjectionField {
     shared {
-        internal func Member(value JsonElement, name string) JsonElement ->
-            if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out let field) { field } else { default }
+        internal func Member(value JsonElement, name string) JsonElement {
+            if value.ValueKind != JsonValueKind.Object { return default }
+            try {
+                return if value.TryGetProperty(name, out let field) { field } else { default }
+            } catch (InvalidOperationException) {
+                // A prefix-matching opaque sibling can abort the built-in lookup.
+                // Search individually and retain the last match, as TryGetProperty does.
+                var found = default(JsonElement)
+                for member in value.EnumerateObject() {
+                    try {
+                        if member.NameEquals(name) { found = member.Value }
+                    } catch (InvalidOperationException) { }
+                }
+                return found
+            }
+        }
 
         internal func Get(value JsonElement, name string) JsonElement? {
             let member = Member(value, name)

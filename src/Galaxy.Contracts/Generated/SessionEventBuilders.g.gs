@@ -1888,7 +1888,7 @@ public partial class AssistantToolRequestMetadataBuilder {
     }
 
     public func Build() AssistantToolRequestMetadata {
-        if let missing = data.ValidateRequiredAssigned("AssistantToolRequestMetadata", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("AssistantToolRequestMetadata", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolRequestMetadata)
@@ -4865,7 +4865,7 @@ public partial class ToolExecutionErrorBuilder {
     }
 
     public func WithMessage(value string) ToolExecutionErrorBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Message = value
         hasMessage = true
         return this
@@ -4885,7 +4885,7 @@ public partial class ToolExecutionErrorBuilder {
         if !hasMessage {
             throw InvalidOperationException("Missing required field '" + "message" + "' on '" + "ToolExecutionError" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ToolExecutionError", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionError", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionError)
@@ -4904,7 +4904,7 @@ public partial class ToolExecutionFileEditBuilder {
     }
 
     public func WithKind(value string) ToolExecutionFileEditBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Kind = value
         hasKind = true
         return this
@@ -4919,7 +4919,7 @@ public partial class ToolExecutionFileEditBuilder {
         if !hasKind {
             throw InvalidOperationException("Missing required field '" + "kind" + "' on '" + "ToolExecutionFileEdit" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ToolExecutionFileEdit", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionFileEdit", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionFileEdit)
@@ -4938,7 +4938,7 @@ public partial class ToolExecutionResultBuilder {
     }
 
     public func WithContent(value string) ToolExecutionResultBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.Content = value
         hasContent = true
         return this
@@ -4983,7 +4983,7 @@ public partial class ToolExecutionResultBuilder {
         if !hasContent {
             throw InvalidOperationException("Missing required field '" + "content" + "' on '" + "ToolExecutionResult" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ToolExecutionResult", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionResult", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionResult)
@@ -5004,7 +5004,7 @@ public partial class ToolExecutionShellInfoBuilder {
     }
 
     public func WithPossiblePaths(value List[string]) ToolExecutionShellInfoBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.PossiblePaths = value
         hasPossiblePaths = true
         return this
@@ -5028,7 +5028,7 @@ public partial class ToolExecutionShellInfoBuilder {
         if !hasHasWriteFileRedirection {
             throw InvalidOperationException("Missing required field '" + "hasWriteFileRedirection" + "' on '" + "ToolExecutionShellInfo" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("ToolExecutionShellInfo", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionShellInfo", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException(missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionShellInfo)
@@ -6679,7 +6679,7 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
     }
 
     public func WithToolCallId(value string) ToolExecutionCompleteEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ToolCallId = value
         hasToolCallId = true
         return this
@@ -6791,7 +6791,7 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
         if !hasSuccess {
             throw InvalidOperationException("Missing required field '" + "success" + "' on event '" + "tool.execution_complete" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_complete" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
@@ -6808,7 +6808,7 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) ToolExecutionCompleteEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "tool.execution_complete" {
             throw ArgumentException("Expected envelope type '" + "tool.execution_complete" + "', got '" + envelope.Type + "'.", "envelope")
         }
@@ -6834,14 +6834,14 @@ public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
     }
 
     public func WithToolCallId(value string) ToolExecutionStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ToolCallId = value
         hasToolCallId = true
         return this
     }
 
     public func WithToolName(value string) ToolExecutionStartEventBuilder {
-        ArgumentNullException.ThrowIfNull(value)
+        if value == nil { throw ArgumentNullException("value") }
         data.ToolName = value
         hasToolName = true
         return this
@@ -6928,7 +6928,7 @@ public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
         if !hasToolName {
             throw InvalidOperationException("Missing required field '" + "toolName" + "' on event '" + "tool.execution_start" + "'.")
         }
-        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionStartData)
@@ -6945,7 +6945,7 @@ public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
     }
 
     public func Build(envelope SessionEventEnvelope) ToolExecutionStartEvent {
-        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope == nil { throw ArgumentNullException("envelope") }
         if envelope.Type != "tool.execution_start" {
             throw ArgumentException("Expected envelope type '" + "tool.execution_start" + "', got '" + envelope.Type + "'.", "envelope")
         }

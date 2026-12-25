@@ -54,7 +54,7 @@ internal shared class P00ExitValidator {
                 continue
             }
             let recordedBlocks = HashSet[string](StringComparer.Ordinal)
-            let verdict = VerdictValidator.ParseP00ExitFile(verdictFiles[0], runners, recordedBlocks)
+            let verdict = VerdictValidator.ParseP00ExitFile(verdictFiles[0], runners, recordedBlocks, repoRoot)
             if verdict.Errors.Length > 0 {
                 errors.AddRange(verdict.Errors)
                 continue

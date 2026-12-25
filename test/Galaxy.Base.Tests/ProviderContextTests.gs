@@ -57,6 +57,52 @@ public class ProviderContextTests {
         AssertNoProvider(unconfigured)
     }
 
+    @Theory
+    @InlineData(nil)
+    @InlineData("provider-sonnet")
+    public func SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId(wireId string?) {
+        using let engine = Process().OpenEngine(LaunchConfiguration())
+        let wireField = if wireId == nil { "" } else { ",\"wireModel\":\"$wireId\"" }
+        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"claude-sonnet-5.5\"$wireField}," +
+            "\"model\":\"claude-sonnet-5-5\"}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        Assert.Equal("provider_config", session.ModelSelection.Source)
+        Assert.Equal("claude-sonnet-5.5", session.Route!!.Model.SelectedModel)
+        Assert.Equal("claude-sonnet-5.5", session.Providers.Resolve(key).SessionModel)
+        Assert.Equal(wireId ?? "claude-sonnet-5.5", session.Providers.ResolveModel("claude-sonnet-5.5")?.Identity.WireModel)
+    }
+
+    @Fact
+    public func SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId() {
+        using let engine = Process().OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"gpt-6.3-astra\",\"wireModel\":\"deployment-astra\"}," +
+            "\"model\":\"gpt-6.4-astra\"}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        Assert.Equal("provider_config", session.ModelSelection.Source)
+        Assert.Equal("gpt-6.3-astra", session.Route!!.Model.SelectedModel)
+        Assert.Equal("deployment-astra", session.Providers.ResolveModel("gpt-6.3-astra")?.Identity.WireModel)
+    }
+
+    @Theory
+    @InlineData("", "gpt-6.5-astra", "gpt-6.4-astra")
+    @InlineData("\"type\":\"anthropic\",", "claude-sonnet-5.7", "claude-sonnet-5.8")
+    public func SessionCreateKeepsRequestWhenConfiguredModelOnlySharesNearestFallback(type string, configured string,
+                                                                                      requested string) {
+        using let engine = Process().OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{$type\"modelId\":\"$configured\",\"wireModel\":\"deployment\"}," +
+            "\"model\":\"$requested\"}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        Assert.Equal("client", session.ModelSelection.Source)
+        Assert.Equal(requested, session.Route!!.Model.SelectedModel)
+    }
+
+    @Theory
+    @InlineData("auto")
+    @InlineData("github-copilot/auto")
+    public func ExplicitCopilotAutoFailsBeforeSessionPublication(model string) {
+        AssertRejected("{\"provider\":{},\"model\":\"$model\"}", "not supported in this build")
+    }
+
     @Fact
     public func SessionCreateRejectsSubagentOnlyModelAndFiltersPickerRows() {
         let builtIn = ModelCatalog.BuiltIn
@@ -69,7 +115,7 @@ public class ProviderContextTests {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
         using let engine = process.OpenEngine(LaunchConfiguration())
         let provider = "{\"provider\":{\"modelId\":\"claude-sonnet-5.5\",\"wireModel\":\"gpt-6.3-astra\"},\"model\":"
-        for id in []string{"claude-sonnet-5-5", "gpt-6.3-astra"} {
+        for id in []string{"claude-sonnet-5-5", "gpt-6.3-astra", "gpt-6.4-astra"} {
             let options = JsonElement.Parse(provider + "\"$id\"}")
             let failure = Assert.Throws[StructuredRequestException](() ->
                 engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
@@ -77,7 +123,7 @@ public class ProviderContextTests {
             Assert.Contains("subagents", failure.Error.Message)
             Assert.Null(engine.FindSession("not-published"))
         }
-        for id in []string{"claude-opus-5.5", "gpt-6.4-astra"} {
+        for id in []string{"claude-opus-5.5", "gpt-6.2-astra"} {
             using let unrelated = engine.OpenSession(CancellationToken.None,
                 sessionOptions: JsonElement.Parse(provider + "\"$id\"}"))
             Assert.Equal(id, unrelated.Providers.Resolve(key).SessionModel)
@@ -99,7 +145,7 @@ public class ProviderContextTests {
 
     @Theory
     @InlineData("{}")
-    @InlineData("{\"modelId\":\"gpt-6.2-astra\",\"wireModel\":\"gpt-6.4-astra\"}")
+    @InlineData("{\"modelId\":\"gpt-6.2-astra\",\"wireModel\":\"deployment-astra\"}")
     public func SessionCreateAndPickerAllowDistinctModelNearSubagentOnlyVersion(provider string) {
         let catalog = SubagentOnlyAstraCatalog()
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
@@ -194,8 +240,10 @@ public class ProviderContextTests {
                 Assert.False(engine.Environment.Value.TryGet(name, out _))
                 using let unconfigured = engine.OpenSession(CancellationToken.None)
                 AssertNoProvider(unconfigured)
+                Assert.Null(unconfigured.ModelSelection.Model)
                 using let configured = engine.OpenSession(CancellationToken.None,
                     sessionOptions: JsonElement.Parse("{\"provider\":{},\"model\":\"explicit\"}"))
+                Assert.Equal("explicit", configured.ModelSelection.Model)
                 let provider = configured.Providers.Resolve(key).Configuration
                 Assert.Equal(ProviderConfiguration.OpenAiBaseUrl, provider.BaseUrl)
                 Assert.Empty(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))

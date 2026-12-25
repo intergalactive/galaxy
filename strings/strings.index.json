@@ -1176,6 +1176,18 @@
       ]
     },
     {
+      "id": "S03-010",
+      "slots": {
+        "contentId": "contentId",
+        "eventId": "eventId"
+      },
+      "parts": [
+        {
+          "text": "Session history is incomplete: skill invocation <eventId> references content <contentId> that is not in the session log."
+        }
+      ]
+    },
+    {
       "id": "S04-001",
       "slots": {
         "id": "id"
@@ -3072,6 +3084,15 @@
       "parts": [
         {
           "text": "Stream event exceeded the 4 MiB limit."
+        }
+      ]
+    },
+    {
+      "id": "S06-093",
+      "slots": {},
+      "parts": [
+        {
+          "text": "The selected model and available tools cannot satisfy the required tool choice."
         }
       ]
     },

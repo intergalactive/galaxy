@@ -44,7 +44,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
                  configuredHeaders []ProviderCredential, credential ProviderCredential?, credentialHeader string,
                  registration CredentialRegistration, warnRequest Action[string],
-                 modelFamily string?, policyFlags SessionFeatureFlags?) {
+                 modelFamily string?, policyFlags SessionFeatureFlags?, configuredLongContextPromptTokens int64?) {
         Binding = binding
         BaseUrl = baseUrl
         ServerKind = config.ServerKind?.Value
@@ -63,13 +63,24 @@ internal sealed class ProviderConfiguration : IDisposable {
         modelCapabilities = if config.ModelCapabilities.ValueKind == JsonValueKind.Undefined {
             default(JsonElement)
         } else { config.ModelCapabilities.Clone() }
-        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens)
+        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens,
+            LongContextPromptTokens: configuredLongContextPromptTokens)
         this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
 
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
+
+    internal func MatchDeclaredModel(selectionId string, catalog ModelCatalog) string? {
+        let declared = if string.IsNullOrWhiteSpace(DeclaredModelId) { nil } else { DeclaredModelId }
+        let wire = if string.IsNullOrWhiteSpace(wireModel) { nil } else { wireModel }
+        if (declared != nil && catalog.MatchesCatalogModel(selectionId, declared, Type)) ||
+            (wire != nil && catalog.MatchesCatalogModel(selectionId, wire, Type)) {
+            return declared ?? wire
+        }
+        return nil
+    }
 
     internal func IsSubagentOnlySelection(selectionId string, catalog ModelCatalog) bool {
         let behaviorId = ConfiguredSelectionBehaviorId(selectionId, catalog) ?? catalog.ProviderBehaviorId(selectionId, Type)
@@ -94,7 +105,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         let identity = PlanModel(selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
             subagentOnly: IsSubagentOnlySelection(nativeId, catalog),
-            limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
+            configuredLimits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }
 
@@ -272,6 +283,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             ValidateLimit(config.MaxContextWindowTokens, "maxContextWindowTokens")
             ValidateLimit(config.MaxOutputTokens, "maxOutputTokens")
             ValidateLimit(config.MaxConcurrentRequests, "maxConcurrentRequests")
+            let configuredLongContextPromptTokens = ModelCatalogEntryReader.ReadConfiguredLongContextLimit(config.ModelCapabilities)
             if let provider = config.ModelProvider {
                 if provider.Value is not ("openai" or "anthropic" or "azure_openai" or "aws_bedrock" or
                     "google" or "google_vertex" or "openrouter" or "github_copilot" or "claude_agent" or
@@ -343,7 +355,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
             return ProviderConfiguration(config, binding, baseUrl,
                 origin, configured.ToArray(), if credential == nil { nil } else { ProviderCredential(credential) },
-                credentialHeader, registration, warnRequest, modelFamily, flags)
+                credentialHeader, registration, warnRequest, modelFamily, flags, configuredLongContextPromptTokens)
         }
 
         private func NormalizeBaseUrl(value string) string {

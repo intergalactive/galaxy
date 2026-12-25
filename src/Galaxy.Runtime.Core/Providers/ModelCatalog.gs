@@ -14,7 +14,7 @@ internal enum CatalogEffort { None, Minimal, Low, Medium, High, XHigh, Max }
 internal enum CatalogEffortKind { Levels, None, Fixed, Vendor }
 
 internal data class CatalogEffortSet(Code string, Kind CatalogEffortKind, Levels ImmutableArray[CatalogEffort])
-internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?) {
+internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?, LongContextPromptTokens int64? = nil) {
     internal prop HasLimits bool -> Prompt != nil || Context != nil || Output != nil
 }
 internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?, EndDate DateOnly?)
@@ -112,6 +112,17 @@ internal sealed class ModelCatalog {
     internal func FindIdentityRow(id string, providerType string?) CatalogRow? {
         let (row, _) = FindBehaviorMatch(ProviderBehaviorId(id, providerType), providerType, allowNearestVersion: false)
         return row
+    }
+
+    internal func MatchesCatalogModel(id string, other string, providerType string) bool {
+        if id == other { return true }
+        let (otherRow, otherKind) = FindMatch(other, providerType)
+        // The configured model must itself be the row; two versions sharing a nearest-version fallback are distinct.
+        if otherKind == MatchKind.NearestVersion { return false }
+        let (row, _) = FindMatch(id, providerType)
+        if row != nil && row.Id == otherRow?.Id { return true }
+        let claude = ModelCatalogLookup.ClaudeVersion(row?.Id ?? id)
+        return claude != nil && claude == ModelCatalogLookup.ClaudeVersion(otherRow?.Id ?? other)
     }
 
     private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) ->

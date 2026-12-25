@@ -14,6 +14,8 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
+from checkpoint_p02 import RIDS
+
 
 LABEL = "scheduled-failure"
 RED = {"failure", "timed_out", "startup_failure", "action_required"}
@@ -176,7 +178,9 @@ def product_leg(name):
         return None
     name = name.removeprefix(PRODUCT_PREFIX)
     rid = RID_JOB.fullmatch(name)
-    return rid[1] if rid else name
+    if rid:
+        return rid[1] if rid[1] in RIDS else None
+    return name
 
 
 def failed_step(job):

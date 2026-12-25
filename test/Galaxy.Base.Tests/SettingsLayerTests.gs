@@ -16,6 +16,21 @@ import Xunit
 
 public class SettingsLayerTests {
     @Fact
+    public func RememberedModelComesFromTheFirstNamedSourceThatSetsIt() {
+        using let dir = TestTempDirectory()
+        let earlier = Directory.CreateDirectory(dir.ChildPath("earlier")).FullName
+        let later = Directory.CreateDirectory(dir.ChildPath("later")).FullName
+        File.WriteAllText(Path.Combine(earlier, "settings.json"), "{\"model\":\"first-model\"}")
+        File.WriteAllText(Path.Combine(later, "settings.json"), "{\"model\":\"second-model\"}")
+        let machine = JsonElement.Parse("{\"model\":\"managed-model\"}")
+        let launch = LaunchConfiguration(configSources: []string{earlier, later})
+        let named = SettingsResolution.ReadUsers(launch.ConfigSources, value -> value)
+        Assert.Equal("first-model", SettingsResolution(named, machine, launch, value -> value).NamedModel)
+        let empty = SettingsResolution.ReadUsers(Array.Empty[string](), value -> value)
+        Assert.Null(SettingsResolution(empty, machine, LaunchConfiguration(), value -> value).NamedModel)
+    }
+
+    @Fact
     public func ModelFamilyComesOnlyFromLaunchOrConfiguration() {
         let family = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"gpt-6.1-sol\"}}}")
         let injected = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"kimi-k3\"}}}")

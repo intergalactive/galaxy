@@ -227,6 +227,30 @@ public class SettingsTests {
     }
 
     @Theory
+    @InlineData("[418,[599,500]]", false)
+    @InlineData("[[512,511]]", false)
+    @InlineData("[[101,100]]", false)
+    @InlineData("[418,[100,599],[511,512],[100,101],[599]]", true)
+    @InlineData("[[599,599],[5e2,500.0]]", true)
+    public func CommittedSchemaAndLoaderAgreeOnRetryRangeOrder(statuses string, accepted bool) {
+        let input = JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":$statuses}}}}")
+        let committed = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile))
+        Assert.Equal(accepted, ParseSchema(committed).Evaluate(input).IsValid)
+
+        let loaded = SettingsProjection("", SettingsRegistry.Product, ConfigurationSource.User, includeDefaults: true).ReadObject(input)
+        let retry = loaded.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
+        if accepted {
+            Assert.Empty(loaded.Problems)
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(statuses), retry))
+        } else {
+            let problem = Assert.Single(loaded.Problems)
+            Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+            Assert.Equal("service.agent.retryPolicy.errorCodesToRetry", problem.Key)
+            Assert.Empty(retry.EnumerateArray())
+        }
+    }
+
+    @Theory
     @InlineData("\"PATH\":\"<absolute>\"", 0, nil, true)
     @InlineData("\"path\":\"<absolute>\",\"args\":[\"x\"],\"REFRESH_INTERVAL_MS\":1200", 60000, "[\"x\"]", true)
     @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":99999999", 86400000, nil, true)

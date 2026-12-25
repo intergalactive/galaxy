@@ -326,6 +326,21 @@ public class BenchmarkTests {
     }
 
     @Fact
+    public func RecordingStartupBaseline_AcceptsAppleSiliconButRejectsIntelMac() {
+        using let temp = TestTempDirectory("bench-mac-baseline")
+        let report = temp.ChildPath("report.json")
+        let baselines = temp.ChildPath("baselines")
+        let source = StartupReport(100, 100, 120)
+        File.WriteAllText(report, source.Replace("linux-x64", "osx-arm64"))
+        StartupComparison.Record(report, baselines, TextWriter.Null)
+        Assert.True(File.Exists(Path.Combine(baselines, "osx-arm64.json")))
+
+        File.WriteAllText(report, source.Replace("linux-x64", "osx-x64"))
+        let error = Assert.Throws[InvalidDataException](() -> StartupComparison.Record(report, baselines, TextWriter.Null))
+        Assert.Contains("Unsupported startup benchmark RID 'osx-x64'", error.Message)
+    }
+
+    @Fact
     public func RecordingStartupBaseline_RejectsFixtureOnlyReports() {
         using let temp = TestTempDirectory("bench-fixture-baseline")
         let source = temp.ChildPath("report.json")

@@ -111,3 +111,11 @@ Schema and Wire conformance, along with evidence from exited phases.
 Docs-only PRs still get `gate` without the product matrix. Classification now
 selects Wire conformance and treats the Toolchain checks caller as lightweight.
 The benchmark schedule, publishing rules and runner scopes are unchanged.
+
+## Update (2026-12-24)
+
+[ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24) retires the
+Intel Mac target. Spike scopes are subsets of the seven-RID matrix; `unix`
+still includes Apple Silicon. Pinned nightly benchmarks run on Linux and
+Windows x64; hosted Apple Silicon benchmarks remain advisory. The required
+`gate` is unchanged.

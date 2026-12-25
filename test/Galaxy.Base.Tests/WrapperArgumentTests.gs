@@ -188,6 +188,32 @@ public class WrapperArgumentTests {
         }
     }
 
+    @Fact
+    public func DuplicateRecordingKeysTakePrecedenceOverCaptureErrorsWithoutWrites() {
+        using let temp = TestTempDirectory("wrapper-replay-duplicate")
+        let data = PrivateDataDirectory(temp)
+        let file = temp.ChildPath("recording.galaxy-replay.yaml")
+        let yaml = "format: 1\nruntimeVersion: test\nfuture:\n  - key: first\n    'key': second\n"
+        File.WriteAllText(file, yaml)
+        let original = File.ReadAllBytes(file)
+        let expected = "invalid replay file '${LaunchDiagnostic.Escape(file)}': line 5: expected a unique string key"
+
+        AssertError("S01-069", []string{"--data-dir", data, "--replay", file}, expected)
+        AssertError("S01-069", []string{"--data-dir", data, "--replay", file, "--replay-mode=record"}, expected)
+        AssertError("S01-069", []string{"--data-dir", data, "--replay", file, "--replay-mode=record", "--offline"}, expected)
+        AssertError("S01-002", []string{"--data-dir", data, "--replay", file, "--replay-mode=rerecord"},
+            "unsupported argument '--replay-mode=rerecord'")
+        AssertError("S01-072", []string{"--data-dir", data, "--replay", file, "--replay-mode=rerecord", "--offline"},
+            "--replay-mode rerecord cannot be combined with --offline")
+
+        let missing = temp.ChildPath("new.galaxy-replay.yaml")
+        AssertError("S01-002", []string{"--data-dir", data, "--replay", missing, "--replay-mode=record"},
+            "unsupported argument '--replay-mode=record'")
+        Assert.False(File.Exists(missing))
+        Assert.Equal[byte](original, File.ReadAllBytes(file))
+        Assert.Empty(Directory.EnumerateFileSystemEntries(data))
+    }
+
     @Theory
     @InlineData("&anchor text", "Anchors")
     @InlineData("*anchor", "Aliases")
@@ -598,8 +624,10 @@ public class WrapperArgumentTests {
     private func WrapperDll() string -> typeof(WrapperCommand).Assembly.Location
 
     shared {
-        internal func PrivateDataDirectory(temp TestTempDirectory) string {
-            let dir = Directory.CreateDirectory(temp.ChildPath("data"))
+        internal func PrivateDataDirectory(temp TestTempDirectory) string -> PrivateDataDirectory(temp.ChildPath("data"))
+
+        internal func PrivateDataDirectory(path string) string {
+            let dir = Directory.CreateDirectory(path)
             if OperatingSystem.IsWindows() {
                 using let user = WindowsIdentity.GetCurrent()
                 let security = DirectorySecurity()

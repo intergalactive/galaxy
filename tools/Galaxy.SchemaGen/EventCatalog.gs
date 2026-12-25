@@ -329,6 +329,8 @@ internal class EventCatalog {
         let catalog = SortedSet[string](AllCases.Keys, StringComparer.Ordinal)
         catalog.UnionWith(EventProtocolV1.Stable)
         catalog.UnionWith(pinned)
+        // The externalizer emits this public tag when it expands an internal reference.
+        let _ = catalog.Add("skill.invoked")
         source.Line("    internal func GetCatalogTags() []string -> []string{")
         for tag in catalog {
             source.Line("        ${Quote(tag)},")

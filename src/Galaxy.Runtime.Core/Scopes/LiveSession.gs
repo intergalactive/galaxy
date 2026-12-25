@@ -72,16 +72,20 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
-                                              driver TurnLoopDriver, queue SessionQueue) {
+                                              driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer) {
     internal let Config TurnLoopConfig = config
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
     internal let Queue SessionQueue = queue
+    internal let Drainer SessionQueueDrainer = drainer
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
 internal sealed class SessionAgentTreeState { internal let Slots ScopeSlots = ScopeSlots() }
-internal sealed class SessionPendingRequestState { internal let Slots ScopeSlots = ScopeSlots() }
+internal sealed class SessionPendingRequestState(store PendingRequestStore) {
+    internal let Store PendingRequestStore = store
+    internal let Slots ScopeSlots = ScopeSlots()
+}
 
 internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks OwnedTaskScope) {
     internal let HostEvents SessionHostEvents = hostEvents
@@ -120,7 +124,7 @@ internal sealed class LiveSession : IDisposable {
     @SessionStateGroup("Subagent coordinator", SessionDurability.Events)
     internal let AgentTree SessionAgentTreeState = SessionAgentTreeState()
     @SessionStateGroup("Host request router", SessionDurability.Events)
-    internal let PendingRequests SessionPendingRequestState = SessionPendingRequestState()
+    internal let PendingRequests SessionPendingRequestState
     @SessionStateGroup("Session host", SessionDurability.MemoryOnly)
     internal let Services SessionServicesState
     @SessionStateGroup("Session lifecycle", SessionDurability.MemoryOnly)
@@ -144,6 +148,15 @@ internal sealed class LiveSession : IDisposable {
     internal prop TurnDriver TurnLoopDriver -> QueueAndTurn.Driver
     internal prop Phase LiveSessionPhase -> LifecycleFlags.Phase
 
+    internal async func PublishPendingRequestAsync(kind string, plan PendingRequestPlan, token CancellationToken) Task[RecordedSessionEvent] {
+        try {
+            return await Events.EmitAsync(Key.Id, EventEmission(plan.Event.Type, plan.Event.Data), token).ConfigureAwait(false)
+        } catch {
+            let _ = await PendingRequests.Store.CancelAsync(kind, plan.RequestId, "Requested event publication failed").ConfigureAwait(false)
+            rethrow
+        }
+    }
+
     // Routing counters are protected by the registry map lock, not the state lock.
     internal var ActiveReferences int32
     internal var Retentions int32
@@ -151,12 +164,12 @@ internal sealed class LiveSession : IDisposable {
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
-                  cwd string?, providerModel string?, creatingClientName string?) {
+                  cwd string?, creatingClientName string?) {
         Scope = session
         this.lifecycle = lifecycle
         let engine = session.Engine
         let logging = engine.Process.Logging
-        Model = SessionModelState(session.Providers, providerModel)
+        Model = SessionModelState(session.Providers, session.ModelSelection.Model)
         Conversation = SessionEventCore(key, StateLock, engine.Clock, () -> engine.Routes.IsCurrent(key), publisher,
             queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
                 "Recorded event subscriber backlog: $queued.", clock: engine.Clock),
@@ -167,14 +180,24 @@ internal sealed class LiveSession : IDisposable {
                 EventModelSelection(selected, nil, nil, nil, nil, nil)
             } else {
                 nil
-            })
+            }, admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery)
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
         let sessionName Func[string, string?] = id -> engine.FindSession(id)?.Route?.Identity.Name
+        let queue = SessionQueue(Conversation, StateLock, sessionName)
+        let drainer = SessionQueueDrainer(queue, Conversation, session.Tasks,
+            () -> engine.Routes.IsCurrent(key), () -> session.TurnCancellation.HasActiveRun,
+            () -> switch Mode.Current {
+                case SessionMode.Interactive: "interactive"
+                case SessionMode.Plan: "plan"
+                case SessionMode.Autopilot: "autopilot"
+            }, engine.HostEvents.DrainPendingAsync,
+            error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
+            beginSetup: session.TurnCancellation.BeginSetup)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation),
-            SessionQueue(Conversation, StateLock, sessionName))
+            TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer)
+        PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)
     }

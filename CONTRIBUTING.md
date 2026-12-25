@@ -6,7 +6,7 @@ See the [build and test instructions](README.md#building-and-testing) and
 ## PR CI coverage
 
 Low-risk PRs run `linux-x64`, `linux-musl-arm64`, and `win-x64`. Platform,
-build, packaging, or unclassified changes run the full eight-RID matrix;
+build, packaging, or unclassified changes run the full seven-RID matrix;
 docs-only changes normally skip product jobs. A maintainer can apply
 `ci:full` for the full matrix or `ci:<rid>` for an extra target, such as
 `ci:osx-arm64` or `ci:win-arm64`. Use the exact names from the
@@ -29,7 +29,7 @@ Every bug has exactly one priority label:
 
 [Product CI nightly](.github/workflows/nightly-ci.yml) runs at 06:17 UTC on
 `main`. Dispatch that workflow on `main` for an on-demand equivalent. Both run
-all eight [RID legs](ci/runners.md#target-matrix), including publishing and
+all seven [RID legs](ci/runners.md#target-matrix), including publishing and
 Wire conformance. The nightly does not cancel an in-progress run.
 
 A red product leg opens a `P0` ahead of all other priorities. The issue links

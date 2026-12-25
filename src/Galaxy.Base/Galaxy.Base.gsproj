@@ -49,6 +49,7 @@
     <Compile Include="../Shared/JsonNesting.gs" Link="Protocol/JsonNesting.gs" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <Compile Include="../Shared/JsonStringCodeUnits.gs" Link="Redaction/JsonStringCodeUnits.gs" />
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Processes/WindowsProcessStructures.gs" />
     <EmbeddedResource Include="Tokens/o200k_base.bin.gz" LogicalName="Galaxy.Tokens.o200k_base" WithCulture="false" />
   </ItemGroup>

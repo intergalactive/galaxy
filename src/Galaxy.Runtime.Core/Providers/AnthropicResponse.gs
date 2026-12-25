@@ -54,9 +54,9 @@ internal class AnthropicResponse {
                 if call != nil {
                     let name = block.Tool!!.Input.Name
                     let missing = name == ""
-                    let terminalIncomplete = block == terminal && (block.Unclosed || call.AddedClosingDelimiter)
-                    let interruptedTool = interrupted && block == terminal && (terminalIncomplete || block.MissingInput)
-                    let incomplete = terminalIncomplete || interruptedTool || (block.Unclosed && atLimit)
+                    let terminalIncomplete = block == terminal && (block.Unclosed || call.AddedClosingDelimiter ||
+                        (interrupted && (block.MissingInput || call.Status == ToolArgumentStatus.Repaired)))
+                    let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
                     let truncated = atLimit && incomplete && !missing
                     if incomplete && !missing { salvagedIds.Add(call.Call.Id) }
                     if truncated {
@@ -69,7 +69,7 @@ internal class AnthropicResponse {
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }
-                    else if !interruptedTool { runnable.Add(call.Call) }
+                    else if !interrupted || !terminalIncomplete { runnable.Add(call.Call) }
                 }
                 ordered.Add(canonicalBlock)
                 switch block.Kind {

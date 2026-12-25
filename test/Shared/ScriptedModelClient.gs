@@ -35,7 +35,8 @@ internal abstract class ModelStep {
 internal data class ModelScript(Outcome AttemptOutcome, Steps IReadOnlyList[ModelStep]? = nil,
                                 Continuation ContinuationState? = nil)
 
-internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerable[ModelScript]) : IModelClient {
+internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerable[ModelScript],
+                                          markDispatched bool = true) : IModelClient {
     private let pending ConcurrentQueue[ModelScript] = ConcurrentQueue[ModelScript](scripts)
     private let dispatched ConcurrentQueue[TurnAttemptContext] = ConcurrentQueue[TurnAttemptContext]()
     internal prop Calls []TurnAttemptContext -> dispatched.ToArray()
@@ -49,7 +50,7 @@ internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerabl
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                    httpToken CancellationToken, dispatch RequestWriteMarker) Task[ModelAttemptResult] {
         httpToken.ThrowIfCancellationRequested()
-        dispatch.MarkDispatched()
+        if markDispatched { dispatch.MarkDispatched() }
         dispatched.Enqueue(context)
         if !pending.TryDequeue(out let script) {
             throw InvalidOperationException("The scripted model has no remaining attempt.")

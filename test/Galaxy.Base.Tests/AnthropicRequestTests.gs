@@ -1,0 +1,264 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Network
+import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Providers
+import System.Collections.Generic
+import System.Text
+import System.Text.Json
+import Xunit
+
+public class AnthropicRequestTests {
+    @Theory
+    @InlineData("System messages are not allowed in the messages array.", true)
+    @InlineData("MEsSages.1.ROLE and MESSAGES[4]: SYSTEM MESSAGES IN THE MESSAGES ARRAY ARE NOT SUPPORTED", true)
+    @InlineData("Unexpected role \"SYSTEM\" in input message role.", true)
+    @InlineData("Unexpected role \"system\" in input message role (expected one of [\"user\", \"assistant\"]).", true)
+    @InlineData("messages[4].role: Unexpected role \"system\".", true)
+    @InlineData("messages[1].role and messages[0]: system messages are not allowed in the messages array", false)
+    @InlineData("messages[1] and MESSAGES.2.ROLE: system messages in the messages array are not supported", false)
+    @InlineData("messages[1] and messages[3]: unexpected role \"system\"", false)
+    @InlineData("messages[1].content[0].input: unexpected role \"system\" in input message role", false)
+    @InlineData("messages.1.role2: unexpected role \"system\"", false)
+    @InlineData("messages[1].role[any]: system messages are not allowed in the messages array", false)
+    @InlineData("messages[1].role and messages[x]: unexpected role \"system\" in input message role", false)
+    @InlineData("messages[1].role and tools[0]: system messages are not allowed in the messages array", false)
+    @InlineData("messages[1].role and tools [0]: system messages are not allowed in the messages array", false)
+    @InlineData("messages[1].role and [\"tools\"][0]: unexpected role \"system\"", false)
+    @InlineData("messages[1].role and [\"system\"]: unexpected role \"system\"", false)
+    @InlineData("messages[1].role: system messages are not allowed in the messages array. See https://docs.anthropic.com/en/api/messages.", true)
+    @InlineData("$.system and messages[1].role: system messages are not allowed in the messages array", false)
+    @InlineData("tool_choice.type and messages[1].role: system messages are not allowed in the messages array", false)
+    @InlineData("body.messages[1].role: unexpected role \"system\"", false)
+    @InlineData("/messages/1/role: unexpected role \"system\" in input message role", false)
+    @InlineData("messages[1]/role: system messages in the messages array are not supported", false)
+    @InlineData("Unexpected role \"system\" while reading the tools.", false)
+    @InlineData("Could not read the system parameter.", false)
+    public func InlineRejectionRequiresEveryLocationToNameAnInstruction(message string, rejected bool) {
+        let wire = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[]}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"tool_removal\",\"tool\":{\"name\":\"x\"}}]}," +
+            "{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"low\"}}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}]}")
+        let indices = AnthropicRequest.InlineSystemIndices(wire)
+        let body = "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
+        Assert.Equal(rejected, AnthropicRequest.RejectsInlineSystem(WireError(400, nil, body), indices))
+    }
+
+    @Theory
+    @InlineData("{\"supports\":{\"mid_conversation_system_messages\":true}}", true, true)
+    @InlineData("{\"supports\":{\"midConversationSystemMessages\":true}}", true, true)
+    @InlineData("{\"midConversationSystemMessages\":true}", true, true)
+    @InlineData("{\"supports\":{\"mid_conversation_system_messages\":false,\"midConversationSystemMessages\":true}}", true, false)
+    @InlineData("{}", true, false)
+    @InlineData("{\"supports\":{\"mid_conversation_system_messages\":true}}", false, false)
+    public func InstructionPlacementIsAllOrNothing(supports string, valid bool, inlineSystem bool) {
+        let beforeLast = if valid { "{\"role\":\"tool\",\"tool_call_id\":\"call\",\"content\":\"done\"}," }
+                         else { "{\"role\":\"assistant\",\"content\":\"reply\"}," }
+        let body = Convert(
+            "{\"role\":\"system\",\"content\":{\"blocks\":[{\"content\":\"prefix A\"},{\"content\":\"prefix B\"}]}}," +
+            "{\"role\":\"user\",\"content\":\"prompt\"},{\"role\":\"developer\",\"content\":\"developer\"}," +
+            beforeLast + "{\"role\":\"system\",\"content\":\"later\"}", supports: supports)
+        let expectedPrefix = "{\"type\":\"text\",\"text\":\"prefix A\"},{\"type\":\"text\",\"text\":\"prefix B\"}"
+        let developer = "{\"type\":\"text\",\"text\":\"developer\"}"
+        let later = "{\"type\":\"text\",\"text\":\"later\"}"
+        let expectedSystem = if inlineSystem { expectedPrefix } else { "$expectedPrefix,$developer,$later" }
+        let expectedTurn = if valid {
+            ",{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call\",\"content\":\"done\"}]}"
+        } else { ",{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}" }
+        let during = if inlineSystem { ",{\"role\":\"system\",\"content\":[$developer]}" } else { "" }
+        let after = if inlineSystem { ",{\"role\":\"system\",\"content\":[$later]}" } else { "" }
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"system\":[$expectedSystem],\"messages\":[" +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\"}]}" + during + expectedTurn + after + "]}", body)
+    }
+
+    @Fact
+    public func UserPartsAndSchemaKeepOrderAndExactFallbacks() {
+        let body = Convert("{\"role\":\"user\",\"content\":[" +
+            "{\"type\":\"text\",\"text\":\"before\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:IMAGE/JPG;base64,YQ==\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.invalid/image.png\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/x-unknown;base64,YQ==\"}}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"title\":\"A PDF\",\"file_data\":\"data:application/pdf;base64,Yg==\",\"citations\":true}}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"note.txt\",\"file_data\":\"data:text/plain;base64,Yw==\"}}," +
+            "{\"type\":\"text\",\"text\":\"after\"}]}",
+            extra: ",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"answer\",\"strict\":true,\"schema\":{\"type\":\"object\"}}}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"messages\":[{\"role\":\"user\",\"content\":[" +
+            "{\"type\":\"text\",\"text\":\"before\"}," +
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"YQ==\"}}," +
+            "{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.invalid/image.png\"}}," +
+            "{\"type\":\"text\",\"text\":\"[Unsupported image format: image/x-unknown]\"}," +
+            "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"Yg==\"},\"title\":\"A PDF\",\"citations\":{\"enabled\":true}}," +
+            "{\"type\":\"text\",\"text\":\"[Unsupported file attachment: note.txt]\"}," +
+            "{\"type\":\"text\",\"text\":\"after\"}]}],\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"object\"}}}}", body)
+        let parts = body.GetProperty("messages")[0].GetProperty("content")
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_084, []StringSlot{StringSlot("media type", "image/x-unknown")}),
+            parts[3].GetProperty("text").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_085, []StringSlot{StringSlot("name value", "note.txt")}),
+            parts[5].GetProperty("text").GetString())
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func ToolPartsFollowTheRouteAndEmptyTextIsRemoved(pdfAllowed bool) {
+        let body = Convert("{\"role\":\"tool\",\"tool_call_id\":\"id\",\"content\":[" +
+            "{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"kept\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,eA==\"}}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,eQ==\"}}," +
+            "{\"type\":\"tool_reference\",\"tool_name\":\"found\"},{\"type\":\"text\",\"text\":\"\"}]}",
+            pdfAllowed: pdfAllowed)
+        let pdf = if pdfAllowed {
+            "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"eQ==\"},\"title\":\"a.pdf\"}"
+        } else { "{\"type\":\"text\",\"text\":\"[Unsupported file attachment: a.pdf]\"}" }
+        AssertJson("[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"id\",\"content\":[" +
+            "{\"type\":\"text\",\"text\":\"kept\"}," +
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"eA==\"}}," +
+            pdf + ",{\"type\":\"tool_reference\",\"tool_name\":\"found\"}]}]}]", body.GetProperty("messages"))
+    }
+
+    @Theory
+    @InlineData("user")
+    @InlineData("tool")
+    public func PdfTitleAndCitationControlsHaveExactMessagesShapes(role string) {
+        let file = "{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\""
+        let body = Convert("{\"role\":\"$role\",\"tool_call_id\":\"id\",\"content\":[" +
+            file + ",\"title\":\"Override\",\"citations\":true}}," +
+            file + ",\"title\":\"\",\"citations\":{\"enabled\":true}}}," +
+            file + ",\"title\":17,\"citations\":false}}," +
+            file + ",\"title\":\"No citations\",\"citations\":{\"enabled\":false}}}," +
+            file + ",\"citations\":\"true\"}}," +
+            file + ",\"citations\":{\"enabled\":\"true\"}}}]}",
+            pdfAllowed: true)
+        let doc = "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"YQ==\"}"
+        let expected = "[" +
+            doc + ",\"title\":\"Override\",\"citations\":{\"enabled\":true}}," +
+            doc + ",\"citations\":{\"enabled\":true}}," +
+            doc + ",\"title\":\"a.pdf\"}," +
+            doc + ",\"title\":\"No citations\"}," +
+            doc + ",\"title\":\"a.pdf\"}," +
+            doc + ",\"title\":\"a.pdf\"}]"
+        let content = body.GetProperty("messages")[0].GetProperty("content")
+        if role == "tool" {
+            AssertJson("[{\"type\":\"tool_result\",\"tool_use_id\":\"id\",\"content\":" + expected + "}]", content)
+        } else { AssertJson(expected, content) }
+    }
+
+    @Theory
+    @InlineData("messages")
+    @InlineData("input")
+    public func PassThroughWiresOmitOnlyCanonicalFileControls(key string) {
+        let file = "{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\"," +
+            "\"caption\":{\"title\":\"nested\",\"citations\":true},\"citation\":true,\"Title\":\"case-sensitive\""
+        let opaque = ",\"titl\\uD800\":\"keep\",\"citation\\uD800\":false,\"\\uD800\":17"
+        let part = "{\"type\":\"file\",\"\\uD800\":\"part\",\"title\":\"part title\"," +
+            "\"citations\":[\"part\"],\"f\\u0069le\":" + file
+        let text = "{\"type\":\"text\",\"text\":\"kept\",\"file\":{\"title\":\"opaque\",\"citations\":true}}"
+        let user = "{\"$key\":[{\"role\":\"user\",\"\\uD800\":\"message\",\"content\":[" + part
+        let tool = "," + text + "]},{\"role\":\"tool\",\"tool_call_id\":\"1\",\"c\\u006fntent\":[" + part
+        let end = "}}]}],\"metadata\":{\"title\":\"keep\",\"citations\":false}}"
+        let source = JsonElement.Parse(user + ",\"title\":null" + opaque + "}}" +
+            tool + ",\"citations\":true" + opaque + end)
+        let expected = user + opaque + "}}" + tool + opaque + end
+        Assert.Equal(expected, Encoding.UTF8.GetString(ProviderRequestJson.Serialize(source, modelVisible: true)))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func UserMergingRespectsCacheAndToolResultBoundaries(cache bool) {
+        let body = Convert("{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"two\"}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"first\"}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"content\":\"three\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"four\"},{\"type\":\"text\",\"text\":\"five\"}]}",
+            cache: cache)
+        let start = if cache { "{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\"two\"}" }
+                    else { "{\"type\":\"text\",\"text\":\"one\\n\\n\\ntwo\"}" }
+        AssertJson("[{\"role\":\"user\",\"content\":[$start]},{\"role\":\"user\",\"content\":[" +
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"first\"}," +
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"second\"}]}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"three\"}," +
+            "{\"type\":\"text\",\"text\":\"four\"},{\"type\":\"text\",\"text\":\"five\"}]}]", body.GetProperty("messages"))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func CompactionAppendsInsideOnlyTheTrailingResult(cache bool) {
+        let body = Convert("{\"role\":\"user\",\"content\":\"ordinary\",\"galaxyCompactionInstruction\":true}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"first\"}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"galaxyCompactionInstruction\":true,\"content\":\"compact\"}", cache: cache)
+        AssertJson("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"ordinary\"}]}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"first\"}," +
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":[" +
+            "{\"type\":\"text\",\"text\":\"second\"},{\"type\":\"text\",\"text\":\"compact\"}]}]}]", body.GetProperty("messages"))
+    }
+
+    @Fact
+    public func DroppedUserDoesNotAuthorizeAnInlineInstruction() {
+        let body = Convert("{\"role\":\"system\",\"content\":\"first\"}," +
+            "{\"role\":\"user\",\"content\":\"prompt\"},{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"assistant\",\"content\":\"reply\"},{\"role\":\"user\",\"content\":[]}," +
+            "{\"role\":\"developer\",\"content\":\"third\"}",
+            supports: "{\"supports\":{\"mid_conversation_system_messages\":true}}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"system\":[" +
+            "{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"},{\"type\":\"text\",\"text\":\"third\"}]," +
+            "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\"}]}," +
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}]}", body)
+    }
+
+    @Fact
+    public func DroppedLeadingUserDoesNotEndInstructionPrefix() {
+        let body = Convert("{\"role\":\"system\",\"content\":\"first\"}," +
+            "{\"role\":\"user\",\"content\":[]},{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"content\":\"prompt\"},{\"role\":\"developer\",\"content\":\"third\"}",
+            supports: "{\"supports\":{\"mid_conversation_system_messages\":true}}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"system\":[" +
+            "{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}]," +
+            "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\"}]}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"third\"}]}]}", body)
+    }
+
+    @Fact
+    public func AttachmentOnlyUserTurnOmitsEmptyText() {
+        let body = Convert("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,YQ==\"}}]}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,Yg==\"}}]}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"messages\":[{\"role\":\"user\",\"content\":[" +
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"YQ==\"}}," +
+            "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"Yg==\"}," +
+            "\"title\":\"a.pdf\"}]}]}", body)
+    }
+
+    @Fact
+    public func PrivateMembersNeverLeaveTheRequest() {
+        let schema = "{\"type\":\"object\",\"properties\":{\"reasoning_text\":{\"type\":\"string\"}," +
+            "\"__galaxyField\":{\"type\":\"boolean\"},\"galaxyScreenshot\":{\"type\":\"string\"}},\"required\":[\"reasoning_text\"]}"
+        let body = Convert("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"galaxy stays in text\"," +
+            "\"cache_control\":{\"type\":\"ephemeral\",\"galaxyScreenshot\":true,\"__galaxyExtra\":true}}],\"reasoning_text\":\"hidden\"}",
+            extra: ",\"galaxyTop\":true,\"__galaxyTop\":true,\"response_format\":{\"type\":\"json_schema\"," +
+            "\"json_schema\":{\"schema\":$schema}}")
+        let outbound = JsonElement.Parse(ProviderRequestJson.Serialize(body, modelVisible: true))
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"messages\":[{\"role\":\"user\",\"content\":[" +
+            "{\"type\":\"text\",\"text\":\"galaxy stays in text\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]," +
+            "\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$schema}}}", outbound)
+    }
+
+    private func Convert(messages string, supports string = "{}", cache bool = false,
+                         pdfAllowed bool = true, extra string = "") JsonElement {
+        let source = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[$messages]$extra}")
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic,
+            declaredCapabilities: JsonElement.Parse(supports)).Capabilities
+        let documentTypes = HashSet[string]()
+        if pdfAllowed { let _ = documentTypes.Add("application/pdf") }
+        return AnthropicRequest.Convert(source, ProviderWireOptions(42.0, nil, caps,
+            ToolResultDocumentTypes: documentTypes, AnthropicCacheControl: cache))
+    }
+
+    private func AssertJson(expected string, actual JsonElement) {
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), actual), actual.GetRawText())
+    }
+}

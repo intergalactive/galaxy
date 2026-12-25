@@ -2,9 +2,12 @@ package ConnectionTokenProbe
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
+import Galaxy.Base.Processes
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.Runtime.InteropServices
+import System.Threading
 
 func Main(args []string) int32 {
     if args.Length == 2 && args[0] == "startup-environment" { return ProbeStartupEnvironment(args[1]) }
@@ -87,36 +90,23 @@ func ProbeStartupEnvironment(source string) int32 {
     }
     using let temp = StartupTempDirectory(source)
     let changes = StandaloneStartupEnvironment.Resolve([]string{source}, temp.Path)
-    for name in changes.Remove!! { OperationalKnobEnvironment.WriteStartupVariable(name, nil) }
-    for entry in changes.Values!! { OperationalKnobEnvironment.WriteStartupVariable(entry.Key, entry.Value) }
-
-    let expected = [](string, string){("HTTP_PROXY", "http://proxy.test:8080"), ("HTTPS_PROXY", "http://proxy.test:8080"),
-        ("GALAXY_PROXY_KERBEROS_SPN", "HTTP@proxy.test"), ("TMPDIR", temp.Path)}
-    for entry in expected {
-        let (name, value) = entry
-        if Environment.GetEnvironmentVariable(name) != value || Marshal.PtrToStringUTF8(NativeEnvironment.Get(name)) != value {
-            return Fail("Startup did not set $name in both environments.")
-        }
-    }
-    if Environment.GetEnvironmentVariable(blank) != nil || NativeEnvironment.Get(blank) != IntPtr.Zero {
-        return Fail("The blank proxy was not removed from both environments.")
-    }
-
-    let options = ProcessStartInfo("/bin/sh")
-    options.UseShellExecute = false
-    options.ArgumentList.Add("-c")
+    let overlay = changes.CreateOverlay(false)
+    let args = List[string]{"-c"}
     let dollar = "$"
-    options.ArgumentList.Add("test \"${dollar}{https_proxy+x}\" != x && test \"${dollar}HTTP_PROXY\" = \"${dollar}1\" && " +
+    args.Add("test \"${dollar}{https_proxy+x}\" != x && test \"${dollar}HTTP_PROXY\" = \"${dollar}1\" && " +
         "test \"${dollar}HTTPS_PROXY\" = \"${dollar}2\" && test \"${dollar}GALAXY_PROXY_KERBEROS_SPN\" = \"${dollar}3\" && " +
-        "test \"${dollar}TMPDIR\" = \"${dollar}4\"")
-    options.ArgumentList.Add("startup-environment")
-    for entry in expected { options.ArgumentList.Add(entry.Item2) }
-    using let child = Process.Start(options)!!
-    if !child.WaitForExit(30000) {
-        child.Kill(true)
-        return Fail("The environment probe did not exit.")
+        "test \"${dollar}TMPDIR\" = \"${dollar}4\" && test -d \"${dollar}TMPDIR\" && " +
+        "test \"${dollar}GALAXY_STARTUP_UNRELATED\" = launch-time")
+    args.AddRange([]string{"startup-environment", "http://proxy.test:8080", "http://proxy.test:8080", "HTTP@proxy.test", temp.Path})
+    let launch = ContainmentLaunch.ForStandaloneSupervisor("/bin/sh", args, overlay)
+    if Environment.GetEnvironmentVariable(blank) != " \t" || Marshal.PtrToStringUTF8(NativeEnvironment.Get(blank)) != " \t" {
+        return Fail("Startup changed the parent environment.")
     }
-    return if child.ExitCode == 0 { 0 } else { Fail("A child inherited an incorrect startup environment.") }
+    Environment.SetEnvironmentVariable("GALAXY_STARTUP_UNRELATED", "launch-time")
+    using let child = SupervisorHost.Start(ContainmentSupervisor.PrepareHost(launch, "startup-environment-probe"))
+    using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(30))
+    let code = child.WaitForExitCodeAsync(deadline.Token).GetAwaiter().GetResult()
+    return if code == 0 { 0 } else { Fail("A child inherited an incorrect startup environment.") }
 }
 
 func Fail(message string) int32 {

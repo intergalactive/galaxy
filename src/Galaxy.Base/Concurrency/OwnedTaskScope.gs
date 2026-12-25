@@ -271,6 +271,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         return Spawn(work, CancellationToken.None)
     }
 
+    internal func StartInline(work Func[CancellationToken, Task]) OwnedTaskHandle {
+        let completion = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let (token, linkedCts) = ReserveSpawnSlot(CancellationToken.None)
+        let runner = ExecuteVoidAsync(SpawnClaim(), work, token, linkedCts, completion)
+        return OwnedTaskHandle(completion.Task, runner)
+    }
+
     public func Spawn(work Func[CancellationToken, Task], cancellationToken CancellationToken) OwnedTaskHandle {
         ArgumentNullException.ThrowIfNull(work, "work")
         let completion = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

@@ -20,6 +20,7 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                                   shutdown CancellationToken = default(CancellationToken)) {
     private let pinsKey HttpRequestOptionsKey[[]IPAddress] = HttpRequestOptionsKey[[]IPAddress]("Galaxy.Fetch.Pins")
+    private let tunnelTarget HttpRequestOptionsKey[Uri] = HttpRequestOptionsKey[Uri]("Galaxy.Fetch.TunnelTarget")
     private let writing AsyncLocal[DispatchScope?] = AsyncLocal[DispatchScope?]()
     private let sendingBytes AsyncLocal[RequestWriteMarker?] = AsyncLocal[RequestWriteMarker?]()
 
@@ -42,10 +43,13 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
     internal func AttachPins(message HttpRequestMessage, addresses []IPAddress) { message.Options.Set(pinsKey, addresses) }
 
     internal func Build(key FetchClientKey) HttpMessageInvoker {
+        let proxy = if key.Proxy == nil { nil } else { Uri(key.Proxy) }
+        let appleProxyTls = OperatingSystem.IsMacOS() && proxy?.Scheme == "https"
+        let appleTunnel = key.AppleOriginTls && proxy != nil
         let handler = SocketsHttpHandler{
             AllowAutoRedirect: false, UseCookies: false, ConnectTimeout: key.ConnectTimeout,
             PooledConnectionIdleTimeout: key.IdleTimeout, PooledConnectionLifetime: key.ConnectionLifetime, MaxResponseDrainSize: 0,
-            UseProxy: key.Proxy != nil, ConnectCallback: (context, token) -> ConnectAsync(context, token, key.ProxyAuthorization),
+            UseProxy: proxy != nil && !appleTunnel,
             AutomaticDecompression: if key.Decompress {
                 DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
             } else { DecompressionMethods.None }
@@ -57,18 +61,32 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                 if context.InitialRequestMessage.Method == HttpMethod.Connect { context.PlaintextStream }
                 else { RequestWriteStream(context.PlaintextStream, writing, sendingBytes) })
         }
+        var tunnel HttpMessageInvoker? = nil
         try {
-            if let route = key.Proxy {
-                let url = Uri(route)
-                if admission.Offline || (url.Scheme != "http" && url.Scheme != "https") ||
-                    url.Host.Length == 0 || url.UserInfo.Length != 0 {
+            if proxy != nil {
+                if admission.Offline || (proxy.Scheme != "http" && proxy.Scheme != "https") ||
+                    proxy.Host.Length == 0 || proxy.UserInfo.Length != 0 {
                     throw InvalidOperationException("Unsupported HTTP proxy route.")
                 }
-                handler.Proxy = WebProxy(url)
+                if !appleTunnel { handler.Proxy = WebProxy(if appleProxyTls { AppleHttpUri(proxy) } else { proxy }) }
             }
-            trust.Configure(handler.SslOptions)
-            return HttpMessageInvoker(handler, true)
+            if appleTunnel {
+                tunnel = BuildAppleTunnel(proxy!!, key.ConnectTimeout)
+                let invoker = tunnel
+                handler.ConnectCallback = (context, token) -> ConnectAppleTunnelAsync(invoker, proxy!!, context, key.ProxyAuthorization, token)
+            } else if key.AppleOriginTls || appleProxyTls {
+                handler.ConnectCallback = (context, token) -> ConnectAppleTlsAsync(context,
+                    if appleProxyTls { proxy!! } else { OriginalTarget(context.InitialRequestMessage) }, token)
+            } else {
+                handler.ConnectCallback = (context, token) -> ConnectAsync(context, token, key.ProxyAuthorization)
+            }
+            if !OperatingSystem.IsMacOS() {
+                trust.Configure(handler.SslOptions)
+                return HttpMessageInvoker(handler, true)
+            }
+            return HttpMessageInvoker(AppleFetchHandler(handler, key.AppleOriginTls, tunnelTarget, tunnel), true)
         } catch (Exception) {
+            tunnel?.Dispose()
             handler.Dispose()
             rethrow
         }
@@ -132,6 +150,102 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
 
         protected override func Dispose(disposing bool) {
             if disposing { inner.Dispose() }
+            base.Dispose(disposing)
+        }
+    }
+
+    private func BuildAppleTunnel(proxy Uri, timeout TimeSpan) HttpMessageInvoker {
+        let handler = SocketsHttpHandler{
+            UseProxy: false, UseCookies: false, AllowAutoRedirect: false, ConnectTimeout: timeout,
+            PooledConnectionLifetime: TimeSpan.Zero, MaxResponseDrainSize: 0, ActivityHeadersPropagator: nil,
+            ConnectCallback: (context, token) -> ConnectAppleProxyAsync(context, proxy, token)
+        }
+        return HttpMessageInvoker(handler, true)
+    }
+
+    private async func ConnectAppleProxyAsync(context SocketsHttpConnectionContext, proxy Uri,
+                                             token CancellationToken) ValueTask[Stream] {
+        if proxy.Scheme == "https" { return await ConnectAppleTlsAsync(context, proxy, token).ConfigureAwait(false) }
+        let target = OriginalTarget(context.InitialRequestMessage)
+        return await ConnectAsync(target, context.DnsEndPoint, Array.Empty[IPAddress](), token).ConfigureAwait(false)
+    }
+
+    private async func ConnectAppleTunnelAsync(client HttpMessageInvoker, proxy Uri, context SocketsHttpConnectionContext,
+                                              authorization string?, token CancellationToken) ValueTask[Stream] {
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, shutdown)
+        let target = OriginalTarget(context.InitialRequestMessage)
+        admission.Demand(target)
+        using let request = HttpRequestMessage(HttpMethod.Connect, AppleHttpUri(proxy))
+        request.Options.Set(tunnelTarget, target)
+        request.Headers.Host = AppleAuthority(target, true)
+        if authorization != nil { let _ = request.Headers.TryAddWithoutValidation("Proxy-Authorization", authorization) }
+        let response = await client.SendAsync(request, linked.Token).ConfigureAwait(false)
+        try {
+            if !response.IsSuccessStatusCode {
+                throw HttpRequestException(HttpRequestError.ProxyTunnelError, "HTTP proxy rejected CONNECT.", statusCode: response.StatusCode)
+            }
+            let transport = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false)
+            // A successful CONNECT transfers ownership of the upgraded connection to its content stream.
+            return await AppleFetchTls.OpenAsync(transport, target.IdnHost, trust, linked.Token).ConfigureAwait(false)
+        } catch (Exception) {
+            response.Dispose()
+            rethrow
+        }
+    }
+
+    private func OriginalTarget(request HttpRequestMessage) Uri ->
+        if request.Options.TryGetValue(tunnelTarget, out let target) { target } else { request.RequestUri!! }
+
+    private async func ConnectAppleTlsAsync(context SocketsHttpConnectionContext, tlsTarget Uri,
+                                           token CancellationToken) ValueTask[Stream] {
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, shutdown)
+        let request = context.InitialRequestMessage
+        let pins = if request.Options.TryGetValue(pinsKey, out let pinned) { pinned } else { Array.Empty[IPAddress]() }
+        let transport = await ConnectWithTokenAsync(OriginalTarget(request), context.DnsEndPoint, pins, linked.Token).ConfigureAwait(false)
+        return await AppleFetchTls.OpenAsync(transport, tlsTarget.IdnHost, trust, linked.Token).ConfigureAwait(false)
+    }
+
+    internal sealed class AppleFetchHandler : DelegatingHandler {
+        private let originTls bool
+        private let targetKey HttpRequestOptionsKey[Uri]
+        private let tunnel HttpMessageInvoker?
+
+        internal init(handler HttpMessageHandler, originTls bool, targetKey HttpRequestOptionsKey[Uri],
+                      tunnel HttpMessageInvoker?) : base(handler) {
+            this.originTls = originTls
+            this.targetKey = targetKey
+            this.tunnel = tunnel
+        }
+
+        protected override func Send(request HttpRequestMessage, token CancellationToken) HttpResponseMessage ->
+            throw NotSupportedException("The macOS fetch transport requires asynchronous requests.")
+
+        protected override async func SendAsync(request HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            let url = request.RequestUri!!
+            if (url.Scheme == "https") != originTls {
+                throw InvalidOperationException("macOS HTTP connection does not match its TLS policy.")
+            }
+            if originTls {
+                // The handler owns HTTP only. Keep the original URL for admission, SNI and hostname verification.
+                request.Options.Set(targetKey, url)
+                request.RequestUri = AppleHttpUri(url)
+                request.Headers.Host = AppleAuthority(url, !url.IsDefaultPort)
+            }
+            try {
+                return await base.SendAsync(request, token).ConfigureAwait(false)
+            } catch (error HttpRequestException) {
+                // ConnectCallback adds a generic connection error wrapper around CONNECT failures.
+                let cause = error.InnerException as HttpRequestException
+                if cause != nil && (cause.HttpRequestError == HttpRequestError.ProxyTunnelError ||
+                                    cause.HttpRequestError == HttpRequestError.SecureConnectionError) {
+                    throw HttpRequestException(cause.HttpRequestError, cause.Message, cause, cause.StatusCode)
+                }
+                rethrow
+            }
+        }
+
+        protected override func Dispose(disposing bool) {
+            if disposing { tunnel?.Dispose() }
             base.Dispose(disposing)
         }
     }
@@ -218,6 +332,18 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
     }
 
     shared {
+        private func AppleHttpUri(url Uri) Uri {
+            let builder = UriBuilder(url)
+            builder.Scheme = "http"
+            builder.Port = url.Port
+            return builder.Uri
+        }
+
+        private func AppleAuthority(url Uri, includePort bool) string {
+            let host = if url.HostNameType == UriHostNameType.IPv6 { url.Host } else { url.IdnHost }
+            return if includePort { "$host:${url.Port}" } else { host }
+        }
+
         private func Resolve(host string, cancellation CancellationToken) Task[[]IPAddress] ->
             Dns.GetHostAddressesAsync(host, cancellation)
     }

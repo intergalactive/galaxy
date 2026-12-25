@@ -1,7 +1,11 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Network
+import Galaxy.Base.Strings
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
+import System.Globalization
 import System.Text.Json
 
 internal sealed class AttemptOutcome {
@@ -31,7 +35,8 @@ internal sealed class AttemptOutcome {
 
     internal class ApiError(resultClass string?, payload JsonElement, processorRetryAfterSeconds float64?,
                             processorRetryReason string?, credentialRefreshed bool, requestChangedByProcessor bool,
-                            binariesRemoved bool, lastRequestId string?, message string) : AttemptOutcome(resultClass) {
+                            binariesRemoved bool, lastRequestId string?, message string, wire WireError? = nil,
+                            rejectedInlineIndices ([]int32)? = nil) : AttemptOutcome(resultClass) {
         internal let Payload JsonElement = payload
         internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
         internal let ProcessorRetryReason string? = processorRetryReason
@@ -40,6 +45,8 @@ internal sealed class AttemptOutcome {
         internal let BinariesRemoved bool = binariesRemoved
         internal let LastRequestId string? = lastRequestId
         internal let Message string = message
+        internal let Wire WireError? = wire
+        internal let RejectedInlineIndices ([]int32)? = rejectedInlineIndices
     }
 
     internal class NonApiRetry(resultClass string?, delaySeconds float64, reason string, lastErrorMessage string)
@@ -88,7 +95,8 @@ internal shared class AttemptResults {
         default: nil
     }
 
-    internal func Exhaust(outcome AttemptOutcome, retryCount uint32, totalWait TimeSpan, messageOverride string? = nil) FailedRun ->
+    internal func Exhaust(outcome AttemptOutcome, retryCount uint32, totalWait TimeSpan,
+                          messageOverride string? = nil) FailedRun.RetriesExhausted ->
         switch outcome {
             case api is AttemptOutcome.ApiError:
                 FailedRun.RetriesExhausted(api, retryCount, totalWait, api.Payload, api.LastRequestId, api.Message, messageOverride)
@@ -96,4 +104,29 @@ internal shared class AttemptResults {
                 FailedRun.RetriesExhausted(other, retryCount, totalWait, nil, nil, other.LastErrorMessage, messageOverride)
             default: throw ArgumentException("Only a retry outcome can exhaust the retry budget.", nameof(outcome))
         }
+
+    internal func ExhaustionMessage(failure FailedRun.RetriesExhausted) string {
+        let last = LastError(failure.LastMessage)
+        let slots = List[StringSlot]{
+            StringSlot("retries", failure.RetryCount.ToString(CultureInfo.InvariantCulture)),
+            StringSlot("seconds", failure.TotalWait.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture)),
+            StringSlot("last error", last)
+        }
+        let hasId = !string.IsNullOrEmpty(failure.LastRequestId)
+        if hasId { slots.Add(StringSlot("request id", failure.LastRequestId!!)) }
+        let message = failure.MessageOverride ?? InterfaceStrings.Format(StringKeys.S05_003, if hasId { 1 } else { 0 }, slots.ToArray())
+        let error = InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", message)})
+        return if failure.LastApiError == nil { error } else {
+            error + InterfaceStrings.Format(StringKeys.S05_004, 1, []StringSlot{StringSlot("last API error message", last)})
+        }
+    }
+
+    internal func SlowStreamMessage(failure AttemptOutcome.NonApiRetry, attempts uint32, elapsed TimeSpan) string ->
+        InterfaceStrings.Format(StringKeys.S05_005, if attempts == 1U { 0 } else { 1 }, []StringSlot{
+            StringSlot("attempts", attempts.ToString(CultureInfo.InvariantCulture)),
+            StringSlot("seconds", elapsed.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)),
+            StringSlot("last error", LastError(failure.LastErrorMessage))
+        })
+
+    private func LastError(message string) string -> if string.IsNullOrWhiteSpace(message) { "Unknown error" } else { message }
 }

@@ -2,6 +2,7 @@ package Galaxy.Base.Yaml
 
 import System
 import System.Globalization
+import System.Numerics
 
 public shared class YamlNumbers {
     public func TryGetDecimal(node YamlNode, out value float64) bool {
@@ -43,6 +44,30 @@ public shared class YamlNumbers {
             !text.Contains('\0') && double.TryParse(text,
             NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
             CultureInfo.InvariantCulture, out value)
+    }
+
+    internal func DecomposeDecimal(raw string) (bool, string, BigInteger) {
+        var mantissa = raw
+        let negative = mantissa.StartsWith('-')
+        if negative || mantissa.StartsWith('+') { mantissa = mantissa.Substring(1) }
+        var exponent = BigInteger.Zero
+        let exponentIndex = mantissa.IndexOfAny([]char{'e', 'E'})
+        if exponentIndex >= 0 {
+            exponent = BigInteger.Parse(mantissa.AsSpan(exponentIndex + 1), CultureInfo.InvariantCulture)
+            mantissa = mantissa.Substring(0, exponentIndex)
+        }
+        var digits = mantissa
+        let point = mantissa.IndexOf('.')
+        if point >= 0 {
+            digits = mantissa.Remove(point, 1)
+            exponent -= BigInteger(mantissa.Length - point - 1)
+        }
+        var start = 0
+        while start < digits.Length && digits[start] == '0' { start++ }
+        if start == digits.Length { return (false, "0", BigInteger.Zero) }
+        var end = digits.Length
+        while end > start && digits[end - 1] == '0' { end-- }
+        return (negative, digits.Substring(start, end - start), exponent + BigInteger(digits.Length - end))
     }
 
     internal func IsSpecial(text string) bool {

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Configuration
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -176,6 +177,7 @@ internal shared class SessionCreate {
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let settings = SessionCreatePlan(id, options, cwd, trust, policy, external, permission, engine.RuntimeInstanceId, emitStart, tools,
             dispatch)
+        SessionProviderOptions.RequireExplicitModel(options)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
         return engine.Routes.Lifecycle.RunConstructionAsync(id, requestKey, operation -> {

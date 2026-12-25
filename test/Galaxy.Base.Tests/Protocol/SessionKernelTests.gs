@@ -78,6 +78,30 @@ public class SessionKernelTests {
         Assert.True(connection.HasOwningAttachment(live))
     }
 
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func CreateRequiresExplicitModelBeforeConstructionOrAdoption(adopt bool, emptyModel bool) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let requester = engine.OpenConnection(authenticated: true)
+        let name = "provider-create"
+        let options = "{\"sessionId\":\"$name\",\"availableTools\":[],\"provider\":{\"modelId\":\"gpt-4o\"}"
+        if adopt { let _ = await CreateAsync(owner, options + ",\"model\":\"gpt-4o\"}") }
+        let existing = engine.FindSession(name)
+        let model = if emptyModel { ",\"model\":\"\"" } else { "" }
+
+        let failure = await Assert.ThrowsAsync[StructuredRequestException](() -> CreateAsync(requester, options + model + "}"))
+        Assert.Equal(-32602, failure.Error.Code)
+        Assert.Equal("Providers require an explicit model.", failure.Error.Message)
+        Assert.Same(existing, engine.FindSession(name))
+        if existing != nil {
+            lock engine.SessionGate { Assert.Same(owner, Assert.Single(existing.Attachments.Snapshot())) }
+        }
+    }
+
     @Fact
     public async func CreateAdoptsLiveDescriptorAndRecordsOneRootStart() Task {
         let clock = ManualTimeProvider()

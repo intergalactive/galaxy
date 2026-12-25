@@ -20,6 +20,11 @@ This extends [ADR-0098](0098-live-session-state-and-lifecycle.md).
   rejects requests for unavailable tools until the tool-policy implementation
   is installed. Runtime children inherit the creator's policy and may narrow
   it; adopting a live session cannot bypass that ceiling.
+- The exclusive `provider` form requires a nonempty session `model` before
+  constructing or adopting a live session. Omitted or empty values return
+  `-32602` (SX-017), even when `provider.modelId` is set. Public resume must
+  enforce the same check before reading a persisted selection or attaching.
+  The `provider_config` fallback is for internal model resolution only.
 - Alias the connection/request lock to a new session ID before reserving it.
   When an ID already has a canonical writer, pin that writer before releasing
   the request writer. Under the canonical writer, adopt an existing live

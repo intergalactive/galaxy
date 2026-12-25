@@ -47,7 +47,7 @@
         "type": "object",
         "required": ["availableTools"],
         "properties": {
-          "sessionId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]*$" },
+          "sessionId": { "type": ["string", "null"], "description": "Omit, set null, or send an empty string for a generated ID; otherwise only ASCII letters, digits, underscores, and hyphens are accepted." },
           "clientName": { "type": "string" },
           "availableTools": { "type": "array", "items": { "type": "string" } },
           "excludedTools": { "type": "array", "items": { "type": "string" } },
@@ -121,7 +121,19 @@
           "capabilities": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
           "permissionModeResult": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
           "modelState": { "$ref": "#/definitions/SessionCreateModelState", "x-stability": "experimental" },
-          "sessionConfiguration": { "$ref": "#/definitions/SessionConfiguration" }
+          "sessionConfiguration": {
+            "type": "object",
+            "x-raw-json": true,
+            "properties": {
+              "availableTools": { "type": "array", "items": { "type": "string" } },
+              "excludedTools": { "type": "array", "items": { "type": "string" } },
+              "droppedAvailableTools": { "type": "array", "items": { "type": "string" } },
+              "activeTools": { "type": "array", "items": { "type": "string" } },
+              "ambientFeatures": { "$ref": "#/definitions/SessionAmbientFeatures" },
+              "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+              "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
+            }
+          }
         }
       }
     },
@@ -609,19 +621,6 @@
         "planBaseProviderId": { "type": "string" },
         "reasoningEffort": { "type": "string" },
         "contextTier": { "type": "string", "enum": ["default", "long_context"] }
-      }
-    },
-    "SessionConfiguration": {
-      "type": "object",
-      "required": ["availableTools", "excludedTools", "activeTools", "ambientFeatures", "sessionCapabilities"],
-      "properties": {
-        "availableTools": { "type": "array", "items": { "type": "string" } },
-        "excludedTools": { "type": "array", "items": { "type": "string" } },
-        "droppedAvailableTools": { "type": "array", "items": { "type": "string" } },
-        "activeTools": { "type": "array", "items": { "type": "string" } },
-        "ambientFeatures": { "$ref": "#/definitions/SessionAmbientFeatures" },
-        "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
-        "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
       }
     },
     "SessionAmbientFeatures": {

@@ -786,48 +786,6 @@ public partial class SessionCreateModelState {
     }
 }
 
-public partial class SessionConfiguration {
-    @JsonPropertyName("availableTools")
-    @JsonPropertyOrder(0)
-    public prop AvailableTools List[string]?
-
-    @JsonPropertyName("excludedTools")
-    @JsonPropertyOrder(1)
-    public prop ExcludedTools List[string]?
-
-    @JsonPropertyName("droppedAvailableTools")
-    @JsonPropertyOrder(2)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop DroppedAvailableTools List[string]?
-
-    @JsonPropertyName("activeTools")
-    @JsonPropertyOrder(3)
-    public prop ActiveTools List[string]?
-
-    @JsonPropertyName("ambientFeatures")
-    @JsonPropertyOrder(4)
-    public prop AmbientFeatures SessionAmbientFeatures?
-
-    @JsonPropertyName("sessionCapabilities")
-    @JsonPropertyOrder(5)
-    public prop SessionCapabilities List[string]?
-
-    @JsonPropertyName("offline")
-    @JsonPropertyOrder(6)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Offline SessionOfflineConfiguration?
-
-    public init() {
-        AvailableTools = nil
-        ExcludedTools = nil
-        DroppedAvailableTools = nil
-        ActiveTools = nil
-        AmbientFeatures = nil
-        SessionCapabilities = nil
-        Offline = nil
-    }
-}
-
 public partial class SessionAmbientFeaturesMemory {
     @JsonPropertyName("enabled")
     @JsonPropertyOrder(0)
@@ -2264,7 +2222,7 @@ public partial class SessionCreateResult {
 
     @JsonPropertyName("sessionConfiguration")
     @JsonPropertyOrder(5)
-    public prop SessionConfiguration SessionConfiguration?
+    public prop SessionConfiguration JsonElement
 
     public init() {
         SessionId = ""
@@ -2272,7 +2230,7 @@ public partial class SessionCreateResult {
         Capabilities = default(JsonElement)
         PermissionModeResult = default(JsonElement)
         ModelState = nil
-        SessionConfiguration = nil
+        SessionConfiguration = default(JsonElement)
     }
 }
 
@@ -2393,7 +2351,6 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionAmbientFeaturesEmbeddingCacheStorage))
 @JsonSerializable(typeof(SessionAmbientFeaturesMcpOAuthTokenStorage))
 @JsonSerializable(typeof(SessionAmbientFeaturesMemory))
-@JsonSerializable(typeof(SessionConfiguration))
 @JsonSerializable(typeof(SessionCreateModelState))
 @JsonSerializable(typeof(SessionCreateModelStateContextTier))
 @JsonSerializable(typeof(SessionCreateParams))

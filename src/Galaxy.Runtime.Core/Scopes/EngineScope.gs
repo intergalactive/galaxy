@@ -188,9 +188,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func ForwardSessionEvent(record RecordedSessionEvent) {
         if Router.FindOutbound(SessionEventDelivery.Method) == nil { return }
         let start = Clock.GetTimestamp()
+        let payloadBytes = record.DeliveryPayloadBytes
         lock SessionGate {
             if let route = Routes.FindForDelivery(record.Key) {
-                route.Scope.EventDelivery.OfferLocked(record, start)
+                route.Scope.EventDelivery.OfferLocked(record, start, payloadBytes)
             }
         }
     }
@@ -446,6 +447,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func IsSessionLiveLocked(session SessionScope) bool ->
         !closed && !session.IsClosing && !session.Tasks.IsShuttingDown &&
         Routes.IsCurrent(session.Route!!.Key)
+
+    internal func TryAdmitRawHostEvent(session SessionScope) AdmissionLease? {
+        lock SessionGate {
+            if !IsSessionLiveLocked(session) || session.CallerCancellation.IsCancellationRequested { return nil }
+            return Routes.TryAdmit(session.Route!!.Key)
+        }
+    }
 
     internal func SnapshotSessionsForShutdown() []SessionScope {
         let snapshot = Routes.SnapshotScopes().ToArray()

@@ -8,6 +8,7 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Text
@@ -89,6 +90,11 @@ public class ConversationProjectionTests {
         for line in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "conversation-recording.jsonl")) {
             let result = reader.Classify(JsonElement.Parse(line), int64(recorded.Count))
             Assert.Equal(RecordClassification.Keep, result.Classification)
+            if result.Event is ToolExecutionCompleteEvent complete {
+                let edit = Assert.Single(complete.Data.FileEdits!!)
+                Assert.Equal("future_edit", edit.Kind)
+                Assert.Equal("fixture.txt", edit.AdditionalProperties["path"].GetString())
+            }
             recorded.Add(result.Envelope!!)
         }
         let key = RegistryKey.Issue("projection")
@@ -114,8 +120,10 @@ public class ConversationProjectionTests {
         Assert.Equal[uint8](model, ModelBytes(replayed))
         Assert.Equal("[{\"role\":\"user\",\"content\":\"Summarize the attached file.\\n\\n\\n\\n\\u003Ctagged_files\\u003E\\n* missing.txt (3 lines)\\n\\u003C/tagged_files\\u003E\"}," +
             "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}," +
-            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"orphan\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}]", Encoding.UTF8.GetString(Bytes(live)))
-        let orphan = JsonElement.Parse(model)[4]
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"done\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}," +
+            "{\"id\":\"orphan\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"content\":\"Read succeeded.\",\"tool_call_id\":\"done\"}]", Encoding.UTF8.GetString(Bytes(live)))
+        let orphan = JsonElement.Parse(model)[5]
         Assert.Equal("tool", orphan.GetProperty("role").GetString())
         Assert.Equal("orphan", orphan.GetProperty("tool_call_id").GetString())
         let text = orphan.GetProperty("content").GetString()
@@ -187,7 +195,7 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Equal("render", next.ToolCalls["b"].Name)
+                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"]))
             }
             default { Assert.Same(initial, next) }
         }
@@ -263,14 +271,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func ProgramOwnedCallsDoNotTakeNativeResultsOrGeneratePlaceholders() {
+    public func ProgramOwnedCallsDoNotTakeNativeResultsAndKeepTheirCaller() {
         let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
             "{\"toolCallId\":\"same\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}," +
             "{\"toolCallId\":\"same\",\"name\":\"native\"},{\"toolCallId\":\"program-only\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}]}")
         let result = CanonicalMessage(MessageRole.Tool, TextContent("native result"), ToolCallId: "same")
-        let messages = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result))
+        let messages = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result)).Messages
         Assert.Equal(3, messages[0].ToolCalls!!.Count)
-        Assert.Same(result, Assert.Single(messages.RemoveAt(0)))
+        Assert.Same(result, messages[2])
+        Assert.True(messages[1].Synthetic)
+        Assert.Equal("p", messages[1].Caller!!.CallerId)
+        Assert.Equal("p", JsonElement.Parse(CanonicalText(messages[3])).GetProperty("responses_caller").GetProperty("callerId").GetString())
+        let remapped = ToolCallIds.Remap(messages, ClientKind.Chat)
+        Assert.Equal("same", remapped[1].ToolCallId)
+        Assert.NotEqual("same", remapped[2].ToolCallId)
+        Assert.Equal(remapped[0].ToolCalls!![1].Id, remapped[2].ToolCallId)
+        let ignored = Apply(state, "tool.execution_complete", "{\"toolCallId\":\"same\",\"success\":true,\"programToolCallId\":\"owner\"}")
+        Assert.Same(state, ignored)
     }
 
     @Fact
@@ -283,7 +300,7 @@ public class ConversationProjectionTests {
         let firstResultA = CanonicalMessage(MessageRole.Tool, TextContent("first result"), ToolCallId: "a")
         let lastResultA = CanonicalMessage(MessageRole.Tool, TextContent("third result"), ToolCallId: "a")
         let incomplete = state.ChatMessages.Add(resultB).Add(firstResultA)
-        let initialRequest = ModelConversation.RepairToolPairs(incomplete)
+        let initialRequest = ModelConversation.RepairToolPairs(incomplete).Messages
         Assert.Equal(4, initialRequest.Count)
         Assert.Same(assistant, initialRequest[0])
         Assert.Same(firstResultA, initialRequest[1])
@@ -294,7 +311,7 @@ public class ConversationProjectionTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S03_001), Assert.IsType[TextContent](placeholder.Content).Value)
 
         let history = incomplete.Add(lastResultA)
-        let completedRequest = ModelConversation.RepairToolPairs(history)
+        let completedRequest = ModelConversation.RepairToolPairs(history).Messages
         Assert.Equal(4, completedRequest.Count)
         Assert.Same(assistant, completedRequest[0])
         Assert.Same(firstResultA, completedRequest[1])
@@ -302,6 +319,243 @@ public class ConversationProjectionTests {
         Assert.Same(lastResultA, completedRequest[3])
         Assert.Equal[CanonicalMessage]([]CanonicalMessage{assistant, resultB, firstResultA}, incomplete)
         Assert.Equal[CanonicalMessage]([]CanonicalMessage{assistant, resultB, firstResultA, lastResultA}, history)
+    }
+
+    @Fact
+    public func DurableCompletionReplacesReplayPlaceholderInOccurrenceOrder() {
+        let assistant = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse("{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"x\",\"name\":\"first\"},{\"toolCallId\":\"x\",\"name\":\"second\"}]}")}
+        let resume = SessionEventEnvelope{Type: "session.resume", Data: JsonElement.Parse("{}")}
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{assistant, resume})
+        Assert.True(state.ChatMessages[1].ReplayPlaceholder)
+        Assert.True(state.ChatMessages[2].ReplayPlaceholder)
+        let first = Apply(state, "tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"\"}}")
+        Assert.Equal("Tool execution failed", Assert.IsType[TextContent](first.ChatMessages[1].Content).Value)
+        Assert.False(first.ChatMessages[1].Synthetic)
+        Assert.True(first.ChatMessages[2].ReplayPlaceholder)
+        let next = Apply(first, "tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second\"}}")
+        Assert.Equal("second", Assert.IsType[TextContent](next.ChatMessages[2].Content).Value)
+        Assert.False(next.ChatMessages[2].Synthetic)
+        Assert.Same(next, Apply(next, "tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true}"))
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func DurableCompletionReplacesMalformedFailureWithoutAnsweringSibling(malformedFirst bool) {
+        let malformedCall = "{\"toolCallId\":\"x\",\"name\":\"\"}"
+        let readCall = "{\"toolCallId\":\"x\",\"name\":\"read\"}"
+        let calls = if malformedFirst { "$malformedCall,$readCall" } else { "$readCall,$malformedCall" }
+        let assistant = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse("{\"content\":\"\",\"toolRequests\":[" +
+            calls + "]}")}
+        let failed = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
+            "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"durable failure\"}}")}
+        let read = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
+            "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")}
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{assistant, failed, read})
+        Assert.Equal(3, state.ChatMessages.Count)
+        let failure = state.ChatMessages[if malformedFirst { 1 } else { 2 }]
+        let output = state.ChatMessages[if malformedFirst { 2 } else { 1 }]
+        Assert.Equal("durable failure", Assert.IsType[TextContent](failure.Content).Value)
+        Assert.Equal("read output", Assert.IsType[TextContent](output.Content).Value)
+        Assert.Same(state.ChatMessages, ModelConversation.RepairToolPairs(state.ChatMessages).Messages)
+    }
+
+    @Fact
+    public async func IntakeRejectsEmptyToolCallIdBeforeProjection() Task {
+        let data = "{\"messageId\":\"m\",\"content\":\"ignored\",\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"read\"}]}"
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let error = await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await Emit(core, key, "assistant.message", data)
+        })
+        Assert.Equal("Invalid params: assistant toolCallId must not be empty.", error.Message)
+        Assert.Empty(core.ReadConversation().ChatMessages)
+
+        let wire = JsonElement.Parse("{\"type\":\"assistant.message\",\"id\":\"37cdf192-b100-4280-a59d-1e4f0cacdcdd\"," +
+            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":" + data + "}")
+        let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
+        Assert.Equal(RecordClassification.Invalid, result.Classification)
+        Assert.Equal(error.Message, result.Reason)
+
+        let legacy = SessionEventEnvelope{Type: "assistant.message", Data: wire.GetProperty("data")}
+        let later = EventEnvelopeWriter(clock).Create("assistant.message", JsonElement.Parse("{\"messageId\":\"n\",\"content\":\"later\"}"))
+        let replayed = ConversationReducer.Replay([]SessionEventEnvelope{legacy, later})
+        Assert.Equal("later", Assert.IsType[TextContent](Assert.Single(replayed.ChatMessages).Content).Value)
+    }
+
+    @Fact
+    public async func LiveIntakeAndReplayRecoverMissingToolNameWithRawArguments() Task {
+        let data = "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"arguments\":{ \"q\": 1e0 }}]}"
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let recorded = await Emit(core, key, "assistant.message", data)
+        Assert.Equal("", recorded.Snapshot().Data.GetProperty("toolRequests")[0].GetProperty("name").GetString())
+
+        let wire = JsonElement.Parse("{\"type\":\"assistant.message\",\"id\":\"37cdf192-b100-4280-a59d-1e4f0cacdcdd\"," +
+            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":" + data + "}")
+        let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
+        Assert.True(result.Classification == RecordClassification.Keep, result.Reason)
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{result.Envelope!!})
+        Assert.Equal("invalid_tool_call", Assert.Single(state.ChatMessages[0].ToolCalls!!).Input.Name)
+        Assert.Equal("Tool call failed: the tool name is missing or empty. Retry with a registered tool name. Arguments: { \"q\": 1e0 }",
+            Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal(Bytes(state), Bytes(core.ReadConversation()))
+    }
+
+    @Fact
+    public func MalformedCallsCarryExactPrecomputedFailures() {
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"a\",\"name\":\"\",\"arguments\":{ \"q\": 1 }}," +
+            "{\"toolCallId\":\"b\",\"name\":\"write\",\"arguments\":{\"partial\":true}}," +
+            "{\"toolCallId\":\"custom_c\",\"name\":\"render\",\"arguments\":\"diagram\"}," +
+            "{\"toolCallId\":\"custom_d\",\"type\":\"function\",\"name\":\"read\"}]," +
+            "\"toolRequestMetadata\":[{},{\"argumentsTruncated\":true}]}")
+        let message = state.ChatMessages[0]
+        let _ = Assert.IsType[NullContent](message.Content)
+        let calls = message.ToolCalls!!
+        Assert.Equal("invalid_tool_call", calls[0].Input.Name)
+        Assert.Equal(ToolArgumentStatus.Failed, ToolArguments.Check(calls[0], ClientKind.Chat).Status)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", "{ \"q\": 1 }")}),
+            Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal("Tool call failed: the tool name is missing or empty. Retry with a registered tool name. Arguments: { \"q\": 1 }",
+            Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](calls[1].Input).Arguments)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", "write")}),
+            Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+        Assert.Equal("The output-token budget ran out while generating the arguments for 'write', so the incomplete arguments were discarded. " +
+            "**The tool call did not run, and nothing changed.** Do not repeat the identical call, because it would be cut off again. " +
+            "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
+            Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+        Assert.Equal("diagram", Assert.IsType[CustomInput](calls[2].Input).Input)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](calls[3].Input).Arguments)
+        let _ = Assert.Throws[JsonException](() -> {
+            let _ = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[{\"name\":\"read\"}]}")
+        })
+    }
+
+    @Theory
+    @InlineData("", "The model returned no content because the response was blocked by content filtering.")
+    @InlineData("declined", "declined")
+    public func ContentFilterStoresReplacementOrRefusal(refusal string, expected string) {
+        let state = Apply(ConversationProjection.Empty, "assistant.message",
+            "{\"content\":\"\",\"finishReason\":\"content_filter\",\"refusal\":\"$refusal\"}")
+        if refusal == "" { Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S18_057)) }
+        Assert.Equal(expected, Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
+    }
+
+    @Fact
+    public func ImagesFollowTextAndOmissionNotes() {
+        let state = Apply(ConversationProjection.Empty, "assistant.message",
+            "{\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"img\",\"name\":\"view\"}]}")
+        let completed = Apply(state, "tool.execution_complete",
+            "{\"toolCallId\":\"img\",\"success\":true,\"result\":{\"content\":\"Preview\",\"binaryResultsForLlm\":[" +
+            "{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}," +
+            "{\"mimeType\":\"image/jpeg\",\"omittedReason\":\"too_large\",\"byteLength\":11534336}," +
+            "{\"mimeType\":\"image/bmp\"},{\"mimeType\":\"image/tiff\",\"omittedReason\":\"too_large\"}," +
+            "{\"mimeType\":\"application/pdf\"}]}}")
+        let parts = Assert.IsType[PartsContent](completed.ChatMessages[1].Content).Value
+        let text = Assert.IsType[TextPart](parts[0]).Text
+        Assert.Contains(InterfaceStrings.Format(StringKeys.S18_010, []StringSlot{StringSlot("mime type", "image/bmp")}), text)
+        Assert.Contains(InterfaceStrings.Format(StringKeys.S18_014,
+            []StringSlot{StringSlot("mime type", "image/tiff"), StringSlot("omitted reason", "too_large")}), text)
+        Assert.Equal("Preview\n[image/jpeg omitted: 11.00 MB exceeds the 10.00 MB inline limit]\n" +
+            "[image/bmp omitted: the model reads PNG, JPEG, WebP and GIF images only]\n" +
+            "[image/tiff omitted: the model reads PNG, JPEG, WebP and GIF images only; also recorded as too_large]\n" +
+            "[application/pdf omitted: the model cannot read documents in tool results]",
+            text)
+        Assert.Equal("data:image/png;base64,YQ==", Assert.IsType[ImagePart](parts[1]).Url)
+        Assert.Equal(2, parts.Count)
+    }
+
+    @Theory
+    @InlineData(true, "exit code 0", "read")
+    @InlineData(false, "non-zero exit code", "Command failed")
+    public func UserShellCompletionIsUserMessageWithExactEnvelope(success bool, status string, output string) {
+        let flag = if success { "true" } else { "false" }
+        let state = Apply(ConversationProjection.Empty, "tool.execution_complete",
+            "{\"toolCallId\":\"shell\",\"isUserRequested\":true,\"success\":$flag,\"result\":{\"content\":\"read\"}}")
+        let message = Assert.Single(state.ChatMessages)
+        Assert.Equal(MessageRole.User, message.Role)
+        let content = Assert.IsType[TextContent](message.Content).Value
+        Assert.Contains(InterfaceStrings.Format(StringKeys.S18_017, []StringSlot{StringSlot("exit status", status)}), content)
+        if !success { Assert.Equal(output, InterfaceStrings.Format(StringKeys.S18_018)) }
+        Assert.Equal("<user_shell_command_output>\nThe user executed a shell command directly in their terminal ($status).\n\n" +
+            "Command: <unknown>\n\nOutput:\n$output\n</user_shell_command_output>", content)
+    }
+
+    @Theory
+    @InlineData(false, 0, 0, false)
+    @InlineData(true, 1, 1, false)
+    @InlineData(true, 1, 1, true)
+    public func RepairMovesDropsOrSynthesizesWithCounts(synthesize bool, synthetic int32, dropped int32, resultFirst bool) {
+        let assistant = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{
+            ToolCall("move", FunctionInput("read", "{}")), ToolCall("missing", FunctionInput("read", "{}"))})
+        let user = CanonicalMessage(MessageRole.User, TextContent("next"))
+        let moved = CanonicalMessage(MessageRole.Tool, TextContent("done"), ToolCallId: "move")
+        let orphan = CanonicalMessage(MessageRole.Tool, TextContent("unused"), ToolCallId: "orphan")
+        let history = if resultFirst { ImmutableList.Create[CanonicalMessage](moved, assistant, user, orphan) }
+            else { ImmutableList.Create[CanonicalMessage](assistant, user, moved, orphan) }
+        let repair = ModelConversation.RepairToolPairs(history, synthesize)
+        Assert.Equal(synthetic, repair.Synthetic)
+        Assert.Equal(1, repair.Moved)
+        Assert.Equal(dropped, repair.Dropped)
+        Assert.Same(moved, repair.Messages[1])
+        if synthesize {
+            Assert.True(repair.Messages[2].Synthetic)
+            let interrupted = Assert.IsType[TextContent](repair.Messages[2].Content).Value
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), interrupted)
+            Assert.Equal("The execution of this tool, or a previous tool was interrupted.", interrupted)
+            Assert.Same(user, repair.Messages[3])
+        } else {
+            Assert.Same(user, repair.Messages[2])
+            Assert.Same(orphan, repair.Messages[3])
+        }
+        let next = ModelConversation.RepairToolPairs(repair.Messages, synthesize)
+        Assert.Same(repair.Messages, next.Messages)
+        Assert.Equal((0, 0, 0), (next.Synthetic, next.Moved, next.Dropped))
+    }
+
+    @Fact
+    public func RepairMovesEarlyExplicitResultToItsOwnOccurrence() {
+        let first = ToolCall("x", FunctionInput("first", "{}"))
+        let second = ToolCall("x", FunctionInput("second", "{}"))
+        let assistant = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{first, second})
+        let earlier = CanonicalMessage(MessageRole.Tool, TextContent("second result"), ToolCallId: "x", PairedCall: second)
+        let repair = ModelConversation.RepairToolPairs(ImmutableList.Create[CanonicalMessage](earlier, assistant))
+        Assert.Equal((1, 1, 0), (repair.Synthetic, repair.Moved, repair.Dropped))
+        Assert.Same(assistant, repair.Messages[0])
+        Assert.Same(first, repair.Messages[1].PairedCall)
+        Assert.Same(earlier, repair.Messages[2])
+    }
+
+    @Fact
+    public func RepairDropsUiOnlyCallsAndResultsButKeepsRealText() {
+        let call = ToolCall("ui", FunctionInput("permission", "{}"), UiOnly: true)
+        let text = CanonicalMessage(MessageRole.Assistant, TextContent("Keep"), ToolCalls: []ToolCall{call})
+        let empty = CanonicalMessage(MessageRole.Assistant, NullContent(), ToolCalls: []ToolCall{call})
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("ui"), ToolCallId: "ui", PairedCall: call)
+        let repair = ModelConversation.RepairToolPairs(ImmutableList.Create[CanonicalMessage](text, result, empty))
+        let message = Assert.Single(repair.Messages)
+        Assert.Same(text.Content, message.Content)
+        Assert.Null(message.ToolCalls)
+        Assert.Equal(1, repair.Dropped)
+        Assert.Equal(0, repair.Synthetic)
+    }
+
+    @Fact
+    public func RepairKeepsRealCompletionWhenUnansweredUiCallSharesId() {
+        let ui = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{
+            ToolCall("x", FunctionInput("permission", "{}"), UiOnly: true)})
+        let real = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{
+            ToolCall("x", FunctionInput("read", "{}"))})
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("read output"), ToolCallId: "x")
+        let repair = ModelConversation.RepairToolPairs(ImmutableList.Create[CanonicalMessage](ui, real, result))
+        Assert.Equal(0, repair.Synthetic)
+        Assert.Equal(0, repair.Dropped)
+        Assert.Equal[CanonicalMessage]([]CanonicalMessage{real, result}, repair.Messages)
     }
 
     @Fact
@@ -525,7 +779,7 @@ public class ConversationProjectionTests {
         Assert.Equal("answer", projected.GetProperty("content").GetString())
         Assert.Equal(" \t", projected.GetProperty("galaxyInterruptedSeparator").GetString())
         Assert.False(projected.TryGetProperty("tool_calls", out _))
-        Assert.Empty(state.ToolCalls)
+        Assert.Empty(state.PendingToolCalls)
     }
 
     @Theory

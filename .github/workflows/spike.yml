@@ -119,12 +119,6 @@ jobs:
             runner_mode: native
             alpine: true
             container_image: alpine:3.21
-          - rid: osx-x64
-            os_family: macos
-            runner: macos-15-intel
-            runner_mode: native
-            alpine: false
-            container_image: ""
           - rid: osx-arm64
             os_family: macos
             runner: macos-15

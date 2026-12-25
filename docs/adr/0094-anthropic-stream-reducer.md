@@ -59,3 +59,12 @@ the interruption sentinel impossible to suppress without retracting output.
 EOF cannot promote a partial response to a completion. Text and tool deltas
 remain incremental; thinking is delayed only while it could still be the sentinel.
 Advisor lifecycle and pause/resume are separate work.
+
+## Update — 2026-12-24 (UTC)
+
+Join text and thinking surrogates within each open block, including its initial
+string, before sending complete scalars to the shared chunk builder. This
+prevents interleaved blocks from consuming each other's pending code units.
+Repair any still-pending surrogate when its block closes, without counting
+another token event. Use the same decoded text for the canonical response, but
+keep the raw thinking and signature fragments for native replay.

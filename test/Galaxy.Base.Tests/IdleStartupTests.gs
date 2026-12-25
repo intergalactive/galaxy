@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Processes
 import Galaxy.Testing.Common
 import System
 import System.ComponentModel
@@ -158,10 +159,8 @@ public class IdleStartupTests {
             let target = FileInfo(path).LinkTarget
             Assert.False(target?.StartsWith("socket:[", StringComparison.Ordinal) == true, "Unexpected socket: $path -> $target")
         }
-        for thread in Directory.EnumerateDirectories("/proc/$pid/task") {
-            try { Assert.True(string.IsNullOrWhiteSpace(File.ReadAllText(Path.Combine(thread, "children"))), "Child of $thread") }
-            catch (FileNotFoundException) when (!Directory.Exists(thread)) {}
-            catch (DirectoryNotFoundException) when (!Directory.Exists(thread)) {}
+        for thread in LinuxProcfs.ReadTaskDirectories("/proc/$pid/task") {
+            Assert.True(string.IsNullOrWhiteSpace(LinuxProcfs.ReadThreadChildren(thread)), "Child of $thread")
         }
     }
 

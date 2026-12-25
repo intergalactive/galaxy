@@ -10,9 +10,16 @@ public shared class StringKeys {
     public let S03_001 string = "S03-001"
     public let S03_004 string = "S03-004"
     public let S05_001 string = "S05-001"
+    public let S05_003 string = "S05-003"
+    public let S05_004 string = "S05-004"
+    public let S05_005 string = "S05-005"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
+    public let S05_008 string = "S05-008"
+    public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
+    public let S06_084 string = "S06-084"
+    public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
@@ -167,11 +174,26 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
+        StringEntry.OptionalSegment(StringKeys.S05_003,
+            "Failed to get response from the AI model; retried <retries> times (total retry wait time: <seconds> seconds)[ (Request-ID <request id>)] Last error: <last error>",
+            " (Request-ID <request id>)", []SlotBinding{SlotBinding("retries", "retries"), SlotBinding("seconds", "seconds"),
+            SlotBinding("request id", "request id"), SlotBinding("last error", "last error")}),
+        StringEntry(StringKeys.S05_004, []string{"Error: <message>", " (Cause: <last API error message>)"}, "",
+            []SlotBinding{SlotBinding("message", "message value"), SlotBinding("last API error message", "last API error message")}),
+        StringEntry.OptionalSegment(StringKeys.S05_005,
+            "Failed to get response from the AI model; stopped after <attempts> attempt[s] (<seconds> seconds elapsed) because the slow-stream retry limit was reached. Last error: <last error>",
+            "s", []SlotBinding{SlotBinding("attempts", "attempts"), SlotBinding("seconds", "seconds"), SlotBinding("last error", "last error")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
+        StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),
+        StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry(StringKeys.S06_084, "[Unsupported image format: <media type>]", "",
+            []SlotBinding{SlotBinding("media type", "media type")}),
+        StringEntry(StringKeys.S06_085, "[Unsupported file attachment: <name>]", "",
+            []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},
             "", []SlotBinding{SlotBinding("status", "status")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),

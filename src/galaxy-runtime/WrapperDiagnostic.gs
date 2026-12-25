@@ -179,7 +179,7 @@ internal shared class WrapperCommand {
         try { connectionToken = knobs.TakeConnectionToken() }
         catch (Exception) { return Report(WrapperDiagnostic("S01-008"), stderr) }
         let (supervisor, supervisorArgs) = SupervisorCommand()
-        // Unix sockets have a short path limit; the later private TMPDIR can be much longer.
+        // Unix sockets have a short path limit; the child's private TMPDIR can be much longer.
         let pipeDirectory = if OperatingSystem.IsWindows() { nil } else { Path.GetFullPath(Path.GetTempPath()) }
         if let directory = plan.WorkingDirectory {
             try { Directory.SetCurrentDirectory(directory) }
@@ -190,16 +190,20 @@ internal shared class WrapperCommand {
         try { signals = WrapperProbe.InstallSignals(clock.Clock, plan.Port == nil) }
         catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
         using let installed = signals
-        let (temp, settingsFailure) = WrapperStartupEnvironment.Start(configuration!!, stderr)
+        let parsed = configuration!!
+        let (temp, startupEnvironment, settingsFailure) = WrapperStartupEnvironment.Start(parsed, stderr)
         if settingsFailure != nil {
             return Report(WrapperStartupEnvironment.Diagnostic(settingsFailure.Value), stderr)
         }
         using let startupTemp = temp!!
-        let supervisorLaunch = if supervisor == nil { nil } else { ContainmentLaunch(supervisor, supervisorArgs) }
+        let startupOverlay = startupEnvironment!!
+        parsed.StartupEnvironmentOverlay = startupOverlay
+        let supervisorLaunch = if supervisor == nil { nil }
+            else { ContainmentLaunch.ForStandaloneSupervisor(supervisor, supervisorArgs, startupOverlay) }
         let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken,
                                         ExecutionLaunchers(supervisorLaunch, unixPipeDirectory: pipeDirectory))
         connectionToken = nil
-        let serverId = WrapperProbe.StartHost(runtime, configuration!!, knobs.ReadRuntimeProcessFileLogging())
+        let serverId = WrapperProbe.StartHost(runtime, parsed, knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId, signals)
         if plan.Port != nil {

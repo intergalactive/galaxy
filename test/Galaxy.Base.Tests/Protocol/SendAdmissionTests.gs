@@ -266,11 +266,14 @@ public class SendAdmissionTests {
         Assert.Empty((await fixture.Queue.SnapshotAsync()).Items)
     }
 
-    @Fact
-    public async func AdmissionAfterAnAbortClearWakesWhenAftermathRetires() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AdmissionAfterAnAbortClearWakesWhenAftermathRetires(inline bool) Task {
         await using let fixture = Fixture()
         let started = Gate()
         let abort = Gate()
+        let request = DrainAbortRequest()
         let cleared = Gate()
         let retire = Gate()
         let seen = List[string]()
@@ -284,13 +287,13 @@ public class SendAdmissionTests {
             return DrainStep.TurnCompleted()
         }))
         fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
-            PendingStop: () -> if abort.Task.IsCompleted && !retire.Task.IsCompleted { DrainStop.Abort } else { DrainStop.None },
-            AbortAftermath: async (token CancellationToken) -> {
+            PendingStop: () -> if abort.Task.IsCompleted && !retire.Task.IsCompleted { DrainStop(request) } else { DrainStop.None },
+            AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
                 Assert.Equal(1, await fixture.Queue.ClearAllAsync(token))
                 cleared.SetResult()
                 await retire.Task.WaitAsync(token)
             }))
-        let _ = await fixture.Send("running").WaitAsync(timeout)
+        let first = fixture.Send("running", if inline { ",\"wait\":true" } else { "" })
         await started.Task.WaitAsync(timeout)
         let _ = await fixture.Send("cleared").WaitAsync(timeout)
         abort.SetResult()
@@ -300,6 +303,7 @@ public class SendAdmissionTests {
         Assert.Equal("after-clear", Assert.IsType[FifoItem.Message](queued.Item).DisplayText)
         Assert.False(sending.IsCompleted)
         retire.SetResult()
+        let _ = await first.WaitAsync(timeout)
         let _ = await sending.WaitAsync(timeout)
         Assert.Equal([]string{"running", "after-clear"}, seen.ToArray())
     }

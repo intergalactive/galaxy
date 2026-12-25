@@ -87,6 +87,7 @@ internal sealed class FifoItem {
 
 internal data class FifoWork(Item FifoItem, TurnOptions SendTurnOptions? = nil, Submission SendSubmission? = nil,
                              Waiter SendDrainWait? = nil, BackgroundDeferred bool = false)
+internal data struct FifoStart(Work FifoWork? = nil, PauseBlocked bool = false)
 internal data class ImmediateEntry(Order int64, MessageId string, Options ValidatedSend,
     Class ImmediateClass, Delivery ImmediateDelivery?, Interrupt bool, WaitForNextTurn bool,
     Traceparent string?, Tracestate string?, SendNow bool, SendAdmissionId string?,
@@ -231,15 +232,16 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     }
 
     internal func TryStartFifoItemAsync(token CancellationToken = default(CancellationToken),
-                                       canPop Func[FifoWork, bool]? = nil, canReserve Func[bool]? = nil) Task[FifoWork?] ->
-        events.ChangePendingMessagesAsync[FifoWork?](() -> {
-            if runningOrder != nil || pauses.Count != 0 { return PendingMessageChange[FifoWork?](nil) }
+                                       canPop Func[FifoWork, bool]? = nil, canReserve Func[bool]? = nil) Task[FifoStart] ->
+        events.ChangePendingMessagesAsync[FifoStart](() -> {
+            if pauses.Count != 0 { return PendingMessageChange[FifoStart](FifoStart(PauseBlocked: true)) }
+            if runningOrder != nil { return PendingMessageChange[FifoStart](FifoStart()) }
             var next = fifo.First
             while next != nil && canPop?.Invoke(next.Value) == false { next = next.Next }
-            if canReserve?.Invoke() == false || next == nil { return PendingMessageChange[FifoWork?](nil) }
+            if canReserve?.Invoke() == false || next == nil { return PendingMessageChange[FifoStart](FifoStart()) }
             let node = next
             let work = node.Value
-            return PendingMessageChange[FifoWork?](work, () -> {
+            return PendingMessageChange[FifoStart](FifoStart(work), () -> {
                 restoreAfter = node.Previous
                 fifo.Remove(node)
                 runningOrder = work.Item.Order

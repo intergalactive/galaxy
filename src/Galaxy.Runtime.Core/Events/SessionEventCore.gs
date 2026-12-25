@@ -500,7 +500,8 @@ internal class SessionEventCore : IDisposable {
             throw EventEmissionException("Expected a non-empty event type and object data.")
         }
         try {
-            if SessionEventRecordValidator.IsKnownType(emission.Type) && ContractValidation.HasDuplicateMembers(emission.Data) {
+            if SessionEventRecordValidator.IsKnownType(emission.Type) &&
+                ContractValidation.HasDuplicateMembers(emission.Data, ContractWire.EventNestingLimit) {
                 throw EventEmissionException("Duplicate object member in event payload.")
             }
             let (processed, controls) = Preprocess(emission)
@@ -508,8 +509,10 @@ internal class SessionEventCore : IDisposable {
             if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
             let ephemeral = EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral)
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
-            if redaction != nil {
-                envelope.Data = redaction.RedactJsonValues(envelope.Data)
+            if let filter = redaction {
+                let original = envelope.Data
+                let redacted = filter.RedactJsonValues(original)
+                envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
                 EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data")
             }
             return Prepared(input, envelope, controls)
@@ -621,6 +624,10 @@ internal class SessionEventCore : IDisposable {
             Set(fields, "reasoningEffortManaged", model.ReasoningEffortManaged)
             Set(fields, "contextTierManaged", model.ContextTierManaged)
             Set(fields, "sessionWasActive", model.SessionWasActive)
+            Set(fields, "reasoningEffort", model.ReasoningEffort)
+            Set(fields, "reasoningSummary", model.ReasoningSummary)
+            Set(fields, "verbosity", model.Verbosity)
+            if model.ContextTier.ValueKind != JsonValueKind.Undefined { fields["contextTier"] = model.ContextTier }
         }
         return (emission with { Data = EventEmissionFields.Payload(fields) }, controls)
     }

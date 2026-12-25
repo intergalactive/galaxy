@@ -776,7 +776,8 @@ public class ProviderDispatchTests {
         using let fetch = FixtureFetch(handler)
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         await using let engine = process.OpenEngine(LaunchConfiguration())
-        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[{\"name\":\"x\",\"type\":\"anthropic\",\"apiKey\":\"fixture\"}]," +
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
             "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",$direct" +
             "\"capabilities\":{\"limits\":{\"max_output_tokens\":4096}}}]}")
         let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)

@@ -21,9 +21,11 @@ internal class ToolArguments {
         internal func MissingNameFailure(raw string) string ->
             InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", raw)})
 
-        // The reducer sets this flag from wire completion metadata, before attempting any salvage.
+        internal func AnthropicInputFailure(raw string, error string = "Expected a JSON object") string ->
+            InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
+
         internal func Check(call ToolCall, wire string, truncated bool = false) CheckedToolCall {
-            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
+            if call.MissingName && call.PrecomputedFailure is string missingName { return Fail(call, missingName) }
             if truncated {
                 let cleared = call with { Input = if call.Input is CustomInput {
                     CustomInput(call.Input.Name, "")
@@ -33,6 +35,7 @@ internal class ToolArguments {
                 }
                 return Fail(cleared, InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", call.Input.Name)}))
             }
+            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
             if call.Input is FunctionInput function {
                 let raw = function.Arguments
                 var error = "Expected a JSON object"
@@ -58,7 +61,7 @@ internal class ToolArguments {
                     error = exception.Message
                 }
                 let message = if wire == ClientKind.Anthropic {
-                    InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
+                    AnthropicInputFailure(raw, error)
                 } else { "Tool call failed: ${error.TrimEnd('.')}." }
                 return Fail(call with { Input = FunctionInput(function.Name, "{}") }, message)
             }

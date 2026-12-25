@@ -29,6 +29,7 @@ internal class AnthropicResponse {
             let reason = if let value = stopReason { value.GetString() } else { nil }
             let finish = FinishReason(reason)
             let atLimit = finish == "length"
+            let interrupted = blocks.Count != 0 && blocks[blocks.Count - 1].Interruption
             var terminal AnthropicStreamBlock? = nil
             for block in blocks {
                 if !block.Interruption { terminal = block }
@@ -53,8 +54,9 @@ internal class AnthropicResponse {
                 if call != nil {
                     let name = block.Tool!!.Input.Name
                     let missing = name == ""
-                    let incomplete = (block.Unclosed && atLimit) || (block == terminal &&
-                        (block.Unclosed || call.AddedClosingDelimiter))
+                    let terminalIncomplete = block == terminal && (block.Unclosed || call.AddedClosingDelimiter)
+                    let interruptedTool = interrupted && block == terminal && (terminalIncomplete || block.MissingInput)
+                    let incomplete = terminalIncomplete || interruptedTool || (block.Unclosed && atLimit)
                     let truncated = atLimit && incomplete && !missing
                     if incomplete && !missing { salvagedIds.Add(call.Call.Id) }
                     if truncated {
@@ -63,11 +65,11 @@ internal class AnthropicResponse {
                     } else if missing {
                         canonicalBlock = WriteBlock(block, call, call.Call.Input.Name)
                     }
-                    metadata.Add(AnthropicToolMetadata(name, if missing || truncated { block.RawArguments } else { nil }, truncated))
+                    metadata.Add(AnthropicToolMetadata(name, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }
-                    else { runnable.Add(call.Call) }
+                    else if !interruptedTool { runnable.Add(call.Call) }
                 }
                 ordered.Add(canonicalBlock)
                 switch block.Kind {
@@ -115,7 +117,16 @@ internal class AnthropicResponse {
                 writer.WriteEndObject()
             })
             let visible = if text.Length == 0 && calls.Count == 0 && finish == "content_filter" {
-                if string.IsNullOrEmpty(refusal) { InterfaceStrings.Format(StringKeys.S18_057) } else { refusal }
+                let fallback = if string.IsNullOrEmpty(refusal) { InterfaceStrings.Format(StringKeys.S18_057) } else { refusal }
+                if native {
+                    ordered.Add(Render(writer -> {
+                        writer.WriteStartObject()
+                        writer.WriteString("type", "text")
+                        writer.WriteString("text", fallback)
+                        writer.WriteEndObject()
+                    }))
+                }
+                fallback
             } else { text.ToString() }
             let assistant = CanonicalMessage(MessageRole.Assistant,
                 if visible == "" { nil } else { TextContent(visible) },
@@ -164,14 +175,20 @@ internal class AnthropicResponse {
                     writer.WriteStartArray("toolRequests")
                     var hasMetadata = false
                     for i in 0 ... checks.Count {
-                        let call = checks[i].Call
+                        let check = checks[i]
+                        let call = check.Call
                         let details = metadata[i]
                         writer.WriteStartObject()
                         writer.WriteString("toolCallId", call.Id)
                         writer.WriteString("type", "function")
                         writer.WriteString("name", details.Name)
                         writer.WritePropertyName("arguments")
-                        writer.WriteRawValue((call.Input as FunctionInput)!!.Arguments, skipInputValidation: true)
+                        if check.Failure != nil && !details.ArgumentsTruncated && details.Name != "" {
+                            // Keep an invalid JSON shape for a failed function call, not the cleared input.
+                            writer.WriteNullValue()
+                        } else {
+                            writer.WriteRawValue((call.Input as FunctionInput)!!.Arguments, skipInputValidation: true)
+                        }
                         writer.WriteEndObject()
                         hasMetadata = hasMetadata || details.RawArguments != nil || details.ArgumentsTruncated
                     }

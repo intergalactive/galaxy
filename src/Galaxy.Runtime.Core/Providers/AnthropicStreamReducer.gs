@@ -165,12 +165,14 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
         if let tool = block.Tool {
             let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
             let missing = tool.Input.Name == ""
-            block.RawArguments = if missing { (redaction ?? RedactionFilter(TimeProvider.System)).RedactLogText(raw) } else { raw }
+            let original = if missing { RedactDiagnostic(raw) } else { raw }
             let call = if missing {
                 tool with { Input = FunctionInput("invalid_tool_call", "{}"),
-                    PrecomputedFailure = ToolArguments.MissingNameFailure(block.RawArguments) }
+                    PrecomputedFailure = ToolArguments.MissingNameFailure(original), MissingName = true }
             } else { tool with { Input = FunctionInput(tool.Input.Name, raw) } }
-            block.Checked = ToolArguments.Check(call, ClientKind.Anthropic)
+            let checked = ToolArguments.Check(call, ClientKind.Anthropic)
+            block.RawArguments = if !missing && checked.Failure != nil { RedactDiagnostic(raw) } else { original }
+            block.Checked = checked
         } else if block.Kind == "server_tool_use" && block.HasInputDelta {
             let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
             if checked.Failure == nil && checked.Call.Input is FunctionInput function {
@@ -188,6 +190,13 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
             if !block.Interruption && remaining != "" { return []StreamingChunk{DisplayThinking(remaining, false)} }
         }
         return Array.Empty[StreamingChunk]()
+    }
+
+    private func RedactDiagnostic(raw string) string {
+        var pending char = '\0'
+        let complete = StreamingChunkBuilder.CompleteScalars(raw, ref pending) ?? ""
+        let safe = complete + (StreamingChunkBuilder.TakeReplacement(ref pending) ?? "")
+        return (redaction ?? RedactionFilter(TimeProvider.System)).RedactLogText(safe)
     }
 
     private func Thinking(block AnthropicStreamBlock, fragment string?) StreamingChunk {
@@ -251,6 +260,9 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal var Closed bool
     internal var Unclosed bool
     internal var RawArguments string = ""
+    internal prop MissingInput bool ->
+        Input.Length == 0 && (InitialInput == nil ||
+            (InitialInput?.ValueKind == JsonValueKind.Object && InitialInput?.GetPropertyCount() == 0))
     internal var ShowingThinking bool
     internal var Interruption bool
     private var pendingText char = '\0'

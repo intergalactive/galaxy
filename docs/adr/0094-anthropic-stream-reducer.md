@@ -22,8 +22,12 @@ even when the user should not see the thinking text.
   dispatched. A missing or empty tool name with a valid ID becomes
   `invalid_tool_call` before truncation is considered. At an output-token or
   context-window limit, a named unclosed call or a terminal named call whose
-  input needed a closing delimiter becomes a truncation failure. A closed
-  call whose input could not be repaired keeps its parse failure. Read
+  input needed a closing delimiter becomes a truncation failure. An exact
+  interruption sentinel also blocks a terminal call with no input, even on a
+  non-length stop. Without the sentinel, missing input alone does not imply
+  truncation. A closed call whose input could not be repaired keeps its
+  failure; the event records a null function argument with redacted diagnostic
+  text so replay cannot turn it into an executable empty object. Read
   [#331](https://github.com/intergalactive/galaxy/issues/331)
   conservatively: for terminal-call detection, ignore the exact interruption
   sentinel even if progress display is disabled.
@@ -77,3 +81,5 @@ tool-request metadata on the assistant event
 stay empty in the event; the original arguments are diagnostic text subject
 to normal redaction, never executable input. Only explicitly filtered
 responses without text or calls use the refusal or S18-057 as content.
+Append that text after any native thinking blocks so native replay retains it
+without changing the original thinking or signature.

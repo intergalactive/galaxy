@@ -250,6 +250,7 @@ internal class ConversationReducer {
             let arguments = ProjectionField.Member(request, "arguments")
             let truncated = ProjectionField.Flag(metadata, "argumentsTruncated") == true
             let missing = string.IsNullOrEmpty(rawName)
+            let originalArguments = ProjectionField.Text(metadata, "rawArguments")
             let customText = if custom { ProjectionField.DecodeString(arguments) } else { nil }
             if custom && arguments.ValueKind != JsonValueKind.Undefined && customText == nil && !missing && !truncated {
                 throw JsonException("Custom tool arguments must be a string.")
@@ -257,17 +258,20 @@ internal class ConversationReducer {
             let raw = if arguments.ValueKind == JsonValueKind.Undefined { if custom { "" } else { "{}" } }
                 else { customText ?? ProjectionField.Compact(arguments) }
             let failure = if missing {
-                let original = ProjectionField.Text(metadata, "rawArguments") ?? customText ??
+                let original = originalArguments ?? customText ??
                     (if arguments.ValueKind == JsonValueKind.Undefined { raw } else { arguments.GetRawText() })
                 ToolArguments.MissingNameFailure(original)
             } else if truncated {
                 InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", name)})
+            } else if !custom && arguments.ValueKind == JsonValueKind.Null && originalArguments != nil {
+                // A failed function input retains diagnostics, not the cleared input used for native replay.
+                ToolArguments.AnthropicInputFailure(originalArguments)
             } else { nil }
-            let input ToolInput = if custom { CustomInput(name, if missing || truncated { "" } else { raw }) }
-                else { FunctionInput(name, if missing || truncated { "{}" } else { raw }) }
+            let input ToolInput = if custom { CustomInput(name, if failure != nil { "" } else { raw }) }
+                else { FunctionInput(name, if failure != nil { "{}" } else { raw }) }
             let callerData = ProjectionField.Member(request, "caller")
             let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
-            return ToolCall(id, input, caller, PrecomputedFailure: failure)
+            return ToolCall(id, input, caller, PrecomputedFailure: failure, MissingName: missing)
         }
 
         private func CompleteTool(state ConversationProjection, data JsonElement) ConversationProjection {

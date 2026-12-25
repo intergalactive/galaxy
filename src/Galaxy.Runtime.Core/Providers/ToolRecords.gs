@@ -11,7 +11,8 @@ internal class CustomInput(Name string, Input string) : ToolInput(Name) {}
 internal data class ProgramCaller(CallerId string)
 
 internal data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = nil,
-                             PrecomputedFailure string? = nil, UiOnly bool = false)
+                             PrecomputedFailure string? = nil, UiOnly bool = false, MissingName bool = false,
+                             ExecutionSuppressed bool = false)
 
 internal sealed class ToolShape(Name string, Description string?) {}
 

@@ -42,7 +42,7 @@ public shared class SessionEventRecordValidator {
         Validate(tag, data, publicDelivery: true)
 
     private func Validate(tag string, data JsonElement, publicDelivery bool) SessionEventValidationResult {
-        if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data) {
+        if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data, ContractWire.EventNestingLimit) {
             return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, "Duplicate object member in event payload.")
         }
         try {
@@ -53,7 +53,7 @@ public shared class SessionEventRecordValidator {
                 let sanitized = ContractWire.SanitizeLoneSurrogates(raw)
                 if sanitized != raw {
                     try {
-                        using let doc = JsonDocument.Parse(sanitized)
+                        using let doc = JsonDocument.Parse(sanitized, JsonDocumentOptions{MaxDepth: ContractWire.EventNestingLimit})
                         return ValidatePayloadCore(tag, doc.RootElement, publicDelivery)
                     } catch (InvalidOperationException) { }
                 }

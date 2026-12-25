@@ -401,6 +401,11 @@ public class ToolWirePolicyTests {
                 Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(candidate, wire, true).Status)
             }
         }
+        let repairedName = call with { Input = FunctionInput("invalid_tool_call", "{}"),
+            PrecomputedFailure = ToolArguments.MissingNameFailure("{\"path\":\"test\","), MissingName = true }
+        let failed = ToolArguments.Check(repairedName, ClientKind.Anthropic, true)
+        Assert.Equal(ToolArgumentStatus.Failed, failed.Status)
+        Assert.Equal(repairedName.PrecomputedFailure, Assert.IsType[TextContent](failed.Failure!!.Content).Value)
     }
 
     private func Render(write System.Action[Utf8JsonWriter]) string {

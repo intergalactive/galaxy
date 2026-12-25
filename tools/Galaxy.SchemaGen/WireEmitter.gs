@@ -137,7 +137,7 @@ internal partial class WireEmitter {
         // gsgen 0.6.85 emits invalid fast-path calls for nullable converter-backed
         // properties. Generate explicit type metadata for both read and write.
         source.Line("@JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,")
-        if context == "RpcJsonContext" {
+        if context is "RpcJsonContext" or "SessionEventsJsonContext" {
             // Match Limits.MaxJsonNestingDepth without a product reference.
             source.Line("    MaxDepth = 1000,")
         }

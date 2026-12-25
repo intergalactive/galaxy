@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Network
 import System
 import System.Collections.Immutable
 import System.Text.Json
@@ -31,7 +32,8 @@ internal sealed class AttemptOutcome {
 
     internal class ApiError(resultClass string?, payload JsonElement, processorRetryAfterSeconds float64?,
                             processorRetryReason string?, credentialRefreshed bool, requestChangedByProcessor bool,
-                            binariesRemoved bool, lastRequestId string?, message string) : AttemptOutcome(resultClass) {
+                            binariesRemoved bool, lastRequestId string?, message string, wire WireError? = nil,
+                            rejectedInlineIndices ([]int32)? = nil) : AttemptOutcome(resultClass) {
         internal let Payload JsonElement = payload
         internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
         internal let ProcessorRetryReason string? = processorRetryReason
@@ -40,6 +42,8 @@ internal sealed class AttemptOutcome {
         internal let BinariesRemoved bool = binariesRemoved
         internal let LastRequestId string? = lastRequestId
         internal let Message string = message
+        internal let Wire WireError? = wire
+        internal let RejectedInlineIndices ([]int32)? = rejectedInlineIndices
     }
 
     internal class NonApiRetry(resultClass string?, delaySeconds float64, reason string, lastErrorMessage string)

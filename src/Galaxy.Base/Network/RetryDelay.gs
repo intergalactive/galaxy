@@ -32,14 +32,15 @@ public shared class RetryDelay {
         return if delay > budget || delay > schedulerMaximum { nil } else { delay }
     }
 
-    public func ApiBackoff(milliseconds string?, retryAfter string?, retry int32, clock TimeProvider,
+    public func ApiBackoff(milliseconds string?, retryAfter string?, fallbackSeconds float64, clock TimeProvider,
                            maximum TimeSpan, sample float64) TimeSpan? {
         CheckSample(sample)
+        let cap = if maximum < schedulerMaximum { maximum } else { schedulerMaximum }
         if !TryReadRetryAfter(milliseconds, retryAfter, clock, out let ticks) {
-            return Exponential(retry, TimeSpan.FromMilliseconds(500), maximum, sample)
+            return Capped(fallbackSeconds * TimeSpan.TicksPerSecond * (0.8 + 0.4 * sample), cap)
         }
-        if ticks > maximum.Ticks || ticks > schedulerMaximum.Ticks { return nil }
-        return Capped(Math.Max(TimeSpan.TicksPerSecond, ticks * (1 + 0.2 * sample)), maximum)
+        if ticks > cap.Ticks { return nil }
+        return Capped(Math.Max(TimeSpan.TicksPerSecond, ticks * (1 + 0.2 * sample)), cap)
     }
 
     private func TryReadRetryAfter(milliseconds string?, retryAfter string?, clock TimeProvider, out ticks float64) bool {

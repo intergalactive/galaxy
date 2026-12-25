@@ -12,6 +12,7 @@ public shared class StringKeys {
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
+    public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
     public let S06_084 string = "S06-084"
     public let S06_085 string = "S06-085"
@@ -159,6 +160,7 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("tool name", "tool name")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
+        StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),

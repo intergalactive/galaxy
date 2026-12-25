@@ -24,7 +24,8 @@ blocks, and uses the user role for tool results.
   or its top-level `role`, using the post-merge indexes. Tool and effort
   updates are not instructions. The turn loop owns the retry delay, vetoes,
   budget and cancellation; hoisting does not earn recovery credit or change
-  future calls.
+  future calls. Later transient API errors use the same policy with the request
+  still hoisted. A repeated placement rejection is terminal.
 - Translate ordered parts without fetching URLs. Omit empty text parts from
   user turns, including the placeholder before an attachment-only prompt.
   Allow PDFs in tool results

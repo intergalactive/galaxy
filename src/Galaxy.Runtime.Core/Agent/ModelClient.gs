@@ -14,10 +14,11 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
-                                       Conversation SessionEventCore.RunConversation? = nil, AllowInlineSystem bool = true)
+                                       Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil) {
+    internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
+}
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
-                                       Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false,
-                                       InlineInstructionRejection WireError? = nil)
+                                       Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false)
 
 internal interface IModelClient {
     func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
@@ -68,12 +69,14 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         if response.Status < 200 || response.Status >= 300 {
             let pendingError = response.ReadWireErrorAsync(httpToken)
             let error = await pendingError.ConfigureAwait(false)
-            let placement = if AnthropicRequest.RejectsInlineSystem(error, attempt.InlineSystemIndices) { error } else { nil }
+            // A repeated rejection can still refer to the indexes of the original inline request.
+            let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
+            let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
             let status = response.Status.ToString(CultureInfo.InvariantCulture)
             let payload = JsonElement.Parse("{\"status\":$status}")
             return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
-                error.RequestId ?? attempt.Metadata.RequestId, error.Message), context.Continuation,
-                InlineInstructionRejection: placement)
+                error.RequestId ?? attempt.Metadata.RequestId, error.Message, wire: error, rejectedInlineIndices: placement),
+                context.Continuation)
         }
         let pendingResult = reader.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken)
         let result = await pendingResult.ConfigureAwait(false)

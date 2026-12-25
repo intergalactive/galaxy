@@ -12,7 +12,8 @@ import System.Text.Json
 
 internal shared class AnthropicRequest {
     private let locationStart Regex = Regex(
-        "\\b(?:[a-z_]\\w*(?=\\s*\\[|\\.[0-9])|messages(?=\\s*(?:\\.(?=\\S|\\s*[0-9])|/)|['\"]\\s*\\]\\s*[.\\[]))",
+        "\\$(?=[.\\[])|(?<![\\w:/])/(?=[a-z_~])|\\b(?:[a-z_]\\w*(?=\\[|\\.[a-z0-9_])|" +
+        "messages(?=\\s*(?:\\[|\\.(?=\\S|\\s*[0-9])|/)|['\"]\\s*\\]\\s*[.\\[]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
     private let instructionLocation Regex = Regex(
         "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",

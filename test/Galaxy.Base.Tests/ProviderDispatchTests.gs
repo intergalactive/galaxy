@@ -24,6 +24,7 @@ import System.Net.Sockets
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -601,6 +602,8 @@ public class ProviderDispatchTests {
 
     @Theory
     @InlineData("success")
+    @InlineData("hoisted-503")
+    @InlineData("subagent")
     @InlineData("repeat")
     @InlineData("cancel")
     @InlineData("veto")
@@ -612,14 +615,18 @@ public class ProviderDispatchTests {
         let message = if mode == "credits" { "credit balance is too low; " + placement } else { placement }
         let error = RenderPlacementError(message)
         let handler = CaptureHandler(script: (attempt int32) -> {
-            let success = attempt >= 3 || (attempt == 2 && mode == "success")
-            let response = HttpResponseMessage(if success { HttpStatusCode.OK } else { HttpStatusCode.BadRequest })
-            response.Content = StringContent(if success { "{}" } else { error })
+            let success = attempt >= 3 || (attempt == 2 && mode is ("success" or "subagent"))
+            let unavailable = attempt == 2 && mode == "hoisted-503"
+            let status = if success { HttpStatusCode.OK } else if unavailable { HttpStatusCode.ServiceUnavailable }
+                         else { HttpStatusCode.BadRequest }
+            let response = HttpResponseMessage(status)
+            response.Content = StringContent(if success || unavailable { "{}" } else { error })
             if mode != "repeat" {
                 let _ = response.Headers.TryAddWithoutValidation("Retry-After", "999")
                 let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", if mode == "delay-cap" { "181000" } else { "200" })
             }
             if mode == "veto" { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "False") }
+            if mode == "repeat" && attempt == 2 { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "true") }
             return response
         })
         using let fetch = FixtureFetch(handler)
@@ -637,14 +644,16 @@ public class ProviderDispatchTests {
         using let cancellation = SessionTurnCancellation()
         let sessionKey = RegistryKey.Issue("placement")
         using let events = SessionEventCore(sessionKey, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let subscription = events.SubscribeRecorded()
         let driver = TurnLoopDriver(events, cancellation, clock)
-        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: mode != "budget"))
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: mode != "budget"),
+            AgentId: if mode == "subagent" { "child" } else { nil })
         using let run = cancellation.BeginRun()
         let pending = driver.RunAsync(work, run)
         let limit = TimeSpan.FromSeconds(15)
-        let retries = mode is ("success" or "repeat" or "cancel")
+        let retries = mode is ("success" or "hoisted-503" or "subagent" or "repeat" or "cancel")
         if retries {
-            let delay = await clock.Armed.Task.WaitAsync(limit)
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(limit)
             if mode == "repeat" { Assert.InRange(delay.TotalMilliseconds, 400.0, 600.0) }
             else { Assert.Equal(TimeSpan.FromSeconds(1), delay) }
             clock.Advance(delay - TimeSpan.FromMilliseconds(1))
@@ -652,19 +661,46 @@ public class ProviderDispatchTests {
             if mode == "cancel" { await cancellation.AbortAsync() }
             else { clock.Advance(TimeSpan.FromMilliseconds(1)) }
         }
+        let extraRetry = mode == "hoisted-503"
+        if extraRetry {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(limit)
+            Assert.Equal(2, handler.Attempts)
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            clock.Advance(delay)
+        }
         let result = await pending.WaitAsync(limit)
+        await events.DrainAsync().WaitAsync(limit)
+        let progress = List[RecordedSessionEvent]()
+        let notices = List[RecordedSessionEvent]()
+        while subscription.Reader.TryRead(out let record) {
+            if record.Type == "assistant.turn_retry" { progress.Add(record) }
+            if record.Type == "session.info" { notices.Add(record) }
+        }
+        Assert.Equal(if extraRetry { 2 } else if retries && mode != "cancel" { 1 } else { 0 }, progress.Count)
+        Assert.Equal(if mode == "subagent" { 0 } else { progress.Count }, notices.Count)
+        for item in progress {
+            Assert.True(item.Ephemeral)
+            Assert.Equal("api_error", item.Snapshot().Data.GetProperty("reason").GetString())
+        }
+        for item in notices {
+            Assert.True(item.Ephemeral)
+            let data = item.Snapshot().Data
+            Assert.Equal("model_retry", data.GetProperty("infoType").GetString())
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_009), data.GetProperty("message").GetString())
+        }
         let first = JsonElement.Parse(handler.Requests[0].Body)
         Assert.Equal([]int32{1, 3}, AnthropicRequest.InlineSystemIndices(first))
         if !retries || mode == "cancel" {
             Assert.Equal(1, handler.Attempts)
-            Assert.Equal(retries, clock.Armed.Task.IsCompleted)
+            Assert.False(clock.Armed.Reader.TryRead(out _))
             let failed = Assert.IsType[RunResult.Failed](result)
             if mode == "budget" { Assert.IsType[FailedRun.RetriesExhausted](failed.Failure) }
             else if mode == "cancel" { Assert.IsType[FailedRun.AbortedRun](failed.Failure) }
             else { Assert.IsType[FailedRun.RawApiFailure](failed.Failure) }
             return
         }
-        Assert.Equal(2, handler.Attempts)
+        let attempts = if extraRetry { 3 } else { 2 }
+        Assert.Equal(attempts, handler.Attempts)
         let retry = JsonElement.Parse(handler.Requests[1].Body)
         Assert.Empty(AnthropicRequest.InlineSystemIndices(retry))
         Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
@@ -673,6 +709,7 @@ public class ProviderDispatchTests {
             "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"}]}]",
             retry.GetProperty("messages").GetRawText())
         Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
+        if extraRetry { Assert.Equal(handler.Requests[1].Body, handler.Requests[2].Body) }
         if mode == "repeat" {
             let failed = Assert.IsType[RunResult.Failed](result)
             let failure = Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
@@ -682,14 +719,14 @@ public class ProviderDispatchTests {
         } else {
             Assert.IsType[RunResult.Completed](result)
             Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(limit))
-            Assert.Equal(3, handler.Attempts)
-            Assert.Equal(handler.Requests[0].Body, handler.Requests[2].Body)
+            Assert.Equal(attempts + 1, handler.Attempts)
+            Assert.Equal(handler.Requests[0].Body, handler.Requests[attempts].Body)
         }
     }
 
     private sealed class PlacementRetryClock : TimeProvider {
         private let inner ManualTimeProvider = ManualTimeProvider()
-        internal let Armed TaskCompletionSource[TimeSpan] = TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
 
         internal func Advance(delta TimeSpan) -> inner.Advance(delta)
         public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
@@ -698,7 +735,7 @@ public class ProviderDispatchTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = inner.CreateTimer(callback, state, dueTime, period)
-            let _ = Armed.TrySetResult(dueTime)
+            let _ = Armed.Writer.TryWrite(dueTime)
             return timer
         }
     }

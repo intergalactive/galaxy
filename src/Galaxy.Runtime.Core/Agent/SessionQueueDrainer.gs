@@ -46,7 +46,7 @@ internal data class DrainHooks(
 
 internal sealed class SessionQueueDrainer {
     private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool, ClearGeneration int64,
-                                 Reservation TaskCompletionSource)
+                                 Reservation TaskCompletionSource[Exception?])
     private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
                                  ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false,
                                  RateLimited bool = false)
@@ -77,7 +77,7 @@ internal sealed class SessionQueueDrainer {
     private let background Dictionary[BackgroundWorkSource, int32] = Dictionary[BackgroundWorkSource, int32]()
     private var state SessionProcessingState
     private var workerStarted bool
-    private var reservedUntil TaskCompletionSource?
+    private var reservedUntil TaskCompletionSource[Exception?]?
     private var steeringRun Task[DrainStep]?
     private var admittedOrder int64
     private var ignoreAdmissionsThrough int64
@@ -107,7 +107,7 @@ internal sealed class SessionQueueDrainer {
         this.beginSetup = beginSetup
         this.flushWriter = flushWriter ?? FlushEventWriterAsync
         queue.WakeDrainer.SetOrThrow(Wake)
-        queue.ConsumingDrain.SetOrThrow(ActiveReservation)
+        queue.ConsumingDrain.SetOrThrow(ActiveReservationResult)
     }
 
     internal prop State SessionProcessingState {
@@ -171,19 +171,20 @@ internal sealed class SessionQueueDrainer {
         using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, tasks.Token)
         let waiting = waiter.WaitUntilConsumedAsync(linked.Token)
         let consumed = await waiting.ConfigureAwait(false)
-        if let reservation = consumed.Reservation {
-            let released = reservation.Task.WaitAsync(linked.Token)
-            await released.ConfigureAwait(false)
-        }
         if consumed.Failure != nil { throw consumed.Failure }
+        if let reservation = consumed.Reservation {
+            let released = reservation.WaitAsync(linked.Token)
+            let failure = await released.ConfigureAwait(false)
+            if failure != nil { throw failure }
+        }
         let dispatched = events.DrainAsync().WaitAsync(linked.Token)
         await dispatched.ConfigureAwait(false)
     }
 
-    internal func WaitForReservationReleaseAsync() Task -> ActiveReservation()?.Task ?? Task.CompletedTask
+    internal func WaitForReservationReleaseAsync() Task -> ActiveReservationResult() as Task ?? Task.CompletedTask
 
-    private func ActiveReservation() TaskCompletionSource? {
-        lock gate { return reservedUntil }
+    private func ActiveReservationResult() Task[Exception?]? {
+        lock gate { return reservedUntil?.Task }
     }
 
     internal func StartSendInline(order int64) -> Wake(QueueWake.Admission, order, true)
@@ -231,7 +232,7 @@ internal sealed class SessionQueueDrainer {
                 catch (ObjectDisposedException) { return false }
                 workerStarted = true
             }
-            let reservation = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let reservation = TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
             work = Scheduled(completion, idleOnly, queue.LastFullClear.Generation, reservation)
             if !inline && !scheduled.Writer.TryWrite(work) { return false }
             reservedUntil = reservation
@@ -267,7 +268,7 @@ internal sealed class SessionQueueDrainer {
                 if !idleOwed { state = SessionProcessingState.Idle }
             }
         }
-        let _ = work.Reservation.TrySetResult()
+        let _ = work.Reservation.TrySetResult(nil)
         let _ = work.Completion?.TrySetCanceled(token)
     }
 
@@ -313,7 +314,8 @@ internal sealed class SessionQueueDrainer {
                 idleCheckPending = false
                 backgroundReleased = false
             }
-            let _ = work.Reservation.TrySetResult()
+            // Release observers only need completion; send receipts also read the outcome.
+            let _ = work.Reservation.TrySetResult(failure)
             if failure != nil { reportFault(failure) }
             if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
             else { let _ = work.Completion?.TrySetException(failure) }
@@ -433,11 +435,11 @@ internal sealed class SessionQueueDrainer {
             var step DrainStep
             try { step = await ProcessReservedAsync(work, hooks, token).ConfigureAwait(false) }
             catch (error Exception) {
-                work.Waiter?.Finish(ActiveReservation(), error)
+                work.Waiter?.Finish(ActiveReservationResult())
                 token.ThrowIfCancellationRequested()
                 return PopResult(GetStop(hooks), salvage, true, Failure: error)
             }
-            if step is not DrainStep.NotProcessed { work.Waiter?.Finish(ActiveReservation()) }
+            if step is not DrainStep.NotProcessed { work.Waiter?.Finish(ActiveReservationResult()) }
             if let completed = step as DrainStep.TurnCompleted { salvage = completed.SalvagedUserPromptOrder }
             let (halted, boundary) = await ApplyStepAsync(step, token).ConfigureAwait(false)
             let stop = GetStop(hooks)

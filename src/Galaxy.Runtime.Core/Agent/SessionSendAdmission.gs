@@ -10,7 +10,7 @@ import System.Threading.Tasks
 internal data class SendAdmissionOptions(MessageId string? = nil, Visible bool = true, OwningHost bool = false,
                                           DeferInitialProcessing bool = false, BackgroundCompletion bool = false)
 internal data class SendSubmission(StartedTimestamp int64)
-internal data class SendDrainReceipt(Reservation TaskCompletionSource?, Failure Exception? = nil)
+internal data class SendDrainReceipt(Reservation Task[Exception?]?, Failure Exception? = nil)
 
 internal sealed class SendDrainWait {
     private let completion TaskCompletionSource[SendDrainReceipt] =
@@ -18,7 +18,7 @@ internal sealed class SendDrainWait {
     internal func WaitUntilConsumedAsync(token CancellationToken) Task[SendDrainReceipt] ->
         completion.Task.WaitAsync(token)
 
-    internal func Finish(reservation TaskCompletionSource?, failure Exception? = nil) {
+    internal func Finish(reservation Task[Exception?]?, failure Exception? = nil) {
         let _ = completion.TrySetResult(SendDrainReceipt(reservation, failure))
     }
 

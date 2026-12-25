@@ -111,7 +111,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     private var paused int32
     private var fullClear FullQueueClear = FullQueueClear(0L, 0L)
     internal let WakeDrainer SetOnce[Action[QueueWake, int64]] = SetOnce[Action[QueueWake, int64]]()
-    internal let ConsumingDrain SetOnce[Func[TaskCompletionSource?]] = SetOnce[Func[TaskCompletionSource?]]()
+    internal let ConsumingDrain SetOnce[Func[Task[Exception?]?]] = SetOnce[Func[Task[Exception?]?]]()
     internal prop IsPaused bool -> Volatile.Read(in paused) != 0
     internal prop LastFullClear FullQueueClear -> Volatile.Read(in fullClear)
 

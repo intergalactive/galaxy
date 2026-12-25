@@ -7,9 +7,10 @@
 
 The send admission component belongs to a live session, not a connection. It
 captures both the registry and queue-clear generations before preparing a
-message. Under the queue writer, it checks that fence before choosing a lane
-and committing the item. Even idle sends must enter the FIFO before the
-single-flight drainer can invoke the run driver.
+message. The event writer acquires a route lease before taking the queue
+writer. Under the queue writer, admission validates the fence against local
+session state without reacquiring the registry lock. Even idle sends must
+enter the FIFO before the single-flight drainer can invoke the run driver.
 
 An immediate send can join a published, incomplete run task. The queue checks
 that task again at commit and uses the FIFO if it has completed. When there is
@@ -20,7 +21,8 @@ might never start. It checks the fence again on retry.
 An idle send with `wait: true` starts the drain inline under session ownership;
 an idle send without a wait schedules it. The caller observes its receipt
 independently of the drain. Clearing a pending item ends its wait even during setup.
-Cancelling the wait does not cancel admitted work. A declined pop may be
+Cancelling the wait does not cancel admitted work. An error in the consuming
+drain is returned to both FIFO and steering waiters. A declined pop may be
 restored only if no full clear intervened. When abort cleanup clears the queue,
 retirement replays admission wakes only for work newer than that clear.
 After the run driver returns, immediate sends join the FIFO even while

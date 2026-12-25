@@ -91,6 +91,52 @@ public class SendAdmissionTests {
         Assert.Equal(entry.MessageId, await sending.WaitAsync(timeout))
     }
 
+    @Fact
+    public async func ConsumedSteeringWaitReportsDriverFailure() Task {
+        await using let fixture = Fixture()
+        let read = Gate()
+        let consumed = Gate()
+        let fail = Gate()
+        let failure = InvalidOperationException("driver failed after consuming steering")
+        fixture.Drainer.Driver.SetOrThrow(Driver(async (_ FifoWork, token CancellationToken) -> {
+            await read.Task.WaitAsync(token)
+            let _ = Assert.Single(await fixture.Queue.TakeReadyImmediateAsync(token))
+            consumed.SetResult()
+            await fail.Task.WaitAsync(token)
+            throw failure
+        }))
+        let _ = await fixture.Send("initial").WaitAsync(timeout)
+        Assert.True(SpinWait.SpinUntil(() -> fixture.Drainer.SteeringConsumer != nil, timeout))
+        let sending = fixture.Send("steer", ",\"mode\":\"immediate\",\"wait\":true")
+        let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
+        Assert.Single(snapshot.Immediate)
+        read.SetResult()
+        await consumed.Task.WaitAsync(timeout)
+        Assert.False(sending.IsCompleted)
+        fail.SetResult()
+        Assert.Same(failure, await Assert.ThrowsAsync[InvalidOperationException](() -> sending.WaitAsync(timeout)))
+    }
+
+    @Fact
+    public async func ConsumedFifoWaitReportsRetirementFailure() Task {
+        await using let fixture = Fixture()
+        let retiring = Gate()
+        let settle = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let failure = InvalidOperationException("retirement failed")
+        fixture.Drainer.Driver.SetOrThrow(Driver((_ FifoWork, _ CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.TurnCompleted())))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(Retire: (_ int64?, token CancellationToken) -> {
+            retiring.SetResult()
+            return settle.Task.WaitAsync(token)
+        }))
+        let sending = fixture.Send("queued", ",\"wait\":true")
+        await retiring.Task.WaitAsync(timeout)
+        Assert.False(sending.IsCompleted)
+        settle.SetException(failure)
+        Assert.Same(failure, await Assert.ThrowsAsync[InvalidOperationException](() -> sending.WaitAsync(timeout)))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

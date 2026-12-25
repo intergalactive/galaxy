@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import time
 
 
 PROXY_LOG = "Proxy environment: HTTP_PROXY=http://proxy.test:8080 HTTPS_PROXY=http://proxy.test:8080"
+SUPERVISOR_PID_FILE = "GALAXY_STARTUP_SUPERVISOR_PID_FILE"
 
 
 class WarmCache(RuntimeError):
@@ -31,6 +33,51 @@ def wait_for_startup(child, data):
     raise RuntimeError("The native canary mutation or the saved proxy did not reach the host.")
 
 
+def stop_supervisor(pid_file):
+    try:
+        pid = int(pid_file.read_text())
+        if pid <= 1:
+            return
+        fd = os.pidfd_open(pid)
+    except (FileNotFoundError, ProcessLookupError, ValueError):
+        return
+    try:
+        # A recorded PID may have been reused. Signal only our smoke child.
+        marker = os.fsencode(f"{SUPERVISOR_PID_FILE}={pid_file}")
+        if marker in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        pass
+    finally:
+        os.close(fd)
+
+
+def collect_stderr(child, pid_file, timeout=20, drain_timeout=2):
+    try:
+        _, stderr = child.communicate(timeout=timeout)
+        return stderr
+    except subprocess.TimeoutExpired:
+        child.kill()
+        stop_supervisor(pid_file)
+        try:
+            _, stderr = child.communicate(timeout=drain_timeout)
+        except subprocess.TimeoutExpired as pending:
+            stderr = (pending.stderr or b"").decode(errors="replace") + "\nFinal stderr drain timed out."
+        raise RuntimeError(f"Timed out waiting for wrapper exit or stderr EOF:\n{stderr}") from None
+
+
+def cleanup(child, pid_file):
+    if child.poll() is None:
+        child.kill()
+    stop_supervisor(pid_file)
+    child.stdin.close()
+    child.stderr.close()
+    try:
+        child.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def verify(executable, shim, root, smoke=None):
     data = root / "data"
     data.mkdir(mode=0o700, parents=True)
@@ -45,32 +92,29 @@ def verify(executable, shim, root, smoke=None):
     args = [executable, "--data-dir", data, "--config-source", root, "--log-level", "debug"]
     if smoke is not None:
         args.append(f"--test-wrapper-startup-environment={smoke}")
-    with subprocess.Popen(
+    pid_file = root / "supervisor.pid"
+    child = subprocess.Popen(
         args,
         env={
             "LD_PRELOAD": str(shim),
             "TMPDIR": str(ipc_path),
             "GALAXY_RUNTIME_PROCESS_FILE_LOGGING": "0",
             "GALAXY_STARTUP_CACHE_CANARY": "inherited",
+            SUPERVISOR_PID_FILE: str(pid_file),
             "https_proxy": " \t",
         },
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
-    ) as child:
+    )
+    try:
         failure = None
         try:
             private = wait_for_startup(child, data)
         except RuntimeError as error:
             failure = error
-        finally:
-            try:
-                _, stderr = child.communicate(timeout=20)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                _, stderr = child.communicate()
-                raise RuntimeError(f"The wrapper did not shut down on EOF:\n{stderr}") from None
+        stderr = collect_stderr(child, pid_file)
         if failure is not None:
             raise RuntimeError(f"{failure}\n{stderr}")
         if child.returncode != 0:
@@ -88,6 +132,8 @@ def verify(executable, shim, root, smoke=None):
             handoff = f"Startup supervisor inherited proxy settings and TMPDIR: {private}"
             if "Startup supervisor completed the contained launch." not in notices or handoff not in notices:
                 raise RuntimeError(f"The live supervisor did not receive the expected startup settings:\n{stderr}")
+    finally:
+        cleanup(child, pid_file)
 
 
 if __name__ == "__main__":

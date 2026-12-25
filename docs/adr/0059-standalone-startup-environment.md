@@ -69,6 +69,9 @@ hooks checks a separate inherited canary after the host has initialized, then
 launches containment through that host and checks the real supervisor's
 `TMPDIR`, proxy and SPN environment. A negative run deliberately warms the
 managed cache between the early read and host initialization and must fail the
-late check.
+late check. On timeout, the smoke stops the separately tracked supervisor and
+bounds the stderr drain. The diagnostic publish directory is removed even if
+publishing or verification fails.
+
 Schema-only and embedded launches are unchanged. This step does not perform
 proxy authentication or grant sandbox permissions itself.

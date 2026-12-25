@@ -313,6 +313,81 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("claude-fable-5.1")
+    @InlineData("claude-fable-5-1")
+    @InlineData("claude-fable-5.2")
+    @InlineData("claude-fable-5-2")
+    @InlineData("claude-fable-5-2-20261130")
+    @InlineData("claude-opus-5.5")
+    @InlineData("claude-opus-5-5")
+    @InlineData("claude-opus-5.5-20261130")
+    @InlineData("claude-sonnet-5.5")
+    @InlineData("claude-sonnet-5-5")
+    public async func UnsupportedClaudeForcedChoicesFailBeforeConversion(model string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelId: model, WireModel: "fixture-deployment"})
+        let converter = RecordingConverter()
+        let expected = InterfaceStrings.Format(StringKeys.S06_093)
+        for choice in []string{"\"required\"", "{\"type\":\"any\"}", "{\"type\":\"tool\",\"name\":\"read\"}"} {
+            let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"}],\"tool_choice\":" + choice + "}")
+            let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model,
+                42.0, clientKind -> converter, userAgent: fixtureAgent), _ -> request, FailingReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal(expected, outcome.Message)
+        }
+        Assert.Empty(converter.RequestOptions)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData("claude-opus-5.6", "{\"type\":\"any\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}")
+    @InlineData("claude-opus-5.5", "{\"type\":\"auto\"}")
+    public async func ClaudePreservesSupportedToolChoices(model string, choice string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let turn = Turn(fetch, registry, key, fixtureAgent, model)
+        let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"}],\"tool_choice\":" + choice + "}")
+        let attempt = turn.PrepareAttempt(request)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.Equal(choice, body.GetProperty("tool_choice").GetRawText())
+    }
+
+    @Theory
+    @InlineData("\"required\"", "{\"tool_choice\":\"required\"}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"write\"}}]}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"custom\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"web_search\"},{\"type\":\"tool_search\"},{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}")
+    @InlineData("\"required\"", "{\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"tools\":[{\"function\":{\"name\":\"read\"}}]}")
+    public async func ConversionCannotRemoveForcedChoiceOrItsOffer(choice string, wire string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let converter = RecordingConverter((_ JsonElement) -> JsonElement.Parse(wire))
+        let tools = if choice == "\"required\"" { "[{\"function\":{\"name\":\"read\"}}]" }
+                    else { "[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]" }
+        let request = JsonElement.Parse("{\"tools\":" + tools + ",\"tool_choice\":" + choice + "}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model",
+            42.0, clientKind -> converter, userAgent: fixtureAgent), _ -> request, FailingReader())
+        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+        Assert.Equal("configuration_failure", outcome.ResultClass)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), outcome.Message)
+        Assert.Single(converter.RequestOptions)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
     @InlineData("\"required\"", false)
     @InlineData("\"required\"", true)
     @InlineData("{\"type\":\"function\",\"name\":\"web_search\"}", false)

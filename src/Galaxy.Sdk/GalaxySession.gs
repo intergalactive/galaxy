@@ -1,7 +1,6 @@
 package Galaxy.Sdk
 
 import Galaxy.Contracts
-import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
 import System.Threading
@@ -10,7 +9,7 @@ import System.Threading.Tasks
 
 public class GalaxySession {
     private let gate object = Object()
-    private let logger ILogger?
+    private let eventLog SdkSessionEventLog?
     private let detach Func[CancellationToken, Task]?
     private let subscriberQueue Channel[SessionDelivery] =
         Channel.CreateUnbounded[SessionDelivery](UnboundedChannelOptions{SingleReader: true})
@@ -22,16 +21,11 @@ public class GalaxySession {
     private var subscribers []SessionSubscription = Array.Empty[SessionSubscription]()
     private var disconnected int32
 
-    shared {
-        private let callbackError Action[ILogger, string, string, Exception?] = LoggerMessage.Define[string, string](
-            LogLevel.Error, EventId(5, "SdkSessionEventHandlerFailed"), "SDK {HandlerKind} failed for event {EventType}.")
-    }
-
     public let Id string
 
-    internal init(id string, logger ILogger?, detach Func[CancellationToken, Task]?) {
+    internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?) {
         Id = id
-        this.logger = logger
+        this.eventLog = eventLog
         this.detach = detach
         InvocationCancellation = invocationStop.Token
         StopSession = StopAdapter(this)
@@ -94,8 +88,8 @@ public class GalaxySession {
                     }
                 }
             }
-            let _ = broadcasts.TryGetValue(event.Type, out let handler)
-            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, handler, subscribers, matched, failure))
+            if broadcasts.TryGetValue(event.Type, out let handler) { StartBroadcast(handler, event) }
+            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, subscribers, matched, failure))
         }
     }
 
@@ -108,14 +102,14 @@ public class GalaxySession {
         try {
             return handler.Invoke(event, InvocationCancellation)
         } catch (error Exception) {
-            LogCallbackError("broadcast handler", event.Type, error)
+            eventLog?.LogCallbackError("broadcast handler", event.Type, error)
             return Task.FromResult(true)
         }
     }
 
     private async func FinishBroadcastAsync(work Task, eventType string) Task {
         try { await work.ConfigureAwait(false) }
-        catch (error Exception) { LogCallbackError("broadcast handler", eventType, error) }
+        catch (error Exception) { eventLog?.LogCallbackError("broadcast handler", eventType, error) }
     }
 
     private async func ConsumeAsync() Task {
@@ -129,7 +123,6 @@ public class GalaxySession {
     }
 
     private func Deliver(delivery SessionDelivery) {
-        if let broadcast = delivery.Broadcast { StartBroadcast(broadcast, delivery.Event) }
         InvokeSubscribers(delivery, false)
         InvokeSubscribers(delivery, true)
         if let failure = delivery.Failure {
@@ -139,7 +132,7 @@ public class GalaxySession {
 
     private func StartBroadcast(broadcast SessionBroadcast, event SessionEvent) {
         try { broadcast.Start?.Invoke(event) }
-        catch (error Exception) { LogCallbackError("broadcast start", event.Type, error) }
+        catch (error Exception) { eventLog?.ReportBroadcastStartError(event.Type, error) }
         SdkClientConnection.Observe(Task.Run(() -> RunBroadcastAsync(broadcast.Work, event)))
     }
 
@@ -147,14 +140,7 @@ public class GalaxySession {
         for subscriber in delivery.Subscribers {
             if subscriber.Wildcard != wildcard || subscriber.Disposed { continue }
             try { subscriber.Invoke.Invoke(delivery.Event) }
-            catch (error Exception) { LogCallbackError("subscriber", delivery.Event.Type, error) }
-        }
-    }
-
-    private func LogCallbackError(kind string, eventType string, error Exception) {
-        if let sink = logger {
-            try { callbackError.Invoke(sink, kind, eventType, error) }
-            catch (Exception) { }
+            catch (error Exception) { eventLog?.LogCallbackError("subscriber", delivery.Event.Type, error) }
         }
     }
 
@@ -196,7 +182,7 @@ public class GalaxySession {
 
     private func CancelInvocations() {
         try { invocationStop.Cancel() }
-        catch (error AggregateException) { LogCallbackError("invocation cancellation", "", error) }
+        catch (error AggregateException) { eventLog?.LogCallbackError("invocation cancellation", "", error) }
     }
 
     private class StopAdapter(session GalaxySession) : ISdkStopSession {
@@ -219,8 +205,7 @@ public class GalaxySession {
 
     private data class SessionBroadcast(Start Action[SessionEvent]?, Work Func[SessionEvent, CancellationToken, Task]) { }
 
-    private data class SessionDelivery(Event SessionEvent, Broadcast SessionBroadcast?,
-                                       Subscribers []SessionSubscription,
+    private data class SessionDelivery(Event SessionEvent, Subscribers []SessionSubscription,
                                        Matched []SdkSessionWait, Failure GalaxySessionException?) { }
 }
 

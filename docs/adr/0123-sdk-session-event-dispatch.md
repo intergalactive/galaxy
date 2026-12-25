@@ -15,12 +15,19 @@ up the RPC reader or prevent other sessions from receiving events.
   sessions before decoding the event. Use the generated event union rather
   than introducing a second .NET representation. Build the contract assembly
   for the same target frameworks as the SDK.
-- Queue events on a session's unbounded, single-consumer channel. Run the
-  optional, nonblocking SDK state update before invoking subscribers and
-  schedule the broadcast callback separately. Even a callback that blocks
-  before returning a task cannot stall the consumer. Invoke typed subscribers before
-  wildcard subscribers (`On<SessionEvent>`), preserving registration order
-  within each group. Log callback failures without replying to the notification.
+- On the ordered notification route, apply any nonblocking SDK state update
+  and schedule the broadcast callback before enqueueing subscriber delivery.
+  A blocked subscriber cannot delay later broadcast callbacks, and a blocked
+  broadcast callback cannot stall subscriber delivery. Deliver subscribers in
+  FIFO order on a session's unbounded, single-consumer channel. Invoke typed
+  subscribers before wildcard subscribers (`On<SessionEvent>`), preserving
+  registration order within each group. Log callback failures without replying
+  to the notification. Report state update failures off the notification route,
+  independently of broadcast work and subscriber delivery, so an application
+  logging sink cannot block RPC replies. When logging is configured, one
+  worker per client drains a bounded FIFO shared by all sessions. The reader
+  drops new failure records when the queue is full without waiting for space,
+  and the worker reports the dropped count.
 - Preserve arrival order for deltas and final events. Append `deltaContent`
   into a caller-owned buffer for the corresponding message or reasoning ID.
   Final content remains authoritative. The helper also accepts the union's

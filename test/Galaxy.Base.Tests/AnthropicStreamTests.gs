@@ -184,23 +184,18 @@ public class AnthropicStreamTests {
     }
 
     @Theory
-    @InlineData("max_tokens", "")
-    @InlineData("end_turn", "")
-    @InlineData("tool_use", "")
-    @InlineData("max_tokens", "{\"path\":\"test\"}")
-    public func InterruptionBlocksOnlyAnIncompleteTerminalCall(stop string, arguments string) {
-        let reducer = AnthropicStreamReducer("stream")
-        let _ = Start(reducer)
-        AddToolBlock(reducer, 0, "read", ",\"name\":\"read\"", if arguments == "" { nil } else { arguments }, true)
-        let sentinel = AnthropicThinkingPolicy.InterruptionSentinel
-        let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"$sentinel\"}}")
-        let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
-        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"$stop\"}}")
-        let _ = Event(reducer, "message_stop", "{}")
-        let result = reducer.Finish()
-        if arguments == "" { Assert.Empty(result.RunnableTools) }
+    @InlineData("max_tokens", nil, true)
+    @InlineData("end_turn", nil, true)
+    @InlineData("tool_use", nil, true)
+    @InlineData("max_tokens", "{\"path\":\"test\",}", true)
+    @InlineData("end_turn", "{\"path\":\"test\",}", true)
+    @InlineData("tool_use", "{\"path\":\"test\",}", true)
+    @InlineData("max_tokens", "{\"path\":\"test\"}", false)
+    public func InterruptionBlocksOnlyAnIncompleteTerminalCall(stop string, arguments string?, incomplete bool) {
+        let result = InterruptedCall(stop, arguments)
+        if incomplete { Assert.Empty(result.RunnableTools) }
         else { Assert.Single(result.RunnableTools) }
-        if stop == "max_tokens" && arguments == "" {
+        if stop == "max_tokens" && incomplete {
             let expected = InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", "read")})
             Assert.Equal(expected, Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value)
             Assert.True(Assert.Single(result.ToolMetadata).ArgumentsTruncated)
@@ -208,6 +203,45 @@ public class AnthropicStreamTests {
             Assert.Empty(result.ToolFailures)
             Assert.False(Assert.Single(result.ToolMetadata).ArgumentsTruncated)
         }
+        Assert.Equal(incomplete && stop != "max_tokens", Assert.Single(result.ToolChecks).Call.ExecutionSuppressed)
+    }
+
+    @Fact
+    public async func SuppressedCallDoesNotReceiveADurableResultForAReusedId() Task {
+        let key = RegistryKey.Issue("anthropic")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let interrupted = InterruptedCall("tool_use", "{\"path\":\"test\",}")
+        let first = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(interrupted, "interrupted", nil, nil),
+            CancellationToken.None)
+        let metadata = first.Snapshot().Data.GetProperty("toolRequestMetadata")[0]
+        Assert.True(metadata.GetProperty("executionSuppressed").GetBoolean())
+        Assert.False(metadata.TryGetProperty("argumentsTruncated", out _))
+        Assert.Empty(core.ReadConversation().PendingToolCalls)
+
+        let premature = EventEmission("tool.execution_complete", JsonElement.Parse(
+            "{\"toolCallId\":\"read\",\"success\":true,\"result\":{\"content\":\"no runnable call yet\"}}"))
+        let ignored = await core.EmitAsync(key.Id, premature, CancellationToken.None)
+        Assert.Single(core.ReadConversation().ChatMessages)
+        let valid = FinishToolInput("{\"type\":\"tool_use\",\"id\":\"read\",\"name\":\"later\",\"input\":{}}", "{}")
+        let next = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(valid, "later", nil, nil), CancellationToken.None)
+        let completion = EventEmission("tool.execution_complete", JsonElement.Parse(
+            "{\"toolCallId\":\"read\",\"success\":true,\"result\":{\"content\":\"later result\"}}"))
+        let recorded = await core.EmitAsync(key.Id, completion, CancellationToken.None)
+        let live = core.ReadConversation()
+        let replay = Replay([]RecordedSessionEvent{first, ignored, next, recorded})
+        Assert.True(JsonElement.DeepEquals(Chat(live), Chat(replay)))
+        Assert.Empty(replay.PendingToolCalls)
+        Assert.Equal(3, replay.ChatMessages.Count)
+        Assert.True(Assert.Single(replay.ChatMessages[0].ToolCalls!!).ExecutionSuppressed)
+        Assert.Equal("later", replay.ChatMessages[2].PairedCall!!.Input.Name)
+        Assert.Equal("later result", Assert.IsType[TextContent](replay.ChatMessages[2].Content).Value)
+
+        let unbound = replay.ChatMessages[2] with { PairedCall = nil }
+        let repaired = ModelConversation.RepairToolPairs(replay.ChatMessages.SetItem(2, unbound)).Messages
+        Assert.True(repaired[1].Synthetic)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), Assert.IsType[TextContent](repaired[1].Content).Value)
+        Assert.Equal("later result", Assert.IsType[TextContent](repaired[3].Content).Value)
     }
 
     @Fact
@@ -560,24 +594,31 @@ public class AnthropicStreamTests {
         Assert.Equal(expected, Assert.Single(replay.ChatMessages[0].ToolCalls!!).PrecomputedFailure)
     }
 
-    @Fact
-    public async func NamedNonObjectInputRemainsFailedAfterReplay() Task {
-        let reducer = AnthropicStreamReducer("stream")
+    @Theory
+    @InlineData("[]", "[]", "Expected a JSON object")
+    @InlineData("x registered-test-value", "x ******", "'x' is an invalid start of a value. LineNumber: 0 | ******: 0.")
+    public async func InvalidNamedInputKeepsItsRedactedErrorAfterReplay(raw string, safeRaw string, detail string) Task {
+        let clock = ManualTimeProvider()
+        let redaction = RedactionFilter(clock)
+        using let secret = redaction.Register("registered-test-value")
+        using let parserSecret = redaction.Register("BytePositionInLine")
+        let reducer = AnthropicStreamReducer("stream", redaction: redaction)
         let _ = Start(reducer)
-        AddToolBlock(reducer, 0, "read", ",\"name\":\"read\"", "[]", true)
+        AddToolBlock(reducer, 0, "read", ",\"name\":\"read\"", raw, true)
         let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}")
         let _ = Event(reducer, "message_stop", "{}")
         let result = reducer.Finish()
         Assert.Empty(result.RunnableTools)
-        let expected = Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value
+        let expected = InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", detail), StringSlot("raw json", safeRaw)})
+        Assert.Equal(expected, Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value)
         let key = RegistryKey.Issue("anthropic")
-        let clock = ManualTimeProvider()
-        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: redaction)
         let emission = AnthropicResponse.AssistantEvent(result, "invalid", nil, nil)
         let recorded = await core.EmitAsync(key.Id, emission, CancellationToken.None)
         let metadata = recorded.Snapshot().Data.GetProperty("toolRequestMetadata")[0]
         Assert.False(metadata.TryGetProperty("argumentsTruncated", out _))
-        Assert.Equal("[]", metadata.GetProperty("rawArguments").GetString())
+        Assert.Equal(safeRaw, metadata.GetProperty("rawArguments").GetString())
+        Assert.Equal(detail, metadata.GetProperty("argumentError").GetString())
         let replay = Replay([]RecordedSessionEvent{recorded})
         Assert.True(JsonElement.DeepEquals(Chat(core.ReadConversation()), Chat(replay)))
         let call = Assert.Single(replay.ChatMessages[0].ToolCalls!!)
@@ -825,6 +866,18 @@ public class AnthropicStreamTests {
                 "{\"index\":$index,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"$escaped\"}}")
         }
         if closeBlock { let _ = Event(reducer, "content_block_stop", "{\"index\":$index}") }
+    }
+
+    private func InterruptedCall(stop string, arguments string?) AnthropicStreamResult {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        AddToolBlock(reducer, 0, "read", ",\"name\":\"read\"", arguments, true)
+        let sentinel = AnthropicThinkingPolicy.InterruptionSentinel
+        let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"$sentinel\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"$stop\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        return reducer.Finish()
     }
 
     private func Replay(records []RecordedSessionEvent) ConversationProjection {

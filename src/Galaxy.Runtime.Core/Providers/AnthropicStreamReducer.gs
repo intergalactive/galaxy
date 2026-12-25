@@ -171,8 +171,17 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                     PrecomputedFailure = ToolArguments.MissingNameFailure(original), MissingName = true }
             } else { tool with { Input = FunctionInput(tool.Input.Name, raw) } }
             let checked = ToolArguments.Check(call, ClientKind.Anthropic)
-            block.RawArguments = if !missing && checked.Failure != nil { RedactDiagnostic(raw) } else { original }
-            block.Checked = checked
+            if let error = checked.ArgumentError {
+                let detail = RedactDiagnostic(error)
+                let arguments = RedactDiagnostic(raw)
+                let failure = checked.Failure!!
+                block.RawArguments = arguments
+                block.Checked = checked with { ArgumentError = detail,
+                    Failure = failure with { Content = TextContent(ToolArguments.AnthropicInputFailure(arguments, detail)) } }
+            } else {
+                block.RawArguments = original
+                block.Checked = checked
+            }
         } else if block.Kind == "server_tool_use" && block.HasInputDelta {
             let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
             if checked.Failure == nil && checked.Call.Input is FunctionInput function {

@@ -58,7 +58,7 @@ internal class ModelConversation {
                             let slot = ToolPairSlot(call)
                             slots.Add(slot)
                             issued[call] = slot
-                            if !call.UiOnly {
+                            if !call.UiOnly && !call.ExecutionSuppressed {
                                 Enqueue(pending, ToolPairKey(call.Id, call.Caller?.CallerId), slot)
                             }
                         }
@@ -68,8 +68,8 @@ internal class ModelConversation {
                     var target ToolPairSlot? = nil
                     if let id = message.ToolCallId {
                         let key = ToolPairKey(id, message.Caller?.CallerId)
-                        if let call = message.PairedCall {
-                            target = issued.GetValueOrDefault(call)
+                        if message.PairedCall != nil {
+                            target = BoundSlot(issued, message)
                         } else {
                             target = NextPending(pending, key)
                         }
@@ -88,8 +88,8 @@ internal class ModelConversation {
             for i in unmatched {
                 let result = history[i]
                 if let id = result.ToolCallId {
-                    let slot = if let call = result.PairedCall {
-                        issued.GetValueOrDefault(call)
+                    let slot = if result.PairedCall != nil {
+                        BoundSlot(issued, result)
                     } else {
                         NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true)
                     }
@@ -170,6 +170,13 @@ internal class ModelConversation {
             case NullContent: false
             case text is TextContent: text.Value != ""
             default: true
+        }
+
+        private func BoundSlot(issued Dictionary[ToolCall, ToolPairSlot], result CanonicalMessage) ToolPairSlot? {
+            let call = result.PairedCall!!
+            // A replay placeholder may pair with a suppressed call to satisfy the native tool protocol.
+            if call.ExecutionSuppressed && !result.Synthetic && !result.PrecomputedPlaceholder { return nil }
+            return issued.GetValueOrDefault(call)
         }
 
         private func Enqueue(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey, slot ToolPairSlot) {

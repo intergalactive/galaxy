@@ -23,11 +23,14 @@ even when the user should not see the thinking text.
   `invalid_tool_call` before truncation is considered. At an output-token or
   context-window limit, a named unclosed call or a terminal named call whose
   input needed a closing delimiter becomes a truncation failure. An exact
-  interruption sentinel also blocks a terminal call with no input, even on a
-  non-length stop. Without the sentinel, missing input alone does not imply
+  interruption sentinel also blocks a terminal call with no input or any
+  repaired input, even on a non-length stop. Without the sentinel, missing
+  input alone does not imply truncation. Non-length suppression is stored
+  on the call and excludes it from completion matching without reporting
   truncation. A closed call whose input could not be repaired keeps its
-  failure; the event records a null function argument with redacted diagnostic
-  text so replay cannot turn it into an executable empty object. Read
+  failure; the event records a null function argument with redacted original
+  input and parser detail so replay can restore the original failure without
+  treating it as executable. Read
   [#331](https://github.com/intergalactive/galaxy/issues/331)
   conservatively: for terminal-call detection, ignore the exact interruption
   sentinel even if progress display is disabled.

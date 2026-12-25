@@ -65,11 +65,15 @@ internal class AnthropicResponse {
                     } else if missing {
                         canonicalBlock = WriteBlock(block, call, call.Call.Input.Name)
                     }
+                    let suppressed = interrupted && terminalIncomplete && call.Failure == nil
+                    if suppressed {
+                        call = call with { Call = call.Call with { ExecutionSuppressed = true } }
+                    }
                     metadata.Add(AnthropicToolMetadata(name, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }
-                    else if !interrupted || !terminalIncomplete { runnable.Add(call.Call) }
+                    else if !suppressed { runnable.Add(call.Call) }
                 }
                 ordered.Add(canonicalBlock)
                 switch block.Kind {
@@ -190,15 +194,19 @@ internal class AnthropicResponse {
                             writer.WriteRawValue((call.Input as FunctionInput)!!.Arguments, skipInputValidation: true)
                         }
                         writer.WriteEndObject()
-                        hasMetadata = hasMetadata || details.RawArguments != nil || details.ArgumentsTruncated
+                        hasMetadata = hasMetadata || details.RawArguments != nil || details.ArgumentsTruncated || call.ExecutionSuppressed
                     }
                     writer.WriteEndArray()
                     if hasMetadata {
                         writer.WriteStartArray("toolRequestMetadata")
-                        for item in metadata {
+                        for i in 0 ... metadata.Count {
+                            let item = metadata[i]
+                            let check = checks[i]
                             writer.WriteStartObject()
                             if item.ArgumentsTruncated { writer.WriteBoolean("argumentsTruncated", true) }
                             if let raw = item.RawArguments { writer.WriteString("rawArguments", raw) }
+                            if let error = check.ArgumentError { writer.WriteString("argumentError", error) }
+                            if check.Call.ExecutionSuppressed { writer.WriteBoolean("executionSuppressed", true) }
                             writer.WriteEndObject()
                         }
                         writer.WriteEndArray()

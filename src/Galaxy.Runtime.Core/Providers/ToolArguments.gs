@@ -14,7 +14,7 @@ internal enum ToolArgumentStatus {
 }
 
 internal data class CheckedToolCall(Status ToolArgumentStatus, Call ToolCall, Failure CanonicalMessage? = nil,
-                                  AddedClosingDelimiter bool = false)
+                                  AddedClosingDelimiter bool = false, ArgumentError string? = nil)
 
 internal class ToolArguments {
     shared {
@@ -63,14 +63,16 @@ internal class ToolArguments {
                 let message = if wire == ClientKind.Anthropic {
                     AnthropicInputFailure(raw, error)
                 } else { "Tool call failed: ${error.TrimEnd('.')}." }
-                return Fail(call with { Input = FunctionInput(function.Name, "{}") }, message)
+                return Fail(call with { Input = FunctionInput(function.Name, "{}") }, message,
+                    if wire == ClientKind.Anthropic { error } else { nil })
             }
             return CheckedToolCall(ToolArgumentStatus.Ready, call)
         }
 
-        private func Fail(call ToolCall, text string) CheckedToolCall ->
+        private func Fail(call ToolCall, text string, argumentError string? = nil) CheckedToolCall ->
             CheckedToolCall(ToolArgumentStatus.Failed, call,
-                CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, Caller: call.Caller))
+                CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, Caller: call.Caller),
+                ArgumentError: argumentError)
 
         // Parsing can succeed before a property name or string value is decoded.
         private func ValidateStrings(value JsonElement) {

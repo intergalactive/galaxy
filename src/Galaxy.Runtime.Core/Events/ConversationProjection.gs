@@ -195,7 +195,7 @@ internal class ConversationReducer {
                     let call = ReadCall(request, details, id)
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
-                    if call.Caller == nil {
+                    if call.Caller == nil && !call.ExecutionSuppressed {
                         let prior = index.GetValueOrDefault(id)
                         let pending = prior ?? ImmutableList[ToolCall].Empty
                         index = index.SetItem(id, pending.Add(call))
@@ -265,13 +265,15 @@ internal class ConversationReducer {
                 InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", name)})
             } else if !custom && arguments.ValueKind == JsonValueKind.Null && originalArguments != nil {
                 // A failed function input retains diagnostics, not the cleared input used for native replay.
-                ToolArguments.AnthropicInputFailure(originalArguments)
+                let detail = ProjectionField.Text(metadata, "argumentError") ?? "Expected a JSON object"
+                ToolArguments.AnthropicInputFailure(originalArguments, detail)
             } else { nil }
             let input ToolInput = if custom { CustomInput(name, if failure != nil { "" } else { raw }) }
                 else { FunctionInput(name, if failure != nil { "{}" } else { raw }) }
             let callerData = ProjectionField.Member(request, "caller")
             let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
-            return ToolCall(id, input, caller, PrecomputedFailure: failure, MissingName: missing)
+            return ToolCall(id, input, caller, PrecomputedFailure: failure, MissingName: missing,
+                ExecutionSuppressed: ProjectionField.Flag(metadata, "executionSuppressed") == true)
         }
 
         private func CompleteTool(state ConversationProjection, data JsonElement) ConversationProjection {

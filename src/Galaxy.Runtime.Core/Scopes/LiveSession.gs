@@ -85,12 +85,14 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
-                                              driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer) {
+                                              driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer,
+                                              admission SessionSendAdmission) {
     internal let Config TurnLoopConfig = config
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
     internal let Queue SessionQueue = queue
     internal let Drainer SessionQueueDrainer = drainer
+    internal let Admission SessionSendAdmission = admission
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -176,7 +178,11 @@ internal sealed class LiveSession : IDisposable {
     // Routing counters are protected by the registry map lock, not the state lock.
     internal var ActiveReferences int32
     internal var Retentions int32
-    internal var Retiring bool
+    private var retiring bool
+    internal prop Retiring bool {
+        get -> Volatile.Read(in retiring)
+        set -> Volatile.Write(ref retiring, value)
+    }
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
@@ -211,8 +217,12 @@ internal sealed class LiveSession : IDisposable {
             }, engine.HostEvents.DrainPendingAsync,
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
             beginSetup: session.TurnCancellation.BeginSetup)
+        // The event writer already holds an admission lease for this route's generation.
+        let admission = SessionSendAdmission(key, queue, drainer,
+            () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing,
+            () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock), queue, drainer)
+            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

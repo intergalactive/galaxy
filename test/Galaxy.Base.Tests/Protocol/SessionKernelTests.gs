@@ -691,6 +691,18 @@ public class SessionKernelTests {
         }
     }
 
+    @Fact
+    public async func LiveSendAdmissionRespectsRegistryAndSessionLockOrder() Task {
+        await using let engine = OpenTestEngine()
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "send-lock-order")
+        let state = session.Route!!.QueueAndTurn
+        let id = await state.Admission.SendAsync(JsonElement.Parse("{\"prompt\":\"hold\"}"),
+            options: SendAdmissionOptions(DeferInitialProcessing: true)).WaitAsync(watchdog)
+
+        let queued = Assert.Single((await state.Queue.SnapshotAsync().WaitAsync(watchdog)).Items)
+        Assert.Equal(id, Assert.IsType[FifoItem.Message](queued.Item).MessageId)
+    }
+
     @Theory
     @InlineData(false, false)
     @InlineData(false, true)

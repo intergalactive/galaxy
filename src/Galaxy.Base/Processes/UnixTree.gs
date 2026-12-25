@@ -480,21 +480,22 @@ internal class UnixTree : IDisposable {
 
         private func LinuxChildren(parent int32) List[int32] {
             let result = List[int32]()
+            let tasks = "/proc/$parent/task"
+            var threads []string
             try {
-                for thread in Directory.EnumerateDirectories("/proc/$parent/task") {
-                    try {
-                        for item in File.ReadAllText("$thread/children").Split(' ', StringSplitOptions.RemoveEmptyEntries) {
-                            if Int32.TryParse(item, out let pid) {
-                                result.Add(pid)
-                            }
+                threads = Directory.GetDirectories(tasks)
+            } catch (error IOException) when LinuxProcfs.IsDisappearance(error) {
+                return result
+            }
+            for thread in threads {
+                if let children = LinuxProcfs.ReadThreadChildren(thread) {
+                    for item in children.Split(' ', StringSplitOptions.RemoveEmptyEntries) {
+                        if Int32.TryParse(item, out let pid) {
+                            result.Add(pid)
                         }
-                    } catch (FileNotFoundException) {
-                        if Directory.Exists(thread) {
-                            rethrow
-                        }
-                    } catch (DirectoryNotFoundException) { }
+                    }
                 }
-            } catch (DirectoryNotFoundException) { }
+            }
             return result
         }
 
@@ -531,7 +532,11 @@ internal class UnixTree : IDisposable {
         private func TryReadLinuxIdentity(pid int32, out gone bool) UnixIdentity? {
             gone = false
             try {
-                let stat = File.ReadAllText("/proc/$pid/stat")
+                let stat = LinuxProcfs.ReadText("/proc/$pid/stat")
+                if stat == nil {
+                    gone = true
+                    return nil
+                }
                 let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
                 // State is for the leader; num_threads describes the whole
                 // group even when the leader called pthread_exit.
@@ -543,13 +548,8 @@ internal class UnixTree : IDisposable {
                     Int32.Parse(fields[2], CultureInfo.InvariantCulture),
                     Int32.Parse(fields[3], CultureInfo.InvariantCulture),
                     live)
-            } catch (FileNotFoundException) {
-                gone = true
-                return nil
-            } catch (DirectoryNotFoundException) {
-                gone = true
-                return nil
             } catch (IOException) {
+                // Unreadable identities still block cleanup, unlike vanished entries.
                 return nil
             } catch (UnauthorizedAccessException) {
                 return nil

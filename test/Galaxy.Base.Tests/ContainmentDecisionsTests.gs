@@ -14,6 +14,20 @@ import Xunit
 
 public class ContainmentDecisionsTests {
     @Theory
+    @InlineData(2) // ENOENT
+    @InlineData(3) // ESRCH
+    public func ProcfsReadTreatsVanishedEntriesAsAbsent(errno int32) {
+        Assert.Null(LinuxProcfs.ReadText("/proc/42/stat", _ -> throw IOException("Vanished", errno)))
+    }
+
+    @Fact
+    public func ProcfsReadPreservesUnexpectedIoErrors() {
+        let failure = IOException("I/O error", 5)
+        let thrown = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadText("/proc/42/stat", _ -> throw failure) })
+        Assert.Same(failure, thrown)
+    }
+
+    @Theory
     @InlineData(0, 0, 20, false)
     @InlineData(1, 1, 20, false)
     @InlineData(42, -1, 20, false)

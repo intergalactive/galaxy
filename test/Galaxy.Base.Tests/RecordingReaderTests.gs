@@ -130,4 +130,23 @@ public class RecordingReaderTests {
         let error = Assert.Throws[InvalidDataException](() -> { let _ = RecordingReader.Parse(bytes) })
         Assert.Contains(reason, error.Message)
     }
+
+    @Theory
+    @InlineData("future:\n  nested:\n    key: first\n    key: second\n", 6)
+    @InlineData("future:\n  - key: first\n    'key': second\n", 5)
+    @InlineData("future: [{nested: {key: first,\n  \"\\u006bey\": second}}]\n", 4)
+    public func RejectsDuplicateDecodedKeysInIgnoredMappings(fields string, duplicateLine int32) {
+        let bytes = Encoding.UTF8.GetBytes("format: 1\nruntimeVersion: test\n" + fields)
+        let error = Assert.Throws[InvalidDataException](() -> { let _ = RecordingReader.Parse(bytes) })
+        Assert.Equal("line $duplicateLine: expected a unique string key", error.Message)
+    }
+
+    @Fact
+    public func AcceptsRepeatedKeysInDistinctMappingsAndCaseVariantsInOneMapping() {
+        let bytes = Encoding.UTF8.GetBytes("format: 1\nruntimeVersion: test\n" +
+            "future:\n  - {key: first, Key: distinct}\n  - {'key': second}\n" +
+            "  - {key: parent, nested: {key: child}}\n")
+
+        Assert.Equal("test", RecordingReader.Parse(bytes).RuntimeVersion)
+    }
 }

@@ -55,7 +55,7 @@ internal shared class ModelQueries {
         let list = JsonArray()
         for model in registry.ListModels() {
             token.ThrowIfCancellationRequested()
-            list.Add(Project(model.Entry))
+            list.Insert(list.Count, Project(model.Entry))
         }
         let result = JsonObject()
         result[field] = list
@@ -131,7 +131,7 @@ internal shared class ModelQueries {
 
     private func Names(values ImmutableArray[string]) JsonArray {
         let result = JsonArray()
-        for value in values { result.Add(JsonValue.Create(value)) }
+        for value in values { result.Insert(result.Count, JsonValue.Create(value)) }
         return result
     }
 }

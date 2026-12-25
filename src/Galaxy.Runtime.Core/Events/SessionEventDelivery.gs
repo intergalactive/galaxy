@@ -52,6 +52,7 @@ internal class SessionEventDelivery(session SessionScope) {
     internal var BeforeSelectionForTest Action? = nil
     internal var BeforeHandoffForTest Action[SessionAttachment]? = nil
     internal var BetweenFanoutBatchesForTest Action? = nil
+    internal var BeforeFailureCloseForTest Action? = nil
     // Callers hold the session gate.
     internal prop PendingRecipientsForTest int32 -> pending.Count
     internal var MaxPendingEntries int32 = EventCoreLimits.PendingDeliveryEntries
@@ -62,12 +63,7 @@ internal class SessionEventDelivery(session SessionScope) {
         if stopped || sealedDelivery { return }
         if backlogEntries >= MaxPendingEntries || bytes > MaxPendingBytes - backlogBytes { PruneCollectedLocked() }
         if backlogEntries >= MaxPendingEntries || bytes > MaxPendingBytes - backlogBytes {
-            FenceFailureLocked()
-            // Selection may be blocked, and close must not run on the publisher.
-            let _ = StartWork(_ -> {
-                CloseAfterFailure(BacklogExceeded())
-                return Task.CompletedTask
-            })
+            FailLocked(BacklogExceeded())
             return
         }
         if worker == nil { worker = StartWork(RunAsync) }
@@ -227,16 +223,20 @@ internal class SessionEventDelivery(session SessionScope) {
         }
     }
 
-    private func RetainLocked(deliveries Queue[Pending], delivery Pending) {
+    private func TryRetainLocked(deliveries Queue[Pending], delivery Pending) bool {
         if backlogEntries >= MaxPendingEntries { PruneCollectedLocked() }
         // The first pending recipient takes over the fanout's entry reservation.
         if delivery.References != 0 {
-            if backlogEntries >= MaxPendingEntries { throw BacklogExceeded() }
+            if backlogEntries >= MaxPendingEntries {
+                FailLocked(BacklogExceeded())
+                return false
+            }
             backlogEntries++
         }
         deliveries.Enqueue(delivery)
         if delivery.References == 0 { let _ = retained.Add(delivery) }
         delivery.References++
+        return true
     }
 
     private func ReleaseLocked(delivery Pending) {
@@ -254,11 +254,15 @@ internal class SessionEventDelivery(session SessionScope) {
         backlogBytes -= bytes
     }
 
-    private func TransferToFanoutLocked(payloadBytes int64, delivery Pending) {
+    private func TryTransferToFanoutLocked(payloadBytes int64, delivery Pending) bool {
         let growth = delivery.Body.LongLength - payloadBytes
         if growth > MaxPendingBytes - backlogBytes { PruneCollectedLocked() }
-        if growth > MaxPendingBytes - backlogBytes { throw BacklogExceeded() }
+        if growth > MaxPendingBytes - backlogBytes {
+            FailLocked(BacklogExceeded())
+            return false
+        }
         backlogBytes += growth
+        return true
     }
 
     private func ResolveBarriersLocked() {
@@ -285,19 +289,22 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     private func Fail(error Exception) {
-        lock session.Engine.SessionGate {
-            if stopped { return }
-            FenceFailureLocked()
-        }
-        CloseAfterFailure(error)
+        lock session.Engine.SessionGate { FailLocked(error) }
     }
 
-    private func FenceFailureLocked() {
+    private func FailLocked(error Exception) {
+        if stopped { return }
         stopped = true
         Volatile.Write(ref failed, 1)
+        // Close must not run on the publisher or depend on the selection worker.
+        let _ = StartWork(_ -> {
+            CloseAfterFailure(error)
+            return Task.CompletedTask
+        })
     }
 
     private func CloseAfterFailure(error Exception) {
+        BeforeFailureCloseForTest?.Invoke()
         session.Dispose()
         Report(error)
     }
@@ -325,7 +332,7 @@ internal class SessionEventDelivery(session SessionScope) {
                 EvaluateWithdrawalsLocked(delivery.Ordinal, start, fanout.Envelope, fanout.Owner)
                 let end = Math.Min(index + EventCoreLimits.DeliveryBatchSize, recipients.Count)
                 while index < end {
-                    OfferRecipientLocked(recipients[index], delivery, ref rawReservation)
+                    if !OfferRecipientLocked(recipients[index], delivery, ref rawReservation) { return }
                     index++
                 }
                 if index == recipients.Count {
@@ -376,21 +383,22 @@ internal class SessionEventDelivery(session SessionScope) {
         return Fanout(publicEnvelope, ownerRecipient, recipients, Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope)))
     }
 
-    private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) {
+    private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) bool {
         if !recipient.Target.TryGetTarget(out let target) || !target.Connection.IsEventRecipientLocked(target) ||
-           delivery.Ordinal <= target.LastDeliveredSequence { return }
+           delivery.Ordinal <= target.LastDeliveredSequence { return true }
         if let bytes = rawReservation {
-            TransferToFanoutLocked(bytes, delivery)
+            if !TryTransferToFanoutLocked(bytes, delivery) { return false }
             rawReservation = nil
         }
         if pending.TryGetValue(recipient, out let backlog) {
-            RetainLocked(backlog, delivery)
+            if !TryRetainLocked(backlog, delivery) { return false }
         } else if !HandoffLocked(target, delivery) {
             let deliveries = Queue[Pending]()
-            RetainLocked(deliveries, delivery)
+            if !TryRetainLocked(deliveries, delivery) { return false }
             pending.Add(recipient, deliveries)
         }
         GC.KeepAlive(target)
+        return true
     }
 
     private func EvaluateWithdrawalsLocked(ordinal int64, start int64, envelope SessionEventEnvelope?, owner SessionEventRecipient?) {

@@ -59,6 +59,7 @@ internal class SessionEventCore : IDisposable {
     private var hostDeliveryStarted int32
     private var modifiedAt DateTimeOffset
     private var lastSteeringMessageId string?
+    internal var BeforeIdleClaimForTest Action? = nil
 
     internal init(key RegistryKey, writeLock RecursiveReadWriteLock, clock TimeProvider, isCurrent Func[bool],
                   publisher RecordedEventPublisher? = nil,
@@ -315,6 +316,7 @@ internal class SessionEventCore : IDisposable {
             let records = List[RecordedSessionEvent]()
             if claim != nil {
                 // A failed preparation must leave the epoch available for another idle check.
+                BeforeIdleClaimForTest?.Invoke()
                 token.ThrowIfCancellationRequested()
                 if !claim() { return (nil, []RecordedSessionEvent{}) }
             }

@@ -521,6 +521,91 @@ public class SessionEventDeliveryTests {
     }
 
     @Fact
+    public async func DeliveryOverflowRejectsAnAdmittedIdleClaimBeforeClose() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let _ = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let route = session.Route!!
+        let drainer = route.QueueAndTurn.Drainer
+        let _ = await route.QueueAndTurn.Queue.EnqueueResumePendingAsync()
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        drainer.Driver.SetOrThrow(ContinueDriver())
+        using let feed = route.Events.SubscribeBroadcast()
+        using let _ = connection.AttachSession(session)
+        session.EventDelivery.MaxPendingBytes = 600
+
+        let encoding = HoldPoint()
+        let idleClaim = HoldPoint()
+        let closing = HoldPoint()
+        session.EventDelivery.OnEncodeForTest = encoding.Hold
+        route.Events.BeforeIdleClaimForTest = idleClaim.Hold
+        session.EventDelivery.BeforeFailureCloseForTest = closing.Hold
+        try {
+            // The raw publication and the drainer's small events fit, but the encoded body does not.
+            let data = "{\"text\":\"" + String('x', 410) + "\"}"
+            let _ = await Emit(session, "fixture.oversize", data, true).WaitAsync(watchdog)
+            await encoding.Entered.Task.WaitAsync(watchdog)
+            let draining = drainer.TryDrainAsync()
+            await idleClaim.Entered.Task.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+
+            encoding.Resume()
+            await closing.Entered.Task.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+            Assert.Same(session, engine.FindSession(session.PublicId))
+            idleClaim.Resume()
+            Assert.True(await draining.WaitAsync(watchdog))
+            Assert.True(drainer.IsProcessing)
+            while feed.TryRead(out let record) {
+                Assert.False(record.Type is "session.idle" or "session.run_settled", record.Type)
+            }
+        } finally {
+            encoding.Resume()
+            idleClaim.Resume()
+            closing.Resume()
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EncodedByteLimitAppliesWithEveryWriterReady(oneByteOver bool) Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let first = engine.OpenConnection()
+        using let second = engine.OpenConnection()
+        let firstFrames = Capture(first)
+        let secondFrames = Capture(second)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = first.AttachSession(session)
+        using let _ = second.AttachSession(session)
+
+        // Ephemeral baseline and candidate have the same envelope lengths and no durable parent.
+        let _ = await Emit(session, "fixture.bytes", ephemeral: true)
+        let cap = (await Next(firstFrames)).Length
+        let _ = await Next(secondFrames)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        session.EventDelivery.MaxPendingBytes = cap
+        let _ = await Emit(session, if oneByteOver { "fixture.bytesx" } else { "fixture.bytes" }, ephemeral: true)
+
+        if !oneByteOver {
+            Assert.Equal(cap, (await Next(firstFrames)).Length)
+            Assert.Equal(cap, (await Next(secondFrames)).Length)
+            Assert.False(session.EventDelivery.HasFailed)
+            return
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.True(session.EventDelivery.HasFailed)
+        Assert.True(first.RequestOutput.Complete())
+        Assert.True(second.RequestOutput.Complete())
+        await Task.WhenAll(first.RequestOutput.Completion, second.RequestOutput.Completion).WaitAsync(watchdog)
+        Assert.False(firstFrames.TryRead(out _))
+        Assert.False(secondFrames.TryRead(out _))
+    }
+
+    @Fact
     public async func ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping() Task {
         let clock = ManualTimeProvider()
         await using let engine = Open(clock)
@@ -615,6 +700,23 @@ public class SessionEventDeliveryTests {
         private var value int32
         internal prop Value int32 -> Volatile.Read(in value)
         internal func Increment() { let _ = Interlocked.Increment(ref value) }
+    }
+
+    private class HoldPoint {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Hold() {
+            let _ = Entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+
+        internal func Resume() { let _ = release.TrySetResult() }
+    }
+
+    private class ContinueDriver : IRunDriver {
+        public func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] ->
+            Task.FromResult[DrainStep](DrainStep.Continue())
     }
 
     private class IdentityEncoder : IFrameEncoder {

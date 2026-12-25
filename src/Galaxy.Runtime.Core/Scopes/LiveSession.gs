@@ -194,7 +194,8 @@ internal sealed class LiveSession : IDisposable {
                 case SessionMode.Autopilot: "autopilot"
             }, engine.HostEvents.DrainPendingAsync,
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
-            beginSetup: session.TurnCancellation.BeginSetup)
+            beginSetup: session.TurnCancellation.BeginSetup,
+            deliveryFailed: () -> session.EventDelivery.HasFailed)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)

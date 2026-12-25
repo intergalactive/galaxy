@@ -3,13 +3,16 @@ package Galaxy.Base.Configuration
 import Galaxy.Base.Strings
 import System
 import System.Buffers
+import System.Globalization
 import System.Linq
+import System.Numerics
 import System.Text.Json
 
 public shared class SettingsArtifacts {
     public const SchemaFile string = "settings.schema.json"
     public const MetadataFile string = "settings.metadata.json"
     public const SchemaId string = "https://galaxy.intergalactive.dev/docs/schemas/settings/1.schema.json"
+    private const RetryRangeOrderRef string = "#/$$defs/retryRangeOrder"
 
     public func GenerateSchema() []uint8 -> GenerateSchema(SettingsRegistry.Product)
 
@@ -24,6 +27,9 @@ public shared class SettingsArtifacts {
         writer.WriteString("$$comment", SettingsStrings.SchemaInputComment())
         writer.WriteString("type", "object")
         WriteProperties(writer, metadata.Root)
+        if metadata.Leaves.Any(leaf -> leaf.Kind == SettingKind.RetryStatusArray) {
+            WriteRetryRangeDefinitions(writer)
+        }
         writer.WriteEndObject()
     })
 
@@ -144,6 +150,12 @@ public shared class SettingsArtifacts {
             writer.WriteStartObject("items")
             WriteHttpStatus(writer)
             writer.WriteEndObject()
+            writer.WriteStartObject("if")
+            writer.WriteNumber("minItems", 2)
+            writer.WriteEndObject()
+            writer.WriteStartObject("then")
+            writer.WriteString("$$ref", RetryRangeOrderRef)
+            writer.WriteEndObject()
             writer.WriteEndObject()
             writer.WriteEndArray()
             writer.WriteEndObject()
@@ -185,6 +197,67 @@ public shared class SettingsArtifacts {
         writer.WriteNumber("minimum", RetryStatusRange.Minimum)
         writer.WriteNumber("maximum", RetryStatusRange.Maximum)
     }
+
+    private func WriteRetryRangeDefinitions(writer Utf8JsonWriter) {
+        let highestBit = BitOperations.Log2(uint32(RetryStatusRange.Maximum))
+        writer.WriteStartObject("$$defs")
+        writer.WriteStartObject("retryRangeOrder")
+        WriteRetryRangeOrder(writer, highestBit)
+        writer.WriteEndObject()
+        for bit in Enumerable.Range(0, highestBit + 1) {
+            let mask = 1 << bit
+            writer.WriteStartObject(RetryStatusBitName(bit))
+            if bit == 0 {
+                writer.WriteStartObject("not")
+                writer.WriteNumber("multipleOf", 2)
+                writer.WriteEndObject()
+            } else {
+                let statuses = Enumerable.Range(RetryStatusRange.Minimum, RetryStatusRange.Maximum - RetryStatusRange.Minimum + 1)
+                    .Where(status -> (status & mask) != 0).ToArray()
+                let first = statuses[0]
+                let last = statuses[statuses.Length - 1]
+                if last - first + 1 == statuses.Length {
+                    writer.WriteNumber("minimum", first)
+                    writer.WriteNumber("maximum", last)
+                } else {
+                    writer.WritePropertyName("enum")
+                    let numbers = String.Join(",", statuses.Select(status -> status.ToString(CultureInfo.InvariantCulture)))
+                    writer.WriteRawValue("[$numbers]")
+                }
+            }
+            writer.WriteEndObject()
+        }
+        writer.WriteEndObject()
+    }
+
+    private func WriteRetryRangeOrder(writer Utf8JsonWriter, bit int32) {
+        // The highest differing bit decides the order. Equal bits defer to the next bit.
+        writer.WriteStartObject("not")
+        WriteRetryStatusBitPair(writer, bit, firstSet: true)
+        writer.WriteEndObject()
+        if bit == 0 { return }
+        writer.WriteStartObject("if")
+        WriteRetryStatusBitPair(writer, bit, firstSet: false)
+        writer.WriteEndObject()
+        writer.WriteStartObject("else")
+        WriteRetryRangeOrder(writer, bit - 1)
+        writer.WriteEndObject()
+    }
+
+    private func WriteRetryStatusBitPair(writer Utf8JsonWriter, bit int32, firstSet bool) {
+        let bitRef = "#/$$defs/" + RetryStatusBitName(bit)
+        writer.WriteStartArray("prefixItems")
+        for set in []bool{firstSet, !firstSet} {
+            writer.WriteStartObject()
+            if !set { writer.WriteStartObject("not") }
+            writer.WriteString("$$ref", bitRef)
+            if !set { writer.WriteEndObject() }
+            writer.WriteEndObject()
+        }
+        writer.WriteEndArray()
+    }
+
+    private func RetryStatusBitName(bit int32) string -> "retryStatusBit" + bit.ToString(CultureInfo.InvariantCulture)
 
     private func WriteOptions(writer Utf8JsonWriter, name string, options []string) {
         writer.WriteStartArray(name)

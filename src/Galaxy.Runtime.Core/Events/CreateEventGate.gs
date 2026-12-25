@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Events
 
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 
@@ -35,6 +36,12 @@ internal sealed class CreateEventGate {
 
     internal func AppendTo(destination List[ReadOnlyMemory[uint8]]) {
         for entry in entries { destination.Add(entry.Body) }
+    }
+
+    internal func EnqueueTo(writer OutboundFrameWriter) {
+        for entry in entries {
+            if !writer.TryEnqueue(entry.Body) { return }
+        }
     }
 
     shared {

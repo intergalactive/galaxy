@@ -49,6 +49,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     // Set only for a new wire create, and shared by all claims adopting that generation.
     internal var AwaitingFirstCreateReplyLocked bool
     internal var PendingCreateClaimsLocked int32
+    // Observer notices remain private until reply acceptance, even if another owner attaches.
+    internal var PendingCreateLifecycleLocked CreateEventGate?
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -374,6 +376,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func TryClaimCloseLocked() bool {
         if Interlocked.Exchange(ref closing, 1) != 0 { return false }
+        PendingCreateLifecycleLocked = nil
         Route?.TurnDriver.StopAccepting()
         return true
     }

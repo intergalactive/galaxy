@@ -219,6 +219,35 @@ public class SessionEventDeliveryTests {
     }
 
     @Fact
+    public async func DeliveryFailureAfterDrainRejectsCreateBeforeOpeningItsGate() Task {
+        await using let engine = Open()
+        using let connection = engine.OpenConnection()
+        let dispatch = RequestDispatch()
+        await using let session = engine.OpenSession(CancellationToken.None, owner: connection, dispatch: dispatch)
+        await dispatch.DrainEventGatesAsync(CancellationToken.None).WaitAsync(watchdog)
+        let closing = HoldPoint()
+        session.EventDelivery.BeforeFailureCloseForTest = closing.Hold
+        try {
+            lock engine.SessionGate { session.EventDelivery.FailCreateGateLocked() }
+            await closing.Entered.Task.WaitAsync(watchdog)
+            let request = Assert.IsType[Request](JsonRpcClassifier.Classify(
+                ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"session.create\",\"id\":1}"))))
+            using let message = request.Message
+            var reply JsonElement
+            await dispatch.CompleteAsync(connection, message, JsonElement.Parse("1"), nil,
+                (body, notifications, _) -> {
+                    Assert.Null(notifications)
+                    reply = JsonElement.Parse(body.Span)
+                    return true
+                }, CancellationToken.None).WaitAsync(watchdog)
+            Assert.Equal(int32(RequestErrorCode.InternalError), reply.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Null(connection.FindOwningAttachment(session))
+        } finally {
+            closing.Resume()
+        }
+    }
+
+    @Fact
     public async func ReplacementDoesNotInheritSubscribers() Task {
         await using let engine = Open()
         using let old = engine.OpenConnection()

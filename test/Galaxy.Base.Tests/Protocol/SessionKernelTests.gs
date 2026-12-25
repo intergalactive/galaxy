@@ -602,11 +602,15 @@ public class SessionKernelTests {
             Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name, streaming: streaming))), output)
         try {
             await entered.Task.WaitAsync(watchdog)
-            let core = engine.FindSession(name)!!.Route!!.Events
+            let session = engine.FindSession(name)!!
+            let core = session.Route!!.Events
+            let baseline = core.LastRecordedSequence
+            using let subscription = core.SubscribeTyped()
             let types = []string{"assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",
                 "assistant.tool_call_delta", "assistant.streaming_delta"}
             for type in types {
-                let _ = await core.EmitAsync(name, EventEmission(type, JsonElement.Parse("{}")), CancellationToken.None)
+                let record = await core.TryEmitAsync(name, EventEmission(type, JsonElement.Parse("{}")), CancellationToken.None)
+                Assert.Equal(streaming, record != nil)
             }
             release.SetResult()
             await pending.Completion.WaitAsync(watchdog)
@@ -617,10 +621,20 @@ public class SessionKernelTests {
             }
             await AssertCreateBoundaryAsync(output, frames)
             for type in types {
-                let _ = await core.EmitAsync(name, EventEmission(type, JsonElement.Parse("{}")), CancellationToken.None)
+                let args = JsonElement.Parse("{\"sessionId\":\"$name\",\"eventType\":\"$type\",\"data\":{}}")
+                let reply = Assert.IsType[CallbackResult](await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None))
+                Assert.Equal(streaming ? JsonValueKind.String : JsonValueKind.Null, reply.Value.GetProperty("id").ValueKind)
             }
             await core.DrainAsync().WaitAsync(watchdog)
-            await engine.FindSession(name)!!.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+            await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+            Assert.Equal(baseline + (streaming ? 2L * types.Length : 0L), core.LastRecordedSequence)
+            let expected = if streaming { types.Concat(types).ToArray() } else { Array.Empty[string]() }
+            Assert.Equal[string](expected, core.TailEphemeral().Select(record -> record.Type))
+            for type in expected {
+                Assert.True(subscription.Reader.TryRead(out let record))
+                Assert.Equal(type, record.Type)
+            }
+            Assert.False(subscription.Reader.TryRead(out _))
             if streaming {
                 for type in types { AssertSessionEvent(await ReadCreateFrameAsync(frames), name, type) }
             }
@@ -830,9 +844,12 @@ public class SessionKernelTests {
         }}
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
         using let connection = engine.OpenConnection(authenticated: true)
+        using let observer = engine.OpenConnection(authenticated: true)
+        let notices = Channel.CreateUnbounded[JsonElement]()
+        let observing = observer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(notices, lifecycle: true), UnexpectedWriterFailure)
         let pipe = Pipe()
         let replies = Channel.CreateUnbounded[JsonElement]()
-        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies, lifecycle: true),
             engine.Clock, () -> {}, CancellationToken.None, onWriter: writer -> writerReady.SetResult(writer),
             onInputEnd: () -> {
                 inputEnded.SetResult()
@@ -844,6 +861,9 @@ public class SessionKernelTests {
             let pending = engine.Requests.Start(connection, request, output)
             await beforeReply.Task.WaitAsync(watchdog)
             let session = Assert.IsType[SessionScope](engine.FindSession("eof-create"))
+            await session.Route!!.Events.DrainAsync().WaitAsync(watchdog)
+            await session.EventDelivery.DrainForCreateAsync().WaitAsync(watchdog)
+            await AssertCreateBoundaryAsync(observing, notices)
             pipe.Writer.Complete()
             await inputEnded.Task.WaitAsync(watchdog)
             Assert.Equal[ConnectionCloseReason?](ConnectionCloseReason.PeerEof, connection.CloseReason)
@@ -860,6 +880,7 @@ public class SessionKernelTests {
             await serving.WaitAsync(watchdog)
         }
         Assert.False(replies.Reader.TryRead(out _))
+        await AssertCreateBoundaryAsync(observing, notices)
     }
 
     @Fact

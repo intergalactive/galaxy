@@ -333,7 +333,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private func IgnoreChunk(_ StreamingChunk) ValueTask -> ValueTask.CompletedTask
 
-    private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent] ->
+    private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent?] ->
         writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId))
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome,

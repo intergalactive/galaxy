@@ -14,23 +14,31 @@ clients need updates even if they are not attached to the session.
 
 Keep the outbound queue with the provisional attachment's dispatch claim.
 Drain the recorded publication and delivery-selection prefix before
-completing a successful create. Enqueue the response and that claim's
-notifications as a batch on the same writer, then release the attachment
-and run post-response work. Failed replies discard their claim's queue.
+completing a successful create. Recheck delivery health and attachment
+liveness under the routing lock before enqueuing the response and that
+claim's notifications as a batch. Release the attachment and run
+post-response work only after the writer accepts the batch. Failed replies
+discard their claim's queue.
 For overlapping claims on the same session and connection, the first
 accepted response announces the ID; equivalent queued copies are discarded.
 
 Discard transient events at the gate, except user input, the designated
 startup survivors and streaming events when enabled. A newer ephemeral
 settings or custom-agent snapshot removes the older one and takes its own
-position in the queue. The session's creation option controls streaming
-at the wire forwarder, including after the gate opens.
+position in the queue. The session's creation option suppresses streaming
+events before recording or publication, including host emissions and
+emissions after the gate opens. A suppressed host emission returns a null
+event ID because no event was recorded.
 
-Publish `session.created` after successful activation and the host's
-created hook. Publish one `session.updated` per forwarded durable record
-using that record's timestamp. Send lifecycle notifications to open
-authenticated connections regardless of attachment; queue them only when
-that connection has a create gate for the same session generation.
+Stage `session.created` after successful activation and the host's created
+hook, and stage one `session.updated` per forwarded durable record using
+that record's timestamp. The first successful create reply accepted by its
+writer commits the generation's staged notices. The creator receives them
+after its reply in the same batch; other authenticated connections receive
+them at commit, subject to their own gate for that generation. Rollback
+discards the notices. After commit, forward updates directly unless the
+recipient has a gate for the same generation. A creation with no wire
+dispatch has no reply to await and announces successful activation directly.
 
 ## Consequences
 

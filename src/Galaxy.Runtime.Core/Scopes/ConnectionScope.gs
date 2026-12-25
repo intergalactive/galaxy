@@ -69,7 +69,8 @@ internal class SessionAttachment : IDisposable {
         if claims.ContainsKey(dispatch) { return }
         dispatch.RegisterEventGate(this)
         // An overlapping adoption can be the first reply to announce this ID.
-        let queue = claims.Values.FirstOrDefault()?.Copy() ?? CreateEventGate()
+        let staged = if Connection.ReceivesLifecycleLocked { Session.PendingCreateLifecycleLocked } else { nil }
+        let queue = claims.Values.FirstOrDefault()?.Copy() ?? staged?.Copy() ?? CreateEventGate()
         claims.Add(dispatch, queue)
         pendingClaims = claims
         Session.PendingCreateClaimsLocked++
@@ -812,10 +813,23 @@ internal class ConnectionScope : IDisposable {
 
     internal prop ReceivesLifecycleLocked bool -> !IsDirect && authenticated && closeReason == nil
 
+    internal func StageLifecycleForClaimLocked(session SessionScope, body ReadOnlyMemory[uint8]) {
+        if ReceivesLifecycleLocked && attachments.TryGetValue(session, out let target) {
+            let _ = target.TryGateLocked(body)
+        }
+    }
+
     internal func HandoffLifecycleLocked(session SessionScope, body ReadOnlyMemory[uint8]) {
         if !ReceivesLifecycleLocked { return }
         if attachments.TryGetValue(session, out let target) && target.TryGateLocked(body) { return }
         if let output = writer { let _ = output.TryEnqueue(body) }
+    }
+
+    internal func CommitObservedLifecycleLocked(session SessionScope, pending CreateEventGate) {
+        // Provisional attachments already have their own copies in wire order.
+        if ReceivesLifecycleLocked && attachments.GetValueOrDefault(session)?.IsProvisional != true {
+            if let output = writer { pending.EnqueueTo(output) }
+        }
     }
 
     // Producers hold the bus lock, so these checks must not take SessionGate.

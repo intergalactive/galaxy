@@ -223,6 +223,7 @@ internal class ConversationReducer {
                 ToolCalls: if calls.Count == 0 { nil } else { calls.ToImmutable() },
                 ReasoningText: ProjectionField.Text(data, "reasoningText"),
                 ReasoningOpaque: ProjectionField.Text(data, "reasoningOpaque"),
+                Refusal: ProjectionField.Text(data, "refusal"),
                 ReasoningBlocks: reasoning, ServerTools: tools,
                 ApiCallId: ProjectionField.Text(data, "apiCallId"), ProviderId: ProjectionField.Text(data, "providerId"),
                 Phase: ProjectionField.Text(data, "phase"), EncryptedContent: ProjectionField.Text(data, "encryptedContent"),
@@ -258,12 +259,12 @@ internal class ConversationReducer {
             let failure = if missing {
                 let original = ProjectionField.Text(metadata, "rawArguments") ?? customText ??
                     (if arguments.ValueKind == JsonValueKind.Undefined { raw } else { arguments.GetRawText() })
-                InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", original)})
+                ToolArguments.MissingNameFailure(original)
             } else if truncated {
                 InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", name)})
             } else { nil }
-            let input ToolInput = if custom { CustomInput(name, if truncated { "" } else { raw }) }
-                else { FunctionInput(name, if truncated { "{}" } else { raw }) }
+            let input ToolInput = if custom { CustomInput(name, if missing || truncated { "" } else { raw }) }
+                else { FunctionInput(name, if missing || truncated { "{}" } else { raw }) }
             let callerData = ProjectionField.Member(request, "caller")
             let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
             return ToolCall(id, input, caller, PrecomputedFailure: failure)

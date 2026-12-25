@@ -19,10 +19,12 @@ even when the user should not see the thinking text.
 - Buffer tool input until block stop and use the shared argument checker.
   Keep failed calls in the assistant history with cleared arguments and a
   precomputed tool result; only the separately returned runnable calls can be
-  dispatched. At an output-token or context-window limit, every unclosed
-  call and any terminal repaired or missing-input call becomes a truncation
-  failure. A closed call whose input could not be repaired keeps its parse
-  failure. Read [#331](https://github.com/intergalactive/galaxy/issues/331)
+  dispatched. A missing or empty tool name with a valid ID becomes
+  `invalid_tool_call` before truncation is considered. At an output-token or
+  context-window limit, a named unclosed call or a terminal named call whose
+  input needed a closing delimiter becomes a truncation failure. A closed
+  call whose input could not be repaired keeps its parse failure. Read
+  [#331](https://github.com/intergalactive/galaxy/issues/331)
   conservatively: for terminal-call detection, ignore the exact interruption
   sentinel even if progress display is disabled.
 - Delay thinking output only while it could still be the interruption
@@ -68,3 +70,10 @@ prevents interleaved blocks from consuming each other's pending code units.
 Repair any still-pending surrogate when its block closes, without counting
 another token event. Use the same decoded text for the canonical response, but
 keep the raw thinking and signature fragments for native replay.
+
+Persist the normalized finish reason, any supplied refusal, and positional
+tool-request metadata on the assistant event
+([#419](https://github.com/intergalactive/galaxy/issues/419)). Missing names
+stay empty in the event; the original arguments are diagnostic text subject
+to normal redaction, never executable input. Only explicitly filtered
+responses without text or calls use the refusal or S18-057 as content.

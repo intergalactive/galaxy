@@ -13,12 +13,17 @@ internal enum ToolArgumentStatus {
     IncompleteResponse
 }
 
-internal data class CheckedToolCall(Status ToolArgumentStatus, Call ToolCall, Failure CanonicalMessage? = nil)
+internal data class CheckedToolCall(Status ToolArgumentStatus, Call ToolCall, Failure CanonicalMessage? = nil,
+                                  AddedClosingDelimiter bool = false)
 
 internal class ToolArguments {
     shared {
+        internal func MissingNameFailure(raw string) string ->
+            InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", raw)})
+
         // The reducer sets this flag from wire completion metadata, before attempting any salvage.
         internal func Check(call ToolCall, wire string, truncated bool = false) CheckedToolCall {
+            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
             if truncated {
                 let cleared = call with { Input = if call.Input is CustomInput {
                     CustomInput(call.Input.Name, "")
@@ -28,7 +33,6 @@ internal class ToolArguments {
                 }
                 return Fail(cleared, InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", call.Input.Name)}))
             }
-            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
             if call.Input is FunctionInput function {
                 let raw = function.Arguments
                 var error = "Expected a JSON object"
@@ -41,10 +45,11 @@ internal class ToolArguments {
                         }
                     } catch (exception JsonException) {
                         error = exception.Message
-                        if let arguments = TryRepair(raw) {
+                        var addedClosingDelimiter = false
+                        if let arguments = TryRepair(raw, ref addedClosingDelimiter) {
                             return CheckedToolCall(ToolArgumentStatus.Repaired, call with {
                                 Input = FunctionInput(function.Name, arguments)
-                            })
+                            }, AddedClosingDelimiter: addedClosingDelimiter)
                         }
                     }
                 } catch (exception InvalidOperationException) {
@@ -80,7 +85,7 @@ internal class ToolArguments {
             }
         }
 
-        private func TryRepair(raw string) string? {
+        private func TryRepair(raw string, ref addedClosingDelimiter bool) string? {
             let closes = Stack[char]()
             let commas = List[int32]()
             var comma = -1
@@ -111,6 +116,7 @@ internal class ToolArguments {
             if inString { return nil }
             if closes.Count != 0 && comma >= 0 { commas.Add(comma) }
             if closes.Count == 0 && commas.Count == 0 { return nil }
+            addedClosingDelimiter = closes.Count != 0
             let candidate = StringBuilder(raw)
             for c in closes { let _ = candidate.Append(c) }
             let text = candidate.ToString()

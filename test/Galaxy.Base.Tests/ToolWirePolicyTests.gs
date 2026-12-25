@@ -358,16 +358,19 @@ public class ToolWirePolicyTests {
         let repaired = ToolArguments.Check(call, ClientKind.Anthropic)
         Assert.Equal(ToolArgumentStatus.Repaired, repaired.Status)
         Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](repaired.Call.Input).Arguments)
-        for candidate in []ToolCall{call, call with { PrecomputedFailure = "precomputed failure" }} {
-            let truncated = ToolArguments.Check(candidate, ClientKind.Anthropic, true)
-            Assert.Equal(ToolArgumentStatus.Failed, truncated.Status)
-            Assert.Equal("{}", Assert.IsType[FunctionInput](truncated.Call.Input).Arguments)
-            Assert.Equal(InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}),
-                Assert.IsType[TextContent](truncated.Failure!!.Content).Value)
-            for wire in []string{ClientKind.Responses, ClientKind.WebSocketResponses, ClientKind.Interactions} {
-                Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(candidate, wire, true).Status)
-            }
+        let truncated = ToolArguments.Check(call, ClientKind.Anthropic, true)
+        Assert.Equal(ToolArgumentStatus.Failed, truncated.Status)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](truncated.Call.Input).Arguments)
+        Assert.Equal(InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}),
+            Assert.IsType[TextContent](truncated.Failure!!.Content).Value)
+        for wire in []string{ClientKind.Responses, ClientKind.WebSocketResponses, ClientKind.Interactions} {
+            Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(call, wire, true).Status)
         }
+        let repairedName = call with { Input = FunctionInput("invalid_tool_call", "{}"),
+            PrecomputedFailure = ToolArguments.MissingNameFailure("{\"path\":\"test\",") }
+        let failed = ToolArguments.Check(repairedName, ClientKind.Anthropic, true)
+        Assert.Equal(ToolArgumentStatus.Failed, failed.Status)
+        Assert.Equal(repairedName.PrecomputedFailure, Assert.IsType[TextContent](failed.Failure!!.Content).Value)
     }
 
     private func Render(write System.Action[Utf8JsonWriter]) string {

@@ -412,11 +412,12 @@ public class ConversationProjectionTests {
             "{\"toolCallId\":\"b\",\"name\":\"write\",\"arguments\":{\"partial\":true}}," +
             "{\"toolCallId\":\"custom_c\",\"name\":\"render\",\"arguments\":\"diagram\"}," +
             "{\"toolCallId\":\"custom_d\",\"type\":\"function\",\"name\":\"read\"}]," +
-            "\"toolRequestMetadata\":[{},{\"argumentsTruncated\":true}]}")
+            "\"toolRequestMetadata\":[{\"argumentsTruncated\":true},{\"argumentsTruncated\":true}]}")
         let message = state.ChatMessages[0]
         let _ = Assert.IsType[NullContent](message.Content)
         let calls = message.ToolCalls!!
         Assert.Equal("invalid_tool_call", calls[0].Input.Name)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](calls[0].Input).Arguments)
         Assert.Equal(ToolArgumentStatus.Failed, ToolArguments.Check(calls[0], ClientKind.Chat).Status)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", "{ \"q\": 1 }")}),
             Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
@@ -434,6 +435,18 @@ public class ConversationProjectionTests {
         let _ = Assert.Throws[JsonException](() -> {
             let _ = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[{\"name\":\"read\"}]}")
         })
+    }
+
+    @Theory
+    @InlineData("", "Ready")
+    @InlineData(",\"arguments\":[]", "Failed")
+    public func LegacyLengthStopWithoutMetadataDoesNotImplyTruncation(arguments string, expected string) {
+        let data = JsonElement.Parse("{\"content\":\"\",\"finishReason\":\"length\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"legacy\",\"name\":\"read\"$arguments}]}")
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{SessionEventEnvelope{Type: "assistant.message", Data: data}})
+        let call = Assert.Single(Assert.Single(state.ChatMessages).ToolCalls!!)
+        Assert.Null(call.PrecomputedFailure)
+        Assert.Equal(expected, ToolArguments.Check(call, ClientKind.Anthropic).Status.ToString())
     }
 
     @Theory

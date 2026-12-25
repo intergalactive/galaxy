@@ -53,7 +53,7 @@ internal class CostBasis {
     internal const Unknown string = "unknown"
 }
 
-internal data class ModelIdentity(SelectionId string, BehaviorId string, WireModel string) {
+internal data class ModelIdentity(SelectionId string, BehaviorId string, WireModel string, Provider ProviderKey? = nil) {
     shared {
         internal func Resolve(providerId string, id string, modelId string?, wireModel string?) ModelIdentity ->
             ModelIdentity(providerId + "/" + id, modelId ?? id, wireModel ?? id)

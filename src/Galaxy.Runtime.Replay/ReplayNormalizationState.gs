@@ -21,6 +21,7 @@ public class ReplayNormalizationState {
     internal let Headers IReadOnlyDictionary[string, string]?
     internal let Endpoint string?
     internal var IsNormalizedReplay bool = false
+    internal let HasStoredToolText bool
     internal let ReplayToolInterruptions IReadOnlySet[int32]?
     internal let OriginalToolInterruptions HashSet[JsonObject] = HashSet[JsonObject]()
     internal var CompleteMcpSkillAliases Action? = nil
@@ -61,11 +62,12 @@ public class ReplayNormalizationState {
     private var nextMcpSkillHashIndex int32 = 0
     private var nextMcpManifestIndex int32 = 0
 
-    internal init(input ReplayRequestInput, options ReplayNormalizationOptions) {
+    internal init(input ReplayRequestInput, options ReplayNormalizationOptions, hasStoredToolText bool = false) {
         SourceBody = input.CopyBody()
         Headers = input.Headers
         Endpoint = input.Endpoint
         IsNormalizedReplay = input.IsNormalizedReplay
+        HasStoredToolText = hasStoredToolText
         ReplayToolInterruptions = input.ToolInterruptions
         Options = options
         CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory, options.WindowsPathFlavor)
@@ -288,6 +290,8 @@ public class ReplayNormalizationState {
 
     internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string], decodeJson bool = true,
                                            soleText bool = false, decodeNestedJson bool = false) {
+        // Callbacks can deliberately introduce literals after environment normalization.
+        if HasStoredToolText && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" { return }
         if decodeJson && !soleText && ReplayJson.GetStringOrEmpty(msg, "role") == "user" &&
            (UserParts.ContainsKey(msg) || ReplayJson.TryGetString(msg["content"], out _)) {
             TransformUserMessageTexts(msg, transform, false, decodeNestedJson: decodeNestedJson)

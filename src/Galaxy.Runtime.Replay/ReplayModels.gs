@@ -106,9 +106,9 @@ public class ReplayRequestInput {
         Endpoint = endpoint
     }
 
-    internal init(request NormalizedReplayRequest) {
-        body = request.ToJsonObject()
-        ToolInterruptions = request.ToolInterruptions
+    internal init(body JsonObject, toolInterruptions FrozenSet[int32]) {
+        this.body = body
+        ToolInterruptions = toolInterruptions
     }
 
     internal func CopyBody() JsonObject -> body.DeepClone().AsObject()
@@ -180,5 +180,5 @@ public class NormalizedReplayRequest {
     public func ToJson() string -> ReplayJson.WriteCompact(ToJsonObject())
 
     // Raw JSON does not carry the provenance needed to distinguish recorded text from normalized output.
-    public func ToReplayInput() ReplayRequestInput -> ReplayRequestInput(this)
+    public func ToReplayInput() ReplayRequestInput -> ReplayRequestInput(ToJsonObject(), ToolInterruptions)
 }

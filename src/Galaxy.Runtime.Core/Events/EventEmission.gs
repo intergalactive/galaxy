@@ -10,7 +10,7 @@ internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool?
                                   Id string? = nil, Timestamp string? = nil, ParentId string? = nil,
                                   HasParent bool = false)
 
-internal data class PendingMessageChange[T](Result T, Apply Action? = nil)
+internal data class PendingMessageChange[T](Result T, Apply Action? = nil, SuppressPreview bool = false)
 
 internal class EventEmissionException(message string, cause Exception? = nil) : ArgumentException(message, cause) {}
 

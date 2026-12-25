@@ -17,6 +17,18 @@
     "xunit:Galaxy.Base.Tests.RecordingReaderTests.LoadsImmutableRecordingWithDefaultsAndTypedReplies",
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   ],
+  "02-U015": [
+    "sessions-002",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRetryCodesReplaceEngineSettings",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.EmptyCreateIdMintsUuidV4AndReportsElicitation",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.HostFailureAfterOpenDoesNotPublishTheReservation",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.SupervisedConnectionCanCreateItsOwnSession"
+  ],
+  "02-U028": [
+    "sessions-002",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.WireCreateReplyPrecedesFilteredSessionEvents"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
@@ -61,6 +73,10 @@
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.ScratchEventsNeverLeaveTheCoreOrBecomeParents",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnlistedDurableEventDoesNotBecomeAPublicParent",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnlistedEventsAreNotPublic"
+  ],
+  "03-U040": [
+    "sessions-002",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart"
   ],
   "03-U047": [
     "EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"
@@ -114,6 +130,9 @@
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
   ],
+  "05a-U003": [
+    "xunit:Galaxy.Architecture.Tests.SendAdmissionBoundaryTests.IdleSendReachesTheDriverOnlyThroughTheQueueDrainer"
+  ],
   "05a-U004": [
     "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.FifoPrependBatchAndPausesPreserveOneItemPerRun",
     "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.InvalidOptionsAreRejected",
@@ -140,6 +159,26 @@
   ],
   "05a-U010": [
     "xunit:Galaxy.Base.Tests.TurnLoopContractTests.ContinuationStateSurvivesATurnBoundary"
+  ],
+  "05a-U012": [
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.AdmissionAfterAnAbortClearWakesWhenAftermathRetires",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.BackgroundCompletionSuppressesPreviewAndDrainsAfterLastLease",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.BusyImmediateUsesSteeringAndWaitsForItsConsumingDrain",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ConsumedFifoWaitReportsRetirementFailure",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ConsumedSteeringWaitReportsDriverFailure",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.DeclinedWorkDoesNotSettleAWaiterButClearingItDoes",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.DeferralAndManualCompactionQueueWithoutWakingAndKeepInternalIdentity",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.FullClearPreventsAnInFlightDeclineFromRestoringItsItem",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.IdleWaitingSendStartsWithoutTheDeferredScheduler",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ImmediateAfterDriverReturnsQueuesWhileAfterItemIsStillRunning",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ImmediateDuringDriverInvocationDoesNotEnterSteeringBeforeATaskIsPublished",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ImmediateFallsBackToFifoIfItsConsumerCompletesBeforeCommit",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ImmediateWithoutAConsumerWaitsForEarlierPreparation",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.InterruptIsUnsupportedWithoutQueueOrEventSideEffects",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.QueueClearOrRegistryRebuildRejectsAnInFlightAdmission",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.WaitAndConcurrentAdmissionsPreserveFifoThroughTheConsumingDrain",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.WaitingDuringSetupCanEndWithoutStoppingTheOwnedDrain",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LiveSendAdmissionRespectsRegistryAndSessionLockOrder"
   ],
   "05a-U013": [
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.AbortingSetupDoesNotPopAnItem",
@@ -253,6 +292,12 @@
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.IgnoredFieldsWarnAndDoNotAffectTheBinding",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.SerializesPlannedOutputTokenLimit",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WireOverrideAppliesOnlyToTheBoundModel"
+  ],
+  "06-1-U015": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.NormalizesOnlyHttpBaseUrls",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.LoopbackOpenAiNeedsNoCredential",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
   ],
   "06-1-U017": [
     "xunit:Galaxy.Base.Tests.CanonicalConversationTests.CoalescingAdoptsAReasoningAliasUntilAnAliasConflicts",
@@ -369,6 +414,11 @@
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId"
   ],
+  "06-2-U008": [
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultKeepsProviderWireId",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultSkipsUnavailableHiddenAndFableBeforeDiscovery",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.GoogleDefaultUsesSupportedRankNotProviderOrder"
+  ],
   "06-2-U010": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ManagedProviderOriginDoesNotRequireAnEndpoint",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ProviderOriginDistinguishesAttributionFromHostPolicy"
@@ -468,6 +518,12 @@
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.ReasoningDefaultsDistinguishExplicitNoneFromDefaultAndUseFamilyBeforeLookup",
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.SummaryWireDefaultAndVisibilityAreIndependent"
   ],
+  "06-2-U048": [
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultKeepsProviderWireId",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultRanksCatalogAliasesButNotNearestVersions",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.DefaultSkipsUnavailableHiddenAndFableBeforeDiscovery",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.GoogleDefaultUsesSupportedRankNotProviderOrder"
+  ],
   "06-2-U050": [
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
@@ -476,6 +532,11 @@
   "06-2-U052": [
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
+  ],
+  "06-3-U001": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchUsesTheSelectedProvidersEndpointAndWireModel",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ReselectingTheCanonicalDefaultKeepsTheOfferingAndWireId"
   ],
   "06-3-U002": [
     "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderIsExclusiveAndNotRecoveredFromPreviousSessionsOrConfigSources",
@@ -582,6 +643,11 @@
   "13-U022": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
+  ],
+  "13-U023": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoModelFailsBeforeAnyHttp"
   ],
   "13-U024": [
     "xunit:Galaxy.Base.Tests.SecretStoreTests.CachedMissIsReplacedOnlyBySuccessfulBypass",
@@ -745,6 +811,14 @@
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   ],
+  "16b-U016": [
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.ExactErrorAnswersOnceThenTheAssistantCanAnswerRepeatedly",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.FormatsPreferCanonicalEqualityAndDoNotMatchWhenOmitted",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.HoldAnswersOncePerRunWithoutConsumingTheRecording",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.IntegralResponseFormatNumbersKeepExactValueInEitherNotation",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.KeepsLiveMappingsAndTheRecordedReplyPayload",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.MissReportsLongestPrefixThenFileOrderAndTheEndOfEitherSide"
+  ],
   "18-U002": [
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.PrivateMembersNeverLeaveTheRequest",
     "xunit:Galaxy.Base.Tests.ToolWirePolicyTests.OutboundSerializationStripsPrivateMembersAtEveryDepth"
@@ -788,6 +862,19 @@
   "18-U059": [
     "xunit:Galaxy.Base.Tests.HistoryPreparationTests.CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence",
     "xunit:Galaxy.Base.Tests.HistoryPreparationTests.RequestSynthesizesDanglingResultWithoutChangingTheEventLog"
+  ],
+  "19-U002@P03": [
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.ConsecutiveUserMessagesMergeOnBothSides",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.CustomToolContinuationPreservesKindAndRawInput",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.DropsViewedImageOnlyWhenNotCarried",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.IdenticalRelocatedImageDoesNotConsumeRequiredAttachment",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.NestedToolEnvelopeRoundTripsWithoutASecondUnwrap",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.PreservesUnmarkedAttachmentAfterView",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedInterruptionProvenanceOverridesCallbackText",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedToolResultDoesNotRepeatPerTestNormalization",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedToolTextPreservesFinalCallbackOutput",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RedactsBothBodiesBeforeMatchingOrReportingAMiss",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.TextOnlyToolPartsMatchRecordedTextWithoutDroppingOtherParts"
   ],
   "19-U003@P03": [
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",

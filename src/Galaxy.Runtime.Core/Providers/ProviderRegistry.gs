@@ -139,6 +139,9 @@ internal sealed class ProviderRegistry : IDisposable {
     internal func FindModel(models ImmutableArray[CataloguedProviderModel], id string) CataloguedProviderModel? ->
         ModelCatalogSynthesis.Select(models, id, namedProviders, catalog ?? ModelCatalog.BuiltIn)
 
+    internal func CatalogOutputLimit(provider ProviderInstance, row NamedModelRow) int64? ->
+        provider.CatalogRow(row, 0, catalog ?? ModelCatalog.BuiltIn, admission).Entry.Capabilities?.Limits?.MaxOutputTokens
+
     private func Visible(model CataloguedProviderModel, picker bool, includeHidden bool) bool ->
         !picker || (!model.SubagentOnly && !model.Excluded && (includeHidden || model.Entry.ModelPickerEnabled != false))
 

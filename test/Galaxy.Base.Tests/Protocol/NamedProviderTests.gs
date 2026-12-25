@@ -74,6 +74,49 @@ public class NamedProviderTests {
         Assert.Equal("wire", session.ModelSelection.RequireIdentity().WireModel)
     }
 
+    @Fact
+    public async func ExactNamedSelectionWinsOverAnEarlierAlias() Task {
+        using let source = TestTempDirectory("provider-exact-selection")
+        await using let engine = OpenEngine(source)
+        let options = JsonElement.Parse("{\"model\":\"x/gpt-oss-20b\",\"providers\":[" +
+            "{\"name\":\"x\",\"baseUrl\":\"https://model.invalid\"}],\"models\":[" +
+            "{\"provider\":\"x\",\"id\":\"openai/gpt-oss-20b\",\"wireModel\":\"alias-wire\"}," +
+            "{\"provider\":\"x\",\"id\":\"gpt-oss-20b\",\"wireModel\":\"exact-wire\"}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        let selected = session.ModelSelection.RequireIdentity()
+        Assert.Equal("x/gpt-oss-20b", selected.SelectionId)
+        Assert.Equal("exact-wire", selected.WireModel)
+        Assert.Equal("alias-wire", session.Providers.ResolveModel("x/openai/gpt-oss-20b")?.Identity.WireModel)
+    }
+
+    @Theory
+    @InlineData(true, "-1", -1)
+    @InlineData(false, "-1", -1)
+    @InlineData(true, "0", 0)
+    @InlineData(false, "0", 0)
+    @InlineData(true, "32768.0", 32768)
+    @InlineData(false, "32768.0", 32768)
+    public async func NestedContextWindowIsValidatedBeforeSynthesis(file bool, value string, expected int32) Task {
+        using let source = TestTempDirectory("provider-nested-window")
+        let options = "{\"providers\":[{\"name\":\"x\",\"baseUrl\":\"https://model.invalid\"}],\"models\":[" +
+            "{\"provider\":\"x\",\"id\":\"gpt-oss-20b\",\"capabilities\":{\"limits\":{\"max_context_window_tokens\":$value}}}]}"
+        if file { File.WriteAllText(source.ChildPath("providers.json"), options) }
+        await using let engine = OpenEngine(source)
+        let sdk JsonElement? = if file { nil } else { JsonElement.Parse(options) }
+        if expected < 0 {
+            let failure = Assert.Throws[StructuredRequestException](() -> {
+                let _ = engine.OpenSession(CancellationToken.None, sessionOptions: sdk)
+            })
+            Assert.Contains("capabilities.limits.max_context_window_tokens", failure.Error.Message)
+        } else {
+            let session = engine.OpenSession(CancellationToken.None, sessionOptions: sdk)
+            let limits = Assert.Single(session.Providers.ListModels()).Entry.Capabilities!!.Limits!!
+            let (staticModel, _) = ModelCatalog.BuiltIn.FindBehaviorMatch("gpt-oss-20b", "openai")
+            let window = if expected == 0 { int64(staticModel!!.Limits.Context!!) } else { int64(expected) }
+            Assert.Equal(window, limits.MaxContextWindowTokens)
+        }
+    }
+
     @Theory
     @InlineData(true, "null", -1)
     @InlineData(false, "null", -1)

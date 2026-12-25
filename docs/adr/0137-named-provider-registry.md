@@ -21,9 +21,13 @@ providers. The model catalog describes behavior, not an inference service.
   `session.model.getCurrent` use the session's registry and selection. No
   credentials or provider configuration are returned in the model records.
 - Split a selection at the first slash only when the prefix names a provider.
-  Keep selection, behavior and wire IDs separate. A configured long-context
-  prompt limit supplies the existing tier override; zero falls through, and
-  prices do not supply limits.
+  Prefer an exact ID to an alias within that provider. Keep selection,
+  behavior and wire IDs separate.
+- Validate configured model limits before synthesis. Zero falls through;
+  direct values precede nested values, which precede static defaults.
+  Inference uses the catalog's resolved output limit, subject to the model
+  policy cap. A configured long-context prompt limit supplies the tier
+  override; prices do not supply limits.
 - Skip GitHub Copilot and Claude Agent rows and the models that reference them.
   When their gates are off, emit the gate's warning once per skipped provider
   per registry build. Forcing the flag on does not enable either provider.

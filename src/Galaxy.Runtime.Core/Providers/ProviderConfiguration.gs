@@ -114,7 +114,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         let identity = ModelIdentity.Resolve(key.Id, row.Id, row.ModelId, row.WireModel) with { Provider = key }
         return ModelCatalogSynthesis.Create(identity, row.Id, key.Id, ordering, Type, HostedVendor, Origin,
             subagentOnly: catalog.IsSubagentOnly(row.Id, row.ModelId, Type), name: row.Name,
-            configuredLimits: row.Limits, declaredCapabilities: row.Capabilities, tier: row.Tier,
+            namedLimits: row.Limits, declaredCapabilities: row.Capabilities, tier: row.Tier,
             prices: row.Prices, metadata: row.Metadata, modelFamily: modelFamily, sourceCatalog: catalog,
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil },
             contextProfile: row.ContextProfile, systemMessage: row.SystemMessage)

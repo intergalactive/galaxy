@@ -215,9 +215,12 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)
-        let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
-            (if let cap = row?.Limits.MaxOutputTokens { float64(cap) } else { nil }) ??
-            (if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil })
+        let requestedLimit = ProviderPlanning.OutputTokenLimit(maxOutputTokens)
+        let policyLimit = if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil }
+        let limit = if row == nil { requestedLimit ?? policyLimit } else {
+            let catalogLimit = if let cap = providers.CatalogOutputLimit(provider, row) { float64(cap) } else { nil }
+            TightenOutputLimit(TightenOutputLimit(requestedLimit, catalogLimit), policyLimit)
+        }
         let estimator = ModelTokenEstimator(providers.TokenCounts, provider.Key, model.WireModel,
             ModelTokenPolicy.Resolve(model.BehaviorId, config.Type))
         return ProviderTurn(route, model,
@@ -225,6 +228,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row))
     }
+
+    private func TightenOutputLimit(limit float64?, cap float64?) float64? ->
+        if let value = limit { if let ceiling = cap { Math.Min(value, ceiling) } else { value } } else { cap }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {
         using let response = await OpenAsync(request, cancellation).ConfigureAwait(false)

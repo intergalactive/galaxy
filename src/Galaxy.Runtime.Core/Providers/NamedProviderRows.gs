@@ -146,13 +146,14 @@ internal shared class NamedProviderRows {
             throw ProviderHttpConfigurationException("Invalid model contextProfile.")
         }
         let prices = ObjectField(row, "prices")
+        let nested = ModelCatalogEntryReader.ReadConfiguredLimits(capabilities)
+        let limits = nested with {
+            MaxContextWindowTokens = ModelCatalogEntryReader.ReadConfiguredCount(row, "maxContextWindowTokens") ?? nested.MaxContextWindowTokens,
+            MaxPromptTokens = ModelCatalogEntryReader.ReadConfiguredCount(row, "maxPromptTokens") ?? nested.MaxPromptTokens,
+            MaxOutputTokens = ModelCatalogEntryReader.ReadConfiguredCount(row, "maxOutputTokens") ?? nested.MaxOutputTokens
+        }
         return NamedModelRow(id, OptionalText(row, "modelId") ?? id, OptionalText(row, "wireModel") ?? id,
-            OptionalText(row, "name"), ModelCatalogLimits(
-                ModelCatalogEntryReader.ReadConfiguredCount(row, "maxContextWindowTokens"),
-                ModelCatalogEntryReader.ReadConfiguredCount(row, "maxPromptTokens"),
-                ModelCatalogEntryReader.ReadConfiguredCount(row, "maxOutputTokens"),
-                LongContextPromptTokens: ModelCatalogEntryReader.ReadConfiguredLongContextLimit(capabilities)),
-            capabilities, tier, profile,
+            OptionalText(row, "name"), limits, capabilities, tier, profile,
             if prices.ValueKind == JsonValueKind.Undefined { nil } else { ModelCatalogEntryReader.ReadConfiguredPrices(prices) },
             ObjectField(row, "systemMessage"), ObjectField(row, "metadata"))
     }

@@ -57,7 +57,11 @@ internal shared class ModelCatalogSynthesis {
             if explicit && (model.Entry.ModelProviderId != providerId ||
                 model.Entry.Id != providerId + "/" + model.NativeId) { continue }
             if model.NativeId != nativeId && catalog.CanonicalSelectionId(model.NativeId) != canonicalId { continue }
-            if explicit { return model }
+            if explicit {
+                if model.NativeId == nativeId { return model }
+                if best == nil { best = model }
+                continue
+            }
             if best == nil || (model.Entry.ModelProviderOrdering ?? int32.MaxValue) <
                 (best.Entry.ModelProviderOrdering ?? int32.MaxValue) {
                 best = model
@@ -73,7 +77,8 @@ internal shared class ModelCatalogSynthesis {
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
                          planUsage bool = false, modelFamily string? = nil, sourceCatalog ModelCatalog? = nil,
                          unavailableReason string? = nil, contextProfile string? = nil,
-                         systemMessage JsonElement = default(JsonElement)) CataloguedProviderModel {
+                         systemMessage JsonElement = default(JsonElement),
+                         namedLimits ModelCatalogLimits? = nil) CataloguedProviderModel {
         let catalog = sourceCatalog ?? ModelCatalog.BuiltIn
         let (row, match) = catalog.FindBehaviorMatch(model.BehaviorId, providerType)
         let policies = ModelPolicyCatalog.BuiltIn
@@ -82,7 +87,7 @@ internal shared class ModelCatalogSynthesis {
         let adaptive = AdaptiveDefault(model.BehaviorId, row, match)
         let declared = ModelCatalogEntryReader.ReadCapabilities(declaredCapabilities, adaptive)
         let declaredSupports = declared?.Supports
-        let declaredLimits = declared?.Limits
+        let declaredLimits = namedLimits ?? declared?.Limits
         let staticLimits = row?.Limits
         let visionLimits = declaredLimits?.Vision
         let effectiveLimits = ModelCatalogLimits(
@@ -94,7 +99,7 @@ internal shared class ModelCatalogSynthesis {
                 visionLimits?.MaxPromptImages ?? (if providerType is ProviderType.Google or ProviderType.GoogleVertex {
                     3600L
                 } else { 50L }), visionLimits?.MaxPromptImageSize),
-            configuredLimits?.LongContextPromptTokens)
+            (namedLimits ?? configuredLimits)?.LongContextPromptTokens)
         let rowEfforts = row?.Efforts
         let fallbackEfforts = if rowEfforts != nil && rowEfforts.Kind != CatalogEffortKind.Vendor {
             rowEfforts.Levels
@@ -123,7 +128,7 @@ internal shared class ModelCatalogSynthesis {
                            else { nil }),
             ModelProviderId: providerId, ModelProviderOrdering: ordering,
             StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens,
-            ConfiguredLongContextPromptTokens: configuredLimits?.LongContextPromptTokens)
+            ConfiguredLongContextPromptTokens: (namedLimits ?? configuredLimits)?.LongContextPromptTokens)
         return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded,
             contextProfile, systemMessage)
     }

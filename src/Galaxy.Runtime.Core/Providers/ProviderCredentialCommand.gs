@@ -8,6 +8,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal sealed class ProviderCredentialCommand(execution ExecutionRouter, secrets RuntimeSecrets, clock TimeProvider) {
+    private enum KeyReadState { Token, AfterCr, AfterLf }
+
     internal async func AcquireAsync(config ProviderConfiguration, target Uri, token CancellationToken) Task[AcquiredProviderCredential] {
         using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(30), clock)
         using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token)
@@ -63,30 +65,44 @@ internal sealed class ProviderCredentialCommand(execution ExecutionRouter, secre
     }
 
     private async func ReadKeyAsync(stream Stream, token CancellationToken) Task[string] {
-        let bytes = [8194]uint8
-        let probe = [1]uint8
+        let maxTokenBytes = 8192
+        // Keep one byte available for framing and EOF reads even when the token is full.
+        let bytes = [maxTokenBytes + 1]uint8
         try {
             var length = 0
-            while length < bytes.Length {
+            var state = KeyReadState.Token
+            for {
                 let count = await stream.ReadAsync(bytes.AsMemory(length), token).ConfigureAwait(false)
                 if count == 0 { break }
-                length += count
-                if (length == 8193 && bytes[8192] != 10 && bytes[8192] != 13) ||
-                    (length == 8194 && (bytes[8192] != 13 || bytes[8193] != 10)) { throw Failure() }
+                let end = length + count
+                for i in length ... end {
+                    let value = bytes[i]
+                    switch state {
+                        case KeyReadState.Token: {
+                            if value >= 0x21 && value <= 0x7E {
+                                if length == maxTokenBytes { throw Failure() }
+                                length += 1
+                                continue
+                            }
+                            if length == 0 { throw Failure() }
+                            state = switch value {
+                                case 13: KeyReadState.AfterCr
+                                case 10: KeyReadState.AfterLf
+                                default: throw Failure()
+                            }
+                        }
+                        case KeyReadState.AfterCr: {
+                            if value != 10 { throw Failure() }
+                            state = KeyReadState.AfterLf
+                        }
+                        case KeyReadState.AfterLf: throw Failure()
+                    }
+                }
             }
-            if length == bytes.Length && await stream.ReadAsync(probe.AsMemory(), token).ConfigureAwait(false) != 0 { throw Failure() }
-            if length != 0 && bytes[length - 1] == 10 {
-                length -= 1
-                if length != 0 && bytes[length - 1] == 13 { length -= 1 }
-            }
-            if length == 0 || length > 8192 { throw Failure() }
-            for i in 0 ... length {
-                if bytes[i] < 33 || bytes[i] > 126 { throw Failure() }
-            }
+            if length == 0 || state == KeyReadState.AfterCr { throw Failure() }
             return Encoding.ASCII.GetString(bytes, 0, length)
         } finally {
             Array.Clear(bytes)
-            Array.Clear(probe)
         }
     }
 

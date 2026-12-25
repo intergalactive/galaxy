@@ -69,7 +69,7 @@ internal class ModelConversation {
                     if let id = message.ToolCallId {
                         let key = ToolPairKey(id, message.Caller?.CallerId)
                         if let call = message.PairedCall {
-                            target = issued.GetValueOrDefault(call)
+                            target = BoundSlot(issued, call, key)
                         } else {
                             target = NextPending(pending, key)
                         }
@@ -88,10 +88,11 @@ internal class ModelConversation {
             for i in unmatched {
                 let result = history[i]
                 if let id = result.ToolCallId {
+                    let key = ToolPairKey(id, result.Caller?.CallerId)
                     let slot = if let call = result.PairedCall {
-                        issued.GetValueOrDefault(call)
+                        BoundSlot(issued, call, key)
                     } else {
-                        NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true)
+                        NextPending(pending, key, requireEmpty: true)
                     }
                     if slot != nil {
                         let provisional = result.ReplayPlaceholder || result.PrecomputedPlaceholder
@@ -171,6 +172,9 @@ internal class ModelConversation {
             case text is TextContent: text.Value != ""
             default: true
         }
+
+        private func BoundSlot(issued Dictionary[ToolCall, ToolPairSlot], call ToolCall, key ToolPairKey) ToolPairSlot? ->
+            if call.Id == key.Id && call.Caller?.CallerId == key.CallerId { issued.GetValueOrDefault(call) } else { nil }
 
         private func Enqueue(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey, slot ToolPairSlot) {
             if !index.TryGetValue(key, out var queue) {

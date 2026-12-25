@@ -35,9 +35,10 @@ call IDs.
   issue order and then completion order. These inferred matches are provisional.
   Retain failures with different cross-turn eligibility separately so
   rematching preserves that priority. Index pending groups by turn so a
-  tagged result checks its own turn first and inspects turnless groups
-  only for fallback or provisional rematching. Issuance does not trigger
-  matching: an existing result cannot answer a later call.
+  tagged result rematches its own groups, including any connected turnless
+  calls. Scan separate turnless groups only if no compatible exact-turn
+  occurrence exists. Issuance does not trigger matching: an existing
+  result cannot answer a later call.
   Retire fully answered groups once no cross-turn ambiguity remains. Only
   an exact-turn completion can reopen a fully answered provisional group.
   A result cannot answer a call with a different explicit turn. Successes

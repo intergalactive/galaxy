@@ -69,7 +69,6 @@ internal class ToolCompletionMatching {
             let affected = List[PendingToolGroup]()
             var visited = 0
             var hasExact = false
-            var hasProvisional = false
             let exact = batch.GroupIdsInTurn(turnId)
             let primary = if turnId == nil { batch.Groups.Values } else { exact.Select(id -> batch.Groups[id]) }
             for group in primary {
@@ -78,11 +77,10 @@ internal class ToolCompletionMatching {
                 affected.Add(group)
                 if turnId != nil {
                     hasExact = hasExact || group.Calls.Exists(call -> call.TurnId == turnId && Compatible(call, turnId, success))
-                    hasProvisional = hasProvisional || !group.Completions.IsEmpty
                 }
             }
-            // An exact pair that doesn't displace any retained result cannot use a turnless call.
-            if turnId != nil && (!hasExact || hasProvisional) {
+            // Turnless calls connected to the tagged turn are already in its groups.
+            if turnId != nil && !hasExact {
                 for id in batch.GroupIdsInTurn(nil) {
                     if exact.Contains(id) { continue }
                     visited++

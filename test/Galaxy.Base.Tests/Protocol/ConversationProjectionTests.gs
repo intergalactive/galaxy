@@ -678,6 +678,50 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func TaggedFailuresSkipTheTurnlessBacklogDuringProvisionalRematching() {
+        let backlog = 40
+        let repetitions = 20
+        let request = "\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\",\"caller\":{\"callerId\":\"p\"}}]}"
+        let success = "\"toolCallId\":\"x\",\"success\":true,\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"},"
+        let events = List[SessionEventEnvelope]([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"turnId\":\"t1\"," + request),
+            ReplayEvent("assistant.message", "{\"turnId\":\"t2\"," + request),
+            ReplayEvent("assistant.message", "{" + request),
+            ReplayEvent("tool.execution_complete", "{" + success + "\"result\":{\"content\":\"provisional output\"}}")})
+        for i in 0 ... backlog { events.Add(ReplayEvent("assistant.message", "{" + request)) }
+        events.Add(ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\"," + success + "\"result\":{\"content\":\"t2 output\"}}"))
+        events.Add(ReplayEvent("session.resume", "{}"))
+
+        let replay = ConversationReducer.Replay(events)
+        Assert.Equal(backlog + 1, replay.ChatMessages.Count(message -> message.ReplayPlaceholder))
+        var pending = replay.PendingToolCalls[ToolPairKey("x", "p")]
+        var history = replay.ChatMessages
+        let group = pending.Groups[Assert.Single(pending.GroupIdsInTurn("t1"))]
+        let provisional = Assert.Single(group.Published)
+        let connected = Assert.Single(group.Calls.Where(call -> call.TurnId == nil)).Call
+        let caller = ProgramCaller("p")
+        let failure = CanonicalMessage(MessageRole.Tool, TextContent("failure"), ToolCallId: "x", Caller: caller)
+        var groupsVisited = 0
+        for i in 0 ... repetitions {
+            let malformed = ToolCall("x", FunctionInput("invalid_tool_call", "{}"), caller, PrecomputedFailure: "invalid")
+            let (remaining, assigned, visited) = ToolCompletionMatching.Complete(pending.Issue(malformed, "t1"), failure, "t1", false, history)
+            Assert.Same(malformed, assigned[assigned.Count - 1].PairedCall)
+            groupsVisited += visited
+            pending = remaining
+            history = assigned
+        }
+        Assert.Equal(2 * repetitions, groupsVisited)
+        Assert.Equal(backlog + 1, pending.Groups.Count)
+
+        let tagged = failure with { Content = TextContent("t1 output") }
+        let (_, rematched, visited) = ToolCompletionMatching.Complete(pending, tagged, "t1", true, history)
+        Assert.Equal(1, visited)
+        Assert.Same(provisional.PairedCall, rematched[rematched.Count - 2].PairedCall)
+        Assert.Same(connected, rematched[rematched.Count - 1].PairedCall)
+        Assert.Same(provisional.Content, rematched[rematched.Count - 1].Content)
+    }
+
+    @Fact
     public async func IntakeRejectsEmptyToolCallIdBeforeProjection() Task {
         let data = "{\"messageId\":\"m\",\"content\":\"ignored\",\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"read\"}]}"
         let key = RegistryKey.Issue("projection")

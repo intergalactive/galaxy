@@ -37,6 +37,7 @@ internal shared class RecordingReader {
 
     internal func Parse(bytes ReadOnlySpan[byte]) Recording {
         let root = YamlNodeReader.Parse(bytes, MaxBytes, YamlConstructs.Recordings, readLimits)
+        ValidateUniqueKeys(root)
         let fields = Fields(root)
         let version = Required(fields, "format", root)
         if version.ScalarKind != YamlScalarKind.Integer ||
@@ -48,6 +49,18 @@ internal shared class RecordingReader {
         }
         return Recording(1, Text(Required(fields, "runtimeVersion", root)),
             ReadArray(Get(fields, "models"), ReadModel), ReadArray(Get(fields, "conversations"), ReadConversation))
+    }
+
+    private func ValidateUniqueKeys(node YamlNode) {
+        if let entries = node.Mapping {
+            let keys = HashSet[string](StringComparer.Ordinal)
+            for entry in entries {
+                if !keys.Add(entry.Key) { throw InvalidKey(entry) }
+                ValidateUniqueKeys(entry.Value)
+            }
+        } else if let items = node.Sequence {
+            for item in items { ValidateUniqueKeys(item) }
+        }
     }
 
     private func ReadModel(node YamlNode) ModelEntry {
@@ -165,9 +178,8 @@ internal shared class RecordingReader {
         guard let entries = node.Mapping else { throw Invalid(node, "expected an object") }
         let fields = Dictionary[string, YamlNode](entries.Count, StringComparer.Ordinal)
         for entry in entries {
-            if entry.KeyScalarKind != YamlScalarKind.String || !fields.TryAdd(entry.Key, entry.Value) {
-                throw InvalidDataException("line ${entry.KeyLine}: expected a unique string key")
-            }
+            if entry.KeyScalarKind != YamlScalarKind.String { throw InvalidKey(entry) }
+            fields.Add(entry.Key, entry.Value)
         }
         return fields
     }
@@ -229,6 +241,9 @@ internal shared class RecordingReader {
         if node.ScalarKind == YamlScalarKind.Boolean { return bool.Parse(node.Value!!) }
         throw Invalid(node, "expected a boolean")
     }
+
+    private func InvalidKey(entry YamlMappingEntry) InvalidDataException ->
+        InvalidDataException("line ${entry.KeyLine}: expected a unique string key")
 
     private func Invalid(node YamlNode, reason string) InvalidDataException ->
         InvalidDataException("line ${node.Line}: $reason")

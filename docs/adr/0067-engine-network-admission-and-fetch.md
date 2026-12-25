@@ -79,6 +79,20 @@ configuration. Automatic redirects and system proxy discovery would bypass
 per-hop policy. Reimplementing TLS or disabling certificate verification would
 lose platform verification and is not supported.
 
+## Update (2026-12-24): Fetch shutdown ordering
+
+Give each admitted HTTP send an independent shutdown signal while it waits
+for headers or opens the response body. Shutdown signals these sends and
+closes published responses without waiting for the shared request
+cancellation callbacks. A blocked proxy callback cannot keep an earlier
+header wait open. Async shutdown waits for each send to release its client
+lease or hand it off to a tracked response. Synchronous disposal does not
+wait for send cleanup. Client eviction still preserves active leases.
+
+Claimed engine close starts fetch shutdown before running connection close
+hooks or host finalization, so a finalizer can join a pending fetch. Engine
+teardown still joins fetch cleanup and observes cancellation callback failures.
+
 ## Consequences
 
 Proxy selection has an explicit per-hop seam. Until routing is installed,

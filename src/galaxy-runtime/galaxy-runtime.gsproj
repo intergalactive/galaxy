@@ -13,11 +13,11 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
-    <Compile Remove="Program.gs" />
     <Compile Remove="WrapperProbe.Disabled.gs" />
   </ItemGroup>
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' != 'true'">
     <Compile Remove="Program.TestHooks.gs" />
+    <Compile Remove="StartupEnvironmentSmoke.gs" />
   </ItemGroup>
 
 </Project>

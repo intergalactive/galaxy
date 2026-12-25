@@ -5922,6 +5922,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 }
 
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
+    MaxDepth = 1000,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter), typeof(ContractUInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
 @JsonSerializable(typeof(AccountingSnapshot))

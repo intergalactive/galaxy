@@ -11,7 +11,8 @@ internal class CustomInput(Name string, Input string) : ToolInput(Name) {}
 internal data class ProgramCaller(CallerId string)
 
 internal data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = nil,
-                             PrecomputedFailure string? = nil, UiOnly bool = false)
+                             PrecomputedFailure string? = nil, UiOnly bool = false, MissingName bool = false,
+                             ExecutionSuppressed bool = false)
 
 internal sealed class ToolShape(Name string, Description string?) {}
 
@@ -103,9 +104,9 @@ internal class ToolRecords {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteValue(writer, "parameters", function.Parameters, modelVisible)
+                    WriteValue(writer, "parameters", function.Parameters)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteValue(writer, "output_schema", function.OutputSchema, modelVisible)
+                    WriteValue(writer, "output_schema", function.OutputSchema)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {

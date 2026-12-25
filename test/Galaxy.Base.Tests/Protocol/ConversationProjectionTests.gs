@@ -251,6 +251,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func ModelMessagesPreserveNativeToolInputWhileStrippingEnvelopeMetadata() {
+        let input = "{ \"galaxyId\" : \"x\", \"nested\" : {\"__galaxyArg\":1.00,\"reasoning_text\":\"\\u0041\"} }"
+        let call = "{\"input\":$input,\"type\":\"tool_use\",\"__galaxyPrivate\":true}"
+        let kept = "{\"input\":$input,\"type\":\"tool_use\"}"
+        let other = "{\"type\":\"thinking\",\"input\":{\"galaxyPrivate\":true,\"keep\":0}}"
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"reply\"," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"__galaxyPrivate\":true," +
+            "\"orderedBlocks\":[$other,$call,$call]},\"serverTools\":{\"provider\":\"anthropic-messages\"," +
+            "\"model\":\"m\",\"rawContentBlocks\":[$call]}}")
+        let message = JsonElement.Parse(ModelBytes(state))[0]
+        Assert.Equal("{\"provider\":\"anthropic-messages\",\"orderedBlocks\":[" +
+            "{\"type\":\"thinking\",\"input\":{\"keep\":0}},$kept,$kept]}",
+            message.GetProperty("reasoningBlocks").GetRawText())
+        Assert.Equal(kept, message.GetProperty("serverTools").GetProperty("rawContentBlocks")[0].GetRawText())
+    }
+
+    @Fact
     public func ModelMessagesStripNestedPrivateMembersWithoutRewritingRetainedValues() {
         let retained = "{ \"number\" : 1.00, \"text\" : \"\\u0041\" }"
         let payload = "{\"__galaxyLeading\":0,\"\\u005f_galaxySecond\":true," +
@@ -554,6 +571,35 @@ public class ConversationProjectionTests {
             []string{"first output", "second output", "third output"})
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func CompletionForSuppressedTurnCannotClaimASharedId(legacyFirstCall bool) {
+        let firstTurn = if legacyFirstCall { "" } else { "\"turnId\":\"t1\"," }
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\"," + firstTurn + "\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"interrupted\"}]," +
+                "\"toolRequestMetadata\":[{\"executionSuppressed\":true}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m3\",\"turnId\":\"t3\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"third\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"ignored output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t3\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"third output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}")},
+            []string{"first output", "third output"})
+    }
+
+    @Fact
+    public func CompletionForSuppressedTurnStillMatchesARunnableSibling() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"legacy\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[" +
+                "{\"toolCallId\":\"x\",\"name\":\"interrupted\"},{\"toolCallId\":\"x\",\"name\":\"second\"}]," +
+                "\"toolRequestMetadata\":[{\"executionSuppressed\":true},{}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"ignored output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}")},
+            []string{"first output", "second output"})
+    }
+
     @Fact
     public func DisplacedCompletionFindsAnAugmentingPathThroughAnotherMatch() {
         AssertToolCompletionOrder([]SessionEventEnvelope{
@@ -800,11 +846,12 @@ public class ConversationProjectionTests {
             "{\"toolCallId\":\"b\",\"name\":\"write\",\"arguments\":{\"partial\":true}}," +
             "{\"toolCallId\":\"custom_c\",\"name\":\"render\",\"arguments\":\"diagram\"}," +
             "{\"toolCallId\":\"custom_d\",\"type\":\"function\",\"name\":\"read\"}]," +
-            "\"toolRequestMetadata\":[{},{\"argumentsTruncated\":true}]}")
+            "\"toolRequestMetadata\":[{\"argumentsTruncated\":true},{\"argumentsTruncated\":true}]}")
         let message = state.ChatMessages[0]
         let _ = Assert.IsType[NullContent](message.Content)
         let calls = message.ToolCalls!!
         Assert.Equal("invalid_tool_call", calls[0].Input.Name)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](calls[0].Input).Arguments)
         Assert.Equal(ToolArgumentStatus.Failed, ToolArguments.Check(calls[0], ClientKind.Chat).Status)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", "{ \"q\": 1 }")}),
             Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
@@ -822,6 +869,18 @@ public class ConversationProjectionTests {
         let _ = Assert.Throws[JsonException](() -> {
             let _ = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[{\"name\":\"read\"}]}")
         })
+    }
+
+    @Theory
+    @InlineData("", "Ready")
+    @InlineData(",\"arguments\":[]", "Failed")
+    public func LegacyLengthStopWithoutMetadataDoesNotImplyTruncation(arguments string, expected string) {
+        let data = JsonElement.Parse("{\"content\":\"\",\"finishReason\":\"length\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"legacy\",\"name\":\"read\"$arguments}]}")
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{SessionEventEnvelope{Type: "assistant.message", Data: data}})
+        let call = Assert.Single(Assert.Single(state.ChatMessages).ToolCalls!!)
+        Assert.Null(call.PrecomputedFailure)
+        Assert.Equal(expected, ToolArguments.Check(call, ClientKind.Anthropic).Status.ToString())
     }
 
     @Theory
@@ -1050,15 +1109,54 @@ public class ConversationProjectionTests {
     }
 
     @Theory
-    @InlineData("command-check", true, true)
-    @InlineData("schedule-daily", true, true)
-    @InlineData("agent-review", true, false)
-    @InlineData("automation-generated", true, false)
-    @InlineData("future-source", false, false)
-    public func OnlyRecognizedHumanOriginsAreApprovalEvidence(source string, original bool, human bool) {
-        let state = Apply(ConversationProjection.Empty, "user.message", "{\"content\":\"request\",\"source\":\"$source\"}")
-        Assert.Equal(original, state.OriginalUserMessages.Count == 1)
-        Assert.Equal(human, state.AutoApprovalHumanUserMessages.Count == 1)
+    @InlineData("", true, true)
+    @InlineData(",\"source\":\"user\"", true, true)
+    @InlineData(",\"source\":\"command-check\"", true, true)
+    @InlineData(",\"source\":\"schedule-daily\"", true, true)
+    @InlineData(",\"source\":\"agent-review\"", true, false)
+    @InlineData(",\"source\":\"automation-generated\"", true, false)
+    @InlineData(",\"source\":\"\"", false, false)
+    @InlineData(",\"source\":\"future-source\"", false, false)
+    @InlineData(",\"source\":\"user-extra\"", false, false)
+    @InlineData(",\"source\":\"Command-check\"", false, false)
+    @InlineData(",\"source\":null", false, false)
+    @InlineData(",\"source\":17", false, false)
+    @InlineData(",\"source\":\"command-\\ud800\"", false, false)
+    public func OnlyRecognizedHumanOriginsAreApprovalEvidence(sourceMember string, original bool, human bool) {
+        let envelope = SessionEventEnvelope{
+            Type: "user.message", Data: JsonElement.Parse("{\"content\":\"request\"" + sourceMember + "}")
+        }
+        let live = ConversationReducer.Apply(ConversationProjection.Empty, envelope)
+        let replayed = ConversationReducer.Replay([]SessionEventEnvelope{envelope})
+        for state in []ConversationProjection{live, replayed} {
+            Assert.Single(state.ChatMessages)
+            Assert.Equal(if original { 1 } else { 0 }, state.OriginalUserMessages.Count)
+            Assert.Equal(if human { 1 } else { 0 }, state.AutoApprovalHumanUserMessages.Count)
+        }
+    }
+
+    @Theory
+    @InlineData("", true)
+    @InlineData(",\"source\":\"command-\\uFFFD\"", true)
+    @InlineData(",\"source\":\"command-\\uFFFD\",\"sourc\\ud800\":\"metadata\"", true)
+    @InlineData(",\"source\":\"command-\\ud800\"", false)
+    @InlineData(",\"source\":\"schedule-\\udc00\"", false)
+    public async func HostEmissionKeepsMalformedOriginsOutOfDurableApprovalEvidence(sourceMember string, human bool) Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let input = JsonElement.Parse("{\"sessionId\":\"${key.Id}\",\"eventType\":\"user.message\"," +
+            "\"data\":{\"content\":\"request\\ud800\"" + sourceMember + "}}")
+        let record = await HostEventEmitBridge.EmitAsync(core, input, CancellationToken.None)
+        let live = core.ReadConversation()
+        let replayed = ReplayLiveLog(core)
+        for state in []ConversationProjection{live, replayed} {
+            Assert.Equal("request\uFFFD", Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
+            Assert.Equal(if human { 1 } else { 0 }, state.AutoApprovalHumanUserMessages.Count)
+        }
+        let data = record.Snapshot().Data
+        if sourceMember == "" { Assert.False(data.TryGetProperty("source", out _)) }
+        else { Assert.Equal(if human { "command-\uFFFD" } else { "" }, data.GetProperty("source").GetString()) }
     }
 
     @Fact

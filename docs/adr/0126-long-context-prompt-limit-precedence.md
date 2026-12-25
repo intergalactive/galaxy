@@ -6,20 +6,24 @@
 ## Context
 
 06 §17.2 gives the configured long-context limit precedence over the behavior
-model's static value. 06 §14.10 permits GitHub Copilot's catalog to supply
-this limit from `billing.token_prices.long_context.max_prompt_tokens`, and
-puts Copilot catalog values ahead of the static table.
+model's static value. 06 §14.10 permits the GitHub Copilot catalog to supply
+a limit ahead of the static table. [Issue #470](https://github.com/intergalactive/galaxy/issues/470)
+settles conflicting catalog values and explicit `null` in configuration.
 
 ## Decision
 
 For a supported `long_context` selection, use the first positive limit:
 the configured `capabilities.limits.max_long_context_prompt_tokens`,
-the GitHub Copilot catalog's long-context billing limit (that provider type
-only), the behavior model's static tier limit, or the ordinary prompt limit.
-Validate configured values as whole numbers in the unsigned 32-bit range
-(06 §14.4); zero is absent for resolution. Keep the validated override separate
-from discovery metadata. A discovered capability is not a budget source; only
-the Copilot billing field is eligible under the catalog exception.
+the normalized GitHub Copilot catalog limit, the behavior model's static tier
+limit, or the ordinary prompt limit. Configured values must be whole numbers
+from 0 through 4,294,967,295 (06 §14.4), including values supplied by the SDK.
+Omission or zero skips the source; explicit `null` is invalid.
+
+Only the GitHub Copilot catalog reader normalizes a tier limit. It takes the
+first valid positive value from `capabilities.limits.max_long_context_prompt_tokens`,
+then `billing.token_prices.long_context.max_prompt_tokens`. The capability wins
+in either numeric order. Unusable values fall through. Budget resolution reads
+the normalized value, not billing metadata.
 
 Substitute before output reservation and applicable caps (06 §17.2, 07 §8.1).
 Tier support and default selection do not depend on the presence of a limit.

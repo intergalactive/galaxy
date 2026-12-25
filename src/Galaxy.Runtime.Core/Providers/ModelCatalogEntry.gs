@@ -13,7 +13,7 @@ internal data class ModelCatalogEntry(
     Prices ModelCatalogPrices? = nil, Metadata JsonElement = default(JsonElement), Tier string? = nil,
     ModelProviderId string? = nil, ModelProviderOrdering int32? = nil,
     SupportedContextTiers ImmutableArray[string] = default(ImmutableArray[string]),
-    StaticLongContextPromptTokens int64? = nil, SourceProviderType string? = nil,
+    StaticLongContextPromptTokens int64? = nil, CatalogLongContextPromptTokens int64? = nil,
     ConfiguredLongContextPromptTokens int64? = nil)
 
 internal data class ModelCatalogCapabilities(
@@ -33,8 +33,7 @@ internal data class ModelCatalogVision(
     MaxPromptImages int64? = nil, MaxPromptImageSize int64? = nil)
 
 internal data class ModelCatalogProviderPolicy(State string?, Terms string?)
-internal data class ModelCatalogBilling(Multiplier float64?, RestrictedTo ImmutableArray[string],
-                                        LongContextPromptTokens int64? = nil)
+internal data class ModelCatalogBilling(Multiplier float64?, RestrictedTo ImmutableArray[string])
 internal data class ModelCatalogPrices(Input float64, Output float64, CacheRead float64?, CacheWrite float64?, CacheWrite1h float64?)
 
 internal data class CataloguedProviderModel(
@@ -121,7 +120,7 @@ internal shared class ModelCatalogSynthesis {
                            else if origin.Class == ProviderOriginClass.Local { ModelTier.Small }
                            else { nil }),
             ModelProviderId: providerId, ModelProviderOrdering: ordering,
-            StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens, SourceProviderType: providerType,
+            StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens,
             ConfiguredLongContextPromptTokens: configuredLimits?.LongContextPromptTokens)
         return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded)
     }

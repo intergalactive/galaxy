@@ -35,16 +35,19 @@ internal shared class ModelCatalogEntryReader {
         let (row, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
         let copilot = providerType == ProviderType.GitHubCopilot
         let metadata = Field(item, "metadata")
+        let capabilities = Field(item, "capabilities")
+        let billing = Field(item, "billing")
         return ModelCatalogEntry(id, name, StringField(item, "vendor"), BoolField(item, "preview"),
-            ReadCapabilities(Field(item, "capabilities"), ModelCatalogSynthesis.AdaptiveDefault(behaviorId, row, match)),
+            ReadCapabilities(capabilities, ModelCatalogSynthesis.AdaptiveDefault(behaviorId, row, match)),
             Strings(item, "supported_endpoints"), BoolField(item, "model_picker_enabled"),
             if copilot { ReadObject[ModelCatalogProviderPolicy?](Field(item, "policy"), ReadPolicy) } else { nil },
-            if copilot { ReadObject[ModelCatalogBilling?](Field(item, "billing"), ReadBilling) } else { nil },
+            if copilot { ReadObject[ModelCatalogBilling?](billing, ReadBilling) } else { nil },
             if copilot || planUsage { nil }
             else { ReadObject[ModelCatalogPrices?](Field(item, "prices"), ReadPrices) },
             if metadata.ValueKind == JsonValueKind.Object { metadata.Clone() } else { default(JsonElement) },
             Choice(item, "tier", ModelTier.Small, ModelTier.Standard, ModelTier.Frontier), providerId,
-            Ordering(item), Strings(item, "supportedContextTiers"), row?.Limits.LongContextPromptTokens, providerType)
+            Ordering(item), Strings(item, "supportedContextTiers"), row?.Limits.LongContextPromptTokens,
+            CatalogLongContextPromptTokens: if copilot { ReadCopilotLongContextLimit(capabilities, billing) } else { nil })
     }
 
     internal func ReadCapabilities(value JsonElement, adaptive AdaptiveThinking) ModelCatalogCapabilities? ->
@@ -57,7 +60,7 @@ internal shared class ModelCatalogEntryReader {
         if capabilities.ValueKind != JsonValueKind.Object { return nil }
         let limits = Field(capabilities, "limits")
         if limits.ValueKind != JsonValueKind.Object { return nil }
-        try { return ReadLongContextLimit(limits) }
+        try { return ReadTierLimit(limits, LongContextLimit) }
         catch (JsonException) {
             throw ProviderHttpConfigurationException("capabilities.limits.$LongContextLimit must be a whole number from 0 to 4294967295.")
         }
@@ -80,21 +83,27 @@ internal shared class ModelCatalogEntryReader {
         ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
             Count(item, "max_output_tokens"), Count(item, "served_context_window_tokens"),
             Choice(item, "servedWindowSource", "props", "ps", "show", "models"),
-            ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision), ReadLongContextLimit(item))
+            ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision), TryReadTierLimit(item, LongContextLimit))
 
-    private func ReadLongContextLimit(item JsonElement) int64? {
-        let value = Field(item, LongContextLimit)
+    private func TryReadTierLimit(item JsonElement, name string) int64? {
+        if item.ValueKind != JsonValueKind.Object { return nil }
+        try { return ReadTierLimit(item, name) }
+        catch (JsonException) { return nil }
+    }
+
+    private func ReadTierLimit(item JsonElement, name string) int64? {
+        let value = Field(item, name)
         if value.ValueKind == JsonValueKind.Undefined { return nil }
         if value.ValueKind == JsonValueKind.Number {
             if value.TryGetUInt32(out let integer) { return int64(integer) }
-            if let count = Count(item, LongContextLimit) {
+            if let count = Count(item, name) {
                 // Decimal parsing can round a fractional JSON number to a whole number.
                 if JsonElement.DeepEquals(value, JsonElement.Parse(count.ToString(CultureInfo.InvariantCulture))) {
                     return count
                 }
             }
         }
-        throw JsonException("Invalid $LongContextLimit.")
+        throw JsonException("Invalid $name.")
     }
 
     private func ReadVision(item JsonElement) ModelCatalogVision ->
@@ -104,13 +113,20 @@ internal shared class ModelCatalogEntryReader {
     private func ReadPolicy(item JsonElement) ModelCatalogProviderPolicy ->
         ModelCatalogProviderPolicy(Choice(item, "state", "enabled", "disabled"), StringField(item, "terms"))
 
-    private func ReadBilling(item JsonElement) ModelCatalogBilling {
-        let prices = Field(item, "token_prices")
-        let longContext = if prices.ValueKind == JsonValueKind.Object { Field(prices, ContextTier.LongContext) }
-            else { default(JsonElement) }
-        let limit = ReadObject[int64?](longContext, tier -> Count(tier, "max_prompt_tokens"))
-        return ModelCatalogBilling(NumberField(item, "multiplier"), Strings(item, "restricted_to"), limit)
+    private func ReadCopilotLongContextLimit(capabilities JsonElement, billing JsonElement) int64? {
+        if capabilities.ValueKind == JsonValueKind.Object {
+            let capability = TryReadTierLimit(Field(capabilities, "limits"), LongContextLimit)
+            if (capability ?? 0L) > 0L { return capability }
+        }
+        if billing.ValueKind != JsonValueKind.Object { return nil }
+        let prices = Field(billing, "token_prices")
+        if prices.ValueKind != JsonValueKind.Object { return nil }
+        let billed = TryReadTierLimit(Field(prices, ContextTier.LongContext), "max_prompt_tokens")
+        return if (billed ?? 0L) > 0L { billed } else { nil }
     }
+
+    private func ReadBilling(item JsonElement) ModelCatalogBilling ->
+        ModelCatalogBilling(NumberField(item, "multiplier"), Strings(item, "restricted_to"))
 
     private func ReadPrices(item JsonElement) ModelCatalogPrices ->
         ModelCatalogPrices(NumberField(item, "input") ?? throw JsonException("Missing input price."),

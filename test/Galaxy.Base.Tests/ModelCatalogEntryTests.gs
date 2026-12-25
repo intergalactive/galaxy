@@ -119,6 +119,16 @@ public class ModelCatalogEntryTests {
     }
 
     @Fact
+    public func SdkProviderConfigRejectsExplicitNullLongContextLimit() {
+        let sdkConfig = JsonSerializer.Serialize(ProviderConfig{ModelCapabilities: LongContextCapabilities("null")},
+            RpcJsonContext.Default.ProviderConfig)
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let _ = ProviderConfiguration.Read(JsonElement.Parse(sdkConfig), RedactionFilter(TimeProvider.System), _ -> {})
+        })
+        Assert.Contains("capabilities.limits.max_long_context_prompt_tokens", error.Message)
+    }
+
+    @Fact
     public func ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata() {
         let redaction = RedactionFilter(TimeProvider.System)
         let claude = ProviderConfiguration.Validate(ProviderConfig{

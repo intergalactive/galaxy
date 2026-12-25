@@ -18,10 +18,8 @@ internal shared class ContextBudget {
     private func LongContextLimit(entry ModelCatalogEntry) int64 {
         let configured = entry.ConfiguredLongContextPromptTokens ?? 0L
         if configured > 0L { return configured }
-        if entry.SourceProviderType == ProviderType.GitHubCopilot {
-            let catalog = entry.Billing?.LongContextPromptTokens ?? 0L
-            if catalog > 0L { return catalog }
-        }
+        let catalog = entry.CatalogLongContextPromptTokens ?? 0L
+        if catalog > 0L { return catalog }
         let staticLimit = entry.StaticLongContextPromptTokens ?? 0L
         return if staticLimit > 0L { staticLimit } else { 0L }
     }

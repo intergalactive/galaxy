@@ -93,10 +93,11 @@ internal sealed class SessionCreatePlan(
                 providers.Resolve(bound.Provider).Configuration.ResolvePolicy(bound.BehaviorId, nil).Policy
             } else { policies.ResolveProfile("default") }
             let variant = policies.ToolVariantFor(policy)
-            route.Tools.Builtins = catalog.Provider.Initialize(SessionToolFacts(OperatingSystem.IsWindows(),
+            let (definitions, offlineRemoved) = catalog.Provider.Initialize(OperatingSystem.IsWindows(),
                 session.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
                 policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
-                requestedTools))
+                requestedTools)
+            route.Tools.Builtins = SessionBuiltinTools(definitions, offlineRemoved)
         }
         if let handlers = toolHandlers {
             route.Tools.Active = ImmutableArray.CreateRange(

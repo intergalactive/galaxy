@@ -21,7 +21,7 @@ public class BuiltinToolPlanTests {
     @InlineData(false, "bash,read_bash,stop_bash,list_bash,view,create,edit,grep,glob")
     @InlineData(true, "powershell,read_powershell,stop_powershell,list_powershell,view,create,edit,grep,glob")
     public func PlatformAndRequestedToolsNarrowEachImplementedRow(windows bool, expected string) {
-        let facts = Facts(windows: windows)
+        let facts = Facts() with { IsWindows = windows }
         Assert.Equal(expected.Split(','), Names(BuiltinToolPlan.Assemble(facts)))
         for name in expected.Split(',') {
             Assert.Equal([]string{name}, Names(BuiltinToolPlan.Assemble(facts with { RequestedTools = ImmutableArray.Create(name) })))
@@ -118,9 +118,7 @@ public class BuiltinToolPlanTests {
     private func Names(result BuiltinToolPlanResult) []string ->
         result.Tools.Select((tool BuiltinToolDescriptor) -> tool.Name).ToArray()
 
-    private func Facts(params requested []string) BuiltinToolFacts -> Facts(false, requested)
-
-    private func Facts(windows bool, params requested []string) BuiltinToolFacts ->
-        BuiltinToolFacts(windows, false, "split", "grep", false,
+    private func Facts(requested ...string) BuiltinToolFacts ->
+        BuiltinToolFacts(false, false, "split", "grep", false,
             if requested.Length == 0 { default(ImmutableArray[string]) } else { ImmutableArray.CreateRange(requested) })
 }

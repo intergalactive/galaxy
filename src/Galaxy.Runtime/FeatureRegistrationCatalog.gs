@@ -2,6 +2,8 @@ package Galaxy.Runtime
 
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Tools
+import System.Collections.Immutable
+import System.Text.Json
 
 public shared class FeatureRegistrationCatalog {
     public func CreateRegistry() SeamRegistry {
@@ -27,9 +29,10 @@ internal class SessionHooks : ISessionConstruction, ISessionControl, INativeSess
 internal class BuiltinTools : IBuiltinToolCatalog {
     public prop FeatureId string -> "builtin-tools"
 
-    public func Initialize(facts SessionToolFacts) SessionBuiltinTools {
-        let result = BuiltinToolPlan.Assemble(BuiltinToolFacts(facts.IsWindows, facts.Offline, facts.EditingStyle,
-            facts.SearchName, facts.CustomTools, facts.RequestedTools))
-        return SessionBuiltinTools(BuiltinToolPlan.Serialize(result.Tools), result.OfflineRemoved)
+    public func Initialize(isWindows bool, offline bool, editingStyle string, searchName string, customTools bool,
+                           requestedTools ImmutableArray[string]) (JsonElement, ImmutableArray[string]) {
+        let result = BuiltinToolPlan.Assemble(BuiltinToolFacts(isWindows, offline, editingStyle, searchName,
+            customTools, requestedTools))
+        return (BuiltinToolPlan.Serialize(result.Tools), result.OfflineRemoved)
     }
 }

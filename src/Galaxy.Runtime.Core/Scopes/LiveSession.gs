@@ -6,6 +6,7 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Immutable
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -64,6 +65,8 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
     internal var SkipEmbeddingRetrieval bool = true
     internal var InfiniteSessions bool = true
 }
+
+internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
 
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()

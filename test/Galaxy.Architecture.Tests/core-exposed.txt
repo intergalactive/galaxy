@@ -30,6 +30,7 @@ field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::AhpLauncher:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IAhpLauncher>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Autopilot:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IAutopilot>
+field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::BuiltinToolCatalog:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IBuiltinToolCatalog>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::CatalogReader:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ICatalogReader>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::CommandEngine:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ICommandEngine>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Compaction:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ICompaction>
@@ -98,6 +99,7 @@ method Public Galaxy.Runtime.Core.ExecutionLaunchers::.ctor([Galaxy.Base]Galaxy.
 method Public Galaxy.Runtime.Core.ExecutionSpawn::.ctor([System.Runtime]System.Collections.Generic.IEnumerable`1<String>, String, [System.Runtime]System.Collections.Generic.IEnumerable`1<[System.Runtime]System.Collections.Generic.KeyValuePair`2<String, String>>, Galaxy.Runtime.Core.ExecutionTerminal, Boolean):Void
 method Public Galaxy.Runtime.Core.ExecutionTargetDescriptor::.ctor(String, String, String, String, String, [System.Runtime]System.Collections.Generic.IEnumerable`1<[System.Runtime]System.Collections.Generic.KeyValuePair`2<String, String>>):Void
 method Public Galaxy.Runtime.Core.ExecutionTerminal::.ctor(Int32, Int32):Void
+method Public Galaxy.Runtime.Core.IBuiltinToolCatalog::Initialize(Boolean, Boolean, String, String, Boolean, [System.Collections.Immutable]System.Collections.Immutable.ImmutableArray`1<String>):[System.Runtime]System.ValueTuple`2<[System.Text.Json]System.Text.Json.JsonElement, [System.Collections.Immutable]System.Collections.Immutable.ImmutableArray`1<String>>
 method Public Galaxy.Runtime.Core.IDiscoveryManagedSettingsProvider::ReadSettings():[System.Runtime]System.ValueTuple`2<[System.Runtime]System.Nullable`1<[System.Text.Json]System.Text.Json.JsonElement>, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<[Galaxy.Contracts]Galaxy.Contracts.ManagedPolicySource>>
 method Public Galaxy.Runtime.Core.IExecutionProcess::KillTreeAsync():[System.Runtime]System.Threading.Tasks.Task
 method Public Galaxy.Runtime.Core.IExecutionProcess::WaitForExitAsync([System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.Task`1<Int32>
@@ -196,6 +198,7 @@ type Public Galaxy.Runtime.Core.FeatureFlagAvailability : [System.Runtime]System
 type Public Galaxy.Runtime.Core.FeatureFlagDefinition : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.IAhpLauncher : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IAutopilot : Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.IBuiltinToolCatalog : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ICatalogReader : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ICommandEngine : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ICompaction : Galaxy.Runtime.Core.IFeatureHook

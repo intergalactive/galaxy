@@ -11,7 +11,6 @@ import System.Collections.Immutable
 import System.IO
 import System.Text.Encodings.Web
 import System.Text.Json
-import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
 internal enum SendMode { Enqueue, Immediate, Interrupt }
@@ -177,7 +176,7 @@ internal shared class SendRequests {
 
     internal func AdmitAttachments(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
         if let attachments = message.Attachments {
-            var updated JsonArray? = nil
+            let labels = Dictionary[int32, string]()
             var version = message.AttachmentShapeVersion
             for i in 0 ... attachments.GetArrayLength() {
                 let item = attachments[i]
@@ -187,18 +186,40 @@ internal shared class SendRequests {
                 } else if kind == "session_reference" && !item.TryGetProperty("label", out _) {
                     let id = Text(item, "sessionId")!!
                     let name = nameOf?.Invoke(id)
-                    updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
-                    updated[i]!!.AsObject()["label"] = JsonValue.Create(if string.IsNullOrEmpty(name) { id } else { name })
+                    labels.Add(i, if string.IsNullOrEmpty(name) { id } else { name })
                 }
             }
-            if updated != nil || version != message.AttachmentShapeVersion {
+            if labels.Count != 0 || version != message.AttachmentShapeVersion {
                 return message with {
-                    Attachments = if updated == nil { attachments } else { JsonElement.Parse(updated.ToJsonString()) },
+                    Attachments = if labels.Count == 0 { attachments } else { WriteAttachmentLabels(attachments, labels) },
                     AttachmentShapeVersion = version
                 }
             }
         }
         return message
+    }
+
+    private func WriteAttachmentLabels(attachments JsonElement, labels Dictionary[int32, string]) JsonElement {
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartArray()
+        for i in 0 ... attachments.GetArrayLength() {
+            let item = attachments[i]
+            if labels.TryGetValue(i, out let label) {
+                writer.WriteStartObject()
+                for field in item.EnumerateObject() {
+                    writer.WritePropertyName(field.Name)
+                    writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+                }
+                writer.WriteString("label", label)
+                writer.WriteEndObject()
+            } else {
+                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
+            }
+        }
+        writer.WriteEndArray()
+        writer.Flush()
+        return JsonElement.Parse(buffer.ToArray())
     }
 
     private func ReadTurn(args JsonElement) SendTurnOptions {

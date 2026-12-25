@@ -166,6 +166,104 @@ public class CompatTests {
         Assert.True(report.HasBlocking)
     }
 
+    @Theory
+    @InlineData(true, true, "Equivalent", false)
+    @InlineData(true, true, "Narrower", true)
+    @InlineData(false, true, "Equivalent", false)
+    @InlineData(false, true, "Narrower", true)
+    @InlineData(false, false, "Equivalent", true)
+    public func ExplicitMarkedItemsPreserveThePriorImplicitSchema(priorConditional bool, priorDeclaredMarker bool, target string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let marked = "\"__galaxyVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1}"
+        let schema Func[string, string, string] = (condition, declaredProperties) ->
+            "{\"definitions\":{\"Item\":{\"type\":\"string\"},\"Equivalent\":{\"$$ref\":\"#/definitions/Item\"}," +
+            "\"Narrower\":{\"type\":\"string\",\"enum\":[\"existing\"]}}," +
+            "\"events\":{\"other.event\":{\"type\":\"object\",$condition" +
+            "\"properties\":{$declaredProperties\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Item\"}}}}}}"
+        let conditional Func[string, string] = markedProperties ->
+            "\"if\":{\"required\":[\"__galaxyVersion\"]}," +
+            "\"then\":{\"type\":\"object\",\"required\":[\"__galaxyVersion\"],\"properties\":{$markedProperties}}," +
+            "\"else\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Item\"}}}},"
+        let declaredProperties = if priorDeclaredMarker { marked + "," } else { "" }
+        pair.Change("session-events.schema.json", schema(if priorConditional { conditional(marked) } else { "" }, declaredProperties),
+            schema(conditional(marked + ",\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/$target\"}}"), declaredProperties))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            Assert.Contains(report.BlockingFindings, finding -> finding.Path.StartsWith("/events/other.event/", StringComparison.Ordinal))
+        }
+    }
+
+    @Theory
+    @InlineData("intact", false)
+    @InlineData("removed", true)
+    @InlineData("narrowed", true)
+    @InlineData("nonnullable name", true)
+    @InlineData("closed union", true)
+    public func CurrentAttachmentTransitionPreservesPreviouslyWritableArms(change string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let fileArm = "{\"$$ref\":\"#/definitions/File\"}"
+        let referenceArm = "{\"$$ref\":\"#/definitions/Reference\"}"
+        let oldArms = "$fileArm,$referenceArm,{\"$$ref\":\"#/definitions/Directory\"}"
+        let references = switch change {
+            case "removed": fileArm
+            case "narrowed": "$fileArm,{\"$$ref\":\"#/definitions/RestrictedReference\"}"
+            default: "$fileArm,$referenceArm"
+        }
+        let directory = if change == "nonnullable name" { "SendAttachmentDirectoryData" } else { "NullableDirectory" }
+        let newArms = "$references,{\"$$ref\":\"#/definitions/$directory\"}"
+        let newConstraint = if change == "closed union" { ",\"additionalProperties\":false" } else { "" }
+        let unionHead = "\"type\":\"object\",\"x-discriminator\":\"type\""
+        let directoryHead = "\"type\":\"object\",\"additionalProperties\":true,\"required\":[\"type\"]"
+        let directoryTag = "\"type\":{\"const\":\"directory\"}"
+        let common = "\"File\":{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"file\"}}}," +
+            "\"Reference\":{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"session_reference\"}}}," +
+            "\"SendAttachmentDirectoryData\":{$directoryHead,\"properties\":{$directoryTag,\"displayName\":{\"type\":\"string\"}}}," +
+            "\"Directory\":{$directoryHead,\"properties\":{$directoryTag},\"anyOf\":[{\"$$ref\":\"#/definitions/SendAttachmentDirectoryData\"}," +
+            "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{$directoryTag}}]}," +
+            "\"MessageAttachment\":{$unionHead,\"oneOf\":[$oldArms]}"
+        let candidateDefs = ",\"RestrictedReference\":{\"type\":\"object\",\"required\":[\"type\",\"label\"]," +
+            "\"properties\":{\"type\":{\"const\":\"session_reference\"},\"label\":{\"type\":\"string\"}}}," +
+            "\"NullableDirectory\":{$directoryHead,\"properties\":{$directoryTag,\"displayName\":{\"type\":[\"string\",\"null\"]}}}," +
+            "\"CurrentMessageAttachment\":{\"visibility\":\"internal\",$unionHead,\"oneOf\":[$newArms]$newConstraint}"
+        let marker = "\"__galaxyAttachmentShapes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1}"
+        let items = "\"attachments\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/MessageAttachment\"}}"
+        let candidateItems = ",\"attachments\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/CurrentMessageAttachment\"}}"
+        let schema Func[string, string, string] = (defs, markedItems) ->
+            "{\"definitions\":{$common$defs},\"events\":{\"user.message\":{\"type\":\"object\"," +
+            "\"if\":{\"required\":[\"__galaxyAttachmentShapes\"]}," +
+            "\"then\":{\"type\":\"object\",\"required\":[\"__galaxyAttachmentShapes\"],\"properties\":{$marker$markedItems}}," +
+            "\"else\":{\"type\":\"object\",\"properties\":{$items}},\"properties\":{$items}}}}"
+        pair.Change("session-events.schema.json", schema("", ""), schema(candidateDefs, candidateItems))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            Assert.Contains(report.BlockingFindings, finding -> finding.Path == "/events/user.message/then")
+        }
+    }
+
+    @Theory
+    @InlineData("string", false)
+    @InlineData("integer", true)
+    public func CurrentAlternativeReplacementPreservesOldAcceptedNames(nameType string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let openObject = "\"type\":\"object\",\"required\":[\"type\"],\"additionalProperties\":true,"
+        let tag = "\"type\":{\"type\":\"string\",\"const\":\"directory\"}"
+        let before = "{\"definitions\":{\"Old\":{$openObject\"properties\":{$tag,\"name\":{\"type\":\"string\"}}}," +
+            "\"Next\":{$openObject\"properties\":{$tag,\"name\":{\"type\":[\"$nameType\",\"null\"]}}}," +
+            "\"Legacy\":{\"type\":\"object\",\"required\":[\"type\",\"historical\"],\"properties\":{$tag,\"historical\":{\"type\":\"boolean\"}}}," +
+            "\"Directory\":{$openObject\"properties\":{$tag},\"anyOf\":[{\"$$ref\":\"#/definitions/Old\"},{\"$$ref\":\"#/definitions/Legacy\"}]}," +
+            "\"Item\":{\"type\":\"object\",\"x-discriminator\":\"type\",\"oneOf\":[{\"$$ref\":\"#/definitions/Directory\"}]}}," +
+            "\"events\":{\"other.event\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Item\"}," +
+            "\"x-public-items\":\"#/definitions/Item\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("#/definitions/Old", "#/definitions/Next"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+    }
+
     @Fact
     public func PublicOverrideTargetCannotConstrainPreviouslyOpaqueFields() {
         using let pair = CompatFixturePair()

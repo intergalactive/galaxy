@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import System
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -15,6 +16,7 @@ internal class AssistantChunkCoalescer {
                 let key = first.CoalesceKey
                 var end = start + 1
                 var reasoningText = first.ReasoningText
+                var reasoningWireField = first.ReasoningWireField
                 var reasoning = first.ReasoningBlocks
                 var hosted = first.ServerTools
                 var phase = PhaseOrAbsent(first)
@@ -30,8 +32,8 @@ internal class AssistantChunkCoalescer {
                         if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
                            key.ProviderId != next.ProviderId || first.Name != next.Name || next.Content is SegmentedSystemContent ||
                            IsSigned(next) || next.GalaxyInterruptedSeparator != nil || next.EncryptedContent != nil ||
-                           next.ReasoningWireField != nil ||
-                           (citations != nil && next.Citations != nil && !JsonElement.DeepEquals(citations.Value, next.Citations.Value)) ||
+                           Conflicts(reasoningWireField, next.ReasoningWireField) ||
+                           CitationsConflict(citations, next.Citations) ||
                            (outputTokens != nil && next.OutputTokens != nil && outputTokens != next.OutputTokens) ||
                            (hosted != nil && next.ServerTools != nil) ||
                            Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
@@ -39,6 +41,7 @@ internal class AssistantChunkCoalescer {
                             break
                         }
                         reasoningText = reasoningText ?? next.ReasoningText
+                        reasoningWireField = reasoningWireField ?? next.ReasoningWireField
                         reasoning = reasoning ?? next.ReasoningBlocks
                         hosted = hosted ?? next.ServerTools
                         phase = phase ?? nextPhase
@@ -51,6 +54,7 @@ internal class AssistantChunkCoalescer {
                 result.Add(if end == start + 1 { first } else {
                     MergeRun(messages, start, end, first with {
                         ReasoningText = reasoningText,
+                        ReasoningWireField = reasoningWireField,
                         ReasoningBlocks = reasoning,
                         ServerTools = hosted,
                         Phase = phase,
@@ -111,6 +115,15 @@ internal class AssistantChunkCoalescer {
 
         private func Conflicts(first string?, next string?) bool ->
             first != nil && next != nil && first != next
+
+        private func CitationsConflict(first JsonElement?, next JsonElement?) bool {
+            if first is not JsonElement left || next is not JsonElement right { return false }
+            if left.GetRawText() == right.GetRawText() { return false }
+            // Distinct opaque payloads may not decode to strings for structural comparison.
+            try { return !JsonElement.DeepEquals(left, right) }
+            catch (InvalidOperationException) { return true }
+            catch (JsonException) { return true }
+        }
 
         private func EnvelopesConflict(first ReasoningEnvelope?, next ReasoningEnvelope?) bool ->
             first != nil && next != nil && !System.Object.ReferenceEquals(first, next) &&

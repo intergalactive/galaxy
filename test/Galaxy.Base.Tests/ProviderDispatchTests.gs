@@ -1348,7 +1348,7 @@ public class ProviderDispatchTests {
         return ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
             DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
             ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
-            replay: false)
+            replay: false, historyOptions: config.HistoryOptions(client, model, policy, registry.FindProviderType))
     }
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->

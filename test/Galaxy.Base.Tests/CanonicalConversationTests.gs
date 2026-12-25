@@ -8,6 +8,8 @@ import System.Text.Json
 import Xunit
 
 public class CanonicalConversationTests {
+    private const OpaqueCitation string = "{\"title\":\"\\udfff\"}"
+
     @Theory
     @InlineData("openai-responses", false)
     @InlineData("anthropic-messages", true)
@@ -68,13 +70,12 @@ public class CanonicalConversationTests {
     @Fact
     public func PreservesRawReasoningMembersAndOrderAcrossWrites() {
         let envelope = "{\"extra\":[1,null,\"\\ud800\"],\"orderedBlocks\":[{\"type\":\"thinking\"}],\"provider\":\"anthropic-messages\",\"blocks\":[]}"
-        let citations = "{\"title\":\"\\udfff\"}"
         let message = CanonicalMessage(MessageRole.Assistant, ReasoningBlocks:
             ReasoningEnvelope("anthropic-messages", Array.Empty[JsonElement](), Raw: JsonElement.Parse(envelope)),
-            Citations: JsonElement.Parse(citations))
+            Citations: JsonElement.Parse(OpaqueCitation))
         let written = Write(writer -> CanonicalMessageJson.Write(writer, message))
         Assert.Equal(envelope, written.GetProperty("reasoningBlocks").GetRawText())
-        Assert.Equal(citations, written.GetProperty("citations").GetRawText())
+        Assert.Equal(OpaqueCitation, written.GetProperty("citations").GetRawText())
         Assert.Equal(written.GetRawText(), Write(writer -> CanonicalMessageJson.Write(writer, Read(written.GetRawText()))).GetRawText())
     }
 
@@ -239,6 +240,43 @@ public class CanonicalConversationTests {
         Assert.Equal("onetwothree", Assert.IsType[TextContent](messages[0].Content).Value)
         Assert.Equal(12, messages[0].OutputTokens)
         Assert.Equal(citations.GetRawText(), messages[0].Citations?.GetRawText())
+        Assert.Same(conflict, messages[1])
+    }
+
+    @Theory
+    @InlineData(false, 1)
+    @InlineData(true, 2)
+    public func RequestCoalescingPreservesOpaqueCitations(differentEncoding bool, expectedCount int32) {
+        let nextCitation = if differentEncoding {
+            OpaqueCitation.Replace("\\udfff", "\\uDFFF", StringComparison.Ordinal)
+        } else { OpaqueCitation }
+        let suffix = "\"apiCallId\":\"call\",\"providerId\":\"provider\",\"citations\":"
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"content\":\"one\",${suffix}${OpaqueCitation}}," +
+            "{\"role\":\"assistant\",\"content\":\"two\",${suffix}${nextCitation}}]}")
+        let prepared = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false)).GetProperty("messages")
+        Assert.Equal(expectedCount, prepared.GetArrayLength())
+        Assert.Equal(OpaqueCitation, prepared[0].GetProperty("citations").GetRawText())
+        Assert.Equal(if differentEncoding { "one" } else { "onetwo" }, prepared[0].GetProperty("content").GetString())
+        if differentEncoding {
+            Assert.Equal(nextCitation, prepared[1].GetProperty("citations").GetRawText())
+            Assert.Equal("two", prepared[1].GetProperty("content").GetString())
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func CoalescingAdoptsAReasoningAliasUntilAnAliasConflicts(aliasOnFirst bool) {
+        let alias = "reasoning_content"
+        let first = Assistant("one") with { ReasoningWireField = if aliasOnFirst { alias } else { nil } }
+        let second = Assistant("two") with { ReasoningWireField = if aliasOnFirst { nil } else { alias } }
+        let equal = Assistant("three") with { ReasoningWireField = alias }
+        let conflict = Assistant("four") with { ReasoningWireField = "reasoning_text" }
+        let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second, equal, conflict}, ClientKind.Chat)
+        Assert.Equal(2, messages.Count)
+        Assert.Equal("onetwothree", Assert.IsType[TextContent](messages[0].Content).Value)
+        Assert.Equal(alias, messages[0].ReasoningWireField)
         Assert.Same(conflict, messages[1])
     }
 

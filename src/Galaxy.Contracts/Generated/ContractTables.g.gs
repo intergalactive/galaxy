@@ -71,7 +71,7 @@ public shared class ContractExperimentalFieldsTable {
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
-        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "includedBuiltinAgents", "infiniteSessions", "mcpOAuthTokenStorage", "memory", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "sessionCapabilities", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
+        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "featureFlags", "includedBuiltinAgents", "infiniteSessions", "isExperimentalMode", "mcpOAuthTokenStorage", "memory", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "sessionCapabilities", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
         return result
     }
 }

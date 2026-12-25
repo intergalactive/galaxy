@@ -2,7 +2,6 @@ package Galaxy.Runtime.Core
 
 import System
 import System.Buffers
-import System.Collections.Generic
 import System.Linq
 import System.Text.Json
 import System.Threading
@@ -55,8 +54,8 @@ internal shared class FeatureFlagRpc {
             default: throw InvalidParams()
         }
         let engine = connection.Engine
-        let flags = engine.ResolveFeatureFlags(experimental, ReadMap(args, "base"), engine.RuntimeSettings, nil,
-            ReadMap(args, "overrides"))
+        let flags = engine.ResolveFeatureFlags(experimental, FeatureFlagResolver.ReadOverrides(args, "base"), engine.RuntimeSettings,
+            nil, FeatureFlagResolver.ReadOverrides(args, "overrides"))
         return Task.FromResult(Write(writer -> WriteFlags(writer, flags.Snapshot())))
     }
 
@@ -74,7 +73,7 @@ internal shared class FeatureFlagRpc {
 
     private func Configure(session SessionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
-        let overrides = ReadMap(args, "overrides")
+        let overrides = FeatureFlagResolver.ReadOverrides(args, "overrides")
         try {
             return Task.FromResult(WriteState(session.FeatureFlags.Configure(overrides)))
         } catch (ObjectDisposedException) {
@@ -84,7 +83,7 @@ internal shared class FeatureFlagRpc {
 
     private func Update(session SessionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
-        let overrides = ReadMap(args, "overrides") ?? throw InvalidParams()
+        let overrides = FeatureFlagResolver.ReadOverrides(args, "overrides") ?? throw InvalidParams()
         try {
             return Task.FromResult(WriteState(session.FeatureFlags.ApplyOverrides(overrides)))
         } catch (ObjectDisposedException) {
@@ -117,18 +116,6 @@ internal shared class FeatureFlagRpc {
 
     private func RequireObject(args JsonElement) {
         if !(args.ValueKind is JsonValueKind.Undefined or JsonValueKind.Object) { throw InvalidParams() }
-    }
-
-    private func ReadMap(args JsonElement, name string) IReadOnlyDictionary[string, bool]? {
-        let raw = Member(args, name)
-        if raw.ValueKind == JsonValueKind.Undefined { return nil }
-        if raw.ValueKind != JsonValueKind.Object { throw InvalidParams() }
-        let values = Dictionary[string, bool](StringComparer.Ordinal)
-        for entry in raw.EnumerateObject() {
-            if !(entry.Value.ValueKind is JsonValueKind.True or JsonValueKind.False) { throw InvalidParams() }
-            values[entry.Name] = entry.Value.GetBoolean()
-        }
-        return values
     }
 
     private func InvalidParams() StructuredRequestException ->

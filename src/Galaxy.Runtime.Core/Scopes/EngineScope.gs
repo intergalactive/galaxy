@@ -32,7 +32,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
-    private let thinkingDisplayUpdates bool?
     internal let RuntimeSettings SettingsSnapshot
     internal let ManagedPolicySources ImmutableArray[(string?, string)]
     private let settingsResolution SettingsResolution
@@ -133,7 +132,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  thinkingDisplayUpdates bool?, secrets RuntimeSecrets, execution ExecutionRouter) {
+                  secrets RuntimeSecrets, execution ExecutionRouter) {
         Process = process
         Fetch = fetch
         Secrets = secrets
@@ -152,7 +151,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
         if environment != nil { Environment.SetOrThrow(environment) }
         ProviderGates = providerGates
-        this.thinkingDisplayUpdates = thinkingDisplayUpdates
         this.settingsResolution = settingsResolution
         RuntimeSettings = runtimeSettings
         ManagedPolicySources = policySources
@@ -259,7 +257,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                       settings SettingsSnapshot, overlay IReadOnlyDictionary[string, bool]?,
                                       overrides IReadOnlyDictionary[string, bool]?) SessionFeatureFlags ->
         FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode ?? settingsResolution.NamedExperimental, hostBase,
-            FeatureFlagResolver.CombineSettings(settings, overlay), overrides, thinkingDisplayUpdates)
+            FeatureFlagResolver.CombineSettings(settings, overlay), overrides)
 
     internal func OpenSession(caller CancellationToken, isExperimentalMode bool? = nil,
                               hostBase IReadOnlyDictionary[string, bool]? = nil,

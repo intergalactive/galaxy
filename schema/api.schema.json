@@ -58,6 +58,8 @@
           "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"], "x-stability": "experimental" },
           "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
           "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
+          "isExperimentalMode": { "type": "boolean", "x-stability": "experimental" },
+          "featureFlags": { "$ref": "#/definitions/FeatureFlagMap", "x-stability": "experimental" },
           "provider": { "type": "object", "x-raw-json": true },
           "systemMessage": { "$ref": "#/definitions/SessionCreateSystemMessage" },
           "streaming": { "type": "boolean", "default": false },

@@ -40,6 +40,61 @@ public class SessionKernelTests {
             requestHooks: requestHooks)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CreateFeatureFlagOptionsRequireWireOptIn(experimental bool) Task {
+        using let directory = TestTempDirectory("create-flags")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let connect = if experimental { "{\"experimental\":true}" } else { "{}" }
+            await WriteFlagFrameAsync(pipe.Writer, 0, "connect", connect)
+            Assert.True((await ReadFlagReplyAsync(replies.Reader)).GetProperty("result").GetProperty("ok").GetBoolean())
+
+            let invalid = if experimental {
+                []string{"\"isExperimentalMode\":\"true\"", "\"featureFlags\":true",
+                    "\"featureFlags\":{\"THINKING_DISPLAY_UPDATES\":1}"}
+            } else {
+                []string{"\"isExperimentalMode\":true", "\"featureFlags\":{\"THINKING_DISPLAY_UPDATES\":true}"}
+            }
+            for i in Enumerable.Range(0, invalid.Length) {
+                await WriteFlagFrameAsync(pipe.Writer, i + 1, "session.create",
+                    "{\"sessionId\":\"create-flags\",\"availableTools\":[],${invalid[i]}}")
+                let reply = await ReadFlagReplyAsync(replies.Reader)
+                Assert.Equal(i + 1, reply.GetProperty("id").GetInt32())
+                let error = reply.GetProperty("error")
+                Assert.Equal(if experimental { -32602 } else { -32020 }, error.GetProperty("code").GetInt32())
+                if !experimental {
+                    Assert.Equal(if i == 0 { "isExperimentalMode" } else { "featureFlags" },
+                        error.GetProperty("data").GetProperty("field").GetString())
+                }
+                Assert.Null(engine.FindSession("create-flags"))
+            }
+
+            if experimental {
+                await WriteFlagFrameAsync(pipe.Writer, 4, "session.create",
+                    "{\"sessionId\":\"create-flags\",\"availableTools\":[],\"isExperimentalMode\":true,\"featureFlags\":{\"THINKING_DISPLAY_UPDATES\":true,\"GITHUB_COPILOT_PROVIDER\":true}}")
+                let _ = AssertCreateReply(await ReadFlagReplyAsync(replies.Reader), 4)
+                AssertSessionEvent(await ReadFlagReplyAsync(replies.Reader), "create-flags", "session.start")
+                await WriteFlagFrameAsync(pipe.Writer, 5, "session.featureFlags.read", "{\"sessionId\":\"create-flags\"}")
+                let state = (await ReadFlagReplyAsync(replies.Reader)).GetProperty("result")
+                let flags = state.GetProperty("flags")
+                Assert.Equal(0L, state.GetProperty("revision").GetInt64())
+                Assert.True(flags.GetProperty("AUTOPILOT_NO_PROGRESS_STOP").GetBoolean())
+                Assert.True(flags.GetProperty("THINKING_DISPLAY_UPDATES").GetBoolean())
+                Assert.False(flags.GetProperty("GITHUB_COPILOT_PROVIDER").GetBoolean())
+            }
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
     @Fact
     public async func FeatureFlagRevisionReadWaitsUpdatesAndCancelsOnWire() Task {
         using let directory = TestTempDirectory("flag-read")

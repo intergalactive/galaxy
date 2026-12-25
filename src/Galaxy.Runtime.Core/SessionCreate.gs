@@ -65,6 +65,10 @@ internal sealed class SessionCreatePlan(
     internal let InfiniteSessions bool = SessionCreate.InfiniteSessions(options)
     internal let Mode SessionMode = SessionCreate.ReadMode(options)
     internal let RetryCodes ImmutableArray[RetryStatusRange]? = TurnLoopConfig.ReadRetryCodes(options)
+    internal let IsExperimentalMode bool? = if options.TryGetProperty("isExperimentalMode", out _) {
+        SessionCreate.Flag(options, "isExperimentalMode")
+    } else { nil }
+    internal let FeatureOverrides IReadOnlyDictionary[string, bool]? = FeatureFlagResolver.ReadOverrides(options, "featureFlags")
     private let features SessionCreateFeatures = SessionCreate.ReadFeatures(options)
     internal prop CallbackFlags ImmutableHashSet[string] -> features.Callbacks
     internal let SubagentDepth int32 = 0
@@ -305,7 +309,8 @@ internal shared class SessionCreate {
                 SessionPathStyle.Windows
             } else { SessionPathStyle.Posix })
         } else { nil }
-        return engine.OpenSession(token, owner: connection, publicId: settings.Id, localContext: local, cwd: settings.Cwd,
+        return engine.OpenSession(token, isExperimentalMode: settings.IsExperimentalMode, overrides: settings.FeatureOverrides,
+            owner: connection, publicId: settings.Id, localContext: local, cwd: settings.Cwd,
             enableConfigDiscovery: settings.EnableDiscovery, trusted: settings.Trust, sessionOptions: settings.Options,
             suppressStart: !settings.EmitStart, operation: operation, construction: settings, dispatch: settings.Dispatch)
     }

@@ -88,18 +88,29 @@ internal shared class FeatureFlagResolver {
     internal func ResolveSession(gates ProviderGates, isExperimentalMode bool,
                                  hostBase IReadOnlyDictionary[string, bool]?,
                                  settings IReadOnlyDictionary[string, bool]?,
-                                 overrides IReadOnlyDictionary[string, bool]?, thinkingDisplayUpdates bool? = nil) SessionFeatureFlags {
+                                 overrides IReadOnlyDictionary[string, bool]?) SessionFeatureFlags {
         let values = if hostBase == nil { Defaults(isExperimentalMode) }
                      else { ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal) }
         Apply(values, hostBase, false)
-        if let display = thinkingDisplayUpdates {
-            values[EnvironmentKnobRegistry.ThinkingDisplayUpdatesName] = display
-        }
         Apply(values, settings, false)
         values[GitHub] = gates.GitHubCopilot
         values[Claude] = gates.ClaudeAgent
         return SessionFeatureFlags(values.ToImmutable(), overrides)
     }
+
+    internal func ReadOverrides(args JsonElement, field string) IReadOnlyDictionary[string, bool]? {
+        if args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(field, out let raw) { return nil }
+        if raw.ValueKind != JsonValueKind.Object { throw InvalidMap(field) }
+        let values = Dictionary[string, bool](StringComparer.Ordinal)
+        for entry in raw.EnumerateObject() {
+            if !IsBoolean(entry.Value) { throw InvalidMap(field) }
+            values[entry.Name] = entry.Value.GetBoolean()
+        }
+        return values
+    }
+
+    private func InvalidMap(field string) StructuredRequestException ->
+        StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, "$field must be an object with boolean values.", nil))
 
     private func Defaults(experimental bool) ImmutableDictionary[string, bool].Builder {
         let values = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)

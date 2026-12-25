@@ -33,6 +33,8 @@ disagreeing about which values the provider accepts.
   on `THINKING_DISPLAY_UPDATES`; match the interruption text exactly.
   Capture only that named display knob at host startup. It is off by default,
   accepts `1` or `true`, and does not override explicit session settings.
+  [ADR 0138](0138-session-feature-flags.md) supersedes startup environment
+  capture for this flag: its value now comes from resolved session flags.
 - Translate a resolved `none` to disabled thinking on Anthropic and to the
   appropriate thinking-off extension on Ollama or llama-server. Do not send
   `none` as an effort on either of those APIs. Leave Responses and Gemini

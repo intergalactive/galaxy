@@ -52,6 +52,7 @@ internal class SessionEventCore : IDisposable {
     private let isCurrent Func[bool]
     private let admit Func[AdmissionLease?]?
     private let admitFromBridge Func[AdmissionLease?]?
+    private let delivery SessionEventDelivery?
     private let sequencer PublicationSequencer
     private var ordinal int64
     private var handlerNumber int64
@@ -59,6 +60,8 @@ internal class SessionEventCore : IDisposable {
     private var hostDeliveryStarted int32
     private var modifiedAt DateTimeOffset
     private var lastSteeringMessageId string?
+    internal var BeforeIdleCommitForTest Action? = nil
+    internal var IdlePairPauseForTest (TaskCompletionSource, ManualResetEventSlim)? = nil
 
     internal init(key RegistryKey, writeLock RecursiveReadWriteLock, clock TimeProvider, isCurrent Func[bool],
                   publisher RecordedEventPublisher? = nil,
@@ -69,12 +72,13 @@ internal class SessionEventCore : IDisposable {
                   selection Func[EventModelSelection?]? = nil, stamp Func[EventEmission, JsonElement]? = nil,
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
                   applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil,
-                  admitFromBridge Func[AdmissionLease?]? = nil) {
+                  admitFromBridge Func[AdmissionLease?]? = nil, delivery SessionEventDelivery? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
         this.admit = admit
         this.admitFromBridge = admitFromBridge ?? admit
+        this.delivery = delivery
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
         this.clock = clock
@@ -288,7 +292,7 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
-                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[bool]? = nil)
+                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[Func[bool], bool]? = nil)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
@@ -298,7 +302,8 @@ internal class SessionEventCore : IDisposable {
             let existing = FindRecorded(envelope.Id)
             let parent = envelopes.LiveParent()
             envelopes.RequireLiveParent(trigger.Input, if existing == nil { parent } else { existing.ParentId })
-            let next = if trigger.Input.Type == "session.idle" && envelope.AgentId == nil {
+            let rootIdle = trigger.Input.Type == "session.idle" && envelope.AgentId == nil
+            let next = if rootIdle {
                 Prepare(SettleFor(trigger.Input.Data))
             } else if receipt != nil { Prepare(receipt) } else { nil }
             var recordReceipt = false
@@ -321,10 +326,21 @@ internal class SessionEventCore : IDisposable {
             reservation = ticket
             let timestamp = clock.GetUtcNow()
             let records = List[RecordedSessionEvent]()
-            if claim != nil {
-                // A failed preparation must leave the epoch available for another idle check.
+            if rootIdle && recordReceipt && next != nil {
+                // Stage both records before asking the drainer to claim its idle epoch.
                 token.ThrowIfCancellationRequested()
-                if !claim() { return (nil, []RecordedSessionEvent{}) }
+                let commit Func[bool] = () -> {
+                    BeforeIdleCommitForTest?.Invoke()
+                    return TryCommitIdlePair(trigger, next, ticket, projected, afterReceipt, timestamp, records)
+                }
+                if claim != nil {
+                    if !claim(commit) { return (nil, []RecordedSessionEvent{}) }
+                } else if !commit() {
+                    throw ObjectDisposedException(nameof(SessionEventCore))
+                }
+                NotifyRecorded(trigger, records[0])
+                NotifyRecorded(next, records[1])
+                return (records[0], records.ToArray())
             }
             modifiedAt = timestamp
             apply?.Invoke()
@@ -334,6 +350,40 @@ internal class SessionEventCore : IDisposable {
                 records.Add(Record(next, ticket, afterReceipt))
             }
             return (record, records.ToArray())
+        }
+    }
+
+    private func TryCommitIdlePair(idle Prepared, settlement Prepared, ticket PublicationTicket,
+                                   projected ConversationProjection, afterReceipt ConversationProjection,
+                                   timestamp DateTimeOffset, records List[RecordedSessionEvent]) bool {
+        if let current = delivery {
+            // Routing may take this gate to fence delivery. The writer never takes the routing lock here.
+            lock current.IdleCommitGate {
+                if current.HasFailed { return false }
+                CommitIdlePair(idle, settlement, ticket, projected, afterReceipt, timestamp, records)
+            }
+        } else {
+            CommitIdlePair(idle, settlement, ticket, projected, afterReceipt, timestamp, records)
+        }
+        return true
+    }
+
+    private func CommitIdlePair(idle Prepared, settlement Prepared, ticket PublicationTicket,
+                                projected ConversationProjection, afterReceipt ConversationProjection,
+                                timestamp DateTimeOffset, records List[RecordedSessionEvent]) {
+        lock stateLock {
+            modifiedAt = timestamp
+            let idleOrdinal = ordinal + 1L
+            let settlementOrdinal = idleOrdinal + 1L
+            records.Add(StoreRecordLocked(idle, ticket, projected, idleOrdinal))
+            if let pause = IdlePairPauseForTest {
+                let (stored, resume) = pause
+                let _ = stored.TrySetResult()
+                resume.Wait()
+            }
+            records.Add(StoreRecordLocked(settlement, ticket, afterReceipt, settlementOrdinal))
+            // Attachments seed their delivery ledgers without taking the state lock.
+            Volatile.Write(ref ordinal, settlementOrdinal)
         }
     }
 
@@ -371,35 +421,50 @@ internal class SessionEventCore : IDisposable {
             let messageId = EventEmissionFields.Text(input.Data, "messageId")
             if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
         }
+        var record RecordedSessionEvent
+        lock stateLock {
+            record = StoreRecordLocked(prepared, ticket, projected, nextOrdinal)
+            Volatile.Write(ref ordinal, nextOrdinal)
+        }
+        NotifyRecorded(prepared, record)
+        return record
+    }
+
+    private func StoreRecordLocked(prepared Prepared, ticket PublicationTicket,
+                                   projected ConversationProjection, recordOrdinal int64) RecordedSessionEvent {
+        let input = prepared.Input
+        let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, nextOrdinal, envelope, ticket, prepared.Controls, assets)
-        lock stateLock {
-            if record.Ephemeral {
-                if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
-                    let evicted = ephemeralEvents.Dequeue()
-                    evictedThrough = evicted.Ordinal
-                    if evicted.Publication.IsCompleted { let _ = ephemeralById.Remove(evicted.Id) }
-                }
-                ephemeralEvents.Enqueue(record)
-                ephemeralById[record.Id] = record
-            } else {
-                positions.Add(record.Id, durable.Count)
-                durable.Add(record)
-                if record.Type is "skill.invoked" or "skill.context_delivered" {
-                    if let body = ProjectionField.Text(envelope.Data, "content") {
-                        let original = ProjectionField.Text(input.Data, "content") ?? body
-                        let inline = InlineSkillBody(record.Ordinal, body, original.Length)
-                        let _ = skillBodies.TryAdd(SkillContentId(body), inline)
-                        if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
-                    }
-                }
-                if workingConversation != nil { workingConversation = projected }
-                else { conversation = projected }
+        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets)
+        if record.Ephemeral {
+            if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
+                let evicted = ephemeralEvents.Dequeue()
+                evictedThrough = evicted.Ordinal
+                if evicted.Publication.IsCompleted { let _ = ephemeralById.Remove(evicted.Id) }
             }
-            Volatile.Write(ref ordinal, record.Ordinal)
+            ephemeralEvents.Enqueue(record)
+            ephemeralById[record.Id] = record
+        } else {
+            positions.Add(record.Id, durable.Count)
+            durable.Add(record)
+            if record.Type is "skill.invoked" or "skill.context_delivered" {
+                if let body = ProjectionField.Text(envelope.Data, "content") {
+                    let original = ProjectionField.Text(input.Data, "content") ?? body
+                    let inline = InlineSkillBody(record.Ordinal, body, original.Length)
+                    let _ = skillBodies.TryAdd(SkillContentId(body), inline)
+                    if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
+                }
+            }
+            if workingConversation != nil { workingConversation = projected }
+            else { conversation = projected }
         }
-        if envelope.AgentId == nil && input.Type == "user.message" &&
+        return record
+    }
+
+    private func NotifyRecorded(prepared Prepared, record RecordedSessionEvent) {
+        let input = prepared.Input
+        if record.AgentId == nil && input.Type == "user.message" &&
             EventEmissionFields.Text(input.Data, "delivery") == "steering" {
             lastSteeringMessageId = EventEmissionFields.Text(input.Data, "messageId")
         }
@@ -408,7 +473,6 @@ internal class SessionEventCore : IDisposable {
         for listener in listeners { Notify(listener, record) }
         broadcast.Offer(record)
         Notify(applyProjection, record)
-        return record
     }
 
     private func FindRecorded(id string) RecordedSessionEvent? {
@@ -472,7 +536,7 @@ internal class SessionEventCore : IDisposable {
     internal func EmitSessionIdleAsync(aborted bool?, mode string?, token CancellationToken) Task[RecordedSessionEvent] ->
         EmitBuilderAsync(SessionIdleEventBuilder().WithAborted(aborted).WithMode(mode), token)
 
-    internal async func TryEmitSessionIdleAsync(aborted bool?, mode string?, claim Func[bool],
+    internal async func TryEmitSessionIdleAsync(aborted bool?, mode string?, claim Func[Func[bool], bool],
                                               token CancellationToken) Task[bool] {
         RejectListenerReentry()
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
@@ -487,7 +551,7 @@ internal class SessionEventCore : IDisposable {
                 token.ThrowIfCancellationRequested()
                 if admit == nil && !isCurrent() { return false }
                 let (record, records) = RecordUnderWrite(emission, nil, token, ref reservation,
-                    claim: () -> (admit != nil || isCurrent()) && claim())
+                    claim: commit -> (admit != nil || isCurrent()) && claim(commit))
                 if record == nil { return false }
                 batch = records
             }

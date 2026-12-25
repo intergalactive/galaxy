@@ -560,17 +560,17 @@ internal sealed class SessionQueueDrainer {
         let decide = hooks.SessionIdle
         if decide != nil && await decide(token).ConfigureAwait(false) { return }
         if !isCurrent() { return }
-        let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(), () -> ClaimIdle(epoch), token).ConfigureAwait(false)
+        let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(), commit -> ClaimIdle(epoch, commit), token).ConfigureAwait(false)
     }
 
-    private func ClaimIdle(epoch uint64) bool {
+    private func ClaimIdle(epoch uint64, commit Func[bool]) bool {
         lock gate {
             if !idleOwed || queue.HasIdleBlockingWork || turnActive() { return false }
             if HasBackgroundWork() {
                 state = SessionProcessingState.IdleDeferred
                 return false
             }
-            if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) { return false }
+            if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) || !commit() { return false }
             idleOwed = false
             aborted = false
             state = SessionProcessingState.Idle

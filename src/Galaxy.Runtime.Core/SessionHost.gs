@@ -25,6 +25,7 @@ public open class SessionHost {
     internal open prop BoundsEventDelivery bool -> true
     internal open func PrepareSessionRoute(session SessionScope) {}
     internal open func ValidateCreateHandoff(connection ConnectionScope, options JsonElement) {}
+    internal open func SessionCreated(session SessionScope) {}
     internal open func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
                                      operation SessionConstructionOperation, token CancellationToken) SessionScope ->
         throw FallThrough()

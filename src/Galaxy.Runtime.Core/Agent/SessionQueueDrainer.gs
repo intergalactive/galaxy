@@ -618,10 +618,11 @@ internal sealed class SessionQueueDrainer {
         }
         if !isCurrent() { return }
         let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(),
-            () -> ClaimIdle(epoch, hooks, wasAborted == true, progress), token).ConfigureAwait(false)
+            commit -> ClaimIdle(epoch, hooks, wasAborted == true, progress, commit), token).ConfigureAwait(false)
     }
 
-    private func ClaimIdle(epoch uint64, hooks DrainHooks, wasAborted bool, progress IdleProgress) bool {
+    private func ClaimIdle(epoch uint64, hooks DrainHooks, wasAborted bool, progress IdleProgress,
+                           commit Func[bool]) bool {
         lock gate {
             if !idleOwed || queue.HasIdleBlockingWork || turnActive() { return false }
             let pending = GetStop(hooks)
@@ -636,7 +637,7 @@ internal sealed class SessionQueueDrainer {
                 state = SessionProcessingState.IdleDeferred
                 return false
             }
-            if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) { return false }
+            if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) || !commit() { return false }
             idleOwed = false
             aborted = false
             state = SessionProcessingState.Idle

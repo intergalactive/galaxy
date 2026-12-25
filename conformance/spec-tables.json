@@ -451,6 +451,13 @@
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
     ],
+    "16b-U016": [
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.ExactErrorAnswersOnceThenTheAssistantCanAnswerRepeatedly",
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.FormatsPreferCanonicalEqualityAndDoNotMatchWhenOmitted",
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.HoldAnswersOncePerRunWithoutConsumingTheRecording",
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.KeepsLiveMappingsAndTheRecordedReplyPayload",
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.MissReportsLongestPrefixThenFileOrderAndTheEndOfEitherSide"
+    ],
     "18-U005": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"
     ],
@@ -473,6 +480,11 @@
     "18-U057": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal",
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures"
+    ],
+    "19-U002@P03": [
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.ConsecutiveUserMessagesMergeOnBothSides",
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.DropsViewedImageOnlyWhenNotCarried",
+      "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RedactsBothBodiesBeforeMatchingOrReportingAMiss"
     ],
     "19-U003@P03": [
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",

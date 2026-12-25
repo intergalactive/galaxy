@@ -57,6 +57,13 @@ public class ReplayComparisonResult {
 }
 
 public shared class ReplayRequestComparer {
+    internal func ValuesEqual(expected JsonNode?, actual JsonNode?) bool {
+        if JsonNode.DeepEquals(expected, actual) { return true }
+        let differences = List[ReplayDifference]()
+        CompareNodes("", expected, actual, differences)
+        return differences.Count == 0
+    }
+
     public func Compare(expected NormalizedReplayRequest, actual NormalizedReplayRequest) ReplayComparisonResult {
         ArgumentNullException.ThrowIfNull(expected)
         ArgumentNullException.ThrowIfNull(actual)

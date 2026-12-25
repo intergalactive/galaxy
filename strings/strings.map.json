@@ -503,6 +503,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
   },
+  "S08-035": {
+    "sliceId": "P03.25",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.ReplayMatcherTests",
+    "testMethod": "DropsViewedImageOnlyWhenNotCarried"
+  },
   "S08-050": {
     "sliceId": "P03.09",
     "testAssembly": "Galaxy.Base.Tests",

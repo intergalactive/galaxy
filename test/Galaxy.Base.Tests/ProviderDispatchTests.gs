@@ -750,21 +750,17 @@ public class ProviderDispatchTests {
             let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
             let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
             Assert.Equal("configuration_failure", outcome.ResultClass)
-            Assert.Equal("Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay.",
-                outcome.Message)
-            Assert.Equal(0, handler.Attempts)
-            if signedFirst {
-                let repaired = JsonElement.Parse(request.GetRawText().Replace("$signed,$plain,$result", "$signed,$result,$plain"))
-                let projected = ProviderModelClient(_ -> makeTurn(), _ -> repaired, FailingReader())
-                let attempt = await projected.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
-                let prefill = Assert.IsType[AttemptOutcome.NonRetryableError](attempt.Outcome)
-                Assert.Contains("would prefill the response", prefill.Message)
-                Assert.Equal(0, handler.Attempts)
+            let expected = if signedFirst {
+                "Anthropic manual thinking cannot continue: plain assistant text after a signed tool result would prefill the response."
+            } else {
+                "Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay."
             }
+            Assert.Equal(expected, outcome.Message)
+            Assert.Equal(0, handler.Attempts)
             return
         }
         using let turn = makeTurn()
-        using let response = await turn.PrepareAttempt(request).OpenAsync(CancellationToken.None)
+        using let response = await turn.PrepareAttempt(turn.PrepareHistory(request, nil)).OpenAsync(CancellationToken.None)
         let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
         let messages = sent.GetProperty("messages")
         Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())

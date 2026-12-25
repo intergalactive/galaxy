@@ -22,12 +22,22 @@ internal shared class AnthropicRequest {
         "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
 
+    internal func ValidateExplicitHistory(request JsonElement, documents IReadOnlySet[string]?) {
+        if !HasManualThinking(request) { return }
+        let messages = ProjectionField.Member(request, "messages")
+        if messages.ValueKind == JsonValueKind.Array {
+            ValidateSignedToolResults(ConvertTurns(messages, documents), beforeRepair: true)
+        }
+    }
+
+    private func HasManualThinking(request JsonElement) bool ->
+        ProjectionField.Text(ProjectionField.Member(request, "thinking"), "type") == "enabled"
+
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
         let turns = List[AnthropicTurn]()
         let tools = ToolDefinitions(request)
-        let manualThinking = !options.AnthropicThinkingDisabled &&
-            ProjectionField.Text(ProjectionField.Member(request, "thinking"), "type") == "enabled"
+        let manualThinking = !options.AnthropicThinkingDisabled && HasManualThinking(request)
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
             let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
@@ -458,12 +468,15 @@ internal shared class AnthropicRequest {
         return false
     }
 
-    // Model projection already repairs pairs; callers supplying messages can bypass it.
-    private func ValidateSignedToolResults(turns List[AnthropicTurn]) {
+    private func ValidateSignedToolResults(turns List[AnthropicTurn], beforeRepair bool = false) {
         for i in 0 ... turns.Count {
             let signed = turns[i]
             if !HasSignedToolCall(signed) { continue }
-            let next = i + 1
+            var next = i + 1
+            if beforeRepair {
+                // Plain assistant text can move after the result; user text cannot.
+                while next < turns.Count && IsPlainAssistant(turns[next]) { next++ }
+            }
             if next == turns.Count || turns[next].Role != MessageRole.User {
                 throw InvalidSignedToolResults()
             }
@@ -475,15 +488,19 @@ internal shared class AnthropicRequest {
                 }
             }
             var resultPrefix = true
-            for block in turns[next].Blocks {
-                if ProjectionField.Text(block, "type") != "tool_result" {
-                    resultPrefix = false
-                    continue
+            while true {
+                for block in turns[next].Blocks {
+                    if ProjectionField.Text(block, "type") != "tool_result" {
+                        resultPrefix = false
+                        continue
+                    }
+                    let id = ProjectionField.Text(block, "tool_use_id")
+                    if !resultPrefix || id == nil || !pending.Remove(id) {
+                        throw InvalidSignedToolResults()
+                    }
                 }
-                let id = ProjectionField.Text(block, "tool_use_id")
-                if !resultPrefix || id == nil || !pending.Remove(id) {
-                    throw InvalidSignedToolResults()
-                }
+                next++
+                if !beforeRepair || next == turns.Count || !turns[next].ToolResults { break }
             }
             if pending.Count != 0 { throw InvalidSignedToolResults() }
         }

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Generic
@@ -67,6 +68,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         if Route.ClientKind == ClientKind.Anthropic && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let budget) {
             budget.GetInt32()
         } else { nil }
+
+    internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
+        if Route.ClientKind == ClientKind.Anthropic && Policy.Reasoning.ResolveEffort(nil) != CatalogEffort.None {
+            AnthropicRequest.ValidateExplicitHistory(request, Route.ToolResultDocumentTypes)
+        }
+        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions)
+    }
 
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
 

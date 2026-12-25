@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -25,4 +26,25 @@ char *getenv(const char *name)
     }
 
     return value;
+}
+
+static int matches(const char *name, const char *expected)
+{
+    const char *value = getenv(name);
+    return value != NULL && strcmp(value, expected) == 0;
+}
+
+__attribute__((constructor))
+static void observe_supervisor_environment(int argc, char **argv)
+{
+    if (argc != 3 || strcmp(argv[1], "--galaxy-containment-supervisor") != 0)
+        return;
+
+    const char *temp = getenv("TMPDIR");
+    if (temp != NULL && matches("HTTP_PROXY", "http://proxy.test:8080") &&
+        matches("HTTPS_PROXY", "http://proxy.test:8080") && getenv("https_proxy") == NULL &&
+        matches("GALAXY_PROXY_KERBEROS_SPN", "HTTP@proxy.test"))
+    {
+        fprintf(stderr, "Startup supervisor inherited proxy settings and TMPDIR: %s\n", temp);
+    }
 }

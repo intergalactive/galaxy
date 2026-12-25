@@ -64,6 +64,11 @@ managed environment cache on Unix NativeAOT. The `linux-x64` publish smoke
 uses an out-of-band native write to an unrelated inherited logging knob: if
 startup had already copied the environment, the host would not enable file
 logging. The smoke also checks the effective proxy and private directory
-lifecycle; a separate supervisor test checks the actual child environment.
+lifecycle. In the same CI step, a NativeAOT build with the non-shipping test
+hooks checks a separate inherited canary after the host has initialized, then
+launches containment through that host and checks the real supervisor's
+`TMPDIR`, proxy and SPN environment. A negative run deliberately warms the
+managed cache between the early read and host initialization and must fail the
+late check.
 Schema-only and embedded launches are unchanged. This step does not perform
 proxy authentication or grant sandbox permissions itself.

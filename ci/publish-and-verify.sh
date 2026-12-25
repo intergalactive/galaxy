@@ -355,8 +355,15 @@ if [ "$RUNNER_MODE" = "native" ]; then
     "artifacts/bin/${TARGET_RID}/${form}/galaxy-${TARGET_RID}-${form}"
   done
   if [ "$TARGET_RID" = "linux-x64" ]; then
-    echo "==> Verifying cold startup environment in the published NativeAOT wrapper"
-    python3 ci/verify-startup-environment.py "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot"
+    echo "==> Verifying cold startup and supervisor inheritance in NativeAOT"
+    smoke_root="$PWD/out/startup-environment-publish-${TARGET_RID}"
+    # Keep the post-host hooks out of the shippable binary.
+    dotnet publish src/galaxy-runtime/galaxy-runtime.gsproj -c Debug -r "$TARGET_RID" -nr:false --nologo \
+      -p:PublishAot=true -p:GalaxyTestHooks=true -p:GalaxyBuildRid="$TARGET_RID" \
+      -p:UseArtifactsOutput=true -p:ArtifactsPath="$smoke_root" -o "$smoke_root/bin-smoke"
+    python3 ci/verify-startup-environment.py \
+      "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot" "$smoke_root/bin-smoke/galaxy-runtime"
+    rm -rf "$smoke_root"
   fi
 fi
 

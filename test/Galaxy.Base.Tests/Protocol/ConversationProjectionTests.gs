@@ -378,6 +378,27 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func RematchingRetainsTheProgramFailurePreferredForTheMalformedCall() {
+        let executable = "{\"toolCallId\":\"x\",\"name\":\"read\",\"caller\":{\"callerId\":\"p\"}}"
+        let malformed = "{\"toolCallId\":\"x\",\"name\":\"\",\"caller\":{\"callerId\":\"p\"}}"
+        let failure = "{\"toolCallId\":\"x\",\"success\":false,\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"},"
+        let success = "\"toolCallId\":\"x\",\"success\":true,\"responses_caller\":{\"type\":\"program\",\"callerId\":\"p\"},"
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[" +
+                "$executable,$executable,$executable,$malformed]}"),
+            ReplayEvent("assistant.message", "{\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[$executable]}"),
+            ReplayEvent("tool.execution_complete", failure + "\"result\":{\"content\":\"first failure\"}}"),
+            ReplayEvent("tool.execution_complete", failure + "\"result\":{\"content\":\"second failure\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\"," + success + "\"result\":{\"content\":\"t2 output\"}}"),
+            ReplayEvent("tool.execution_complete", failure + "\"result\":{\"content\":\"malformed failure\"}}"),
+            ReplayEvent("assistant.message", "{\"turnId\":\"t3\",\"content\":\"\",\"toolRequests\":[$executable]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\"," + success + "\"result\":{\"content\":\"first output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\"," + success + "\"result\":{\"content\":\"second output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\"," + success + "\"result\":{\"content\":\"third output\"}}")},
+            []string{"first output", "second output", "third output", "malformed failure", "t2 output"})
+    }
+
+    @Fact
     public func NativeResultsMatchCallOccurrencesAndReplaceRequestOnlyPlaceholders() {
         let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
             "{\"toolCallId\":\"a\",\"name\":\"first\"},{\"toolCallId\":\"b\",\"name\":\"second\"}," +
@@ -626,12 +647,16 @@ public class ConversationProjectionTests {
         Assert.Equal(ModelBytes(live), ModelBytes(replay))
     }
 
-    @Fact
-    public func TaggedProgramResultsDoNotVisitOlderInterruptedGroups() {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func TaggedProgramResultsDoNotVisitOlderInterruptedGroups(turnlessBacklog bool) {
         let turns = 160
-        let events = Enumerable.Range(0, turns).Select(i -> ReplayEvent("assistant.message",
-            "{\"turnId\":\"t$i\",\"content\":\"\",\"toolRequests\":[" +
-            "{\"toolCallId\":\"x\",\"name\":\"read\",\"caller\":{\"callerId\":\"p\"}}]}")).ToList()
+        let events = Enumerable.Range(0, turns).Select(i -> {
+            let turn = if turnlessBacklog && i < turns / 2 { "" } else { "\"turnId\":\"t$i\"," }
+            return ReplayEvent("assistant.message", "{" + turn + "\"content\":\"\",\"toolRequests\":[" +
+                "{\"toolCallId\":\"x\",\"name\":\"read\",\"caller\":{\"callerId\":\"p\"}}]}")
+        }).ToList()
         events.Add(ReplayEvent("session.resume", "{}"))
         let replay = ConversationReducer.Replay(events)
         Assert.Equal(turns, replay.ChatMessages.Count(message -> message.ReplayPlaceholder))

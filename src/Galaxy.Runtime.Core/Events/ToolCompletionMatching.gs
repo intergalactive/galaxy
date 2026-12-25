@@ -29,12 +29,8 @@ internal data class PendingToolMatches(Groups ImmutableDictionary[int64, Pending
         Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount)),
             ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty)) with { IssuedCount = IssuedCount + 1 }
 
-    internal func Candidates(turnId string?) IEnumerable[PendingToolGroup] {
-        if turnId == nil { return Groups.Values }
-        let exact = ByTurn.GetValueOrDefault(PendingToolTurn(turnId)) ?? ImmutableHashSet[int64].Empty
-        let unknown = ByTurn.GetValueOrDefault(PendingToolTurn(nil)) ?? ImmutableHashSet[int64].Empty
-        return exact.Concat(unknown).Distinct().Select(id -> Groups[id])
-    }
+    internal func GroupIdsInTurn(turnId string?) ImmutableHashSet[int64] ->
+        ByTurn.GetValueOrDefault(PendingToolTurn(turnId)) ?? ImmutableHashSet[int64].Empty
 
     internal func Add(group PendingToolGroup) PendingToolMatches -> UpdateGroup(group, true)
     internal func Remove(group PendingToolGroup) PendingToolMatches -> UpdateGroup(group, false)
@@ -71,18 +67,33 @@ internal class ToolCompletionMatching {
         internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
                                history ImmutableList[CanonicalMessage]) (PendingToolMatches, ImmutableList[CanonicalMessage], int32) {
             let affected = List[PendingToolGroup]()
-            var untouched = batch
             var visited = 0
-            for group in batch.Candidates(turnId) {
+            var hasExact = false
+            var hasProvisional = false
+            let exact = batch.GroupIdsInTurn(turnId)
+            let primary = if turnId == nil { batch.Groups.Values } else { exact.Select(id -> batch.Groups[id]) }
+            for group in primary {
                 visited++
-                if (!group.FullyAnswered || turnId != nil) && group.Calls.Exists(call -> Compatible(call, turnId, success) &&
-                    (!group.FullyAnswered || (turnId != nil && call.TurnId == turnId))) {
-                    affected.Add(group)
-                    untouched = untouched.Remove(group)
+                if !CanAffect(group, turnId, success) { continue }
+                affected.Add(group)
+                if turnId != nil {
+                    hasExact = hasExact || group.Calls.Exists(call -> call.TurnId == turnId && Compatible(call, turnId, success))
+                    hasProvisional = hasProvisional || !group.Completions.IsEmpty
+                }
+            }
+            // An exact pair that doesn't displace any retained result cannot use a turnless call.
+            if turnId != nil && (!hasExact || hasProvisional) {
+                for id in batch.GroupIdsInTurn(nil) {
+                    if exact.Contains(id) { continue }
+                    visited++
+                    let group = batch.Groups[id]
+                    if CanAffect(group, turnId, success) { affected.Add(group) }
                 }
             }
             if affected.Count == 0 { return (batch, history, visited) }
 
+            var untouched = batch
+            for group in affected { untouched = untouched.Remove(group) }
             let calls = affected.SelectMany(group -> group.Calls).OrderBy(call -> call.IssuedAt).ToArray()
             let completions = affected.SelectMany(group -> group.Completions).OrderBy(result -> result.ArrivedAt).ToList()
             let eligible = calls.Where(call -> Compatible(call, turnId, success)).ToArray()
@@ -97,6 +108,10 @@ internal class ToolCompletionMatching {
             for group in remaining { untouched = untouched.Add(group) }
             return (untouched.RetireAnswered() with { CompletionCount = batch.CompletionCount + 1 }, chat, visited)
         }
+
+        private func CanAffect(group PendingToolGroup, turnId string?, success bool) bool ->
+            (!group.FullyAnswered || turnId != nil) && group.Calls.Exists(call -> Compatible(call, turnId, success) &&
+                (!group.FullyAnswered || call.TurnId == turnId))
 
         private func Compatible(call PendingToolCall, turnId string?, success bool) bool ->
             (!success || call.Call.PrecomputedFailure == nil) && (turnId == nil || call.TurnId == nil || call.TurnId == turnId)
@@ -211,10 +226,10 @@ internal class ToolCompletionMatching {
 
         private func Retain(group PendingToolGroupBuilder) PendingToolGroup {
             let pending = ImmutableList.CreateBuilder[PendingToolCompletion]()
-            let retained = Dictionary[(string?, bool, string), int32]()
+            let retained = Dictionary[(string?, bool, bool, string), int32]()
             for result in group.Completions {
                 let eligible = group.Calls.Where(call -> Eligible(call, result)).ToArray()
-                let key = (result.TurnId, result.Success, string.Join(",", eligible.Select(call -> call.IssuedAt)))
+                let key = (result.TurnId, result.Success, result.CrossesTurns, string.Join(",", eligible.Select(call -> call.IssuedAt)))
                 let count = retained.GetValueOrDefault(key)
                 if count >= eligible.Length { continue }
                 retained[key] = count + 1

@@ -167,13 +167,25 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var current = context
         var budget = TurnRetryBudget()
         var waited = TimeSpan.Zero
+        let turnStarted = clock.GetTimestamp()
+        var slowFailures = 0U
         for {
             let pending = AttemptAsync(work, current, cancellation, writer)
             let attempt = await pending.ConfigureAwait(false)
             let outcome = attempt.Result.Outcome
             let api = outcome as AttemptOutcome.ApiError
-            if !cancellation.MainToken.IsCancellationRequested &&
-                PlanRetry(current, budget, outcome) is TurnRetryPlan plan {
+            if cancellation.MainToken.IsCancellationRequested { return FinishRetry(current, cancellation, attempt, budget, waited) }
+            if let limit = current.Config.MaxSlowStreamRetries {
+                if outcome is AttemptOutcome.NonApiRetry slow &&
+                    slow.Reason is ("streaming_error" or "connect-stage") && attempt.Elapsed >= TimeSpan.FromSeconds(300) {
+                    slowFailures++
+                    if slowFailures > limit {
+                        let message = AttemptResults.SlowStreamMessage(slow, budget.Retries + 1U, clock.GetElapsedTime(turnStarted))
+                        return Exhausted(slow, budget, waited, attempt.Result.Continuation, message)
+                    }
+                }
+            }
+            if PlanRetry(current, budget, outcome) is TurnRetryPlan plan {
                 let next = if api != nil && api.RejectedInlineIndices == nil {
                     budget.TryApiRetry(current.Config, plan.Delay.TotalSeconds, api)
                 } else { budget.TryRetry(current.Config, plan.Delay.TotalSeconds, processorRecovery: false) }
@@ -232,8 +244,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private func Exhausted(outcome AttemptOutcome, budget TurnRetryBudget, waited TimeSpan,
-                           state ContinuationState) RetryResult.Failed {
-        let failure = AttemptResults.Exhaust(outcome, budget.Retries, waited)
+                           state ContinuationState, messageOverride string? = nil) RetryResult.Failed {
+        let failure = AttemptResults.Exhaust(outcome, budget.Retries, waited, messageOverride)
         return RetryResult.Failed(failure, AttemptResults.ExhaustionMessage(failure), state)
     }
 
@@ -279,7 +291,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if let reporting = EmitFailure(writer, work, attempt) { await reporting.ConfigureAwait(false) }
         if let finish = work.FinishAttempt {
             let result = await finish(context, attempt.Result).ConfigureAwait(false)
-            return AttemptResult(result, attempt.TransportSource)
+            return attempt with { Result = result }
         }
         return attempt
     }
@@ -288,17 +300,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                      cancellation RunCancellation) Task[AttemptResult] {
         using let attempt = cancellation.BeginAttempt()
         if cancellation.MainToken.IsCancellationRequested { return AttemptResult(Abort(context), Skipped: true) }
+        let started = clock.GetTimestamp()
         try {
             let pending = work.Model.AttemptAsync(context, work.OnChunk ?? IgnoreChunk, attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
-            return AttemptResult(result)
+            return AttemptResult(result, Elapsed: clock.GetElapsedTime(started))
         } catch (OperationCanceledException) {
             if !attempt.HttpToken.IsCancellationRequested { rethrow }
             let origin = attempt.FiredSource
             let result = if origin == TurnCancellationSource.Main {
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
-            return AttemptResult(result, origin)
+            return AttemptResult(result, origin, Elapsed: clock.GetElapsedTime(started))
         }
     }
 
@@ -336,7 +349,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
-                                     Skipped bool = false)
+                                     Skipped bool = false, Elapsed TimeSpan = default(TimeSpan))
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

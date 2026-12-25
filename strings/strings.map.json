@@ -437,6 +437,12 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
   },
+  "S05-005": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
   "S05-006": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

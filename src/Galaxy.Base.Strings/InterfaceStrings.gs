@@ -12,6 +12,7 @@ public shared class StringKeys {
     public let S05_001 string = "S05-001"
     public let S05_003 string = "S05-003"
     public let S05_004 string = "S05-004"
+    public let S05_005 string = "S05-005"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
     public let S05_008 string = "S05-008"
@@ -167,6 +168,9 @@ public shared class InterfaceStrings {
             SlotBinding("request id", "request id"), SlotBinding("last error", "last error")}),
         StringEntry(StringKeys.S05_004, []string{"Error: <message>", " (Cause: <last API error message>)"}, "",
             []SlotBinding{SlotBinding("message", "message value"), SlotBinding("last API error message", "last API error message")}),
+        StringEntry.OptionalSegment(StringKeys.S05_005,
+            "Failed to get response from the AI model; stopped after <attempts> attempt[s] (<seconds> seconds elapsed) because the slow-stream retry limit was reached. Last error: <last error>",
+            "s", []SlotBinding{SlotBinding("attempts", "attempts"), SlotBinding("seconds", "seconds"), SlotBinding("last error", "last error")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
         StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),

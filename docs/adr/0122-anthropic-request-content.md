@@ -25,8 +25,8 @@ blocks, and uses the user role for tool results.
   updates are not instructions. The turn loop owns the retry delay, vetoes,
   budget and cancellation; hoisting does not earn recovery credit or change
   future calls. Later retryable API and transport failures retain the hoisted
-  request and use the same turn budget. A repeated placement rejection is
-  terminal.
+  request and use the same turn budget, including the configured slow-stream
+  limit. A repeated placement rejection is terminal.
 - Translate ordered parts without fetching URLs. Omit empty text parts from
   user turns, including the placeholder before an attachment-only prompt.
   Allow PDFs in tool results

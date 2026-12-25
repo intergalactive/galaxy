@@ -3,11 +3,14 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Network
 import Galaxy.Runtime.Core.Events
 import System
+import System.Globalization
 import System.Text.Json
 
 internal data struct TurnRetryPlan(Delay TimeSpan, Reason string)
 
 internal shared class ApiRetryPolicy {
+    private const MaxEmbeddedErrorChars int32 = 16 * 1024
+
     internal func Plan(config TurnLoopConfig, budget TurnRetryBudget, api AttemptOutcome.ApiError, clock TimeProvider) TurnRetryPlan? {
         let status = api.Wire?.Status ?? ProjectionField.Int(api.Payload, "status")
         let headers = if let raw = api.Wire?.Headers { ResponseMetadata(raw) } else { nil }
@@ -46,14 +49,37 @@ internal shared class ApiRetryPolicy {
 
     private func NeverRetry(api AttemptOutcome.ApiError, status int32?, hasRetryAfter bool) bool {
         if status == 402 { return true }
-        var details = api.Wire?.Error ?? api.Payload
-        var depth = if api.Wire?.Error == nil { 0 } else { 1 }
+        let error = api.Wire?.Error
+        return HasVeto(error ?? api.Payload, status, hasRetryAfter, if error == nil { 0 } else { 1 }, readEmbedded: true) ||
+            EmbeddedVeto(api.Message, status, hasRetryAfter)
+    }
+
+    private func HasVeto(envelope JsonElement, status int32?, hasRetryAfter bool, firstDepth int32, readEmbedded bool) bool {
+        var details = envelope
+        var depth = firstDepth
         while depth <= 4 && details.ValueKind == JsonValueKind.Object {
             if IsProviderVeto(details, status, hasRetryAfter) { return true }
+            if readEmbedded && EmbeddedVeto(ProjectionField.Text(details, "message"), status, hasRetryAfter) { return true }
             details = ProjectionField.Member(details, "error")
             depth++
         }
         return false
+    }
+
+    private func EmbeddedVeto(message string?, status int32?, hasRetryAfter bool) bool {
+        if message == nil || message.Length < 5 || message.Length > MaxEmbeddedErrorChars || !char.IsWhiteSpace(message[3]) ||
+            !int32.TryParse(message.AsSpan(0, 3), NumberStyles.None, CultureInfo.InvariantCulture, out let embeddedStatus) ||
+            embeddedStatus < 100 || embeddedStatus > 599 { return false }
+        var start = 4
+        while start < message.Length && char.IsWhiteSpace(message[start]) { start++ }
+        if start == message.Length || message[start] != '{' { return false }
+        try {
+            using let body = JsonDocument.Parse(message.AsMemory(start), JsonDocumentOptions{MaxDepth: 16})
+            let effectiveStatus = status ?? embeddedStatus
+            return effectiveStatus == 402 || HasVeto(body.RootElement, effectiveStatus, hasRetryAfter, 0, readEmbedded: false)
+        } catch (JsonException) {
+            return false
+        }
     }
 
     private func IsProviderVeto(details JsonElement, status int32?, hasRetryAfter bool) bool {

@@ -106,7 +106,7 @@ internal shared class AttemptResults {
         }
 
     internal func ExhaustionMessage(failure FailedRun.RetriesExhausted) string {
-        let last = if string.IsNullOrWhiteSpace(failure.LastMessage) { "Unknown error" } else { failure.LastMessage }
+        let last = LastError(failure.LastMessage)
         let slots = List[StringSlot]{
             StringSlot("retries", failure.RetryCount.ToString(CultureInfo.InvariantCulture)),
             StringSlot("seconds", failure.TotalWait.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture)),
@@ -120,4 +120,13 @@ internal shared class AttemptResults {
             error + InterfaceStrings.Format(StringKeys.S05_004, 1, []StringSlot{StringSlot("last API error message", last)})
         }
     }
+
+    internal func SlowStreamMessage(failure AttemptOutcome.NonApiRetry, attempts uint32, elapsed TimeSpan) string ->
+        InterfaceStrings.Format(StringKeys.S05_005, if attempts == 1U { 0 } else { 1 }, []StringSlot{
+            StringSlot("attempts", attempts.ToString(CultureInfo.InvariantCulture)),
+            StringSlot("seconds", elapsed.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)),
+            StringSlot("last error", LastError(failure.LastErrorMessage))
+        })
+
+    private func LastError(message string) string -> if string.IsNullOrWhiteSpace(message) { "Unknown error" } else { message }
 }

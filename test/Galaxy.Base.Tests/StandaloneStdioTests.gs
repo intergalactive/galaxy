@@ -6,6 +6,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Runtime.Host
+import Galaxy.Runtime.Core
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -40,9 +41,10 @@ public class StandaloneStdioTests {
         }
         using let stderr = StringWriter()
         let changes = ResolveStartup(dir, snapshot, dir.ChildPath("private-tmp"))
-        let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
+        let (overlay, failure, note) = WrapperStartupEnvironment.Prepare(changes, stderr, false)
         Assert.Null(failure)
         note?.Join()
+        for entry in overlay!! { UpdateSnapshot(snapshot, entry.Key, entry.Value) }
         if explicitName.Length != 0 { Assert.Equal("http://explicit:8080", snapshot[explicitName]) }
         if explicitName != "https_proxy" { Assert.False(snapshot.ContainsKey("https_proxy")) }
         if applied {
@@ -81,12 +83,11 @@ public class StandaloneStdioTests {
         Assert.Equal("HTTP@saved", saved.Values!![spn])
         snapshot[spn] = "HTTP@explicit"
         let explicit = ResolveStartup(dir, snapshot, temp.Path)
-        let (failure, _) = WrapperStartupEnvironment.Apply(explicit, (name, value) -> UpdateSnapshot(snapshot, name, value), nil)
+        let (overlay, failure, _) = WrapperStartupEnvironment.Prepare(explicit, nil, false)
         Assert.Null(failure)
         Assert.Equal("HTTP@explicit", snapshot[spn])
-        Assert.Equal(temp.Path, snapshot["TMPDIR"])
-        Assert.Equal(2, snapshot.Count)
-        let (_, directoryFailure, _) = LaunchArguments.Parse([]string{"--data-dir", snapshot["TMPDIR"]})
+        Assert.Equal(temp.Path, Assert.Single(overlay!!).Value)
+        let (_, directoryFailure, _) = LaunchArguments.Parse([]string{"--data-dir", overlay!!["TMPDIR"]!!})
         Assert.Null(directoryFailure)
         if !OperatingSystem.IsWindows() {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
@@ -95,6 +96,29 @@ public class StandaloneStdioTests {
         let unnamed = StandaloneStartupEnvironment.Resolve(Array.Empty[string](), temp.Path,
             EnvironmentKnobRegistry(StartupEnvironmentSource(Dictionary[string, string]()), TimeProvider.System))
         Assert.Equal("TMPDIR", Assert.Single(unnamed.Values!!).Key)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func StartupProxyOverridesReachInitialAndLiveFetchWithoutChangingOtherKnobs(windows bool) {
+        let ambient = Dictionary[string, string]()
+        ambient["https_proxy"] = "http://inherited:8080"
+        ambient["NO_PROXY"] = "localhost"
+        let values = Dictionary[string, string]()
+        values["HTTPS_PROXY"] = "http://saved:8080"
+        let changes = StartupEnvironmentChanges(values, []string{"https_proxy"})
+        let (overlay, failure, _) = WrapperStartupEnvironment.Prepare(changes, nil, windows)
+        Assert.Null(failure)
+        let registry = EnvironmentKnobRegistry(StartupEnvironmentSource(ambient), TimeProvider.System)
+        let (_, initial) = FetchStartupEnvironment.Capture(registry, Dictionary[string, string](), windows, overlay)
+        Assert.Equal("http://saved:8080", initial.HttpsProxy)
+        Assert.Equal("localhost", initial.NoProxy)
+        ambient["NO_PROXY"] = "example.test"
+        let live = FetchStartupEnvironment.CaptureLiveProxy(registry, windows, overlay)
+        Assert.Equal("http://saved:8080", live.HttpsProxy)
+        Assert.Equal("example.test", live.NoProxy)
+        Assert.Equal("http://inherited:8080", ambient["https_proxy"])
     }
 
     @Fact
@@ -158,20 +182,19 @@ public class StandaloneStdioTests {
 
     @Fact
     public func BlockedProxyNoteWriterDoesNotDelayEnvironmentApplication() {
-        let snapshot = Dictionary[string, string]()
         let values = Dictionary[string, string]()
         values.Add("HTTPS_PROXY", "http://proxy:8080")
         let changes = StartupEnvironmentChanges(values, Array.Empty[string](), values["HTTPS_PROXY"])
         using let entered = ManualResetEventSlim()
         using let release = ManualResetEventSlim()
         using let stderr = BlockedStartupWriter(entered, release)
-        let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
+        let (overlay, failure, note) = WrapperStartupEnvironment.Prepare(changes, stderr, false)
         try {
             Assert.Null(failure)
             Assert.NotNull(note)
             entered.Wait()
             Assert.True(note!!.IsAlive)
-            Assert.Equal("http://proxy:8080", snapshot["HTTPS_PROXY"])
+            Assert.Equal("http://proxy:8080", overlay!!["HTTPS_PROXY"])
         } finally {
             release.Set()
             note?.Join()
@@ -189,7 +212,7 @@ public class StandaloneStdioTests {
     }
 
     @Fact
-    public func MalformedStartupResultsNeverPartiallyMutateTheEnvironment() {
+    public func MalformedStartupResultsNeverProduceAnOverlay() {
         let values = Dictionary[string, string]()
         let remove = []string{"HTTP_PROXY"}
         AssertInvalid(StartupEnvironmentChanges(values, nil), StartupEnvironmentFailure.MissingRemovalList)
@@ -253,9 +276,9 @@ public class StandaloneStdioTests {
 
     private func AssertInvalid(changes StartupEnvironmentChanges, expected StartupEnvironmentFailure) {
         using let stderr = StringWriter()
-        let (failure, note) = WrapperStartupEnvironment.Apply(changes,
-            (_, _) -> { throw InvalidOperationException("Environment mutation preceded validation.") }, stderr)
+        let (overlay, failure, note) = WrapperStartupEnvironment.Prepare(changes, stderr, false)
         Assert.Equal[StartupEnvironmentFailure?](expected, failure)
+        Assert.Null(overlay)
         Assert.Null(note)
         Assert.Empty(stderr.ToString())
     }

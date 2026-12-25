@@ -110,6 +110,7 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.Processes.SupervisorHost": name == "Start"
             case "Galaxy.Base.Processes.UnixTree": name is "Start" or "SpawnGroup"
             case "Galaxy.Base.Processes.UnixSpawnNative": name is "Spawn" or "MacSpawn" or "LinuxSpawn"
+            case "Galaxy.Base.Processes.LinuxProcfs": true
             case "Galaxy.Base.Processes.WindowsContainment": name is "StartHost" or "SuperviseAsync" or "StartProbe"
             case "Galaxy.Base.Processes.WindowsNative": name is "CreateProcess" or "OpenFile"
             case "Galaxy.Base.Processes.ContainmentProbe": name is "Run" or "RunOwnerAsync"
@@ -128,12 +129,13 @@ public class ExecutionBoundaryTests {
             "system" or "popen" or "_system" or "_wsystem" or "_popen" or "_wpopen" or "CreateProcessW" or
             "CreateProcessA" or "CreateFileW" or "CreateFileA" or "NtCreateFile" or "open" or "openat" or
             "fopen" or "opendir" or "realpath" or "readlink" or "renameat2" or "renameatx_np" or
-            "SystemNative_Open" or "SystemNative_OpenAt"
+            "SystemNative_Open" or "SystemNative_OpenAt" or "SystemNative_OpenDir"
 
     private func AllowedNative(assembly string, owner string, entry string) bool {
         if assembly != "Galaxy.Base" { return false }
         return switch owner {
             case "Galaxy.Base.Processes.UnixSpawnNative": entry == "posix_spawnp"
+            case "Galaxy.Base.Processes.LinuxProcfs": entry is "SystemNative_Open" or "SystemNative_OpenDir"
             case "Galaxy.Base.Processes.WindowsNative": entry is "CreateProcessW" or "CreateFileW"
             case "Galaxy.Base.Processes.ExecutableImage": entry == "open"
             case "Galaxy.Base.IO.AtomicFileWriter": entry == "realpath"
@@ -203,6 +205,12 @@ public class ExecutionBoundaryTests {
                  (method == "RecoverLinuxPath" && call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" && call.MethodName == "ReadLink"))
         }
         if assembly != "Galaxy.Base" { return false }
+        if call.DeclaringType == "Galaxy.Base.Processes.LinuxProcfs" {
+            return owner == call.DeclaringType || (owner == "Galaxy.Base.Processes.UnixTree" &&
+                ((method == "Start" && (call.MethodName is "ReadText" or "ReadThreadChildren")) ||
+                 (method == "LinuxChildren" && (call.MethodName is "ReadTaskDirectories" or "ReadThreadChildren")) ||
+                 (method == "TryReadLinuxIdentity" && call.MethodName == "ReadText")))
+        }
         let nativeLauncher = switch call.DeclaringType {
             case "Galaxy.Base.Processes.ContainmentSupervisor":
                 owner == "Galaxy.Base.Processes.ProcessContainment" &&
@@ -256,11 +264,7 @@ public class ExecutionBoundaryTests {
         }
         if owner == "Galaxy.Base.Processes.UnixTree" {
             // Fixed /proc paths only: Linux process containment and reaping.
-            return (method == "Start" && call.DeclaringType == "System.IO.File" && (call.MethodName is "Exists" or "ReadAllText" or "ResolveLinkTarget")) ||
-                (method == "LinuxChildren" &&
-                    ((call.DeclaringType == "System.IO.File" && call.MethodName == "ReadAllText") ||
-                     (call.DeclaringType == "System.IO.Directory" && (call.MethodName is "EnumerateDirectories" or "Exists")))) ||
-                (method == "TryReadLinuxIdentity" && call.DeclaringType == "System.IO.File" && call.MethodName == "ReadAllText")
+            return method == "Start" && call.DeclaringType == "System.IO.File" && call.MethodName == "ResolveLinkTarget"
         }
         if call.DeclaringType == "System.Diagnostics.Process" || call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" {
             return false

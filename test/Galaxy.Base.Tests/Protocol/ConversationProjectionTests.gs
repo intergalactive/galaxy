@@ -251,6 +251,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func ModelMessagesPreserveNativeToolInputWhileStrippingEnvelopeMetadata() {
+        let input = "{ \"galaxyId\" : \"x\", \"nested\" : {\"__galaxyArg\":1.00,\"reasoning_text\":\"\\u0041\"} }"
+        let call = "{\"input\":$input,\"type\":\"tool_use\",\"__galaxyPrivate\":true}"
+        let kept = "{\"input\":$input,\"type\":\"tool_use\"}"
+        let other = "{\"type\":\"thinking\",\"input\":{\"galaxyPrivate\":true,\"keep\":0}}"
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"reply\"," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"__galaxyPrivate\":true," +
+            "\"orderedBlocks\":[$other,$call,$call]},\"serverTools\":{\"provider\":\"anthropic-messages\"," +
+            "\"model\":\"m\",\"rawContentBlocks\":[$call]}}")
+        let message = JsonElement.Parse(ModelBytes(state))[0]
+        Assert.Equal("{\"provider\":\"anthropic-messages\",\"orderedBlocks\":[" +
+            "{\"type\":\"thinking\",\"input\":{\"keep\":0}},$kept,$kept]}",
+            message.GetProperty("reasoningBlocks").GetRawText())
+        Assert.Equal(kept, message.GetProperty("serverTools").GetProperty("rawContentBlocks")[0].GetRawText())
+    }
+
+    @Fact
     public func ModelMessagesStripNestedPrivateMembersWithoutRewritingRetainedValues() {
         let retained = "{ \"number\" : 1.00, \"text\" : \"\\u0041\" }"
         let payload = "{\"__galaxyLeading\":0,\"\\u005f_galaxySecond\":true," +
@@ -554,6 +571,35 @@ public class ConversationProjectionTests {
             []string{"first output", "second output", "third output"})
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func CompletionForSuppressedTurnCannotClaimASharedId(legacyFirstCall bool) {
+        let firstTurn = if legacyFirstCall { "" } else { "\"turnId\":\"t1\"," }
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\"," + firstTurn + "\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"interrupted\"}]," +
+                "\"toolRequestMetadata\":[{\"executionSuppressed\":true}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m3\",\"turnId\":\"t3\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"third\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"ignored output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t3\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"third output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}")},
+            []string{"first output", "third output"})
+    }
+
+    @Fact
+    public func CompletionForSuppressedTurnStillMatchesARunnableSibling() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"legacy\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[" +
+                "{\"toolCallId\":\"x\",\"name\":\"interrupted\"},{\"toolCallId\":\"x\",\"name\":\"second\"}]," +
+                "\"toolRequestMetadata\":[{\"executionSuppressed\":true},{}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"ignored output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}")},
+            []string{"first output", "second output"})
+    }
+
     @Fact
     public func DisplacedCompletionFindsAnAugmentingPathThroughAnotherMatch() {
         AssertToolCompletionOrder([]SessionEventEnvelope{
@@ -800,11 +846,12 @@ public class ConversationProjectionTests {
             "{\"toolCallId\":\"b\",\"name\":\"write\",\"arguments\":{\"partial\":true}}," +
             "{\"toolCallId\":\"custom_c\",\"name\":\"render\",\"arguments\":\"diagram\"}," +
             "{\"toolCallId\":\"custom_d\",\"type\":\"function\",\"name\":\"read\"}]," +
-            "\"toolRequestMetadata\":[{},{\"argumentsTruncated\":true}]}")
+            "\"toolRequestMetadata\":[{\"argumentsTruncated\":true},{\"argumentsTruncated\":true}]}")
         let message = state.ChatMessages[0]
         let _ = Assert.IsType[NullContent](message.Content)
         let calls = message.ToolCalls!!
         Assert.Equal("invalid_tool_call", calls[0].Input.Name)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](calls[0].Input).Arguments)
         Assert.Equal(ToolArgumentStatus.Failed, ToolArguments.Check(calls[0], ClientKind.Chat).Status)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", "{ \"q\": 1 }")}),
             Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
@@ -822,6 +869,18 @@ public class ConversationProjectionTests {
         let _ = Assert.Throws[JsonException](() -> {
             let _ = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[{\"name\":\"read\"}]}")
         })
+    }
+
+    @Theory
+    @InlineData("", "Ready")
+    @InlineData(",\"arguments\":[]", "Failed")
+    public func LegacyLengthStopWithoutMetadataDoesNotImplyTruncation(arguments string, expected string) {
+        let data = JsonElement.Parse("{\"content\":\"\",\"finishReason\":\"length\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"legacy\",\"name\":\"read\"$arguments}]}")
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{SessionEventEnvelope{Type: "assistant.message", Data: data}})
+        let call = Assert.Single(Assert.Single(state.ChatMessages).ToolCalls!!)
+        Assert.Null(call.PrecomputedFailure)
+        Assert.Equal(expected, ToolArguments.Check(call, ClientKind.Anthropic).Status.ToString())
     }
 
     @Theory

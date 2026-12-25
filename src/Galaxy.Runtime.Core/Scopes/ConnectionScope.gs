@@ -49,17 +49,34 @@ internal class SessionAttachment : IDisposable {
     internal let Borrowed bool
     internal let EventRecipient SessionEventRecipient
     internal var LastDeliveredSequence int64
-    internal var CommitGate RequestDispatch?
+    private var pendingClaims HashSet[RequestDispatch]?
+    internal prop IsProvisional bool -> pendingClaims != nil
 
-    internal init(connection ConnectionScope, session SessionScope, borrowed bool, dispatch RequestDispatch?,
+    internal init(connection ConnectionScope, session SessionScope, borrowed bool,
                   streaming bool, includeSubAgentStreamingEvents bool) {
         Connection = connection
         Session = session
         Borrowed = borrowed
-        CommitGate = dispatch
         LastDeliveredSequence = session.Route!!.Events.LastRecordedSequence
         EventRecipient = SessionEventRecipient(this, connection.IsExtension, streaming, includeSubAgentStreamingEvents)
     }
+
+    internal func ClaimLocked(dispatch RequestDispatch) {
+        let claims = pendingClaims ?? HashSet[RequestDispatch]()
+        if claims.Contains(dispatch) { return }
+        dispatch.RegisterEventGate(this)
+        let _ = claims.Add(dispatch)
+        pendingClaims = claims
+    }
+
+    internal func CommitClaimLocked(dispatch RequestDispatch) {
+        if pendingClaims?.Contains(dispatch) != true { return }
+        pendingClaims = nil
+        Session.EventDelivery.RoutingChangedLocked()
+    }
+
+    internal func ReleaseClaimLocked(dispatch RequestDispatch) bool ->
+        pendingClaims?.Remove(dispatch) == true && pendingClaims!!.Count == 0
 
     internal prop IsAttached bool -> Connection.IsAttached(this)
 
@@ -522,6 +539,9 @@ internal class ConnectionScope : IDisposable {
             }
         }
         if let route = Engine.Router.Resolve(this, method, session) {
+            if method == SessionCreate.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
+                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token)))
+            }
             return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
@@ -598,8 +618,8 @@ internal class ConnectionScope : IDisposable {
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
-        let handle = SessionAttachment(this, session, borrowed, dispatch, streaming, includeSubAgentStreamingEvents)
-        dispatch?.RegisterEventGate(handle)
+        let handle = SessionAttachment(this, session, borrowed, streaming, includeSubAgentStreamingEvents)
+        if dispatch != nil { handle.ClaimLocked(dispatch) }
         let owns = !borrowed && CanOwnForCleanupLocked()
         let reference = if !owns { nil } else {
             Engine.Routes.TryReference(session.Route!!.Key, constructing: constructing) ?? throw ObjectDisposedException("SessionScope")
@@ -612,6 +632,21 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
+
+    internal func AddCreatedAttachmentLocked(session SessionScope, options JsonElement?, dispatch RequestDispatch?,
+                                             constructing bool = false) {
+        let _ = AddAttachmentLocked(session, false, constructing: constructing, dispatch: dispatch,
+            streaming: EventEmissionFields.BooleanOption(options, "streaming", false),
+            includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents", true))
+    }
+
+    internal func AttachCreatedSessionLocked(session SessionScope, options JsonElement, dispatch RequestDispatch?) {
+        if !attachments.TryGetValue(session, out let current) {
+            AddCreatedAttachmentLocked(session, options, dispatch)
+        } else if dispatch != nil && current.IsProvisional {
+            current.ClaimLocked(dispatch)
+        }
+    }
 
     internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
         lock Engine.SessionGate {
@@ -644,10 +679,17 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
+    internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) ->
+        DetachSessionCore(session, expected, nil)
+
+    internal func DiscardAttachmentClaim(attachment SessionAttachment, dispatch RequestDispatch) ->
+        DetachSessionCore(attachment.Session, attachment, dispatch)
+
+    private func DetachSessionCore(session SessionScope, expected SessionAttachment?, failedClaim RequestDispatch?) {
         var orphaned = false
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
+                if failedClaim != nil && !expected!!.ReleaseClaimLocked(failedClaim) { return }
                 if attachments.Remove(session, out let removed) {
                     WithdrawSessionEventsLocked(removed)
                     if ReleaseOwnerLocked(session) { orphaned = ClaimOrphanNoticeLocked(session) }
@@ -707,7 +749,7 @@ internal class ConnectionScope : IDisposable {
                                             clock TimeProvider?, start int64) bool {
         if !IsEventRecipientLocked(target) || ordinal <= target.LastDeliveredSequence { return true }
         let output = writer
-        if output == nil || target.CommitGate != nil { return false }
+        if output == nil || target.IsProvisional { return false }
         switch output.TryEnqueueForDelivery(ReadOnlyMemory[uint8]((body.Clone() as []uint8)!!), clock, start,
             Limits.SessionHostEventDeliveryDeadline, CancellationToken.None, CancellationToken.None) {
             case OutboundEnqueueResult.Queued { target.LastDeliveredSequence = ordinal }

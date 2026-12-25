@@ -29,6 +29,9 @@
     "sessions-002",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.WireCreateReplyPrecedesFilteredSessionEvents"
   ],
+  "02-U033": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.AuthenticatedUnsubscribedConnectionsReceiveOneLifecycleUpdatePerDurableEvent"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
@@ -45,6 +48,10 @@
     "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping",
     "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.RetainedBacklogOverflowFailsClosed",
     "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
+  ],
+  "02-U049": [
+    "xunit:Galaxy.Architecture.Tests.RequestPipelineTests.ScriptedCreatesAlwaysReplyBeforeAnnouncingTheirSession",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConcurrentCreatesFlushOnlyTheirOwnEvents"
   ],
   "03-U007": [
     "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
@@ -113,6 +120,10 @@
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.SkillRefsAreExpandedOrFailWithoutLeakingTheRef",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnavailableSkillBodyFailsFullHistoryWithStructuredError",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnavailableSkillBodyFailsPageButLiveDropsAndReportsOnlyTheReference"
+  ],
+  "03-U079": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConcurrentCreatesFlushOnlyTheirOwnEvents",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateOnlyEmitsStreamingTypesWhenEnabled"
   ],
   "03-U086": [
     "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",

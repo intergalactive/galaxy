@@ -652,6 +652,10 @@ internal class SessionEventCore : IDisposable {
         lock publicationLock { return modifiedAt }
     }
 
+    internal func LastDurableTimestamp() string? {
+        lock stateLock { return if durable.Count == 0 { nil } else { durable[durable.Count - 1].Timestamp } }
+    }
+
     internal func LastSteeringMessageId() string? {
         lock publicationLock { return lastSteeringMessageId }
     }

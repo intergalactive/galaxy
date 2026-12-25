@@ -63,6 +63,7 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
     internal var SkipCustomInstructions bool = true
     internal var SkipEmbeddingRetrieval bool = true
     internal var InfiniteSessions bool = true
+    internal var Streaming bool? = nil
 }
 
 internal sealed class SessionToolState {

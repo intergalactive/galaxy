@@ -12,11 +12,15 @@ import System.Threading.Channels
 import System.Threading.Tasks
 
 internal class SessionEventDelivery(session SessionScope) {
-    private data class Entry(Record RecordedSessionEvent?, Start int64, Barrier TaskCompletionSource? = nil, PayloadBytes int64 = 0)
-    private class Pending(ordinal int64, start int64, body []uint8) {
+    private data class Entry(Record RecordedSessionEvent?, Start int64, Barrier TaskCompletionSource? = nil,
+                             PayloadBytes int64 = 0, EvaluationOnly bool = false)
+    private class Pending(ordinal int64, start int64, body []uint8, id string, type string, ephemeral bool) {
         internal prop Ordinal int64 -> ordinal
         internal prop Start int64 -> start
         internal prop Body []uint8 -> body
+        internal prop Id string -> id
+        internal prop Type string -> type
+        internal prop Ephemeral bool -> ephemeral
         internal var References int32
         internal var FanningOut bool = true
     }
@@ -120,6 +124,17 @@ internal class SessionEventDelivery(session SessionScope) {
         return WaitForDrainAsync(barrier.Task)
     }
 
+    // Unrelated recipients with no writer must not delay a create reply.
+    internal func DrainForCreateAsync() Task {
+        let barrier = NewSignal()
+        lock session.Engine.SessionGate {
+            if stopped || worker == nil || !queue.Writer.TryWrite(Entry(nil, 0, barrier, EvaluationOnly: true)) {
+                return Task.CompletedTask
+            }
+        }
+        return barrier.Task
+    }
+
     internal func DrainAsync() Task {
         lock session.Engine.SessionGate {
             sealedDelivery = true
@@ -178,7 +193,10 @@ internal class SessionEventDelivery(session SessionScope) {
 
     private func ProcessEntry(entry Entry) int64? {
         if let record = entry.Record {
-            if IsCurrent(record, entry.PayloadBytes) { Deliver(record, entry.Start, entry.PayloadBytes) }
+            if IsCurrent(record, entry.PayloadBytes) {
+                Deliver(record, entry.Start, entry.PayloadBytes)
+                if !record.Ephemeral { session.Engine.BroadcastSessionUpdate(record) }
+            }
         }
         lock session.Engine.SessionGate {
             if stopped {
@@ -186,7 +204,10 @@ internal class SessionEventDelivery(session SessionScope) {
                 return nil
             }
             if entry.Record == nil && entry.Barrier == nil { wakeQueued = false }
-            if let barrier = entry.Barrier { barriers.Enqueue(DrainBarrier(evaluated, barrier)) }
+            if let barrier = entry.Barrier {
+                if entry.EvaluationOnly { barrier.SetResult() }
+                else { barriers.Enqueue(DrainBarrier(evaluated, barrier)) }
+            }
             if !TryCheckExpiryLocked() { return nil }
             FlushBatchLocked()
             if stopped { return nil }
@@ -304,6 +325,8 @@ internal class SessionEventDelivery(session SessionScope) {
     internal func FailAtDeadlineLocked() ->
         FailLocked(TimeoutException("Session event delivery did not reach the connection writer in time."))
 
+    internal func FailCreateGateLocked() -> FailLocked(BacklogExceeded())
+
     private func FailLocked(error Exception) {
         if stopped { return }
         lock IdleCommitGate {
@@ -360,7 +383,9 @@ internal class SessionEventDelivery(session SessionScope) {
 
     private func SelectFanout(record RecordedSessionEvent, start int64, payloadBytes int64) Fanout? {
         let host = session.Engine.Process.SessionHost
-        let envelope = session.Route!!.Events.ExternalizeLive(record)
+        let envelope = if session.Engine.Router.FindOutbound(Method) == nil { nil } else {
+            session.Route!!.Events.ExternalizeLive(record)
+        }
         var owner SessionAttachment? = nil
         if envelope != nil {
             host.DispatchRecordedEventCallbacks(session, record, envelope)
@@ -392,7 +417,8 @@ internal class SessionEventDelivery(session SessionScope) {
         }
         OnEncodeForTest?.Invoke()
         let publicEnvelope = envelope!!
-        return Fanout(publicEnvelope, ownerRecipient, recipients, Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope)))
+        return Fanout(publicEnvelope, ownerRecipient, recipients,
+            Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope), record.Id, record.Type, record.Ephemeral))
     }
 
     private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) bool {
@@ -449,7 +475,8 @@ internal class SessionEventDelivery(session SessionScope) {
             }
         }
         // Check the same session-wide deadline at the actual enqueue, not just at the start of the drain.
-        return target.Connection.HandoffSessionEventLocked(target, delivery.Ordinal, delivery.Body, clock, start)
+        return target.Connection.HandoffSessionEventLocked(target, delivery.Ordinal, delivery.Body,
+            delivery.Id, delivery.Type, delivery.Ephemeral, clock, start)
     }
 
     private func OnDeadline() {

@@ -186,12 +186,33 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
     private func ForwardSessionEvent(record RecordedSessionEvent) {
-        if Router.FindOutbound(SessionEventDelivery.Method) == nil { return }
+        if Router.FindOutbound(SessionEventDelivery.Method) == nil &&
+            Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
         let start = Clock.GetTimestamp()
         let payloadBytes = record.DeliveryPayloadBytes
         lock SessionGate {
             if let route = Routes.FindForDelivery(record.Key) {
+                if route.Settings.Streaming == false && CreateEventGate.IsStreamingOnly(record.Type) { return }
                 route.Scope.EventDelivery.OfferLocked(record, start, payloadBytes)
+            }
+        }
+    }
+
+    internal func BroadcastSessionUpdate(record RecordedSessionEvent) {
+        lock SessionGate {
+            if let route = Routes.FindForDelivery(record.Key) {
+                BroadcastLifecycleLocked(route, "session.updated", record.Timestamp)
+            }
+        }
+    }
+
+    private func BroadcastLifecycleLocked(route LiveSession, type string, modifiedTime string) {
+        if Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
+        var body ReadOnlyMemory[uint8]? = nil
+        for connection in Connections.Snapshot() {
+            if connection.ReceivesLifecycleLocked {
+                body ??= SessionLifecycleNotification.Encode(route, type, modifiedTime)
+                connection.HandoffLifecycleLocked(route.Scope, body.Value)
             }
         }
     }
@@ -386,6 +407,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd,
                         creatingClientName)
                     staged.Route = route
+                    route.Settings.Streaming = construction?.Streaming
                     if construction != nil && owner != nil && !owner.IsDirect {
                         staged.AwaitingFirstCreateReplyLocked = dispatch != nil
                         owner.AddCreatedAttachmentLocked(staged, sessionOptions, dispatch, constructing: true,
@@ -439,6 +461,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     let _ = operation?.ClaimRollback()
                     rethrow
                 }
+                BroadcastLifecycleLocked(route, "session.created",
+                    route.Events.LastDurableTimestamp() ?? SessionLifecycleNotification.FormatTime(startedAt))
             }
         }
     }

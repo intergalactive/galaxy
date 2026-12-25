@@ -6,6 +6,66 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+@JsonConverter(typeof(SessionLifecycleEventTypeConverter))
+public partial class SessionLifecycleEventType {
+    public const SessionCreated string = "session.created"
+    public const SessionDeleted string = "session.deleted"
+    public const SessionUpdated string = "session.updated"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionLifecycleEventTypeConverter : JsonConverter[SessionLifecycleEventType] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionLifecycleEventType {
+        return SessionLifecycleEventType(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionLifecycleEventType, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionLifecycleEvent {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type SessionLifecycleEventType?
+
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    public prop SessionId string
+
+    @JsonPropertyName("metadata")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Metadata SessionLifecycleEventMetadata?
+
+    public init() {
+        Type = nil
+        SessionId = ""
+        Metadata = nil
+    }
+}
+
+public partial class SessionLifecycleEventMetadata {
+    @JsonPropertyName("startTime")
+    @JsonPropertyOrder(0)
+    public prop StartTime string
+
+    @JsonPropertyName("modifiedTime")
+    @JsonPropertyOrder(1)
+    public prop ModifiedTime string
+
+    @JsonPropertyName("summary")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Summary string?
+
+    public init() {
+        StartTime = ""
+        ModifiedTime = ""
+        Summary = nil
+    }
+}
+
 public partial class SessionProviderOptions {
     @JsonPropertyName("provider")
     @JsonPropertyOrder(0)
@@ -2249,6 +2309,27 @@ public partial class SessionEventParams {
     }
 }
 
+public partial class SessionLifecycleParams {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type SessionLifecycleEventType?
+
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    public prop SessionId string
+
+    @JsonPropertyName("metadata")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Metadata SessionLifecycleEventMetadata?
+
+    public init() {
+        Type = nil
+        SessionId = ""
+        Metadata = nil
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -2367,6 +2448,10 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionEvent))
 @JsonSerializable(typeof(SessionEventParams))
 @JsonSerializable(typeof(SessionId))
+@JsonSerializable(typeof(SessionLifecycleEvent))
+@JsonSerializable(typeof(SessionLifecycleEventMetadata))
+@JsonSerializable(typeof(SessionLifecycleEventType))
+@JsonSerializable(typeof(SessionLifecycleParams))
 @JsonSerializable(typeof(SessionOfflineConfiguration))
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(StatusGetParams))

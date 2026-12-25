@@ -56,6 +56,15 @@ internal class RequestDispatch {
         }
     }
 
+    internal async func DrainEventGatesAsync(token CancellationToken) Task {
+        for attachment in eventGates {
+            let session = attachment.Session
+            await session.Route!!.Events.DrainAsync().WaitAsync(token).ConfigureAwait(false)
+            await session.EventDelivery.DrainForCreateAsync().WaitAsync(token).ConfigureAwait(false)
+            if session.EventDelivery.HasFailed { throw InvalidOperationException("Session event delivery failed before the create reply.") }
+        }
+    }
+
     internal func DiscardEventGates() {
         AbandonedEventGateCleanup = DiscardEventGatesAsync()
     }
@@ -122,6 +131,9 @@ internal class RequestDispatch {
                 }
                 lock connection.Engine.SessionGate {
                     // Closing releases ownership before the writer necessarily stops accepting replies.
+                    if error == nil {
+                        for attachment in eventGates { attachment.AppendClaimLocked(this, notifications) }
+                    }
                     enqueued = (error != nil || connection.IsOpen()) &&
                         publish(body, error == nil ? notifications : nil, nil)
                     if enqueued && error == nil {
@@ -332,6 +344,7 @@ internal class RequestPipeline {
                 if beforeReply != nil {
                     await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
                 }
+                await dispatch.DrainEventGatesAsync(token).ConfigureAwait(false)
             } catch (rejection RequestRejectedException) {
                 error = rejection.Error
                 hooks.OnRejected?.Invoke(RequestRejection(rejection.Stage, rejection.Error.Code))

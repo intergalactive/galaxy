@@ -99,7 +99,8 @@ public class ProcessScope {
             SessionCreate.Register(registry)
         }
         for route in routes {
-            if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
+            if route.EngineHandled && route.Scope == "clientGlobal" &&
+                route.WireName is (HostEventWire.Method or SessionLifecycleNotification.Method) {
                 registry.RegisterEngineHandled(route.Scope, route.WireName)
             }
             if route.EngineHandled && route.Scope == "clientSession" && route.WireName == SessionEventDelivery.Method {

@@ -51,7 +51,7 @@ internal class SessionAttachment : IDisposable {
     internal let EventRecipient SessionEventRecipient
     internal let CallbackFlags ImmutableHashSet[string]
     internal var LastDeliveredSequence int64
-    private var pendingClaims HashSet[RequestDispatch]?
+    private var pendingClaims Dictionary[RequestDispatch, CreateEventGate]?
     internal prop IsProvisional bool -> pendingClaims != nil
 
     internal init(connection ConnectionScope, session SessionScope, borrowed bool,
@@ -65,16 +65,35 @@ internal class SessionAttachment : IDisposable {
     }
 
     internal func ClaimLocked(dispatch RequestDispatch) {
-        let claims = pendingClaims ?? HashSet[RequestDispatch]()
-        if claims.Contains(dispatch) { return }
+        let claims = pendingClaims ?? Dictionary[RequestDispatch, CreateEventGate]()
+        if claims.ContainsKey(dispatch) { return }
         dispatch.RegisterEventGate(this)
-        let _ = claims.Add(dispatch)
+        // An overlapping adoption can be the first reply to announce this ID.
+        let queue = claims.Values.FirstOrDefault()?.Copy() ?? CreateEventGate()
+        claims.Add(dispatch, queue)
         pendingClaims = claims
         Session.PendingCreateClaimsLocked++
     }
 
+    internal func AppendClaimLocked(dispatch RequestDispatch, frames List[ReadOnlyMemory[uint8]]) {
+        if IsAttached && pendingClaims?.TryGetValue(dispatch, out let queue) == true { queue.AppendTo(frames) }
+    }
+
+    internal func TryGateLocked(body ReadOnlyMemory[uint8], snapshot string? = nil, eventId string? = nil) bool {
+        if let claims = pendingClaims {
+            for queue in claims.Values {
+                if !queue.TryAdd(body, snapshot, eventId) {
+                    Session.EventDelivery.FailCreateGateLocked()
+                    break
+                }
+            }
+            return true
+        }
+        return false
+    }
+
     internal func CommitClaimLocked(dispatch RequestDispatch) bool {
-        if pendingClaims?.Contains(dispatch) != true { return true }
+        if pendingClaims?.ContainsKey(dispatch) != true { return true }
         if !IsAttached { return false }
         Session.PendingCreateClaimsLocked -= pendingClaims!!.Count
         pendingClaims = nil
@@ -768,10 +787,17 @@ internal class ConnectionScope : IDisposable {
         attachments.TryGetValue(target.Session, out let current) && Object.ReferenceEquals(current, target)
 
     internal func HandoffSessionEventLocked(target SessionAttachment, ordinal int64, body []uint8,
-                                            clock TimeProvider?, start int64) bool {
+                                            id string, type string, ephemeral bool, clock TimeProvider?, start int64) bool {
         if !IsEventRecipientLocked(target) || ordinal <= target.LastDeliveredSequence { return true }
+        if target.IsProvisional {
+            if CreateEventGate.Survives(type, ephemeral) {
+                let _ = target.TryGateLocked(ReadOnlyMemory[uint8](body), CreateEventGate.SnapshotKey(type, ephemeral), id)
+            }
+            target.LastDeliveredSequence = ordinal
+            return true
+        }
         let output = writer
-        if output == nil || target.IsProvisional { return false }
+        if output == nil { return false }
         switch output.TryEnqueueForDelivery(ReadOnlyMemory[uint8]((body.Clone() as []uint8)!!), clock, start,
             Limits.SessionHostEventDeliveryDeadline, CancellationToken.None, CancellationToken.None) {
             case OutboundEnqueueResult.Queued { target.LastDeliveredSequence = ordinal }
@@ -782,6 +808,14 @@ internal class ConnectionScope : IDisposable {
             default {}
         }
         return true
+    }
+
+    internal prop ReceivesLifecycleLocked bool -> !IsDirect && authenticated && closeReason == nil
+
+    internal func HandoffLifecycleLocked(session SessionScope, body ReadOnlyMemory[uint8]) {
+        if !ReceivesLifecycleLocked { return }
+        if attachments.TryGetValue(session, out let target) && target.TryGateLocked(body) { return }
+        if let output = writer { let _ = output.TryEnqueue(body) }
     }
 
     // Producers hold the bus lock, so these checks must not take SessionGate.

@@ -44,6 +44,13 @@ public class SystemPromptAssemblerTests {
     }
 
     @Fact
+    public func TrimsSdkAppendSectionAfterIdentity() {
+        let result = Assemble("{\"version\":\"1.2.3\",\"systemMessageContent\":\"    Host instruction.\\u3000\\ufeff\"}")
+        Assert.Equal("<version_information>Version number: 1.2.3</version_information>\n\n\nHost instruction.",
+            result.SystemMessage)
+    }
+
+    @Fact
     public func ModelDisplayCopyIsOneLineOfEightyCharactersBeforeEscaping() {
         let name = "M<\n\"" + String('x', 116)
         let text = Assemble("{\"modelId\":\"vendor/example\",\"modelDisplayName\":" +

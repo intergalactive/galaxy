@@ -17,7 +17,8 @@ platform data are separate caller inputs, not values discovered by the
 assembler or fixed for the life of a session.
 
 Render append sections in order and trim the complete prompt with the shared
-prompt whitespace set. A segment's separator follows its content. Apply the
+prompt whitespace set. Trim runtime instructions before adding their section
+separator. A segment's separator follows its content. Apply the
 same trim to the segment boundaries so concatenating the segments exactly
 reconstructs the semantic text. The append result uses the same text for
 the wire message.
@@ -26,6 +27,7 @@ Render version and model identity, including the escaped model display copy.
 For now the opt-in environment block is an empty marker: platform facts and
 the accompanying prose are unimplemented. Leave other deferred prompt text
 and non-append modes to their owners.
+The empty opt-in block is intentional; rendering its defined facts is deferred.
 
 ## Alternatives Considered
 

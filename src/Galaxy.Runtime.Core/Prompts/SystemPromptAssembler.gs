@@ -29,7 +29,9 @@ internal shared class SystemPromptAssembler {
         AddSection(segments, "tool_intro", nil)
         AddSection(segments, "tool_instructions", nil, "tools")
         AddSection(segments, "custom_instructions", nil)
-        AddSection(segments, "host_system_message_content", input.SystemMessageContent)
+        if let runtimeInstructions = input.SystemMessageContent {
+            AddSection(segments, "host_system_message_content", PromptWhitespace.Trim(runtimeInstructions))
+        }
         AddSection(segments, "selected_agent_instructions", nil)
         AddSection(segments, "final_instructions", nil)
         return Finish(segments)

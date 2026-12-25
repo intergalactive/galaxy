@@ -47,6 +47,25 @@ public class SessionEventDeliveryTests {
     }
 
     @Fact
+    public async func LiveDeliveryPreservesPublicOpaqueNamesAndStripsPrivateOnes() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        using let lease = engine.Process.Redaction.Register("fixture-secret")
+        let _ = await Emit(session, "session.info", "{\"infoType\":\"notification\",\"message\":\"opaque\"," +
+            "\"public\\udC00\":\"fixture-secret\"," +
+            "\"\\u005f_galaxy\\uDFFF\":1,\"__galaxyInternal\":2,\"nested\":{\"__galaxyCaller\":3}}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("session.info", delivered.GetProperty("type").GetString())
+        Assert.Equal("{\"infoType\":\"notification\",\"message\":\"opaque\",\"public\\udC00\":\"******\",\"nested\":{\"__galaxyCaller\":3}}",
+            delivered.GetProperty("data").GetRawText())
+    }
+
+    @Fact
     public async func InitialFanoutReleasesRoutingGateAfterThirtyTwoHandoffs() Task {
         await using let engine = Open()
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
@@ -96,6 +115,28 @@ public class SessionEventDeliveryTests {
 
     private func ReadAttachmentData(data JsonElement) string? ->
         data.GetProperty("attachments")[0].GetProperty("data").GetString()
+
+    @Fact
+    public async func LiveToolResultInlinesAssetPastOpaquePrefixSiblings() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        let _ = await Emit(session, "session.binary_asset",
+            "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}")
+        let _ = await Emit(session, "tool.execution_complete",
+            "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"assetId\":\"asset\"}],\"bina\\ud800ryResultsForLlm\":[]}," +
+            "\"res\\ud800ult\":false}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("tool.execution_complete", delivered.GetProperty("type").GetString())
+        let expected = "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"ok\",\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}]," +
+            "\"bina\\ud800ryResultsForLlm\":[]},\"res\\ud800ult\":false}"
+        Assert.Equal(expected, delivered.GetProperty("data").GetRawText())
+        Assert.Equal(expected, session.Route!!.Events.ReadPublicHistory()[0].Data.GetRawText())
+    }
 
     @Fact
     public async func FiltersStreamingAndExternalizesReferences() Task {

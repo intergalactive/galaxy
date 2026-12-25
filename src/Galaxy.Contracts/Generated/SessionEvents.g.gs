@@ -367,6 +367,183 @@ public partial class AssistantToolRequest {
     }
 }
 
+public partial class AssistantToolRequestMetadata {
+    @JsonPropertyName("rawArguments")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RawArguments string?
+
+    @JsonPropertyName("argumentsTruncated")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ArgumentsTruncated bool?
+
+    public init() {
+        RawArguments = nil
+        ArgumentsTruncated = nil
+    }
+}
+
+public partial class ToolExecutionShellInfo {
+    private var _v_PossiblePaths List[string]?
+    internal var _hasPossiblePaths bool
+    @JsonPropertyName("possiblePaths")
+    @JsonPropertyOrder(0)
+    public prop PossiblePaths List[string]? {
+        get -> _v_PossiblePaths
+        set {
+            _v_PossiblePaths = value
+            _hasPossiblePaths = true
+        }
+    }
+
+    private var _v_HasWriteFileRedirection bool
+    internal var _hasHasWriteFileRedirection bool
+    @JsonPropertyName("hasWriteFileRedirection")
+    @JsonPropertyOrder(1)
+    public prop HasWriteFileRedirection bool {
+        get -> _v_HasWriteFileRedirection
+        set {
+            _v_HasWriteFileRedirection = value
+            _hasHasWriteFileRedirection = true
+        }
+    }
+
+    @JsonPropertyName("displayCommand")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayCommand string?
+
+    public init() {
+        _v_PossiblePaths = nil
+        _hasPossiblePaths = false
+        _v_HasWriteFileRedirection = default(bool)
+        _hasHasWriteFileRedirection = false
+        DisplayCommand = nil
+    }
+}
+
+public partial class ToolExecutionError {
+    private var _v_Message string
+    internal var _hasMessage bool
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(0)
+    public prop Message string {
+        get -> _v_Message
+        set {
+            _v_Message = value
+            _hasMessage = true
+        }
+    }
+
+    @JsonPropertyName("code")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Code string?
+
+    @JsonPropertyName("remediation")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Remediation JsonElement
+
+    public init() {
+        _v_Message = ""
+        _hasMessage = false
+        Code = nil
+        Remediation = default(JsonElement)
+    }
+}
+
+public partial class ToolExecutionFileEdit {
+    private var _v_Kind string
+    internal var _hasKind bool
+    @JsonPropertyName("kind")
+    @JsonPropertyOrder(0)
+    public prop Kind string {
+        get -> _v_Kind
+        set {
+            _v_Kind = value
+            _hasKind = true
+        }
+    }
+
+    @JsonPropertyName("source")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Source string?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Kind = ""
+        _hasKind = false
+        Source = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class ToolExecutionResult {
+    private var _v_Content string
+    internal var _hasContent bool
+    @JsonPropertyName("content")
+    @JsonPropertyOrder(0)
+    public prop Content string {
+        get -> _v_Content
+        set {
+            _v_Content = value
+            _hasContent = true
+        }
+    }
+
+    @JsonPropertyName("detailedContent")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DetailedContent string?
+
+    @JsonPropertyName("contents")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Contents List[JsonElement]?
+
+    @JsonPropertyName("binaryResultsForLlm")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop BinaryResultsForLlm List[JsonElement]?
+
+    @JsonPropertyName("uiResource")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop UiResource JsonElement
+
+    @JsonPropertyName("structuredContent")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop StructuredContent JsonElement
+
+    @JsonPropertyName("mcpResultMeta")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop McpResultMeta JsonElement
+
+    @JsonPropertyName("citableSources")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CitableSources List[JsonElement]?
+
+    public init() {
+        _v_Content = ""
+        _hasContent = false
+        DetailedContent = nil
+        Contents = nil
+        BinaryResultsForLlm = nil
+        UiResource = default(JsonElement)
+        StructuredContent = default(JsonElement)
+        McpResultMeta = default(JsonElement)
+        CitableSources = nil
+    }
+}
+
 @JsonConverter(typeof(MessageAttachmentConverter))
 public sealed partial class MessageAttachment {
     public let Type string
@@ -4704,43 +4881,58 @@ public partial class AssistantMessageData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ToolRequests List[AssistantToolRequest]?
 
-    @JsonPropertyName("reasoningOpaque")
+    @JsonPropertyName("toolRequestMetadata")
     @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolRequestMetadata List[AssistantToolRequestMetadata]?
+
+    @JsonPropertyName("reasoningOpaque")
+    @JsonPropertyOrder(16)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ReasoningOpaque string?
 
     @JsonPropertyName("reasoningBlocks")
-    @JsonPropertyOrder(16)
+    @JsonPropertyOrder(17)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ReasoningBlocks JsonElement
 
     @JsonPropertyName("serverTools")
-    @JsonPropertyOrder(17)
+    @JsonPropertyOrder(18)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ServerTools JsonElement
 
     @JsonPropertyName("citations")
-    @JsonPropertyOrder(18)
+    @JsonPropertyOrder(19)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Citations JsonElement
 
     @JsonPropertyName("chunkIndex")
-    @JsonPropertyOrder(19)
+    @JsonPropertyOrder(20)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ChunkIndex int64?
 
     @JsonPropertyName("chunkCount")
-    @JsonPropertyOrder(20)
+    @JsonPropertyOrder(21)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ChunkCount int64?
 
     @JsonPropertyName("outputTokens")
-    @JsonPropertyOrder(21)
+    @JsonPropertyOrder(22)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop OutputTokens int64?
 
+    @JsonPropertyName("finishReason")
+    @JsonPropertyOrder(23)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop FinishReason string?
+
+    @JsonPropertyName("refusal")
+    @JsonPropertyOrder(24)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Refusal string?
+
     @JsonPropertyName("interrupted")
-    @JsonPropertyOrder(22)
+    @JsonPropertyOrder(25)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Interrupted bool?
 
@@ -4762,6 +4954,7 @@ public partial class AssistantMessageData {
         RequestId = nil
         ClientRequestId = nil
         ToolRequests = nil
+        ToolRequestMetadata = nil
         ReasoningOpaque = nil
         ReasoningBlocks = default(JsonElement)
         ServerTools = default(JsonElement)
@@ -4769,6 +4962,8 @@ public partial class AssistantMessageData {
         ChunkIndex = nil
         ChunkCount = nil
         OutputTokens = nil
+        FinishReason = nil
+        Refusal = nil
         Interrupted = nil
     }
 }
@@ -5017,6 +5212,258 @@ public partial class SystemMessageData {
     }
 }
 
+public partial class ToolExecutionCompleteData {
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(0)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    private var _v_Success bool
+    internal var _hasSuccess bool
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(1)
+    public prop Success bool {
+        get -> _v_Success
+        set {
+            _v_Success = value
+            _hasSuccess = true
+        }
+    }
+
+    @JsonPropertyName("result")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Result ToolExecutionResult?
+
+    @JsonPropertyName("error")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Error ToolExecutionError?
+
+    @JsonPropertyName("isUserRequested")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IsUserRequested bool?
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("interactionId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionId string?
+
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TurnId string?
+
+    @JsonPropertyName("toolUsage")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ToolUsage JsonElement
+
+    @JsonPropertyName("mcpMeta")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop McpMeta JsonElement
+
+    @JsonPropertyName("toolDescription")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ToolDescription JsonElement
+
+    @JsonPropertyName("sandboxed")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Sandboxed bool?
+
+    @JsonPropertyName("shellExecution")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ShellExecution JsonElement
+
+    @JsonPropertyName("fileEdits")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop FileEdits List[ToolExecutionFileEdit]?
+
+    @JsonPropertyName("causalDependencies")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CausalDependencies List[string]?
+
+    @JsonPropertyName("programToolCallId")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProgramToolCallId string?
+
+    @JsonPropertyName("parentToolCallId")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ParentToolCallId string?
+
+    @JsonPropertyName("verifier")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Verifier JsonElement
+
+    @JsonPropertyName("codeIndex")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop CodeIndex JsonElement
+
+    public init() {
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        _v_Success = default(bool)
+        _hasSuccess = false
+        Result = nil
+        Error = nil
+        IsUserRequested = nil
+        Model = nil
+        InteractionId = nil
+        TurnId = nil
+        ToolUsage = default(JsonElement)
+        McpMeta = default(JsonElement)
+        ToolDescription = default(JsonElement)
+        Sandboxed = nil
+        ShellExecution = default(JsonElement)
+        FileEdits = nil
+        CausalDependencies = nil
+        ProgramToolCallId = nil
+        ParentToolCallId = nil
+        Verifier = default(JsonElement)
+        CodeIndex = default(JsonElement)
+    }
+}
+
+public partial class ToolExecutionStartData {
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(0)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    private var _v_ToolName string
+    internal var _hasToolName bool
+    @JsonPropertyName("toolName")
+    @JsonPropertyOrder(1)
+    public prop ToolName string {
+        get -> _v_ToolName
+        set {
+            _v_ToolName = value
+            _hasToolName = true
+        }
+    }
+
+    @JsonPropertyName("arguments")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Arguments JsonElement
+
+    @JsonPropertyName("toolTitle")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolTitle string?
+
+    @JsonPropertyName("readOnly")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReadOnly bool?
+
+    @JsonPropertyName("shellToolInfo")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ShellToolInfo ToolExecutionShellInfo?
+
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TurnId string?
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("mcpServerName")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpServerName string?
+
+    @JsonPropertyName("mcpServerDisplayName")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpServerDisplayName string?
+
+    @JsonPropertyName("mcpToolName")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpToolName string?
+
+    @JsonPropertyName("mcpTransport")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpTransport string?
+
+    @JsonPropertyName("mcpConfigSource")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpConfigSource string?
+
+    @JsonPropertyName("displayVerbatim")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayVerbatim bool?
+
+    @JsonPropertyName("toolDescription")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ToolDescription JsonElement
+
+    @JsonPropertyName("programToolCallId")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProgramToolCallId string?
+
+    public init() {
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        _v_ToolName = ""
+        _hasToolName = false
+        Arguments = default(JsonElement)
+        ToolTitle = nil
+        ReadOnly = nil
+        ShellToolInfo = nil
+        TurnId = nil
+        Model = nil
+        McpServerName = nil
+        McpServerDisplayName = nil
+        McpToolName = nil
+        McpTransport = nil
+        McpConfigSource = nil
+        DisplayVerbatim = nil
+        ToolDescription = default(JsonElement)
+        ProgramToolCallId = nil
+    }
+}
+
 public partial class UserMessageData {
     private var _v_Content string
     internal var _hasContent bool
@@ -5174,6 +5621,8 @@ public sealed partial class SessionEvent {
             case item is SessionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionStartData)
             case item is SessionWarningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionWarningData)
             case item is SystemMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SystemMessageData)
+            case item is ToolExecutionCompleteEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
+            case item is ToolExecutionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolExecutionStartData)
             case item is UserMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.UserMessageData)
             case unknown is UnknownSessionEvent: unknown.rawData
         }
@@ -5184,11 +5633,11 @@ public sealed partial class SessionEvent {
     }
     public func WithDataNode(node JsonNode?) SessionEvent -> WithRawData(ContractWire.ToJsonElement(node))
     public func TransformData(transform Func[JsonNode?, JsonNode?]) SessionEvent {
-        ArgumentNullException.ThrowIfNull(transform)
+        if transform == nil { throw ArgumentNullException("transform") }
         return WithRawData(EventDataTransform.Apply(RawData, transform))
     }
     public func TransformDataObject(transform Action[JsonObject]) SessionEvent {
-        ArgumentNullException.ThrowIfNull(transform)
+        if transform == nil { throw ArgumentNullException("transform") }
         return TransformData(node -> {
             if node == nil || !(node is JsonObject) { throw InvalidOperationException("Event '$Type' data is not a JSON object.") }
             transform(node.AsObject())
@@ -5215,6 +5664,8 @@ public sealed partial class SessionEvent {
             case _ is SessionStartEvent: SessionStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionStartData), cloned)
             case _ is SessionWarningEvent: SessionWarningEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionWarningData), cloned)
             case _ is SystemMessageEvent: SystemMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SystemMessageData), cloned)
+            case _ is ToolExecutionCompleteEvent: ToolExecutionCompleteEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolExecutionCompleteData), cloned)
+            case _ is ToolExecutionStartEvent: ToolExecutionStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolExecutionStartData), cloned)
             case _ is UserMessageEvent: UserMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.UserMessageData), cloned)
             case unknown is UnknownSessionEvent: UnknownSessionEvent(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, "data", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, SessionEventsJsonContext.Default.SessionEventEnvelope) })
         }
@@ -5381,6 +5832,26 @@ public class SystemMessageEvent : SessionEvent {
     }
 }
 
+public class ToolExecutionCompleteEvent : SessionEvent {
+    public let Data ToolExecutionCompleteData
+    public init(envelope SessionEventEnvelope, data ToolExecutionCompleteData) : base(envelope, "tool.execution_complete", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ToolExecutionCompleteData, rawData JsonElement) : base(envelope, "tool.execution_complete", rawData, true) {
+        Data = data
+    }
+}
+
+public class ToolExecutionStartEvent : SessionEvent {
+    public let Data ToolExecutionStartData
+    public init(envelope SessionEventEnvelope, data ToolExecutionStartData) : base(envelope, "tool.execution_start", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ToolExecutionStartData, rawData JsonElement) : base(envelope, "tool.execution_start", rawData, true) {
+        Data = data
+    }
+}
+
 public class UserMessageEvent : SessionEvent {
     public let Data UserMessageData
     public init(envelope SessionEventEnvelope, data UserMessageData) : base(envelope, "user.message", default(JsonElement), false) {
@@ -5428,6 +5899,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "session.start": SessionStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionStartData), raw)
             case "session.warning": SessionWarningEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionWarningData), raw)
             case "system.message": SystemMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SystemMessageData), raw)
+            case "tool.execution_complete": ToolExecutionCompleteEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolExecutionCompleteData), raw)
+            case "tool.execution_start": ToolExecutionStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolExecutionStartData), raw)
             case "user.message": UserMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.UserMessageData), raw)
             default: UnknownSessionEvent(envelope, raw, rawRecord)
         }
@@ -5456,6 +5929,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AssistantIdleData))
 @JsonSerializable(typeof(AssistantMessageData))
 @JsonSerializable(typeof(AssistantToolRequest))
+@JsonSerializable(typeof(AssistantToolRequestMetadata))
 @JsonSerializable(typeof(AssistantTurnEndData))
 @JsonSerializable(typeof(AssistantTurnStartData))
 @JsonSerializable(typeof(LegacyMessageAttachment))
@@ -5530,6 +6004,12 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SessionWarningType))
 @JsonSerializable(typeof(SystemMessageData))
 @JsonSerializable(typeof(SystemMessageMetadata))
+@JsonSerializable(typeof(ToolExecutionCompleteData))
+@JsonSerializable(typeof(ToolExecutionError))
+@JsonSerializable(typeof(ToolExecutionFileEdit))
+@JsonSerializable(typeof(ToolExecutionResult))
+@JsonSerializable(typeof(ToolExecutionShellInfo))
+@JsonSerializable(typeof(ToolExecutionStartData))
 @JsonSerializable(typeof(UserMessageData))
 @JsonSerializable(typeof(WorkingDirectoryContext))
 public partial class SessionEventsJsonContext : JsonSerializerContext { }

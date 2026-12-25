@@ -130,34 +130,36 @@ internal class StreamingChunkBuilder(streamingId string) {
             hiddenReasoning: hidden, toolCallDeltas: tools, phase: phase)
     }
 
-    private const Replacement string = "\uFFFD"
+    shared {
+        private const Replacement string = "\uFFFD"
 
-    private func TakeReplacement(ref pending char) string? {
-        if pending == '\0' { return nil }
-        pending = '\0'
-        return Replacement
-    }
-
-    private func CompleteScalars(text string?, ref pending char) string? {
-        if text == nil || text.Length == 0 { return text }
-        var value = if pending == '\0' { text } else { pending.ToString() + text }
-        // Hold a terminal high surrogate until the next delta or a boundary.
-        pending = '\0'
-        if char.IsHighSurrogate(value[value.Length - 1]) {
-            pending = value[value.Length - 1]
-            value = value.Substring(0, value.Length - 1)
+        internal func TakeReplacement(ref pending char) string? {
+            if pending == '\0' { return nil }
+            pending = '\0'
+            return Replacement
         }
-        if value.Length == 0 { return nil }
-        for var i = 0; i < value.Length; i++ {
-            if !char.IsSurrogate(value[i]) { continue }
-            if char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) {
-                i++
-                continue
+
+        internal func CompleteScalars(text string?, ref pending char) string? {
+            if text == nil || text.Length == 0 { return text }
+            var value = if pending == '\0' { text } else { pending.ToString() + text }
+            // Hold a terminal high surrogate until the next delta or a boundary.
+            pending = '\0'
+            if char.IsHighSurrogate(value[value.Length - 1]) {
+                pending = value[value.Length - 1]
+                value = value.Substring(0, value.Length - 1)
             }
-            // Apply the same UTF-8 replacement to emitted text and its byte count.
-            return Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(value))
+            if value.Length == 0 { return nil }
+            for var i = 0; i < value.Length; i++ {
+                if !char.IsSurrogate(value[i]) { continue }
+                if char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) {
+                    i++
+                    continue
+                }
+                // Apply the same UTF-8 replacement to emitted text and its byte count.
+                return Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(value))
+            }
+            return value
         }
-        return value
     }
 
     private func ByteCount(text string?) int64 -> if text == nil { 0 } else { Encoding.UTF8.GetByteCount(text) }

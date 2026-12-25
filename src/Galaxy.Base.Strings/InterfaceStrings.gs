@@ -32,6 +32,8 @@ public shared class StringKeys {
     public let S16_008 string = "S16-008"
     public let S16_009 string = "S16-009"
     public let S16_012 string = "S16-012"
+    public let S16_015 string = "S16-015"
+    public let S16_016 string = "S16-016"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
     public let S16_024 string = "S16-024"
@@ -44,9 +46,16 @@ public shared class StringKeys {
     public let S16_033 string = "S16-033"
     public let S16_034 string = "S16-034"
     public prop S18_009 string -> "S18-009"
+    public prop S18_010 string -> "S18-010"
+    public prop S18_014 string -> "S18-014"
+    public prop S18_017 string -> "S18-017"
+    public prop S18_018 string -> "S18-018"
     public prop S18_019 string -> "S18-019"
+    public prop S18_020 string -> "S18-020"
+    public prop S18_021 string -> "S18-021"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
+    public prop S18_057 string -> "S18-057"
     public let SX_019 string = "SX-019"
     public let SX_045 string = "SX-045"
 }
@@ -217,6 +226,8 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_008, "Runtime connection closed during startup"),
         StringEntry(StringKeys.S16_009, "Client disconnected during session initialization"),
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_015, "Session disconnected while waiting for a response"),
+        StringEntry(StringKeys.S16_016, "Session disconnected while waiting for a structured response"),
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
         StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),
@@ -236,13 +247,23 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_009, "These entries identify other sessions; they are not approvals or messages. Use session-messaging tools only when the user asks. Never resolve a session by its title if it was renamed or is unavailable."),
+        StringEntry(StringKeys.S18_010, "[<mime type> omitted: the model reads PNG, JPEG, WebP and GIF images only]",
+            "", []SlotBinding{SlotBinding("mime type", "mime type")}),
+        StringEntry(StringKeys.S18_014, "[<mime type> omitted: the model reads PNG, JPEG, WebP and GIF images only; also recorded as <omitted reason>]",
+            "", []SlotBinding{SlotBinding("mime type", "mime type"), SlotBinding("omitted reason", "omitted reason")}),
+        StringEntry(StringKeys.S18_017, "The user executed a shell command directly in their terminal (<exit status>).",
+            "", []SlotBinding{SlotBinding("exit status", "exit status")}),
+        StringEntry(StringKeys.S18_018, "Command failed"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
-        StringEntry("S18-021", "{contract}",
+        StringEntry(StringKeys.S18_020, "Tool call failed: the tool name is missing or empty. Retry with a registered tool name. Arguments: <raw arguments>",
+            "", []SlotBinding{SlotBinding("raw arguments", "raw arguments")}),
+        StringEntry(StringKeys.S18_021, "{contract}",
             "The output-token budget ran out while generating the arguments for '<tool name>', so the incomplete arguments were discarded. " +
             "**The tool call did not run, and nothing changed.** " +
             "Do not repeat the identical call, because it would be cut off again. " +
             "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
+        StringEntry(StringKeys.S18_057, "The model returned no content because the response was blocked by content filtering."),
         StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
             "Preview (first <n> chars):\n<preview>",
             "Use <grep tool name> (search), head/tail (beginning or end), view with view_range (selected sections), " +

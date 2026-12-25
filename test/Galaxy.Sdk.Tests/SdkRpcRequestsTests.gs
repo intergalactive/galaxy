@@ -13,6 +13,24 @@ import Xunit
 
 public class SdkRpcRequestsTests {
     @Fact
+    public async func UnreadableErrorDataMemberDoesNotHideTheLastRemoteStack() Task {
+        let peer = RequestPeer(FramingKind.ContentLength)
+        try {
+            let call = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
+            let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
+            let data = "{\"stack\":\"first\",\"stack\":\"remote\",\"\\uD800extension\":0}"
+            await peer.SendRawAsync(FramingKind.ContentLength, "{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                ",\"error\":{\"code\":-32001,\"message\":\"remote error\",\"data\":" + data + "}}")
+
+            let failure = await Assert.ThrowsAsync[GalaxyRpcException](() -> call.WaitAsync(peer.Deadline))
+            Assert.Equal(-32001, failure.Code)
+            Assert.Equal("remote error", failure.Message)
+            Assert.Equal("remote", failure.StackTrace)
+            Assert.Equal(data, failure.Data!!.GetRawText())
+        } finally { await peer.FinishAsync() }
+    }
+
+    @Fact
     public async func ExitAtWriteAdmissionStopsWritesWithoutClosingReader() Task {
         var exited = false
         let flush = SdkFlushGate()

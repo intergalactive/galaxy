@@ -1,0 +1,87 @@
+package Galaxy.Runtime.Core.Events
+
+import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Buffers.Text
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Globalization
+import System.Text.Json
+
+internal class ToolResultProjection {
+    shared {
+        private const DefaultInlineBytes int32 = 10 * 1024 * 1024
+
+        internal func Render(data JsonElement, inlineLimit int32 = DefaultInlineBytes) MessageContent {
+            let success = ProjectionField.Flag(data, "success") == true
+            let result = ProjectionField.Member(data, "result")
+            let error = ProjectionField.Member(data, "error")
+            let text = ModelConversation.ToolResultText(success, ProjectionField.Text(result, "content"),
+                ProjectionField.Text(error, "message"))
+            let binaries = ProjectionField.Member(result, "binaryResultsForLlm")
+            if !success || binaries.ValueKind != JsonValueKind.Array || binaries.GetArrayLength() == 0 {
+                return TextContent(text)
+            }
+
+            let images = ImmutableList.CreateBuilder[ContentPart]()
+            let lines = List[string]()
+            if text != "" { lines.Add(text) }
+            for entry in binaries.EnumerateArray() {
+                let mime = ProjectionField.Text(entry, "mimeType")?.ToLowerInvariant() ?? ""
+                if mime == "application/pdf" {
+                    lines.Add("[application/pdf omitted: the model cannot read documents in tool results]")
+                    continue
+                }
+                if !mime.StartsWith("image/", StringComparison.Ordinal) { continue }
+                let reason = ProjectionField.Text(entry, "omittedReason")
+                if mime is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif") ||
+                    reason == "unsupported_format" {
+                    lines.Add(if !string.IsNullOrEmpty(reason) {
+                        InterfaceStrings.Format(StringKeys.S18_014,
+                            []StringSlot{StringSlot("mime type", mime), StringSlot("omitted reason", reason)})
+                    } else { InterfaceStrings.Format(StringKeys.S18_010, []StringSlot{StringSlot("mime type", mime)}) })
+                    continue
+                }
+                let bytes = ProjectionField.Text(entry, "data")
+                var length = 0
+                let valid = bytes != nil && Base64.IsValid(bytes, out length)
+                let declared = ProjectionField.Member(entry, "byteLength")
+                let size = if valid { int64(length) }
+                    else if declared.ValueKind == JsonValueKind.Number && declared.TryGetInt64(out let recorded) { recorded }
+                    else { 0L }
+                if reason == "too_large" || size > inlineLimit {
+                    lines.Add("[$mime omitted: ${Size(size)} exceeds the ${Size(inlineLimit)} inline limit]")
+                } else if reason == "asset_unavailable" || !valid {
+                    lines.Add("[$mime omitted: ${Size(size)} binary asset unavailable]")
+                } else {
+                    images.Add(ImagePart("data:$mime;base64,$bytes", nil))
+                }
+            }
+            if lines.Count != 0 { images.Insert(0, TextPart(string.Join("\n", lines))) }
+            return PartsContent(images.ToImmutable())
+        }
+
+        internal func RenderUserShell(data JsonElement, command string?) TextContent {
+            let success = ProjectionField.Flag(data, "success") == true
+            let status = if success { "exit code 0" } else { "non-zero exit code" }
+            let introduction = InterfaceStrings.Format(StringKeys.S18_017, []StringSlot{StringSlot("exit status", status)})
+            let commandLine = if string.IsNullOrEmpty(command) { "Command: <unknown>" } else { "Command:\n$command" }
+            let error = ProjectionField.Text(ProjectionField.Member(data, "error"), "message")
+            let output = if success { ProjectionField.Text(ProjectionField.Member(data, "result"), "content") ?? "" }
+                else if !string.IsNullOrEmpty(error) { error } else { InterfaceStrings.Format(StringKeys.S18_018) }
+            return TextContent("<user_shell_command_output>\n$introduction\n\n$commandLine\n\nOutput:\n$output\n</user_shell_command_output>")
+        }
+
+        private func Size(bytes int64) string {
+            let units = []string{"bytes", "KB", "MB", "GB", "TB", "PB", "EB"}
+            var value = double(bytes)
+            var unit = 0
+            while value >= 1024 && unit < units.Length - 1 {
+                value /= 1024
+                unit++
+            }
+            return value.ToString("F2", CultureInfo.InvariantCulture) + " " + units[unit]
+        }
+    }
+}

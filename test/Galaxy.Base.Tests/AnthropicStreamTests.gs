@@ -306,6 +306,47 @@ public class AnthropicStreamTests {
     }
 
     @Theory
+    @InlineData("text")
+    @InlineData("thinking")
+    public func JoinsSurrogatesWithinInterleavedBlocks(kind string) {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let block = ",\"content_block\":{\"type\":\"" + kind + "\",\"" + kind + "\":\"\"}}"
+        let delta = ",\"delta\":{\"type\":\"" + kind + "_delta\",\"" + kind + "\":\""
+        let output = (chunk StreamingChunk) -> if kind == "text" { chunk.Content } else { chunk.ReasoningContent }
+        let _ = Event(reducer, "content_block_start", "{\"index\":0" + block)
+        let high = Assert.Single(Event(reducer, "content_block_delta", "{\"index\":0" + delta + "\\uD83D\"}}"))
+        Assert.Null(output(high))
+        let _ = Event(reducer, "content_block_start", "{\"index\":1" + block)
+        let next = Assert.Single(Event(reducer, "content_block_delta", "{\"index\":1" + delta + "x\\uD83D\"}}"))
+        Assert.Equal("x", output(next))
+        let repair = Assert.Single(Event(reducer, "content_block_stop", "{\"index\":1}"))
+        Assert.Equal("\uFFFD", output(repair))
+        Assert.False(repair.TokenEvent)
+        let low = Assert.Single(Event(reducer, "content_block_delta", "{\"index\":0" + delta + "\\uDE00\"}}"))
+        Assert.Equal("😀", output(low))
+        Assert.Empty(Event(reducer, "content_block_stop", "{\"index\":0}"))
+        Assert.Empty(Event(reducer, "message_stop", "{}"))
+    }
+
+    @Fact
+    public func JoinsTextSurrogateAcrossBlockStartAndDelta() {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let initial = Assert.Single(Event(reducer, "content_block_start",
+            "{\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"A\\uD83D\"}}"))
+        Assert.Equal("A", initial.Content)
+        let delta = Assert.Single(Event(reducer, "content_block_delta",
+            "{\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\uDE00B\"}}"))
+        Assert.Equal("😀B", delta.Content)
+        Assert.Empty(Event(reducer, "content_block_stop", "{\"index\":0}"))
+        Assert.Empty(Event(reducer, "message_stop", "{}"))
+        let result = reducer.Finish()
+        Assert.Equal("A😀B", Assert.IsType[TextContent](result.Completion.Choices[0].Message.Content).Value)
+        Assert.Equal("A😀B", result.WireResponse.GetProperty("content")[0].GetProperty("text").GetString())
+    }
+
+    @Theory
     @InlineData("tool_use")
     @InlineData("server_tool_use")
     public func JoinsToolInputSurrogatesAcrossDeltas(kind string) {

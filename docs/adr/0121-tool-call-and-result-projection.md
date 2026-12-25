@@ -46,6 +46,12 @@ call IDs.
   an exact-turn completion can reopen a fully answered provisional group.
   A result cannot answer a call with a different explicit turn. Successes
   only answer executable occurrences.
+  Keep the call keys and known scopes of rejected durable assistant records
+  in the projection, including when later live events extend it. A result
+  must rule out every rejected scope for its key. For those keys, a turn ID
+  alone cannot break a tie between separate occurrences of the same turn ID.
+  For keys without a rejected occurrence, interaction-only results can pair in
+  order within a single issuing assistant message, but not across messages.
   Keep precomputed results provisional until a durable completion matches.
   At a replayed resume boundary, synthesize placeholders unless work is
   still active or will continue. A late durable result replaces the

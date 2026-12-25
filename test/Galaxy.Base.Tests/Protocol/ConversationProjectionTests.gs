@@ -940,6 +940,86 @@ public class ConversationProjectionTests {
         } else { Assert.Empty(durable) }
     }
 
+    @Fact
+    public func PayloadRejectionProtectsPendingCallsDuringReplayAndLaterApply() {
+        let reader = EventEnvelopeReader()
+        let older = ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"older\",\"content\":\"older\"," +
+            "\"interactionId\":\"older\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}")
+        let rejected = ReplayRecord(reader, 1, "assistant.message", "{\"content\":\"missing message ID\",\"turnId\":\"skipped\"," +
+            "\"interactionId\":\"skipped\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}")
+        let late = ReplayRecord(reader, 2, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"skipped\"," +
+            "\"success\":true,\"result\":{\"content\":\"wrong result\"}}")
+        Assert.Equal(RecordClassification.Invalid, rejected.Classification)
+        Assert.Null(rejected.Envelope)
+        Assert.Single(ConversationReducer.ReplayDurable([]RecordReadResult{older, rejected, late}).ChatMessages)
+        let state = ConversationReducer.ReplayDurable([]RecordReadResult{older, rejected})
+        Assert.Same(state, ConversationReducer.Apply(state, late.Envelope!!))
+
+        let next = Apply(state, "tool.execution_complete", "{\"toolCallId\":\"x\",\"interactionId\":\"older\"," +
+            "\"success\":true,\"result\":{\"content\":\"right result\"}}")
+        Assert.Equal("right result", Assert.IsType[TextContent](next.ChatMessages[1].Content).Value)
+        Assert.Same(Assert.Single(state.ChatMessages[0].ToolCalls!!), next.ChatMessages[1].PairedCall)
+    }
+
+    @Theory
+    @InlineData("first", true)
+    @InlineData("second", false)
+    public func ReplayTurnOnlyCompletionCannotChooseBetweenReusedTurnOccurrences(firstInteraction string, canDisambiguate bool) {
+        let reader = EventEnvelopeReader()
+        let call = "{\"toolCallId\":\"x\",\"name\":\"read\"}"
+        let records = []RecordReadResult{
+            ReplayRecord(reader, 0, "assistant.turn_start", "{\"turnId\":\"0\",\"interactionId\":\"$firstInteraction\"}"),
+            ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"first\",\"content\":\"first\",\"toolRequests\":[$call]}"),
+            ReplayRecord(reader, 2, "assistant.turn_end", "{\"turnId\":\"0\"}"),
+            ReplayRecord(reader, 3, "assistant.message", "{\"content\":\"skip\",\"turnId\":\"1\",\"toolRequests\":[$call]}"),
+            ReplayRecord(reader, 4, "assistant.turn_start", "{\"turnId\":\"0\",\"interactionId\":\"second\"}"),
+            ReplayRecord(reader, 5, "assistant.message", "{\"messageId\":\"second\",\"content\":\"second\",\"toolRequests\":[$call,$call]}"),
+            ReplayRecord(reader, 6, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"success\":true," +
+                "\"result\":{\"content\":\"ambiguous\"}}"),
+            ReplayRecord(reader, 7, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"interactionId\":\"second\"," +
+                "\"success\":true,\"result\":{\"content\":\"one\"}}"),
+            ReplayRecord(reader, 8, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"interactionId\":\"second\"," +
+                "\"success\":true,\"result\":{\"content\":\"two\"}}")
+        }
+        Assert.Equal(RecordClassification.Invalid, records[3].Classification)
+        let state = ConversationReducer.ReplayDurable(records)
+        Assert.Equal(if canDisambiguate { 4 } else { 2 }, state.ChatMessages.Count)
+        if canDisambiguate {
+            Assert.Equal("one", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+            Assert.Equal("two", Assert.IsType[TextContent](state.ChatMessages[3].Content).Value)
+            Assert.Same(state.ChatMessages[1].ToolCalls!![0], state.ChatMessages[2].PairedCall)
+            Assert.Same(state.ChatMessages[1].ToolCalls!![1], state.ChatMessages[3].PairedCall)
+        }
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func ReplayInteractionOnlySuccessUsesIssueOrderWithinOneAssistantMessage(oneMessage bool) {
+        let reader = EventEnvelopeReader()
+        let call = "{\"toolCallId\":\"x\",\"name\":\"read\"}"
+        let records = List[RecordReadResult]()
+        let requests = if oneMessage { "$call,$call" } else { call }
+        records.Add(ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"first\",\"content\":\"first\"," +
+            "\"interactionId\":\"current\",\"toolRequests\":[$requests]}"))
+        if !oneMessage {
+            records.Add(ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"second\",\"content\":\"second\"," +
+                "\"interactionId\":\"current\",\"toolRequests\":[$call]}"))
+        }
+        records.Add(ReplayRecord(reader, 2, "tool.execution_complete", "{\"toolCallId\":\"x\",\"interactionId\":\"current\"," +
+            "\"success\":true,\"result\":{\"content\":\"one\"}}"))
+        records.Add(ReplayRecord(reader, 3, "tool.execution_complete", "{\"toolCallId\":\"x\",\"interactionId\":\"current\"," +
+            "\"success\":true,\"result\":{\"content\":\"two\"}}"))
+        let state = ConversationReducer.ReplayDurable(records)
+        Assert.Equal(if oneMessage { 3 } else { 2 }, state.ChatMessages.Count)
+        if oneMessage {
+            Assert.Equal("one", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+            Assert.Equal("two", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+            Assert.Same(state.ChatMessages[0].ToolCalls!![0], state.ChatMessages[1].PairedCall)
+            Assert.Same(state.ChatMessages[0].ToolCalls!![1], state.ChatMessages[2].PairedCall)
+        }
+    }
+
     private func ReplayRecord(reader EventEnvelopeReader, position int32, kind string, data string) RecordReadResult {
         let suffix = position.ToString("D12", CultureInfo.InvariantCulture)
         let raw = "{\"type\":\"$kind\",\"id\":\"37cdf192-b100-4280-a59d-$suffix\"," +

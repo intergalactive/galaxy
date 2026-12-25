@@ -2,6 +2,8 @@ package Galaxy.Runtime.Core.Events
 
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
+import System.Linq
 import System.Text.Json
 
 internal data class ReplayToolScope(TurnId string?, InteractionId string?) {
@@ -27,21 +29,17 @@ internal data class ReplayToolScope(TurnId string?, InteractionId string?) {
 
 internal data class RejectedAssistantTools(Scope ReplayToolScope, Keys IReadOnlyList[ToolPairKey]) {
     shared {
-        internal func Read(data JsonElement, requests IReadOnlyList[JsonElement]) RejectedAssistantTools? {
-            var invalid = false
-            for request in requests {
-                if string.IsNullOrEmpty(ProjectionField.Text(request, "toolCallId")) {
-                    invalid = true
-                    break
-                }
+        internal func Read(data JsonElement, requests IReadOnlyList[JsonElement], requireInvalidId bool = false) RejectedAssistantTools? {
+            if requireInvalidId && !requests.Any(request -> string.IsNullOrEmpty(ProjectionField.Text(request, "toolCallId"))) {
+                return nil
             }
-            if !invalid { return nil }
             let keys = List[ToolPairKey]()
             if ProjectionField.Flag(data, "interrupted") != true {
                 for request in requests {
-                    let id = ProjectionField.Text(request, "toolCallId")
-                    if !string.IsNullOrEmpty(id) {
-                        keys.Add(ToolPairKey(id, ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId")))
+                    if let id = ProjectionField.Text(request, "toolCallId") {
+                        if id != "" {
+                            keys.Add(ToolPairKey(id, ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId")))
+                        }
                     }
                 }
             }
@@ -50,18 +48,19 @@ internal data class RejectedAssistantTools(Scope ReplayToolScope, Keys IReadOnly
     }
 }
 
-internal sealed class ReplayToolIntake {
-    private let rejected Dictionary[ToolPairKey, HashSet[ReplayToolScope]] = Dictionary[ToolPairKey, HashSet[ReplayToolScope]]()
+internal sealed class ReplayToolIntake(rejected ImmutableDictionary[ToolPairKey, ImmutableHashSet[ReplayToolScope]]) {
+    shared {
+        internal let Empty ReplayToolIntake = ReplayToolIntake(ImmutableDictionary[ToolPairKey, ImmutableHashSet[ReplayToolScope]].Empty)
+    }
 
-    internal func Reject(assistant RejectedAssistantTools, active ReplayToolScope?) {
+    internal func Reject(assistant RejectedAssistantTools, active ReplayToolScope?) ReplayToolIntake {
         let correlation = assistant.Scope.Within(active)
+        var index = rejected
         for key in assistant.Keys {
-            if !rejected.TryGetValue(key, out var scopes) {
-                scopes = HashSet[ReplayToolScope]()
-                rejected.Add(key, scopes)
-            }
-            let _ = scopes.Add(correlation)
+            let scopes = index.GetValueOrDefault(key) ?? ImmutableHashSet[ReplayToolScope].Empty
+            index = index.SetItem(key, scopes.Add(correlation))
         }
+        return ReplayToolIntake(index)
     }
 
     internal func HasRejected(key ToolPairKey) bool -> rejected.ContainsKey(key)

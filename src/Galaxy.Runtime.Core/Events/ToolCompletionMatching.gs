@@ -6,7 +6,7 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Linq
 
-internal data class PendingToolCall(Call ToolCall, TurnId string?, IssuedAt int64, InteractionId string?, Phase object?)
+internal data class PendingToolCall(Call ToolCall, TurnId string?, IssuedAt int64, InteractionId string?, Phase object?, TurnOccurrence object?)
 internal data class PendingToolCompletion(Result CanonicalMessage, TurnId string?, Success bool, ArrivedAt int64,
                                           Candidates ImmutableHashSet[ToolCall], CrossesTurns bool)
 internal data class PendingToolGroup(Calls ImmutableList[PendingToolCall], Completions ImmutableList[PendingToolCompletion],
@@ -25,8 +25,9 @@ internal data class PendingToolMatches(Groups ImmutableDictionary[int64, Pending
             ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]].Empty, ImmutableHashSet[int64].Empty, 0, 0, 0)
     }
 
-    internal func Issue(call ToolCall, turnId string?, interactionId string? = nil, phase object? = nil) PendingToolMatches ->
-        Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount, interactionId, phase)),
+    internal func Issue(call ToolCall, turnId string?, interactionId string? = nil, phase object? = nil,
+                        turnOccurrence object? = nil) PendingToolMatches ->
+        Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount, interactionId, phase, turnOccurrence)),
             ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty)) with { IssuedCount = IssuedCount + 1 }
 
     internal func GroupIdsInTurn(turnId string?) ImmutableHashSet[int64] ->
@@ -66,7 +67,7 @@ internal class ToolCompletionMatching {
     shared {
         internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
                                history ImmutableList[CanonicalMessage], interactionId string? = nil,
-                               requireExactTurn bool = false) (PendingToolMatches, ImmutableList[CanonicalMessage], int32, int64) {
+                               strict bool = false) (PendingToolMatches, ImmutableList[CanonicalMessage], int32, int64) {
             let affected = List[PendingToolGroup]()
             var visited = 0
             var hasExact = false
@@ -74,39 +75,39 @@ internal class ToolCompletionMatching {
             let primary = if turnId == nil { batch.Groups.Values } else { exact.Select(id -> batch.Groups[id]) }
             for group in primary {
                 visited++
-                if !CanAffect(group, turnId, interactionId, success, requireExactTurn) { continue }
+                if !CanAffect(group, turnId, interactionId, success, strict) { continue }
                 affected.Add(group)
                 if turnId != nil {
                     hasExact = hasExact || group.Calls.Exists(call -> call.TurnId == turnId &&
-                        Compatible(call, turnId, interactionId, success, requireExactTurn))
+                        Compatible(call, turnId, interactionId, success, strict))
                 }
             }
             // Turnless calls connected to the tagged turn are already in its groups.
-            if turnId != nil && !hasExact && !requireExactTurn {
+            if turnId != nil && !hasExact && !strict {
                 for id in batch.GroupIdsInTurn(nil) {
                     if exact.Contains(id) { continue }
                     visited++
                     let group = batch.Groups[id]
-                    if CanAffect(group, turnId, interactionId, success, requireExactTurn) { affected.Add(group) }
+                    if CanAffect(group, turnId, interactionId, success, strict) { affected.Add(group) }
                 }
             }
             if affected.Count == 0 { return (batch, history, visited, 0) }
 
-            var interactionMatch PendingToolCall? = nil
+            var interactionMatches ([]PendingToolCall)? = nil
             if turnId == nil && interactionId != nil {
                 let compatible = affected.SelectMany(group -> group.Calls)
-                    .Where(call -> Compatible(call, turnId, interactionId, success, requireExactTurn))
-                let selected = InteractionOccurrence(compatible, success)
+                    .Where(call -> Compatible(call, turnId, interactionId, success, strict)).ToArray()
+                let selected = InteractionOccurrences(compatible, success, strict)
                 if selected == nil { return (batch, history, visited, 0) }
-                interactionMatch = selected
-                let _ = affected.RemoveAll(group -> !group.Calls.Contains(selected))
+                interactionMatches = selected
+                if selected.Length == 1 { let _ = affected.RemoveAll(group -> !group.Calls.Contains(selected[0])) }
             }
+            let calls = affected.SelectMany(group -> group.Calls).OrderBy(call -> call.IssuedAt).ToArray()
+            let eligible = interactionMatches ?? calls.Where(call -> Compatible(call, turnId, interactionId, success, strict)).ToArray()
+            if strict && turnId != nil && !OneTurnOccurrence(eligible) { return (batch, history, visited, 0) }
             var untouched = batch
             for group in affected { untouched = untouched.Remove(group) }
-            let calls = affected.SelectMany(group -> group.Calls).OrderBy(call -> call.IssuedAt).ToArray()
             let completions = affected.SelectMany(group -> group.Completions).OrderBy(result -> result.ArrivedAt).ToList()
-            let eligible = if interactionMatch != nil { []PendingToolCall{interactionMatch} }
-                else { calls.Where(call -> Compatible(call, turnId, interactionId, success, requireExactTurn)).ToArray() }
             let candidates = eligible.Select(call -> call.Call).ToImmutableHashSet[ToolCall](ReferenceEqualityComparer.Instance)
             let firstTurn = eligible[0].TurnId
             completions.Add(PendingToolCompletion(message, turnId, success, batch.CompletionCount, candidates,
@@ -129,24 +130,47 @@ internal class ToolCompletionMatching {
             (turnId == nil || call.TurnId == turnId || (!requireExactTurn && call.TurnId == nil)) &&
             (interactionId == nil || call.InteractionId == nil || call.InteractionId == interactionId)
 
-        private func InteractionOccurrence(calls IEnumerable[PendingToolCall], success bool) PendingToolCall? {
-            var first PendingToolCall? = nil
-            var failure PendingToolCall? = nil
-            var multiple = false
-            for call in calls {
-                // An unscoped occurrence may belong to this interaction too.
-                if call.InteractionId == nil { return nil }
-                if first == nil { first = call }
-                else {
-                    if success || first.Phase == nil || !object.ReferenceEquals(first.Phase, call.Phase) { return nil }
-                    multiple = true
+        private func SamePhase(first PendingToolCall, other PendingToolCall) bool ->
+            first.Phase != nil && object.ReferenceEquals(first.Phase, other.Phase)
+
+        private func OneTurnOccurrence(calls []PendingToolCall) bool {
+            let first = calls[0]
+            var occurrence = first.TurnOccurrence
+            var interaction = first.InteractionId
+            for i in 1 ... calls.Length {
+                let call = calls[i]
+                if (occurrence != nil && call.TurnOccurrence != nil && !object.ReferenceEquals(occurrence, call.TurnOccurrence)) ||
+                    (interaction != nil && call.InteractionId != nil && interaction != call.InteractionId) {
+                    return false
                 }
-                if call.Call.PrecomputedFailure != nil {
+                occurrence = occurrence ?? call.TurnOccurrence
+                interaction = interaction ?? call.InteractionId
+                if SamePhase(first, call) ||
+                    (first.TurnOccurrence != nil && object.ReferenceEquals(first.TurnOccurrence, call.TurnOccurrence)) ||
+                    (first.InteractionId != nil && first.InteractionId == call.InteractionId) { continue }
+                return false
+            }
+            return true
+        }
+
+        private func InteractionOccurrences(calls []PendingToolCall, success bool, strict bool) ([]PendingToolCall)? {
+            let first = calls[0]
+            // An unscoped occurrence may belong to this interaction too.
+            if first.InteractionId == nil { return nil }
+            if calls.Length == 1 { return calls }
+            for i in 1 ... calls.Length {
+                if calls[i].InteractionId == nil || !SamePhase(first, calls[i]) { return nil }
+            }
+            var failure PendingToolCall? = nil
+            if !success {
+                for call in calls {
+                    if call.Call.PrecomputedFailure == nil { continue }
                     if failure != nil { return nil }
                     failure = call
                 }
             }
-            return if multiple { failure } else { first }
+            if failure != nil { return []PendingToolCall{failure} }
+            return if strict { nil } else { calls }
         }
 
         private func Eligible(call PendingToolCall, result PendingToolCompletion) bool -> result.Candidates.Contains(call.Call)

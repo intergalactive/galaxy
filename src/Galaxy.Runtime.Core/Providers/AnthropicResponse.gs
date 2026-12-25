@@ -69,7 +69,7 @@ internal class AnthropicResponse {
                         (block.Unclosed || block.MissingInput || call.Status == ToolArgumentStatus.Repaired)
                     let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
                     if incomplete { salvagedIds.Add(call.Call.Id) }
-                    if atLimit && incomplete {
+                    if atLimit && incomplete && !repairName {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
                     }
                     if (atLimit && incomplete) || repairName {

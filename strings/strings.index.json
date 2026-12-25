@@ -3088,6 +3088,15 @@
       ]
     },
     {
+      "id": "S06-093",
+      "slots": {},
+      "parts": [
+        {
+          "text": "The selected model and available tools cannot satisfy the required tool choice."
+        }
+      ]
+    },
+    {
       "id": "S07-001",
       "slots": {},
       "parts": [

@@ -12,7 +12,6 @@ import System.Text.Json
 internal data class HistoryPreparationOptions(Wire string, ProviderType string, WireModel string, Vision bool,
                                               CustomTools bool = false,
                                               IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard,
-                                              InlineSystem bool = false,
                                               SourceProviderType Func[string, string?]? = nil)
 
 internal shared class HistoryPreparation {
@@ -99,11 +98,8 @@ internal shared class HistoryPreparation {
 
     private func PlaceInstructions(history IReadOnlyList[CanonicalMessage], options HistoryPreparationOptions)
         IReadOnlyList[CanonicalMessage] {
-        let singleSlot = options.Wire == ClientKind.Interactions
-        if options.Wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses) ||
-           (options.Wire == ClientKind.Anthropic && options.InlineSystem && InlinePositionsAllowed(history)) {
-            return history
-        }
+        // Anthropic places instructions after filtering and converting the outgoing turns.
+        if options.Wire != ClientKind.Interactions { return history }
         let system = List[CanonicalMessage]()
         let rest = List[CanonicalMessage]()
         for message in history {
@@ -111,7 +107,7 @@ internal shared class HistoryPreparation {
                 system.Add(if message.Role == MessageRole.System { message } else { message with { Role = MessageRole.System } })
             } else { rest.Add(message) }
         }
-        if singleSlot && system.Count > 0 {
+        if system.Count > 0 {
             let text = string.Join("\n\n", system.Select(message -> InstructionText(message.Content)))
             system.Clear()
             system.Add(CanonicalMessage(MessageRole.System, TextContent(text), Durability: MessageDurability.RequestOnly))
@@ -121,20 +117,6 @@ internal shared class HistoryPreparation {
     }
 
     private func IsInstruction(message CanonicalMessage) bool -> message.Role is (MessageRole.System or MessageRole.Developer)
-
-    private func InlinePositionsAllowed(history IReadOnlyList[CanonicalMessage]) bool {
-        var leading = true
-        var previous string? = nil
-        for message in history {
-            if IsInstruction(message) {
-                if !leading && previous is not (MessageRole.User or MessageRole.Tool) { return false }
-            } else if message.Role != MessageRole.ResponsesReasoningBoundary {
-                leading = false
-            } else { continue }
-            previous = message.Role
-        }
-        return true
-    }
 
     private func InstructionText(content MessageContent?) string -> switch content {
         case text is TextContent: text.Value
@@ -233,7 +215,7 @@ internal shared class HistoryPreparation {
         }
         if parts.Count > 0 && parts[parts.Count - 1] is TextPart last {
             let separator = if last.Text == "" || last.Text.EndsWith('\n') { "" } else { "\n" }
-            parts[parts.Count - 1] = TextPart(last.Text + separator + notice)
+            parts[parts.Count - 1] = TextPart(last.Text + separator + notice, last.CacheControl)
         } else { parts.Add(TextPart(notice)) }
     }
 

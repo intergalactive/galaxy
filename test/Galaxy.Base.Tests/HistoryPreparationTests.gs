@@ -131,32 +131,27 @@ public class HistoryPreparationTests {
     }
 
     @Theory
-    @InlineData("anthropic", false, 4)
-    @InlineData("anthropic", true, 4)
-    @InlineData("interactions", false, 2)
-    @InlineData("responses", false, 4)
-    public func PlacesInstructionsForDestinationWithoutRewritingHistory(wire string, allowInline bool, count int32) {
+    @InlineData("anthropic")
+    @InlineData("interactions")
+    @InlineData("responses")
+    public func PlacesInstructionsForDestinationWithoutRewritingHistory(wire string) {
         let history = ImmutableList.Create[CanonicalMessage](CanonicalMessage(MessageRole.System, TextContent("first")),
             CanonicalMessage(MessageRole.User, TextContent("prompt")),
             CanonicalMessage(MessageRole.Developer, TextContent("second")),
             CanonicalMessage(MessageRole.System, TextContent("third")))
         let outgoing = HistoryPreparation.Prepare(history,
-            HistoryPreparationOptions(wire, ProviderType.Anthropic, "fixture", false, InlineSystem: allowInline))
-        Assert.Equal(count, outgoing.Count)
-        if wire == ClientKind.Responses {
+            HistoryPreparationOptions(wire, ProviderType.Anthropic, "fixture", false))
+        if wire != ClientKind.Interactions {
+            Assert.Equal(history.Count, outgoing.Count)
+            Assert.Same(history[1], outgoing[1])
             Assert.Same(history[2], outgoing[2])
             return
         }
-        Assert.Same(history[1], outgoing[outgoing.Count - 1])
-        Assert.All(outgoing.Take(outgoing.Count - 1), message -> Assert.Equal(MessageRole.System, message.Role))
-        let expected = if count == 2 { []string{"first\n\nsecond\n\nthird"} } else { []string{"first", "second", "third"} }
-        Assert.Equal[string](expected, outgoing.Take(outgoing.Count - 1).Select(message -> Assert.IsType[TextContent](message.Content).Value))
+        Assert.Equal(2, outgoing.Count)
+        Assert.Equal(MessageRole.System, outgoing[0].Role)
+        Assert.Equal("first\n\nsecond\n\nthird", Assert.IsType[TextContent](outgoing[0].Content).Value)
+        Assert.Same(history[1], outgoing[1])
         Assert.Equal(MessageRole.Developer, history[2].Role)
-        if allowInline {
-            let legal = HistoryPreparation.Prepare(history.RemoveAt(3),
-                HistoryPreparationOptions(wire, ProviderType.Anthropic, "fixture", true, InlineSystem: true))
-            Assert.Same(history[2], legal[2])
-        }
     }
 
     @Fact

@@ -40,6 +40,12 @@ public class ServerRpcProxy {
         return ContractWire.RequestAsync(transport, "secrets.addFilterValues", payload, RpcJsonContext.Default.SecretsAddFilterValuesResult, token)
     }
 
+    /// Runtime access: noExtension: true.
+    public func SessionCreateAsync(parameters SessionCreateParams, token CancellationToken) Task[SessionCreateResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionCreateParams)
+        return ContractWire.RequestAsync(transport, "session.create", payload, RpcJsonContext.Default.SessionCreateResult, token)
+    }
+
     public func StatusGetAsync(parameters StatusGetParams, token CancellationToken) Task[StatusGetResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.StatusGetParams)
         return ContractWire.RequestAsync(transport, "status.get", payload, RpcJsonContext.Default.StatusGetResult, token)

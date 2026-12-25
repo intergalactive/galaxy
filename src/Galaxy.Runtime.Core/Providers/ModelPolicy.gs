@@ -121,7 +121,7 @@ internal sealed class ModelPolicyCatalog(
             ReasoningPolicy.Capability(declaredCapabilities, "adaptive_thinking"), UpdatesFor(nativeId).Reasoning, flags)
         let inheritedFamily = found == nil && family != nil && slot.Key == family.Id
         return ResolvedModelPolicy(slot, effective, ModelClientCapabilities.Derive(
-            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective),
+            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective, declaredCapabilities),
             ReasoningPolicy.Resolve(effective, exact, found, family, declaredCapabilities, thinking, inheritedFamily))
     }
 

@@ -124,9 +124,9 @@ internal shared class ContractValidation {
         return length
     }
 
-    internal func HasDuplicateMembers(value JsonElement) bool {
+    internal func HasDuplicateMembers(value JsonElement, maxDepth int32 = 64) bool {
         if !(value.ValueKind is JsonValueKind.Object or JsonValueKind.Array) { return false }
-        var reader = Utf8JsonReader(Encoding.UTF8.GetBytes(value.GetRawText()))
+        var reader = Utf8JsonReader(Encoding.UTF8.GetBytes(value.GetRawText()), JsonReaderOptions{MaxDepth: maxDepth})
         let objects = Stack[HashSet[string]]()
         while reader.Read() {
             switch reader.TokenType {
@@ -430,6 +430,9 @@ internal shared class EventDataTransform {
 }
 
 internal shared class ContractWire {
+    // Match the runtime record limit; event envelopes can wrap already nested tool inputs.
+    internal const EventNestingLimit int32 = 1_000
+
     internal func ReadRawMember(raw ReadOnlyMemory[uint8], member string, maxDepth int32) JsonElement {
         var reader = Utf8JsonReader(raw.Span, JsonReaderOptions{MaxDepth: maxDepth})
         if !reader.Read() || reader.TokenType != JsonTokenType.StartObject {
@@ -493,8 +496,14 @@ internal shared class ContractWire {
         }
     }
 
-    internal func ReplacePropertyRaw(obj JsonElement, propertyName string, newValue JsonElement) JsonElement ->
-        JsonElement.Parse(WithMember(obj, propertyName, Encoding.UTF8.GetBytes(newValue.GetRawText())))
+    internal func ReplacePropertyRaw(obj JsonElement, propertyName string, newValue JsonElement,
+                                     maxDepth int32 = 64) JsonElement ->
+        JsonElement.Parse(WithMember(obj, propertyName, Encoding.UTF8.GetBytes(newValue.GetRawText()), maxDepth),
+            JsonDocumentOptions{MaxDepth: maxDepth})
+
+    internal func RemoveEventProperty(obj JsonElement, propertyName string) JsonElement ->
+        JsonElement.Parse(WithMember(obj, propertyName, Array.Empty[uint8](), EventNestingLimit),
+            JsonDocumentOptions{MaxDepth: EventNestingLimit})
 
     private func IsPrivateEventMember(name string) bool ->
         name.StartsWith("__galaxy", StringComparison.Ordinal) ||
@@ -744,10 +753,11 @@ internal shared class ContractWire {
     private func WithStringMember(raw JsonElement, name string, value string) []uint8 ->
         WithMember(raw, name, Encoding.UTF8.GetBytes("\"${JsonEncodedText.Encode(value)}\""))
 
-    private func WithMember(raw JsonElement, name string, value []uint8) []uint8 {
+    private func WithMember(raw JsonElement, name string, value []uint8, maxDepth int32 = 64) []uint8 {
         // Keep the other member slices intact, including opaque JSON and number lexemes.
+        let remove = value.Length == 0
         let input = Encoding.UTF8.GetBytes(raw.GetRawText())
-        var reader = Utf8JsonReader(input)
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: maxDepth})
         let _ = reader.Read()
         using let output = MemoryStream()
         output.WriteByte(123)
@@ -762,7 +772,7 @@ internal shared class ContractWire {
             }
             let _ = reader.Read()
             reader.Skip()
-            if replace && written {
+            if replace && (written || remove) {
                 continue
             }
             if output.Length > 1 {
@@ -775,7 +785,7 @@ internal shared class ContractWire {
                 output.Write(input, start, int32(reader.BytesConsumed) - start)
             }
         }
-        if !written {
+        if !written && !remove {
             if output.Length > 1 {
                 output.WriteByte(44)
             }

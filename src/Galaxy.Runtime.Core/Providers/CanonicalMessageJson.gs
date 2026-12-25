@@ -51,7 +51,8 @@ internal class CanonicalMessageJson {
                 EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),
                 Citations: ProjectionField.Get(value, "citations"), OutputTokens: tokens,
                 GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source,
-                Caller: ToolRecords.ReadCaller(value))
+                Caller: ToolRecords.ReadCaller(value),
+                GalaxyCompactionInstruction: ProjectionField.Flag(value, "galaxyCompactionInstruction") == true)
         }
 
         internal func Write(writer Utf8JsonWriter, message CanonicalMessage, modelVisible bool = false) {
@@ -85,7 +86,7 @@ internal class CanonicalMessageJson {
             if let envelope = message.ReasoningBlocks {
                 if let raw = envelope.Raw {
                     writer.WritePropertyName("reasoningBlocks")
-                    ModelVisibleJson.Write(writer, raw, modelVisible)
+                    ModelVisibleJson.Write(writer, raw, modelVisible, nativeToolInputs: true)
                 } else {
                     writer.WriteStartObject("reasoningBlocks")
                     writer.WriteString("provider", envelope.Provider)
@@ -111,6 +112,7 @@ internal class CanonicalMessageJson {
             WriteString(writer, "encrypted_content", message.EncryptedContent)
             WriteString(writer, "reasoningWireField", message.ReasoningWireField)
             WriteString(writer, "galaxyInterruptedSeparator", message.GalaxyInterruptedSeparator)
+            if message.GalaxyCompactionInstruction { writer.WriteBoolean("galaxyCompactionInstruction", true) }
             if let citations = message.Citations {
                 writer.WritePropertyName("citations")
                 ModelVisibleJson.Write(writer, citations, modelVisible)
@@ -189,10 +191,12 @@ internal class CanonicalMessageJson {
         private func ReadParts(value JsonElement) PartsContent {
             let parts = List[ContentPart]()
             for part in value.EnumerateArray() {
+                let cache = ProjectionField.Member(part, "cache_control")
+                let marker = if cache.ValueKind == JsonValueKind.Object { cache.Clone() } else { nil }
                 parts.Add(switch ReadRequiredString(part, "type") {
-                    case "text": TextPart(ReadRequiredString(part, "text"))
-                    case "image_url": ReadImage(part.GetProperty("image_url"))
-                    case "file": ReadFile(part.GetProperty("file"))
+                    case "text": TextPart(ReadRequiredString(part, "text"), marker)
+                    case "image_url": ReadImage(part.GetProperty("image_url"), marker)
+                    case "file": ReadFile(part.GetProperty("file"), marker)
                     case "tool_reference": ToolReferencePart(ReadRequiredString(part, "tool_name"))
                     default: throw JsonException("Unknown canonical content part.")
                 })
@@ -200,12 +204,13 @@ internal class CanonicalMessageJson {
             return PartsContent(parts.AsReadOnly())
         }
 
-        private func ReadImage(value JsonElement) ImagePart ->
-            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"))
+        private func ReadImage(value JsonElement, marker JsonElement?) ImagePart ->
+            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"), marker)
 
-        private func ReadFile(value JsonElement) FilePart ->
+        private func ReadFile(value JsonElement, marker JsonElement?) FilePart ->
             FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ProjectionField.Text(value, "title"),
-                ProjectionField.Flag(value, "citations") ?? ProjectionField.Flag(ProjectionField.Member(value, "citations"), "enabled"))
+                ProjectionField.Flag(value, "citations") ?? ProjectionField.Flag(ProjectionField.Member(value, "citations"), "enabled"),
+                marker)
 
         private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool) {
             switch content {
@@ -213,7 +218,7 @@ internal class CanonicalMessageJson {
                 case text is TextContent: writer.WriteStringValue(text.Value)
                 case parts is PartsContent: {
                     writer.WriteStartArray()
-                    for part in parts.Value { WritePart(writer, part) }
+                    for part in parts.Value { WritePart(writer, part, modelVisible) }
                     writer.WriteEndArray()
                 }
                 case system is SegmentedSystemContent: {
@@ -226,7 +231,7 @@ internal class CanonicalMessageJson {
             }
         }
 
-        private func WritePart(writer Utf8JsonWriter, part ContentPart) {
+        private func WritePart(writer Utf8JsonWriter, part ContentPart, modelVisible bool) {
             writer.WriteStartObject()
             switch part {
                 case text is TextPart: {
@@ -253,6 +258,10 @@ internal class CanonicalMessageJson {
                     writer.WriteString("type", "tool_reference")
                     writer.WriteString("tool_name", tool.ToolName)
                 }
+            }
+            if let marker = part.CacheControl {
+                writer.WritePropertyName("cache_control")
+                ModelVisibleJson.Write(writer, marker, modelVisible)
             }
             writer.WriteEndObject()
         }
@@ -284,7 +293,7 @@ internal class CanonicalMessageJson {
         private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?, modelVisible bool) {
             if values == nil { return }
             writer.WriteStartArray(key)
-            for value in values { ModelVisibleJson.Write(writer, value, modelVisible) }
+            for value in values { ModelVisibleJson.Write(writer, value, modelVisible, nativeToolInputs: true) }
             writer.WriteEndArray()
         }
     }

@@ -118,7 +118,9 @@ public class ToolWirePolicyTests {
     @InlineData("responses", "parameters")
     @InlineData("anthropic", "input_schema")
     public func SendsOpaqueLiteralsAndOmitsPrivateMembersInCompleteRequests(wire string, schemaKey string) {
-        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}}")
+        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}," +
+            "\"properties\":{\"reasoning_text\":{\"type\":\"string\"},\"__galaxyField\":{\"type\":\"string\"}}," +
+            "\"required\":[\"reasoning_text\",\"__galaxyField\"]}")
         let definition = ToolDefinition(FunctionTool("read", nil, schema, nil, nil), nil, nil, nil)
         let format = JsonElement.Parse("{\"type\":\"grammar\",\"grammar\":{\"__galaxyMessageSource\":{},\"syntax\":\"lark\",\"definition\":\"\\u0061\",\"version\":1.0}}")
         let custom = ToolDefinition(CustomTool("render", nil, format), nil, nil, nil)
@@ -145,6 +147,8 @@ public class ToolWirePolicyTests {
         let tool = if wire == ClientKind.Chat { definitionOnWire.GetProperty("function") } else { definitionOnWire }
         Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
         Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
+        Assert.Equal(schema.GetProperty("properties").GetRawText(), tool.GetProperty(schemaKey).GetProperty("properties").GetRawText())
+        Assert.Equal(schema.GetProperty("required").GetRawText(), tool.GetProperty(schemaKey).GetProperty("required").GetRawText())
         Assert.Equal("[{\"value\":\"keep\"}]", sent.GetProperty("provider_options").GetProperty("nested").GetRawText())
         if wire != ClientKind.Anthropic {
             let customOnWire = sent.GetProperty("tools")[1]
@@ -170,6 +174,16 @@ public class ToolWirePolicyTests {
         let unchanged = JsonElement.Parse(ProviderRequestJson.Serialize(body))
         Assert.Equal(expected, visible.GetProperty(name).GetRawText())
         Assert.Equal(raw, unchanged.GetProperty(name).GetRawText())
+    }
+
+    @Fact
+    public func OutboundSerializationStripsPrivateMembersAtEveryDepth() {
+        let body = JsonElement.Parse("{\"galaxyTop\":true,\"__galaxyTop\":false,\"responsesReasoning\":{}," +
+            "\"messages\":[{\"role\":\"user\",\"content\":\"galaxy\",\"reasoning_opaque\":\"hidden\"}]," +
+            "\"tools\":[{\"galaxy_tool_namespace\":{},\"keep\":{\"__galaxySecret\":true,\"value\":1.0}}]}")
+        let sent = JsonElement.Parse(ProviderRequestJson.Serialize(body, true, modelVisible: true))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"galaxy\"}],\"tools\":[{\"keep\":{\"value\":1}}],\"stream\":true}"), sent))
     }
 
     @Theory
@@ -387,6 +401,11 @@ public class ToolWirePolicyTests {
                 Assert.Equal(ToolArgumentStatus.IncompleteResponse, ToolArguments.Check(candidate, wire, true).Status)
             }
         }
+        let repairedName = call with { Input = FunctionInput("invalid_tool_call", "{}"),
+            PrecomputedFailure = ToolArguments.MissingNameFailure("{\"path\":\"test\","), MissingName = true }
+        let failed = ToolArguments.Check(repairedName, ClientKind.Anthropic, true)
+        Assert.Equal(ToolArgumentStatus.Failed, failed.Status)
+        Assert.Equal(repairedName.PrecomputedFailure, Assert.IsType[TextContent](failed.Failure!!.Content).Value)
     }
 
     private func Render(write System.Action[Utf8JsonWriter]) string {

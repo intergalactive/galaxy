@@ -67,6 +67,16 @@ public class CanonicalConversationTests {
         }
     }
 
+    @Theory
+    @InlineData("\"title\":\"\",\"citations\":{\"enabled\":true}", ",\"title\":\"\",\"citations\":true")
+    @InlineData("\"title\":42,\"citations\":{\"enabled\":false}", ",\"citations\":false")
+    public func CanonicalPdfControlsRetainOnlyTypedValues(input string, expected string) {
+        let file = "{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\"," +
+            "\"file_data\":\"data:application/pdf;base64,QQ==\""
+        let message = Read(file + "," + input + "}}]}")
+        AssertJson(file + expected + "}}]}", Write(writer -> CanonicalMessageJson.Write(writer, message, modelVisible: true)))
+    }
+
     @Fact
     public func PreservesRawReasoningMembersAndOrderAcrossWrites() {
         let envelope = "{\"extra\":[1,null,\"\\ud800\"],\"orderedBlocks\":[{\"type\":\"thinking\"}],\"provider\":\"anthropic-messages\",\"blocks\":[]}"

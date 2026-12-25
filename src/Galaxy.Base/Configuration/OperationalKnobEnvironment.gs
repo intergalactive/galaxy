@@ -19,22 +19,6 @@ internal shared class OperationalKnobEnvironment {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "unsetenv", CharSet: CharSet.Ansi, ExactSpelling: true, SetLastError: true)
     private func MacUnsetEnv(name string) int32;
 
-    @DllImport("libc", EntryPoint: "setenv", CharSet: CharSet.Ansi, ExactSpelling: true)
-    private func LinuxSetEnv(name string, value string, overwrite int32) int32;
-
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setenv", CharSet: CharSet.Ansi, ExactSpelling: true)
-    private func MacSetEnv(name string, value string, overwrite int32) int32;
-
-    internal func WriteStartupVariable(name string, value string?) {
-        Environment.SetEnvironmentVariable(name, value)
-        if OperatingSystem.IsWindows() { return }
-        // Unix native children must see the same changes as the managed host snapshot.
-        let mac = OperatingSystem.IsMacOS()
-        let result = if value == nil { if mac { MacUnsetEnv(name) } else { LinuxUnsetEnv(name) } }
-            else { if mac { MacSetEnv(name, value, 1) } else { LinuxSetEnv(name, value, 1) } }
-        if result != 0 { throw InvalidOperationException() }
-    }
-
     internal func Read(name string) string? {
         let _ = EnvironmentKnobRegistry.GetDefinition(name)
         return Environment.GetEnvironmentVariable(name)

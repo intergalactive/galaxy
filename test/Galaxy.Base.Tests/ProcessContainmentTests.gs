@@ -97,7 +97,7 @@ public class ProcessContainmentTests {
             let path = "/proc/${run.RootPid}/stat"
             using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
             for {
-                let stat = File.ReadAllText(path)
+                let stat = Assert.IsType[string](LinuxProcfs.ReadText(path))
                 if stat[stat.LastIndexOf(')') + 2] == 'Z' {
                     break
                 }

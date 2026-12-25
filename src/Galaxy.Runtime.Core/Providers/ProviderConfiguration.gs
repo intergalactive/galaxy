@@ -121,13 +121,9 @@ internal sealed class ProviderConfiguration : IDisposable {
             case JsonValueKind.False: false
             default: CatalogSupportsVision(model.BehaviorId)
         }
-        let inline = ReasoningPolicy.Capability(modelCapabilities, "mid_conversation_system_messages")
-        let inlineSystem = if inline.ValueKind is (JsonValueKind.True or JsonValueKind.False) {
-            inline.ValueKind == JsonValueKind.True
-        } else { ReasoningPolicy.Capability(modelCapabilities, "midConversationSystemMessages").ValueKind == JsonValueKind.True }
         return HistoryPreparationOptions(wire, Type, model.WireModel, vision,
             policy.Capabilities.CustomTools && wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses),
-            policy.Capabilities.ToolCallIds, inlineSystem, sourceProviderType)
+            policy.Capabilities.ToolCallIds, sourceProviderType)
     }
 
     private func CatalogSupportsVision(behaviorId string) bool {

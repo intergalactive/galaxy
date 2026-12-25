@@ -19,8 +19,23 @@ internal data class SessionProviderOptions(Config ProviderConfig, Model string) 
                 if args.TryGetProperty(field, out _) { throw Invalid("Unknown session parameter \"$field\".") }
             }
             if !args.TryGetProperty("provider", out let provider) { return nil }
+            let selection = ReadRequiredModel(args, provider)
+            try {
+                return SessionProviderOptions(ProviderConfiguration.Decode(provider), selection)
+            } catch (error ProviderHttpConfigurationException) {
+                throw Invalid(error.Message)
+            }
+        }
+
+        internal func RequireExplicitModel(options JsonElement) {
+            if options.TryGetProperty("provider", out let provider) {
+                let _ = ReadRequiredModel(options, provider)
+            }
+        }
+
+        private func ReadRequiredModel(options JsonElement, provider JsonElement) string {
             if provider.ValueKind != JsonValueKind.Object { throw Invalid("provider must be an object.") }
-            if !args.TryGetProperty("model", out let model) || model.ValueKind == JsonValueKind.Null {
+            if !options.TryGetProperty("model", out let model) || model.ValueKind == JsonValueKind.Null {
                 throw Invalid(InterfaceStrings.Format("SX-017"))
             }
             if model.ValueKind != JsonValueKind.String { throw Invalid("model must be a string.") }
@@ -28,11 +43,7 @@ internal data class SessionProviderOptions(Config ProviderConfig, Model string) 
             try { selection = model.GetString()!! }
             catch (InvalidOperationException) { throw Invalid("model must be a valid string.") }
             if string.IsNullOrWhiteSpace(selection) { throw Invalid(InterfaceStrings.Format("SX-017")) }
-            try {
-                return SessionProviderOptions(ProviderConfiguration.Decode(provider), selection)
-            } catch (error ProviderHttpConfigurationException) {
-                throw Invalid(error.Message)
-            }
+            return selection
         }
 
         internal func Invalid(message string) StructuredRequestException ->

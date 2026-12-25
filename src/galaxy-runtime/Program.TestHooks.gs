@@ -15,16 +15,9 @@ import System.Runtime.InteropServices
 import System.Threading
 import System.Threading.Tasks
 
-func Main(args []string) int32 {
-    if args.Length == 1 {
-        if args[0] == "--test-wrapper-fault=framing" { return WrapperTestHooks.Report(true) }
-        if args[0] == "--test-wrapper-fault=log-level" { return WrapperTestHooks.Report(false) }
-    }
-    return WrapperCommand.Run(WrapperProbe.Configure(args), Console.Out)
-}
-
 internal shared class WrapperProbe {
     private var fault string = ""
+    private var startupEnvironmentSmoke string? = nil
     private var observer TcpClient?
     private var events StreamWriter?
     private var watchSignal bool
@@ -38,11 +31,21 @@ internal shared class WrapperProbe {
     private let hostPublished ManualResetEventSlim = ManualResetEventSlim(false)
     private let gate object = Object()
 
-    internal func Configure(args []string) []string {
+    internal func RunCommand(args []string) int32 {
+        if args.Length == 1 {
+            if args[0] == "--test-wrapper-fault=framing" { return WrapperTestHooks.Report(true) }
+            if args[0] == "--test-wrapper-fault=log-level" { return WrapperTestHooks.Report(false) }
+        }
+        return WrapperCommand.Run(Configure(args), Console.Out)
+    }
+
+    private func Configure(args []string) []string {
         let kept = List[string]()
         for arg in args {
             if arg.StartsWith("--test-wrapper-fault=", StringComparison.Ordinal) {
                 fault = arg.Substring("--test-wrapper-fault=".Length)
+            } else if arg is "--test-wrapper-startup-environment=cold" or "--test-wrapper-startup-environment=warm" {
+                startupEnvironmentSmoke = arg
             } else if arg.StartsWith("--test-wrapper-observe=", StringComparison.Ordinal) {
                 let port = int32.Parse(arg.Substring("--test-wrapper-observe=".Length), CultureInfo.InvariantCulture)
                 let client = TcpClient()
@@ -113,8 +116,14 @@ internal shared class WrapperProbe {
     internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->
         if Fails("startup-environment") { nil } else { WrapperStartupEnvironment.Resolve(configuration, tempDirectory) }
 
-    internal func StartHost(runtime StandaloneRuntime, launch LaunchConfiguration, fileLogging bool) uint32 ->
-        if Fails("host-start") { 0U } else { runtime.HostStartParsed(launch, fileLogging) }
+    internal func StartHost(runtime StandaloneRuntime, launch LaunchConfiguration, fileLogging bool) uint32 {
+        if Fails("host-start") { return 0U }
+        // The wrapper has already read the inherited logging knob.
+        if startupEnvironmentSmoke == "--test-wrapper-startup-environment=warm" {
+            StartupEnvironmentSmoke.WarmCache()
+        }
+        return runtime.HostStartParsed(launch, fileLogging)
+    }
 
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
                                  deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
@@ -283,6 +292,7 @@ internal shared class WrapperProbe {
     }
 
     internal func HostStarted(process ProcessScope, serverId uint32, signals ProcessSignals) {
+        if startupEnvironmentSmoke != nil { StartupEnvironmentSmoke.Run(process, serverId) }
         if events == nil { return }
         let key = "GALAXY_CONNECTION_TOKEN"
         let clean = Environment.GetEnvironmentVariable(key) == nil &&

@@ -40,6 +40,7 @@ public shared class ContractMetadataTable {
         result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.shutdown", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "router"))
         result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.create", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
         result.Add(("session.event", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         return result
@@ -58,6 +59,7 @@ public shared class ContractExperimentalFieldsTable {
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
+        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "enableConfigDiscovery", "excludedBuiltinAgents", "includedBuiltinAgents", "infiniteSessions", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory"}))
         return result
     }
 }

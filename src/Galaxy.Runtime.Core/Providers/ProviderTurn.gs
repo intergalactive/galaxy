@@ -79,14 +79,15 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  messagesBetas IReadOnlyList[string]? = nil,
                                  mode ProviderAttemptMode = ProviderAttemptMode.Generation,
                                  verbosity string? = nil, hostedWebSearch bool = false,
-                                 allowInlineSystem bool = true) ProviderAttempt ->
+                                 allowInlineSystem bool = true, logicalCallId string? = nil) ProviderAttempt ->
         PrepareAttempt(canonicalRequest, extras, allowedTools, messagesBetas, mode, verbosity, hostedWebSearch, nil, nil,
-            allowInlineSystem)
+            allowInlineSystem, logicalCallId)
 
     internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]?,
                                  allowedTools IReadOnlySet[string]?, messagesBetas IReadOnlyList[string]?,
                                  mode ProviderAttemptMode, verbosity string?, hostedWebSearch bool,
-                                 effort CatalogEffort?, summary ReasoningSummary?, allowInlineSystem bool = true) ProviderAttempt {
+                                 effort CatalogEffort?, summary ReasoningSummary?, allowInlineSystem bool = true,
+                                 logicalCallId string? = nil) ProviderAttempt {
         if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
@@ -109,7 +110,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let target = endpoint.Resolve(provider.ResolveBaseUrl())
         let headers = provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
             defaults, wireHeaders.ToArray(), requestId)
-        let metadata = ProviderAttemptMetadata(callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
+        let metadata = ProviderAttemptMetadata(logicalCallId ?? callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true, messagesWire: Route.ClientKind == ClientKind.Anthropic)
         return ProviderAttempt(metadata, target, endpoint.Method, headers, body, SendAsync, inlineSystem)

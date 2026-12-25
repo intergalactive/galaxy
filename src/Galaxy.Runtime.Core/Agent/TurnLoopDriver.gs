@@ -128,7 +128,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
-            let context = TurnAttemptContext(id, work.Config, state, phase, conversation)
+            let context = TurnAttemptContext(id, work.Config, state, phase, conversation, CallId: Guid.NewGuid().ToString("N"))
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
@@ -172,6 +172,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         for {
             let pending = AttemptAsync(work, current, cancellation, writer)
             let attempt = await pending.ConfigureAwait(false)
+            current = current with { Continuation = attempt.Result.Continuation }
             let outcome = attempt.Result.Outcome
             let api = outcome as AttemptOutcome.ApiError
             if cancellation.MainToken.IsCancellationRequested { return FinishRetry(current, cancellation, attempt, budget, waited) }

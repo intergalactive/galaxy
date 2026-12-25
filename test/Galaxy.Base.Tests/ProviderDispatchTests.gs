@@ -661,7 +661,7 @@ public class ProviderDispatchTests {
             "{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":\"third\"}]}")
         let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
             _kind -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent),
-            _ -> request, SuccessfulReader())
+            _ -> request, FixtureStreamReader())
         using let cancellation = SessionTurnCancellation()
         let sessionKey = RegistryKey.Issue("placement")
         using let events = SessionEventCore(sessionKey, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
@@ -790,6 +790,41 @@ public class ProviderDispatchTests {
             Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(limit))
             Assert.Equal(attempts + 1, handler.Attempts)
             Assert.Equal(handler.Requests[0].Body, handler.Requests[attempts].Body)
+        }
+    }
+
+    @Fact
+    public async func RetrySharesCallIdButStartsAFreshProviderRequest() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let attempts = List[ProviderAttemptMetadata]()
+        let outcome Func[ProviderAttemptMetadata, AttemptOutcome] = attempt -> {
+            attempts.Add(attempt)
+            return switch attempts.Count {
+                case 1: AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "interrupted response")
+                case 2: AttemptOutcome.ContinuationAdded(nil)
+                default: AttemptOutcome.ResponseEmitted(nil)
+            }
+        }
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            FixtureStreamReader(outcome))
+        let clock = PlacementRetryClock()
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("call-id"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        using let run = cancellation.BeginRun()
+
+        Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run))
+        Assert.Equal(3, attempts.Count)
+        Assert.Equal(attempts[0].CallId, attempts[1].CallId)
+        Assert.NotEqual(attempts[0].CallId, attempts[2].CallId)
+        Assert.Equal(3, attempts.Select(a -> a.CorrelationId).Distinct(StringComparer.Ordinal).Count())
+        Assert.Equal(3, attempts.Select(a -> a.RequestId).Distinct(StringComparer.Ordinal).Count())
+        for i in Enumerable.Range(0, 3) {
+            Assert.Equal(attempts[i].RequestId, handler.Requests[i].Headers["x-request-id"])
         }
     }
 
@@ -1238,10 +1273,10 @@ public class ProviderDispatchTests {
         }
     }
 
-    private sealed class SuccessfulReader : IProviderStreamReader {
+    private sealed class FixtureStreamReader(outcome Func[ProviderAttemptMetadata, AttemptOutcome]? = nil) : IProviderStreamReader {
         public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
                               onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] ->
-            Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation))
+            Task.FromResult(ModelAttemptResult(outcome?.Invoke(attempt) ?? AttemptOutcome.ResponseEmitted(nil), context.Continuation))
     }
 
     private sealed class TrackingBody : MemoryStream {

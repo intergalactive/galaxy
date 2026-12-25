@@ -239,7 +239,7 @@
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedLeadingUserDoesNotEndInstructionPrefix",
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedUserDoesNotAuthorizeAnInlineInstruction",
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing",
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionUsesTurnRetryPolicy"
   ],
   "06-1-U043": [
     "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AttachmentOnlyUserTurnOmitsEmptyText",

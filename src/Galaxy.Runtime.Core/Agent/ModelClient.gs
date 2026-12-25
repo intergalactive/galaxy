@@ -14,7 +14,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
-                                       Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil) {
+                                       Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil,
+                                       CallId string? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -39,7 +40,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
             let canonicalRequest = WithConversation(request(context), context.Conversation)
-            let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem)
+            let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem, logicalCallId: context.CallId)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(canonicalRequest).BaseCount

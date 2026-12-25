@@ -336,6 +336,33 @@ public class TurnLoopDriverTests {
         Assert.Equal([]string?{"first", "second"}, seen.ToArray())
     }
 
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func RetryUsesContinuationReturnedByFinishAttempt(allowRetry bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let streamed = ContinuationState(InterruptedReplyPrefix: "partial reply")
+        let processed = streamed with { InterruptedReplyPrefix = "processed partial reply", RetryBudgetRemaining = allowRetry }
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "stream interrupted"), Continuation: streamed),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let work = Work(model) with { FinishAttempt = (_, result) ->
+            Task.FromResult(if result.Outcome is AttemptOutcome.NonApiRetry { result with { Continuation = processed } } else { result }) }
+        let result = await rig.Driver.RunAsync(work, run)
+        if allowRetry {
+            Assert.IsType[RunResult.Completed](result)
+            Assert.Equal(2, model.Calls.Length)
+            Assert.Same(processed, model.Calls[1].Continuation)
+        } else {
+            let failed = Assert.IsType[RunResult.Failed](result)
+            Assert.Equal(0U, Assert.IsType[FailedRun.RetriesExhausted](failed.Failure).RetryCount)
+            Assert.Single(model.Calls)
+        }
+        Assert.Same(processed, result.Continuation)
+    }
+
     @Fact
     public async func RollsOverWithoutACapAndStopsWhenDelayExceedsBudget() Task {
         using let rig = Rig()

@@ -51,6 +51,7 @@ internal class SessionEventCore : IDisposable {
     private let reportFault Action[Exception]?
     private let isCurrent Func[bool]
     private let admit Func[AdmissionLease?]?
+    private let admitFromBridge Func[AdmissionLease?]?
     private let sequencer PublicationSequencer
     private var ordinal int64
     private var handlerNumber int64
@@ -67,11 +68,13 @@ internal class SessionEventCore : IDisposable {
                   workerScope OwnedTaskScope? = nil, redaction RedactionFilter? = nil,
                   selection Func[EventModelSelection?]? = nil, stamp Func[EventEmission, JsonElement]? = nil,
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
-                  applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil) {
+                  applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil,
+                  admitFromBridge Func[AdmissionLease?]? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
         this.admit = admit
+        this.admitFromBridge = admitFromBridge ?? admit
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
         this.clock = clock
@@ -206,11 +209,11 @@ internal class SessionEventCore : IDisposable {
     internal async func EmitFromBridgeAsync(sessionId string, emission EventEmission,
                                           token CancellationToken) Task[RecordedSessionEvent] {
         RejectListenerReentry()
-        if sessionId != key.Id || (admit == nil && !isCurrent()) {
+        if sessionId != key.Id || (admitFromBridge == nil && !isCurrent()) {
             throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
         }
-        using let admission = if admit == nil { nil } else {
-            admit() ?? throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
+        using let admission = if admitFromBridge == nil { nil } else {
+            admitFromBridge() ?? throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
         }
         return await EmitAdmittedAsync(emission, token, nil).ConfigureAwait(false)
     }
@@ -337,7 +340,7 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         let nextOrdinal = ordinal + 1L
         if envelope.Type == Externalizer.SkillRef {
-            if let id = EventEmissionFields.Text(envelope.Data, "contentId") {
+            if let id = ProjectionField.Text(envelope.Data, "contentId") {
                 // A writer may address a body by its pre-redaction text. Rebind such a reference to the stored body
                 // so the durable log resolves on its own; exact stored matches are never rewritten.
                 if FindSkillBody(id, nextOrdinal) == nil {
@@ -376,8 +379,8 @@ internal class SessionEventCore : IDisposable {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
                 if record.Type is "skill.invoked" or "skill.context_delivered" {
-                    if let body = EventEmissionFields.Text(envelope.Data, "content") {
-                        let original = EventEmissionFields.Text(input.Data, "content") ?? body
+                    if let body = ProjectionField.Text(envelope.Data, "content") {
+                        let original = ProjectionField.Text(input.Data, "content") ?? body
                         let inline = InlineSkillBody(record.Ordinal, body, original.Length)
                         let _ = skillBodies.TryAdd(SkillContentId(body), inline)
                         if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
@@ -435,7 +438,7 @@ internal class SessionEventCore : IDisposable {
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
             if redaction != nil {
                 envelope.Data = redaction.RedactJsonValues(envelope.Data)
-                ContractValidation.RequireWriterPayload(input.Type, envelope.Data, "data")
+                EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data")
             }
             return Prepared(input, envelope, controls)
         } catch (error ArgumentException) {

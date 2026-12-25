@@ -30,10 +30,28 @@ internal data class MarkdownTable(
 
 public shared class VerdictValidator {
     private let blockedNames []string = []string{"blocked phases", "blocked phase", "blocked slices"}
+    private let historicalVerdicts HashSet[string] = HashSet[string]([]string{
+        "spikes/S1-transport/VERDICT.md",
+        "spikes/S2-json/VERDICT.md",
+        "spikes/S3-unix-pty/VERDICT.md",
+        "spikes/S4-conpty-job/VERDICT.md",
+        "spikes/S5-keychain/VERDICT.md",
+        "spikes/S6-cabi/VERDICT.md",
+        "spikes/S7-build-form/VERDICT.md",
+        "spikes/S8-tree-sitter/VERDICT.md",
+        "spikes/S9-quickjs/VERDICT.md",
+        "spikes/S10-kestrel-ws/VERDICT.md",
+        "spikes/S11-sqlite-yaml/VERDICT.md"
+    }, StringComparer.Ordinal)
 
-    internal func ParseP00ExitFile(path string, runners RunnerRecord, blockedIds HashSet[string]) ParsedVerdict {
+    private func IsHistorical(repoRoot string?, path string) bool {
+        return repoRoot != nil &&
+            historicalVerdicts.Contains(Path.GetRelativePath(repoRoot, path).Replace(Path.DirectorySeparatorChar, '/'))
+    }
+
+    internal func ParseP00ExitFile(path string, runners RunnerRecord, blockedIds HashSet[string], repoRoot string) ParsedVerdict {
         let dir = Path.GetFileName(Path.GetDirectoryName(path) ?? "")
-        return ParseAndValidateMarkdown(File.ReadAllText(path), path, dir, runners, blockedIds)
+        return ParseAndValidateMarkdown(File.ReadAllText(path), path, dir, runners, blockedIds, IsHistorical(repoRoot, path))
     }
 
     public func ValidateFile(verdictPath string, runners RunnerRecord) []string {
@@ -41,6 +59,10 @@ public shared class VerdictValidator {
     }
 
     public func ParseAndValidateFile(verdictPath string, runners RunnerRecord) ParsedVerdict {
+        return ParseAndValidateFile(verdictPath, runners, nil)
+    }
+
+    internal func ParseAndValidateFile(verdictPath string, runners RunnerRecord, repoRoot string?) ParsedVerdict {
         if !File.Exists(verdictPath) {
             return ParsedVerdict(
                 Array.Empty[VerdictTargetRow](),
@@ -49,7 +71,7 @@ public shared class VerdictValidator {
         }
         let content = File.ReadAllText(verdictPath)
         let dirName = Path.GetFileName(Path.GetDirectoryName(verdictPath) ?? "")
-        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners)
+        return ParseAndValidateMarkdown(content, verdictPath, dirName, runners, nil, IsHistorical(repoRoot, verdictPath))
     }
 
     public func ValidateMarkdown(
@@ -67,7 +89,7 @@ public shared class VerdictValidator {
         parentDirName string,
         runners RunnerRecord
     ) ParsedVerdict {
-        return ParseAndValidateMarkdown(markdown, sourceName, parentDirName, runners, nil)
+        return ParseAndValidateMarkdown(markdown, sourceName, parentDirName, runners, nil, false)
     }
 
     private func ParseAndValidateMarkdown(
@@ -75,7 +97,8 @@ public shared class VerdictValidator {
         sourceName string,
         parentDirName string,
         runners RunnerRecord,
-        exitBlockedIds HashSet[string]?
+        exitBlockedIds HashSet[string]?,
+        allowRetiredRid bool
     ) ParsedVerdict {
         let errors = List[string]()
         let parsedRows = List[VerdictTargetRow]()
@@ -146,7 +169,7 @@ public shared class VerdictValidator {
                 let verdict = SpikeCheckConstants.CleanCell(cells[verdictCol]).ToLowerInvariant()
                 let ciCell = if ciCol >= 0 && ciCol < cells.Length { cells[ciCol].Trim() } else { "" }
 
-                if !SpikeCheckConstants.IsKnownRid(rid) {
+                if !SpikeCheckConstants.IsKnownRid(rid) && !(allowRetiredRid && rid == SpikeCheckConstants.RetiredIntelMacRid) {
                     errors.Add("$sourceName:$lineNumber: unknown target RID '$rid'.")
                     continue
                 }

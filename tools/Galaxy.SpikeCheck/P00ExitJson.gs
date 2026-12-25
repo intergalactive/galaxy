@@ -28,10 +28,16 @@ internal shared class P00ExitJson {
                 errors.Add("$path: 'p00Acceptance' must be 'pass' for P00 to exit.")
             }
 
-            let targets = ReadObject(root["targets"], SpikeCheckConstants.RequiredRids, "targets")
             let rowsByRid = verdictRows.ToDictionary(row -> row.Rid, StringComparer.Ordinal)
+            let retiredRid = SpikeCheckConstants.RetiredIntelMacRid
+            let recordedRids = if rowsByRid.ContainsKey(retiredRid) {
+                SpikeCheckConstants.RequiredRids.Append(retiredRid).ToArray()
+            } else {
+                SpikeCheckConstants.RequiredRids
+            }
+            let targets = ReadObject(root["targets"], recordedRids, "targets")
             var anyFail = false
-            for rid in SpikeCheckConstants.RequiredRids {
+            for rid in recordedRids {
                 let status = ReadString(targets[rid], "targets.$rid")
                 let excluded = !SpikeCheckConstants.IsInOsScope(rid, osScope) ||
                     (runners.Entries.TryGetValue(rid, out let runner) && runner.Mode == "cross-build-only")

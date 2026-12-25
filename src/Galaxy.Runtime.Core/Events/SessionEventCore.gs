@@ -273,6 +273,14 @@ internal class SessionEventCore : IDisposable {
         let change = prepare()
         let apply = change.Apply
         if apply == nil { return (change.Result, Array.Empty[RecordedSessionEvent]()) }
+        if change.SuppressPreview {
+            lock publicationLock {
+                token.ThrowIfCancellationRequested()
+                if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+                apply()
+            }
+            return (change.Result, Array.Empty[RecordedSessionEvent]())
+        }
         let builder = PendingMessagesModifiedEventBuilder()
         let (_, batch) = RecordUnderWrite(EventEmission(builder.EventType, builder.BuildRawData(), true),
             nil, token, ref reservation, apply)

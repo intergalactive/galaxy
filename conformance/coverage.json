@@ -102,6 +102,9 @@
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
   ],
+  "05a-U003": [
+    "xunit:Galaxy.Architecture.Tests.SendAdmissionBoundaryTests.IdleSendReachesTheDriverOnlyThroughTheQueueDrainer"
+  ],
   "05a-U004": [
     "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.FifoPrependBatchAndPausesPreserveOneItemPerRun",
     "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.InvalidOptionsAreRejected",
@@ -128,6 +131,16 @@
   ],
   "05a-U010": [
     "xunit:Galaxy.Base.Tests.TurnLoopContractTests.ContinuationStateSurvivesATurnBoundary"
+  ],
+  "05a-U012": [
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.BackgroundCompletionSuppressesPreviewAndDrainsAfterLastLease",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.BusyImmediateUsesSteeringAndWaitsForItsConsumingDrain",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.DeclinedWorkDoesNotSettleAWaiterButClearingItDoes",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.DeferralAndManualCompactionQueueWithoutWakingAndKeepInternalIdentity",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.ImmediateWithoutAConsumerWaitsForEarlierPreparation",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.InterruptIsUnsupportedWithoutQueueOrEventSideEffects",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.QueueClearOrRegistryRebuildRejectsAnInFlightAdmission",
+    "xunit:Galaxy.Base.Tests.Protocol.SendAdmissionTests.WaitAndConcurrentAdmissionsPreserveFifoThroughTheConsumingDrain"
   ],
   "05a-U013": [
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.AbortingSetupDoesNotPopAnItem",

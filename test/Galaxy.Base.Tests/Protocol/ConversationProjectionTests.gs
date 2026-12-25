@@ -9,6 +9,7 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Globalization
 import System.IO
 import System.Linq
 import System.Text
@@ -389,20 +390,31 @@ public class ConversationProjectionTests {
     @InlineData("\"toolCallId\":\"\",")
     @InlineData("")
     public func ReplayDoesNotGiveSkippedToolResultsToOtherOccurrences(idField string) {
-        let state = ConversationReducer.Replay([]SessionEventEnvelope{
-            ReplayEvent("assistant.turn_start", "{\"turnId\":\"old\"}"),
-            ReplayEvent("assistant.message", "{\"content\":\"older\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
-            ReplayEvent("assistant.turn_end", "{\"turnId\":\"old\"}"),
-            ReplayEvent("assistant.turn_start", "{\"turnId\":\"bad\"}"),
-            ReplayEvent("assistant.message", "{\"content\":\"skip this\",\"toolRequests\":[" +
+        let reader = EventEnvelopeReader()
+        let records = []RecordReadResult{
+            ReplayRecord(reader, 0, "assistant.turn_start", "{\"turnId\":\"old\"}"),
+            ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"older\",\"content\":\"older\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 2, "assistant.turn_end", "{\"turnId\":\"old\"}"),
+            ReplayRecord(reader, 3, "assistant.turn_start", "{\"turnId\":\"bad\"}"),
+            ReplayRecord(reader, 4, "assistant.message", "{\"messageId\":\"bad\",\"content\":\"skip this\",\"toolRequests\":[" +
                 "{\"toolCallId\":\"x\",\"name\":\"read\"},{" + idField + "\"name\":\"write\"}]}"),
-            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"bad\",\"success\":true}"),
-            ReplayEvent("assistant.turn_end", "{\"turnId\":\"bad\"}"),
-            ReplayEvent("assistant.message", "{\"turnId\":\"new\",\"content\":\"later\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
-            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"ambiguous\"}}"),
-            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"bad\",\"success\":false}"),
-            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"new\",\"success\":true,\"result\":{\"content\":\"later result\"}}")
-        })
+            ReplayRecord(reader, 5, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"bad\",\"success\":true}"),
+            ReplayRecord(reader, 6, "assistant.turn_end", "{\"turnId\":\"bad\"}"),
+            ReplayRecord(reader, 7, "assistant.message", "{\"messageId\":\"new\",\"turnId\":\"new\",\"content\":\"later\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 8, "tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"ambiguous\"}}"),
+            ReplayRecord(reader, 9, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"bad\",\"success\":false}"),
+            ReplayRecord(reader, 10, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"new\",\"success\":true," +
+                "\"result\":{\"content\":\"later result\"}}")
+        }
+        Assert.Equal(RecordClassification.Invalid, records[4].Classification)
+        Assert.Null(records[4].Envelope)
+        Assert.Null(records[4].ForwardCursor)
+        for i in Enumerable.Range(0, records.Length) {
+            if i != 4 { Assert.True(records[i].Classification == RecordClassification.Keep, records[i].Reason) }
+        }
+        let state = ConversationReducer.ReplayDurable(records)
         Assert.Equal(3, state.ChatMessages.Count)
         Assert.Equal("older", Assert.IsType[TextContent](state.ChatMessages[0].Content).Value)
         Assert.Equal("later", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
@@ -411,8 +423,39 @@ public class ConversationProjectionTests {
         Assert.Same(Assert.Single(state.ChatMessages[0].ToolCalls!!), Assert.Single(state.PendingToolCalls["x"]))
     }
 
-    private func ReplayEvent(kind string, data string) SessionEventEnvelope ->
-        SessionEventEnvelope{Type: kind, Data: JsonElement.Parse(data)}
+    @Theory
+    @InlineData("", false)
+    @InlineData(",\"turnId\":\"\",\"interactionId\":\"skipped\"", true)
+    public func UnknownRejectedTurnNeedsDisambiguatingCorrelation(rejectedScope string, canPair bool) {
+        let reader = EventEnvelopeReader()
+        let records = []RecordReadResult{
+            ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"valid\",\"content\":\"keep\",\"turnId\":\"old\"," +
+                "\"interactionId\":\"valid\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 1, "assistant.message", "{\"messageId\":\"skipped\",\"content\":\"skip\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"},{\"name\":\"write\"}]" + rejectedScope + "}"),
+            ReplayRecord(reader, 2, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"old\",\"success\":true," +
+                "\"result\":{\"content\":\"ambiguous\"}}"),
+            ReplayRecord(reader, 3, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"old\",\"interactionId\":\"valid\"," +
+                "\"success\":true,\"result\":{\"content\":\"matched\"}}")
+        }
+        let state = ConversationReducer.ReplayDurable(records)
+        let valid = Assert.Single(state.ChatMessages[0].ToolCalls!!)
+        if canPair {
+            Assert.Equal(2, state.ChatMessages.Count)
+            Assert.Equal("matched", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+            Assert.Same(valid, state.ChatMessages[1].PairedCall)
+        } else {
+            Assert.Single(state.ChatMessages)
+            Assert.Same(valid, Assert.Single(state.PendingToolCalls["x"]))
+        }
+    }
+
+    private func ReplayRecord(reader EventEnvelopeReader, position int32, kind string, data string) RecordReadResult {
+        let suffix = position.ToString("D12", CultureInfo.InvariantCulture)
+        let raw = "{\"type\":\"$kind\",\"id\":\"37cdf192-b100-4280-a59d-$suffix\"," +
+            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":$data}"
+        return reader.ClassifyDurable(JsonElement.Parse(raw), int64(position))
+    }
 
     @Fact
     public async func LiveIntakeAndReplayRecoverMissingToolNameWithRawArguments() Task {
@@ -951,7 +994,7 @@ public class ConversationProjectionTests {
         }
         using let log = StringReader(jsonl.ToString())
         let reader = EventEnvelopeReader()
-        let records = List[SessionEventEnvelope]()
+        let records = List[RecordReadResult]()
         while let raw = log.ReadLine() {
             let line = JsonElement.Parse(raw)
             let result = reader.ClassifyDurable(line, int64(records.Count))
@@ -960,9 +1003,9 @@ public class ConversationProjectionTests {
                 Assert.Null(result.Event)
                 Assert.Equal(RecordClassification.Skip, EventEnvelopeReader().Classify(line, 0).Classification)
             }
-            records.Add(result.Envelope!!)
+            records.Add(result)
         }
-        return ConversationReducer.Replay(records)
+        return ConversationReducer.ReplayDurable(records)
     }
 
     private func Bytes(state ConversationProjection) []uint8 {

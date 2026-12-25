@@ -73,6 +73,18 @@ internal class ConversationReducer {
             return state
         }
 
+        internal func ReplayDurable(records IEnumerable[RecordReadResult]) ConversationProjection {
+            var state = ConversationProjection.Empty
+            let replay = ReplayToolIntake()
+            for classified in records {
+                if let envelope = classified.Envelope {
+                    replay.ObserveTurn(envelope)
+                    state = Apply(state, envelope, replay: replay)
+                } else if let rejected = classified.RejectedTools { replay.Reject(rejected) }
+            }
+            return state
+        }
+
         internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
                             rejectRenderedAttachments bool = false, replay ReplayToolIntake? = nil) ConversationProjection {
             if envelope.Ephemeral == true { return state }
@@ -183,7 +195,10 @@ internal class ConversationReducer {
         private func Assistant(state ConversationProjection, data JsonElement, replay ReplayToolIntake?) ConversationProjection {
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
             let requests = ProjectionField.Items(data, "toolRequests")
-            if replay?.RejectAssistant(data, requests) == true { return state }
+            if replay != nil && RejectedAssistantTools.Read(data, requests) is RejectedAssistantTools rejected {
+                replay.Reject(rejected)
+                return state
+            }
             guard let rawText = ProjectionField.Text(data, "content") else { return state }
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
@@ -191,6 +206,7 @@ internal class ConversationReducer {
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
+                let correlation = if replay != nil { ReplayToolScope.Read(data) } else { nil }
                 for request in requests {
                     let id = ProjectionField.Text(request, "toolCallId")
                     if string.IsNullOrEmpty(id) {
@@ -201,7 +217,7 @@ internal class ConversationReducer {
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     if call.Caller == nil {
-                        replay?.Issue(call, ProjectionField.Text(data, "turnId"))
+                        if correlation != nil { replay?.Issue(call, correlation) }
                         let prior = index.GetValueOrDefault(id)
                         let pending = prior ?? ImmutableList[ToolCall].Empty
                         index = index.SetItem(id, pending.Add(call))
@@ -285,11 +301,12 @@ internal class ConversationReducer {
             }
             if state.PendingToolCalls.TryGetValue(id, out let pending) {
                 let success = ProjectionField.Flag(data, "success") == true
-                let turnId = ProjectionField.Text(data, "turnId")
+                let correlation = if replay != nil { ReplayToolScope.Read(data) } else { nil }
+                if replay?.CanAccept(id, correlation!!) == false { return state }
                 // The tool phase emits precomputed failures before executable results.
                 var occurrence = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success &&
-                    replay?.CanMatch(call, turnId) != false)
-                if !success && occurrence < 0 { occurrence = pending.FindIndex(call -> replay?.CanMatch(call, turnId) != false) }
+                    replay?.CanMatch(call, correlation!!) != false)
+                if !success && occurrence < 0 { occurrence = pending.FindIndex(call -> replay?.CanMatch(call, correlation!!) != false) }
                 if occurrence < 0 { return state }
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
                     ToolCallId: id, PairedCall: pending[occurrence])

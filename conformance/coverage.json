@@ -297,8 +297,9 @@
   "06-1-U091": [
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.BadCommandsAreTerminalAndCancellationStaysCancellation",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ClosingProviderReleasesItsRotationButKeepsInFlightResponseRedacted",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandAcceptsMaximumTokenWithTerminatorOutsideLimit",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted",
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InvalidCommandPrefixReapsWithoutWaitingForEofOrDeadline"
   ],
   "06-2-U001": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"

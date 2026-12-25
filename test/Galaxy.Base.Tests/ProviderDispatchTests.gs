@@ -761,16 +761,51 @@ public class ProviderDispatchTests {
         await fixture.Router.CloseAsync()
     }
 
-    @Fact
-    public async func CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock() Task {
-        let fixture = CommandFixture("overflow-hang")
-        using let config = fixture.Configuration()
-        let pending = fixture.Command.AcquireAsync(config, Uri(config.BaseUrl), CancellationToken.None)
-        let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() -> pending.WaitAsync(TimeSpan.FromSeconds(10)))
-        Assert.Equal("Provider apiKeyCommand failed.", failure.Message)
-        Assert.True(fixture.Target.ExitCancelled)
-        Assert.True(fixture.Target.StderrCancelled)
-        Assert.Equal(1, fixture.Target.Disposals)
+    @Theory
+    @InlineData("hang-space")
+    @InlineData("hang-bom")
+    @InlineData("hang-lf")
+    @InlineData("hang-cr")
+    @InlineData("hang-overflow")
+    public async func InvalidCommandPrefixReapsWithoutWaitingForEofOrDeadline(mode string) Task {
+        using let cancel = CancellationTokenSource()
+        let fixture = CommandFixture(mode)
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FailingReader())
+        let pending = client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, cancel.Token)
+        try {
+            let first = await Task.WhenAny(pending, fixture.Target.WaitingForStdout.Task).WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Same(pending, first)
+            let result = await pending
+            let error = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", error.ResultClass)
+            Assert.Equal("Provider apiKeyCommand failed.", error.Message)
+            Assert.True(fixture.Target.ExitCancelled)
+            Assert.True(fixture.Target.StderrCancelled)
+            Assert.Equal(1, fixture.Target.Disposals)
+            Assert.Equal(0, handler.Attempts)
+        } finally {
+            await cancel.CancelAsync()
+            await fixture.Router.CloseAsync()
+        }
+    }
+
+    @Theory
+    @InlineData("max-lf")
+    @InlineData("max-split-crlf")
+    public async func CommandAcceptsMaximumTokenWithTerminatorOutsideLimit(mode string) Task {
+        let fixture = CommandFixture(mode)
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal("Bearer " + String('a', 8192), request.Headers["authorization"])
         await fixture.Router.CloseAsync()
     }
 
@@ -832,6 +867,7 @@ public class ProviderDispatchTests {
         public prop FeatureId string -> "credential-test-execution"
         internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
         internal let Waiting TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let WaitingForStdout TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Disposals int32
         internal var ExitCancelled bool
         internal var StderrCancelled bool
@@ -844,21 +880,28 @@ public class ProviderDispatchTests {
             Requests.Add(request)
             let number = Requests.Count
             let output = switch mode {
-                case "invalid-output": "private-output\nsecond-line\n"
-                case "too-large": String('a', 8193) + "\n"
-                case "overflow-hang": String('a', 8193)
-                default: "command-fixture-$number-secret\r\n"
+                case "invalid-output": Encoding.ASCII.GetBytes("private-output\nsecond-line\n")
+                case "too-large": Encoding.ASCII.GetBytes(String('a', 8193) + "\n")
+                case "hang-space": Encoding.ASCII.GetBytes("private-output ")
+                case "hang-bom": []uint8{0xEF}
+                case "hang-lf": Encoding.ASCII.GetBytes("private-output\nsecond-line")
+                case "hang-cr": Encoding.ASCII.GetBytes("private-output\ra")
+                case "hang-overflow": Encoding.ASCII.GetBytes(String('a', 8193))
+                case "max-lf": Encoding.ASCII.GetBytes(String('a', 8192) + "\n")
+                case "max-split-crlf": Encoding.ASCII.GetBytes(String('a', 8192) + "\r\n")
+                default: Encoding.ASCII.GetBytes("command-fixture-$number-secret\r\n")
             }
             return Task.FromResult[IExecutionProcess](CommandProcess(this, output, mode))
         }
     }
 
-    private sealed class CommandProcess(owner CommandTarget, output string, mode string) : IExecutionProcess {
+    private sealed class CommandProcess(owner CommandTarget, output []uint8, mode string) : IExecutionProcess {
         private let input Stream = MemoryStream()
-        private let stdout Stream = if mode == "overflow-hang" {
-            EndlessPipe(Encoding.ASCII.GetBytes(output), (_ bool) -> {})
-        } else { MemoryStream(Encoding.ASCII.GetBytes(output)) }
-        private let stderr Stream = if mode == "overflow-hang" {
+        private let stdout Stream = if mode.StartsWith("hang-", StringComparison.Ordinal) {
+            EndlessPipe(output, (_ bool) -> {}, () -> { owner.WaitingForStdout.SetResult() })
+        } else if mode == "max-split-crlf" { SplitTerminatorPipe(output) }
+        else { MemoryStream(output) }
+        private let stderr Stream = if mode.StartsWith("hang-", StringComparison.Ordinal) {
             EndlessPipe(Array.Empty[uint8](), (cancelled bool) -> { owner.StderrCancelled = cancelled })
         } else { MemoryStream(Encoding.ASCII.GetBytes("private-stderr")) }
         public prop StandardInput Stream -> input
@@ -866,7 +909,7 @@ public class ProviderDispatchTests {
         public prop StandardError Stream -> stderr
 
         public func WaitForExitAsync(token CancellationToken) Task[int32] {
-            if mode is "timeout" or "cancelled" or "overflow-hang" {
+            if (mode is "timeout" or "cancelled") || mode.StartsWith("hang-", StringComparison.Ordinal) {
                 owner.Waiting.SetResult()
                 return WaitForCancellationAsync(token)
             }
@@ -891,7 +934,15 @@ public class ProviderDispatchTests {
         }
     }
 
-    private sealed class EndlessPipe(bytes []uint8, onCancel Action[bool]) : MemoryStream(bytes, false) {
+    private sealed class SplitTerminatorPipe(bytes []uint8) : MemoryStream(bytes, false) {
+        public override func ReadAsync(buffer Memory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
+            let beforeLf = Length - Position - 1
+            return base.ReadAsync(if beforeLf > 0 && beforeLf < buffer.Length { buffer.Slice(0, int32(beforeLf)) }
+                else { buffer }, cancellationToken)
+        }
+    }
+
+    private sealed class EndlessPipe(bytes []uint8, onCancel Action[bool], onWait Action? = nil) : MemoryStream(bytes, false) {
         public override func ReadAsync(buffer Memory[uint8], cancellationToken CancellationToken) ValueTask[int32] ->
             if Position < Length { base.ReadAsync(buffer, cancellationToken) }
             else { ValueTask[int32](WaitAsync(cancellationToken)) }
@@ -901,6 +952,7 @@ public class ProviderDispatchTests {
         }
 
         private async func WaitAsync(token CancellationToken) Task[int32] {
+            onWait?.Invoke()
             try { return await TaskCompletionSource[int32]().Task.WaitAsync(token) }
             finally { onCancel.Invoke(token.IsCancellationRequested) }
         }

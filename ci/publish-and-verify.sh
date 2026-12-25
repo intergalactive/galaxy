@@ -354,6 +354,10 @@ if [ "$RUNNER_MODE" = "native" ]; then
     verify_wrapper_diagnostic "$form"
     "artifacts/bin/${TARGET_RID}/${form}/galaxy-${TARGET_RID}-${form}"
   done
+  if [ "$TARGET_RID" = "linux-x64" ]; then
+    echo "==> Verifying cold startup environment in the published NativeAOT wrapper"
+    python3 ci/verify-startup-environment.py "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot"
+  fi
 fi
 
 echo "==> Packaging tar.gz archives preserving Unix executable permissions"

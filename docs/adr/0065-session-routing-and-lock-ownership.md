@@ -68,6 +68,24 @@ use the ID helpers and lifecycle operation API as they are registered. A cold
 resume inserts a new route and takes a fresh generation; a warm resume keeps
 the current one.
 
-## Open Items
+## Update (2026-12-24): stale and overdue orphan retirement
 
-- [#257](https://github.com/intergalactive/galaxy/issues/257): A queued orphan reap can override a later supervised owner's retention.
+For [#257](https://github.com/intergalactive/galaxy/issues/257), connection cleanup
+captures an orphan claim under the engine transaction gate when it releases the
+last owning reference. This can happen when a framed connection enters `Closing`,
+before registration cleanup. Cleanup cannot claim again for a reference that has
+already been released, but may claim when weak-index pruning released the last
+peer in the meantime. That evidence survives earlier pruning by other callers
+and clears when a new eligible owner attaches. An intentional supervised
+disconnect accounts for dead peers before releasing its own reference. A new eligible
+owner, including one made eligible by authentication, invalidates the claim and
+cancels its waits. The claim identifies the ownership revision, not a second
+registry generation. Retirement checks the claim, route generation, and current
+references before closing. This preserves supervised retention even if the
+supervisor has already disconnected.
+
+If a lock or admission remains busy at the connection cleanup deadline, the
+connection stops joining retirement. The session's task scope starts at most one
+retry for the claim, waiting for progress without a new deadline or polling.
+Session shutdown or a new owner cancels the retry, including pending lifecycle
+acquisition and admission waits.

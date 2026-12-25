@@ -8,6 +8,7 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.IO.Pipelines
 import System.Runtime.CompilerServices
 import System.Threading
 import System.Threading.Tasks
@@ -71,9 +72,10 @@ public class RuntimeScopeTests {
     }
 
     @MethodImpl(MethodImplOptions.NoInlining)
-    private func AbandonConnection(engine EngineScope, session SessionScope) (uint32, WeakReference) {
+    private func AbandonConnection(engine EngineScope, session SessionScope, held List[ConnectionScope]? = nil) (uint32, WeakReference) {
         let connection = engine.OpenConnection()
         let _ = connection.AttachSession(session)
+        held?.Add(connection)
         let id = connection.ConnectionId
         Assert.Same(engine, engine.Process.FindConnectionEngine(id))
         return (id, WeakReference(connection))
@@ -611,20 +613,195 @@ public class RuntimeScopeTests {
         Assert.Equal(reattach, object.ReferenceEquals(session, engine.FindSession(session.PublicId)))
     }
 
-    @Fact
-    public async func OrphanRetirementStopsWaitingForAdmissionAtTheConnectionCleanupDeadline() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OrphanRetirementReleasesBothIdsAfterTheConnectionCleanupDeadline(holdLifecycle bool) Task {
         let clock = ManualTimeProvider()
         using let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
         using let owner = engine.OpenConnection()
-        let session = engine.OpenSession(CancellationToken.None, owner: owner)
-        using let admission = engine.Routes.TryAdmit(session.Route!!.Key)!!
+        let session = engine.OpenSession(CancellationToken.None, owner: owner,
+            publicId: "public", nativeId: "native", allowNativeAlias: true)
+        using let admission = if holdLifecycle { nil } else { engine.Routes.TryAdmit(session.Route!!.Key)!! }
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = if holdLifecycle {
+            engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, _ -> {
+                entered.SetResult()
+                return release.Task
+            }, CancellationToken.None)
+        } else { Task.FromResult(true) }
 
-        owner.Dispose()
-        clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
-        Assert.False(owner.CloseCompletion.IsCompleted)
-        clock.Advance(TimeSpan.FromTicks(1))
+        try {
+            if holdLifecycle { await entered.Task.WaitAsync(TestLiveness.Watchdog) }
+            owner.Dispose()
+            clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
+            Assert.False(owner.CloseCompletion.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
+            await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+            Assert.Same(session, engine.FindSession(session.PublicId))
+        } finally {
+            admission?.Dispose()
+            release.SetResult(true)
+            let _ = await resume.WaitAsync(TestLiveness.Watchdog)
+        }
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        Assert.Null(engine.FindSession(session.PublicId))
+        Assert.Null(engine.Routes.FindByNative(session.NativeId))
+        using let replacement = engine.OpenSession(CancellationToken.None,
+            publicId: session.PublicId, nativeId: session.NativeId, allowNativeAlias: true)
+        Assert.Same(replacement, engine.FindSession(session.PublicId))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DepartedReplacementOwnerInvalidatesPendingOrphanRetirement(authenticateAfterAttach bool) Task {
+        using let engine = NewProcess().OpenEngine(Launch("/a"), connectionToken: ConnectionToken.From("t"))
+        using let owner = engine.OpenConnection()
+        owner.MarkAuthenticated()
+        using let replacement = if authenticateAfterAttach {
+            engine.OpenConnection()
+        } else {
+            engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess, supervisedHost: true)
+        }
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, _ -> {
+            entered.SetResult()
+            return release.Task
+        }, CancellationToken.None)
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            owner.Dispose()
+            Assert.False(owner.CloseCompletion.IsCompleted)
+            using let attachment = replacement.AttachSession(session)
+            if authenticateAfterAttach {
+                replacement.MarkAuthenticated()
+                // Only in-process connections can be supervised; detach this TCP owner before close.
+                attachment.Dispose()
+            }
+            replacement.Dispose()
+            await replacement.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(engine.Routes.HasReferences(session.Route!!.Key))
+        } finally {
+            release.SetResult(true)
+            let _ = await resume.WaitAsync(TestLiveness.Watchdog)
+        }
         await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
         Assert.Same(session, engine.FindSession(session.PublicId))
+    }
+
+    @Theory
+    @InlineData(false, false, false)
+    @InlineData(true, false, false)
+    @InlineData(true, true, false)
+    @InlineData(true, false, true)
+    public async func DelayedFramedCleanupDistinguishesCollectedPeerFromSupervisorDisconnect(
+        collectPeer bool, pruneBeforeCleanup bool, supervisorReplacesPeer bool) Task {
+        let clock = ManualTimeProvider()
+        using let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        using let owner = engine.OpenConnection()
+        using let supervisor = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess,
+            supervisedHost: true)
+        let session = engine.OpenSession(CancellationToken.None, owner: owner, suppressStart: true)
+        let held = List[ConnectionScope]()
+        let weak = if collectPeer {
+            let (_, target) = AbandonConnection(engine, session, held)
+            target
+        } else { nil }
+        let pipe = Pipe()
+        let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let serving = owner.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, InProcessFrameSink(_ -> {}), clock,
+            () -> {}, CancellationToken.None, onInputEnd: () -> {
+                closing.SetResult()
+                release.Task.GetAwaiter().GetResult()
+            })
+        pipe.Writer.Complete()
+        let supervisorRetains = !collectPeer || supervisorReplacesPeer
+        try {
+            await closing.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(ConnectionPhase.Closing, owner.Phase)
+            let key = session.Route!!.Key
+            Assert.Equal(collectPeer, engine.Routes.HasReferences(key))
+            if supervisorRetains { let _ = supervisor.AttachSession(session) }
+            if collectPeer {
+                held.Clear()
+                GC.Collect()
+                GC.WaitForPendingFinalizers()
+                GC.Collect()
+                Assert.False(weak!!.IsAlive)
+                if pruneBeforeCleanup { Assert.False(engine.Routes.HasReferences(key)) }
+            }
+            if supervisorRetains {
+                supervisor.Dispose()
+                await supervisor.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+            }
+        } finally {
+            release.SetResult()
+            await serving.WaitAsync(TestLiveness.Watchdog)
+        }
+        await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        if !supervisorRetains {
+            Assert.Null(engine.FindSession(session.PublicId))
+            await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        } else {
+            Assert.Same(session, engine.FindSession(session.PublicId))
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ReplacementCancelsTheSingleRetryBeforeTheBlockerClears(holdLifecycle bool) Task {
+        let clock = ManualTimeProvider()
+        using let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        var owner = engine.OpenConnection()
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        using let lifecycle = engine.Routes.Lifecycle.PinSession(session.PublicId)
+        using let admission = if holdLifecycle { nil } else { engine.Routes.TryAdmit(session.Route!!.Key)!! }
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = if holdLifecycle {
+            engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, _ -> {
+                entered.SetResult()
+                return release.Task
+            }, CancellationToken.None)
+        } else { Task.FromResult(true) }
+        try {
+            if holdLifecycle { await entered.Task.WaitAsync(TestLiveness.Watchdog) }
+            for i in 0 ... 3 {
+                owner.Dispose()
+                let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                var claim OrphanRetirementClaim
+                lock engine.SessionGate {
+                    claim = session.ClaimOrphanRetirementLocked()
+                    if holdLifecycle { claim.LifecycleWaitRegisteredForTest = waiting }
+                    else { claim.ProgressWaitRegisteredForTest = waiting }
+                }
+                let duplicate = session.RetireOrphanAsync(claim)
+                clock.Advance(Limits.ConnectionCloseCleanupTimeout)
+                await Task.WhenAll(owner.CloseCompletion, duplicate).WaitAsync(TestLiveness.Watchdog)
+                let retry = claim.Retry!!
+                await waiting.Task.WaitAsync(TestLiveness.Watchdog)
+                if holdLifecycle { Assert.Equal(1, lifecycle.Locks.Lifecycle.WaitingWriterCount) }
+                Assert.False(retry.IsCompleted)
+                if i == 0 { Assert.Equal(1, session.Tasks.ActiveTaskCount) }
+
+                owner = engine.OpenConnection()
+                let _ = owner.AttachSession(session)
+                let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](
+                    () -> retry.Completion.WaitAsync(TestLiveness.Watchdog))
+            }
+        } finally {
+            admission?.Dispose()
+            release.SetResult(true)
+            let _ = await resume.WaitAsync(TestLiveness.Watchdog)
+            owner.Dispose()
+        }
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Theory

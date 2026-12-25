@@ -16,6 +16,7 @@ public shared class StringKeys {
     public let S06_087 string = "S06-087"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
+    public let S06_093 string = "S06-093"
     public let S07_001 string = "S07-001"
     public let S08_001 string = "S08-001"
     public let S08_012 string = "S08-012"
@@ -175,6 +176,7 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("status", "status")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
         StringEntry.Literal(StringKeys.S06_091, "Stream event exceeded the 4 MiB limit."),
+        StringEntry.Literal(StringKeys.S06_093, "The selected model and available tools cannot satisfy the required tool choice."),
         StringEntry(StringKeys.S07_001,
             "Please create a detailed summary of the conversation so far. The history is being compacted{contract}",
             " and earlier conversation history will be dropped from this point, leaving only your summary to continue from."),

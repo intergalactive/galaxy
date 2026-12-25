@@ -19,8 +19,10 @@ decoded scalar bytes. Convert the YAML
 tree to typed immutable records and arrays, preserving file order and
 grouping model rows by id without discarding duplicates. Preserve response
 formats as immutable JSON with ordered keys and canonical decimal values.
-Ignore unknown fields, but reject ambiguous duplicate mapping keys instead
-of choosing one of their values.
+Before interpreting or ignoring fields, compare decoded keys ordinally within
+each mapping, including mappings under unknown fields and sequences. Reject
+duplicates with S01-069 at the second key's line; quoting does not distinguish
+keys, and separate mappings may reuse them.
 
 The wrapper passes the validated configuration and its index to the shared
 host startup path. An embedded host starting with arguments builds its own
@@ -37,7 +39,7 @@ representable as UTF-8. This change does not add connection kinds.
 
 ## Consequences
 
-Launch validation does not create files in the data directory. This change
-does not match requests or capture replies. See
+Launch validation does not create a recording or write to the data directory.
+This change does not match requests or capture replies. See
 [intergalactive/galaxy#412](https://github.com/intergalactive/galaxy/issues/412)
-for the remaining diagnostic and duplicate-key policy questions.
+for the launch-error precedence and duplicate-key decision.

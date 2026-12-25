@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -41,6 +42,12 @@ public interface ICommandEngine : IFeatureHook { }
 public interface IPermissionRouting : IFeatureHook { }
 public interface INotificationPayloads : IFeatureHook { }
 public interface ILsp : IFeatureHook { }
+public data class SessionToolFacts(IsWindows bool, Offline bool, EditingStyle string, SearchName string,
+                                   CustomTools bool, RequestedTools ImmutableArray[string])
+public data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
+public interface IBuiltinToolCatalog : IFeatureHook {
+    func Initialize(facts SessionToolFacts) SessionBuiltinTools;
+}
 public interface IToolHandlers : IFeatureHook {
     func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement);
     func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],

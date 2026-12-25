@@ -7,6 +7,7 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import SessionStartEventBuilder = Galaxy.Contracts.SessionStartEventBuilder
 import SessionEventsJsonContext = Galaxy.Contracts.SessionEventsJsonContext
+import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
@@ -76,6 +77,27 @@ public class SessionKernelTests {
             pipe.Writer.Complete()
             await serving.WaitAsync(watchdog)
         }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CreateReportsOfflineToolRemovalWithoutAdmittingTools(offline bool) Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+        await using let engine = process.OpenEngine(LaunchConfiguration(offline: offline), knobs: knobs)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let result = await CreateAsync(connection,
+            "{\"sessionId\":\"builtin-offline\",\"availableTools\":[],\"requestedTools\":[\"web_fetch\",\"view\"],\"infiniteSessions\":false}")
+        let config = result.GetProperty("sessionConfiguration")
+        Assert.Empty(config.GetProperty("activeTools").EnumerateArray())
+        Assert.Equal(offline, config.TryGetProperty("offline", out let offlineConfig))
+        if offline {
+            Assert.Equal("web_fetch", Assert.Single(offlineConfig.GetProperty("removedTools").EnumerateArray()).GetString())
+        }
+        let catalog = engine.FindSession("builtin-offline")!!.Route!!.Tools.Builtins!!
+        let descriptor = Assert.Single(catalog.Definitions.EnumerateArray()).GetProperty("function")
+        Assert.Equal("view", descriptor.GetProperty("name").GetString())
     }
 
     @Fact

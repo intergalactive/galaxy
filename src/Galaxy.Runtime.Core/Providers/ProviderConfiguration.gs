@@ -111,7 +111,8 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
-            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
+            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities,
+            localOrigin: Origin.Class == ProviderOriginClass.Local)
 
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
                                  sourceProviderType Func[string, string?]) HistoryPreparationOptions {

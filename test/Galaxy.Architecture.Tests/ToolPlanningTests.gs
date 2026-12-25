@@ -73,8 +73,16 @@ public class ToolPlanningTests {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
         }
         if owner == "System.Func`2" {
+            if caller == "Galaxy.Runtime.Tools.BuiltinToolPlan" { return target.MethodName == ".ctor" }
+            if caller == "Galaxy.Runtime.Tools.ToolOrder" ||
+                caller.StartsWith("Galaxy.Runtime.Tools.ToolOrder+", StringComparison.Ordinal) {
+                return target.MethodName is ".ctor" or "Invoke"
+            }
             return (caller is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.SessionToolInvoker") &&
                 target.MethodName == "Invoke"
+        }
+        if owner == "System.Linq.Enumerable" {
+            return caller == "Galaxy.Runtime.Tools.ToolOrder" && (target.MethodName is "OrderBy" or "Concat")
         }
         if caller == "Galaxy.Runtime.Tools.ToolMetadata" {
             if owner == "System.Runtime.InteropServices.JsonMarshal" {
@@ -86,6 +94,7 @@ public class ToolPlanningTests {
         }
         if target.Signature.Contains("System.IO.", StringComparison.Ordinal) { return false }
         return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||
+            owner.StartsWith("System.Collections.Immutable.ImmutableArray", StringComparison.Ordinal) ||
             (owner is "System.Object" or "System.Enum" or "System.String" or "System.Char" or "System.StringComparer" or
                       "System.Array" or "System.IDisposable" or "System.HashCode" or "System.InvalidOperationException" or
                       "System.Collections.IEnumerator" or

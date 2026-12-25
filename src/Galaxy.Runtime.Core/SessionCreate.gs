@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Configuration
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -42,7 +43,7 @@ internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded
 
 internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
-    external JsonElement, permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
+    external JsonElement, requestedTools ImmutableArray[string], permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
     toolHandlers IToolHandlers?, dispatch RequestDispatch?) {
     internal let Id string = internalId
     internal let Options JsonElement = options
@@ -81,6 +82,22 @@ internal sealed class SessionCreatePlan(
         route.Settings.SkipEmbeddingRetrieval = SkipEmbeddings
         route.Settings.InfiniteSessions = InfiniteSessions
         route.Tools.Policy = Tools
+        let catalog = session.Engine.Process.FeatureHooks.BuiltinToolCatalog.Lookup()
+        if !catalog.IsCompiledOut {
+            let model = session.ModelSelection.Identity
+            let providers = route.Model.Providers
+            let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
+                        else { model }
+            let policies = ModelPolicyCatalog.BuiltIn
+            let policy = if bound != nil && bound.Provider != nil {
+                providers.Resolve(bound.Provider).Configuration.ResolvePolicy(bound.BehaviorId, nil).Policy
+            } else { policies.ResolveProfile("default") }
+            let variant = policies.ToolVariantFor(policy)
+            route.Tools.Builtins = catalog.Provider.Initialize(SessionToolFacts(OperatingSystem.IsWindows(),
+                session.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
+                policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
+                requestedTools))
+        }
         if let handlers = toolHandlers {
             route.Tools.Active = ImmutableArray.CreateRange(
                 handlers.BuildSessionToolSurface(Id, Tools.Available, Tools.Excluded, ExternalTools))
@@ -116,7 +133,7 @@ internal sealed class SessionCreatePlan(
             } else { ambient }).GetRawText())
             if route.Scope.Engine.Fetch.Admission.Offline {
                 let offline = JsonObject()
-                offline["removedTools"] = JsonArray()
+                offline["removedTools"] = Names(route.Tools.Builtins?.OfflineRemoved ?? ImmutableArray[string].Empty)
                 offline["unreachableProviders"] = Names(route.Model.Providers.UnreachableProviders())
                 offline["unreachableMcpServers"] = JsonArray()
                 config["offline"] = offline
@@ -209,7 +226,9 @@ internal shared class SessionCreate {
         let tools = ResolveTools(engine, policy, external)
         ValidateOptions(options)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
-        let settings = SessionCreatePlan(id, options, cwd, trust, policy, external, permission, engine.RuntimeInstanceId, emitStart, tools,
+        let requested = if options.TryGetProperty("requestedTools", out _) { Names(options, "requestedTools") }
+                        else { default(ImmutableArray[string]) }
+        let settings = SessionCreatePlan(id, options, cwd, trust, policy, external, requested, permission, engine.RuntimeInstanceId, emitStart, tools,
             dispatch)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"

@@ -69,6 +69,7 @@ internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
     internal var Policy SessionToolPolicy = SessionToolPolicy.Empty
     internal var Active ImmutableArray[string] = ImmutableArray[string].Empty
+    internal var Builtins SessionBuiltinTools? = nil
 }
 internal sealed class SessionPermissionState {
     internal let Slots ScopeSlots = ScopeSlots()

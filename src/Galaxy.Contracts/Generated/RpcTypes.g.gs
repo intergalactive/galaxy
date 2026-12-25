@@ -1817,6 +1817,69 @@ public class OptionalSessionCreateParamsSessionIdConverter : JsonConverter[Optio
     }
 }
 
+@JsonConverter(typeof(SessionCreateParamsShellInitProfileConverter))
+public partial class SessionCreateParamsShellInitProfile {
+    public const None string = "none"
+    public const NonInteractive string = "non-interactive"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionCreateParamsShellInitProfileConverter : JsonConverter[SessionCreateParamsShellInitProfile] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionCreateParamsShellInitProfile {
+        return SessionCreateParamsShellInitProfile(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionCreateParamsShellInitProfile, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionCreateParamsLargeOutput {
+    @JsonPropertyName("enabled")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Enabled bool?
+
+    @JsonPropertyName("maxSizeBytes")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxSizeBytes int64?
+
+    @JsonPropertyName("outputDir")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OutputDir string?
+
+    @JsonPropertyName("pathSeparator")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PathSeparator string?
+
+    public init() {
+        Enabled = nil
+        MaxSizeBytes = nil
+        OutputDir = nil
+        PathSeparator = nil
+    }
+}
+
+public partial class SessionCreateParamsEdit {
+    @JsonPropertyName("maxFuzzyLevel")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxFuzzyLevel int64?
+
+    @JsonPropertyName("missFeedback")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MissFeedback bool?
+
+    public init() {
+        MaxFuzzyLevel = nil
+        MissFeedback = nil
+    }
+}
+
 @JsonConverter(typeof(SessionCreateParamsReasoningSummaryConverter))
 public partial class SessionCreateParamsReasoningSummary {
     public const None string = "none"
@@ -1953,198 +2016,243 @@ public partial class SessionCreateParams {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExcludedTools List[string]?
 
-    @JsonPropertyName("tools")
+    @JsonPropertyName("requestedTools")
     @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequestedTools List[string]?
+
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Tools List[JsonElement]?
 
+    @JsonPropertyName("shellInitProfile")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ShellInitProfile SessionCreateParamsShellInitProfile?
+
+    @JsonPropertyName("shellProcessFlags")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ShellProcessFlags JsonElement
+
+    @JsonPropertyName("shellToolProcessFlags")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ShellToolProcessFlags JsonElement
+
+    @JsonPropertyName("logInteractiveShells")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop LogInteractiveShells bool?
+
+    @JsonPropertyName("interactiveShellInput")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractiveShellInput bool?
+
+    @JsonPropertyName("secretEnvVarNames")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SecretEnvVarNames List[string]?
+
+    @JsonPropertyName("largeOutput")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop LargeOutput SessionCreateParamsLargeOutput?
+
+    @JsonPropertyName("edit")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Edit SessionCreateParamsEdit?
+
     @JsonPropertyName("workingDirectory")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(14)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop WorkingDirectory string?
 
     @JsonPropertyName("model")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(15)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Model string?
 
     @JsonPropertyName("reasoningEffort")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(16)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ReasoningEffort string?
 
     @JsonPropertyName("reasoningSummary")
-    @JsonPropertyOrder(8)
+    @JsonPropertyOrder(17)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ReasoningSummary SessionCreateParamsReasoningSummary?
 
     @JsonPropertyName("verbosity")
-    @JsonPropertyOrder(9)
+    @JsonPropertyOrder(18)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Verbosity SessionCreateParamsVerbosity?
 
     @JsonPropertyName("contextTier")
-    @JsonPropertyOrder(10)
+    @JsonPropertyOrder(19)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ContextTier SessionCreateParamsContextTier?
 
     @JsonPropertyName("provider")
-    @JsonPropertyOrder(11)
+    @JsonPropertyOrder(20)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Provider JsonElement
 
     @JsonPropertyName("systemMessage")
-    @JsonPropertyOrder(12)
+    @JsonPropertyOrder(21)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SystemMessage SessionCreateSystemMessage?
 
     @JsonPropertyName("streaming")
-    @JsonPropertyOrder(13)
+    @JsonPropertyOrder(22)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Streaming bool?
 
     @JsonPropertyName("includeSubAgentStreamingEvents")
-    @JsonPropertyOrder(14)
+    @JsonPropertyOrder(23)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IncludeSubAgentStreamingEvents bool?
 
     @JsonPropertyName("envValueMode")
-    @JsonPropertyOrder(15)
+    @JsonPropertyOrder(24)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnvValueMode string?
 
     @JsonPropertyName("errorCodesToRetry")
-    @JsonPropertyOrder(16)
+    @JsonPropertyOrder(25)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ErrorCodesToRetry List[JsonElement]?
 
     @JsonPropertyName("infiniteSessions")
-    @JsonPropertyOrder(17)
+    @JsonPropertyOrder(26)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop InfiniteSessions JsonElement
 
     @JsonPropertyName("permissionMode")
-    @JsonPropertyOrder(18)
+    @JsonPropertyOrder(27)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop PermissionMode SessionCreateParamsPermissionMode?
 
     @JsonPropertyName("includedBuiltinAgents")
-    @JsonPropertyOrder(19)
+    @JsonPropertyOrder(28)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IncludedBuiltinAgents List[string]?
 
     @JsonPropertyName("excludedBuiltinAgents")
-    @JsonPropertyOrder(20)
+    @JsonPropertyOrder(29)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExcludedBuiltinAgents List[string]?
 
     @JsonPropertyName("enableConfigDiscovery")
-    @JsonPropertyOrder(21)
+    @JsonPropertyOrder(30)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableConfigDiscovery bool?
 
     @JsonPropertyName("enableInstalledPlugins")
-    @JsonPropertyOrder(22)
+    @JsonPropertyOrder(31)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableInstalledPlugins bool?
 
     @JsonPropertyName("skipCustomInstructions")
-    @JsonPropertyOrder(23)
+    @JsonPropertyOrder(32)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipCustomInstructions bool?
 
     @JsonPropertyName("enableOnDemandInstructionDiscovery")
-    @JsonPropertyOrder(24)
+    @JsonPropertyOrder(33)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableOnDemandInstructionDiscovery bool?
 
     @JsonPropertyName("enableEnvironmentContext")
-    @JsonPropertyOrder(25)
+    @JsonPropertyOrder(34)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableEnvironmentContext bool?
 
     @JsonPropertyName("enableSkills")
-    @JsonPropertyOrder(26)
+    @JsonPropertyOrder(35)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableSkills bool?
 
     @JsonPropertyName("enableFileHooks")
-    @JsonPropertyOrder(27)
+    @JsonPropertyOrder(36)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableFileHooks bool?
 
     @JsonPropertyName("memory")
-    @JsonPropertyOrder(28)
+    @JsonPropertyOrder(37)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Memory SessionCreateParamsMemory?
 
     @JsonPropertyName("enableSessionStore")
-    @JsonPropertyOrder(29)
+    @JsonPropertyOrder(38)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableSessionStore bool?
 
     @JsonPropertyName("skipEmbeddingRetrieval")
-    @JsonPropertyOrder(30)
+    @JsonPropertyOrder(39)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipEmbeddingRetrieval bool?
 
     @JsonPropertyName("embeddingCacheStorage")
-    @JsonPropertyOrder(31)
+    @JsonPropertyOrder(40)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EmbeddingCacheStorage SessionCreateParamsEmbeddingCacheStorage?
 
     @JsonPropertyName("enableHostGitOperations")
-    @JsonPropertyOrder(32)
+    @JsonPropertyOrder(41)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableHostGitOperations bool?
 
     @JsonPropertyName("mcpOAuthTokenStorage")
-    @JsonPropertyOrder(33)
+    @JsonPropertyOrder(42)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop McpOAuthTokenStorage SessionCreateParamsMcpOAuthTokenStorage?
 
     @JsonPropertyName("enableOnDeviceMcpRegistry")
-    @JsonPropertyOrder(34)
+    @JsonPropertyOrder(43)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableOnDeviceMcpRegistry bool?
 
     @JsonPropertyName("requestPermission")
-    @JsonPropertyOrder(35)
+    @JsonPropertyOrder(44)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestPermission bool?
 
     @JsonPropertyName("requestUserInput")
-    @JsonPropertyOrder(36)
+    @JsonPropertyOrder(45)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestUserInput bool?
 
     @JsonPropertyName("requestElicitation")
-    @JsonPropertyOrder(37)
+    @JsonPropertyOrder(46)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestElicitation bool?
 
     @JsonPropertyName("requestExitPlanMode")
-    @JsonPropertyOrder(38)
+    @JsonPropertyOrder(47)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestExitPlanMode bool?
 
     @JsonPropertyName("requestShellAuthentication")
-    @JsonPropertyOrder(39)
+    @JsonPropertyOrder(48)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestShellAuthentication bool?
 
     @JsonPropertyName("requestCanvasRenderer")
-    @JsonPropertyOrder(40)
+    @JsonPropertyOrder(49)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestCanvasRenderer bool?
 
     @JsonPropertyName("sessionCapabilities")
-    @JsonPropertyOrder(41)
+    @JsonPropertyOrder(50)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SessionCapabilities List[string]?
 
     @JsonPropertyName("trustWorkingDirectory")
-    @JsonPropertyOrder(42)
+    @JsonPropertyOrder(51)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TrustWorkingDirectory bool?
 
@@ -2153,7 +2261,16 @@ public partial class SessionCreateParams {
         ClientName = nil
         AvailableTools = nil
         ExcludedTools = nil
+        RequestedTools = nil
         Tools = nil
+        ShellInitProfile = nil
+        ShellProcessFlags = default(JsonElement)
+        ShellToolProcessFlags = default(JsonElement)
+        LogInteractiveShells = nil
+        InteractiveShellInput = nil
+        SecretEnvVarNames = nil
+        LargeOutput = nil
+        Edit = nil
         WorkingDirectory = nil
         Model = nil
         ReasoningEffort = nil
@@ -2355,11 +2472,14 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionCreateModelStateContextTier))
 @JsonSerializable(typeof(SessionCreateParams))
 @JsonSerializable(typeof(SessionCreateParamsContextTier))
+@JsonSerializable(typeof(SessionCreateParamsEdit))
 @JsonSerializable(typeof(SessionCreateParamsEmbeddingCacheStorage))
+@JsonSerializable(typeof(SessionCreateParamsLargeOutput))
 @JsonSerializable(typeof(SessionCreateParamsMcpOAuthTokenStorage))
 @JsonSerializable(typeof(SessionCreateParamsMemory))
 @JsonSerializable(typeof(SessionCreateParamsPermissionMode))
 @JsonSerializable(typeof(SessionCreateParamsReasoningSummary))
+@JsonSerializable(typeof(SessionCreateParamsShellInitProfile))
 @JsonSerializable(typeof(SessionCreateParamsVerbosity))
 @JsonSerializable(typeof(SessionCreateResult))
 @JsonSerializable(typeof(SessionCreateSystemMessage))

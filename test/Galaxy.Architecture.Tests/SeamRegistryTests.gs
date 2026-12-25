@@ -66,6 +66,7 @@ public class SeamRegistryTests {
         CompiledOut("PermissionRouting", registry.PermissionRouting.Lookup())
         CompiledOut("NotificationPayloads", registry.NotificationPayloads.Lookup())
         CompiledOut("Lsp", registry.Lsp.Lookup())
+        CompiledOut("BuiltinToolCatalog", registry.BuiltinToolCatalog.Lookup())
         CompiledOut("ToolHandlers", registry.ToolHandlers.Lookup())
         CompiledOut("Vcs", registry.Vcs.Lookup())
         CompiledOut("Prompts", registry.Prompts.Lookup())

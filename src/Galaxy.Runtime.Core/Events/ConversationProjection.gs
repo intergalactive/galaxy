@@ -83,11 +83,17 @@ internal class ConversationReducer {
             return state
         }
 
-        private func RejectTools(state ConversationProjection, rejected RejectedAssistantTools) ConversationProjection ->
-            if rejected.Keys.Count == 0 { state } else {
+        private func RejectTools(state ConversationProjection, rejected RejectedAssistantTools) ConversationProjection {
+            if rejected.Candidates.Count == 0 && rejected.Suppressed.Count == 0 { return state }
+            let correlation = rejected.Scope.Within(state.TurnOutput?.Scope)
+            var pending = state.PendingToolCalls
+            for key in rejected.Suppressed { pending = ToolCompletionMatching.Suppress(pending, key, correlation) }
+            let rejections = if rejected.Candidates.Count == 0 { state.RejectedTools } else {
                 let intake = state.RejectedTools ?? ReplayToolIntake.Empty
-                state with { RejectedTools = intake.Reject(rejected, state.TurnOutput?.Scope) }
+                intake.Reject(rejected.Candidates, correlation)
             }
+            return state with { PendingToolCalls = pending, RejectedTools = rejections }
+        }
 
         internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
                             rejectRenderedAttachments bool = false, replay bool = false, validated bool = false) ConversationProjection {

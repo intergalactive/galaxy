@@ -40,8 +40,9 @@ call IDs.
   rematching preserves that priority. Index pending groups by turn so a
   tagged result rematches its own groups, including any connected turnless
   calls. Scan separate turnless groups only if no compatible exact-turn
-  occurrence exists and that turn did not suppress the call ID for this
-  caller. Suppressed calls never enter the candidate groups.
+  occurrence exists and no suppression for that call ID and caller has a
+  compatible turn and interaction. Suppressed calls, including those in
+  rejected records, never enter the candidate groups or veto an exact match.
   Issuance does not trigger matching: an existing
   result cannot answer a later call.
   Retire fully answered groups once no cross-turn ambiguity remains. Only

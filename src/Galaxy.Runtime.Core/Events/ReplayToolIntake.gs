@@ -27,23 +27,30 @@ internal data class ReplayToolScope(TurnId string?, InteractionId string?) {
         } else { this }
 }
 
-internal data class RejectedAssistantTools(Scope ReplayToolScope, Keys IReadOnlyList[ToolPairKey]) {
+internal data class RejectedAssistantTools(Scope ReplayToolScope, Candidates IReadOnlyList[ToolPairKey],
+                                          Suppressed IReadOnlyList[ToolPairKey]) {
     shared {
         internal func Read(data JsonElement, requests IReadOnlyList[JsonElement], requireInvalidId bool = false) RejectedAssistantTools? {
             if requireInvalidId && !requests.Any(request -> string.IsNullOrEmpty(ProjectionField.Text(request, "toolCallId"))) {
                 return nil
             }
-            let keys = List[ToolPairKey]()
+            let candidates = List[ToolPairKey]()
+            let suppressed = List[ToolPairKey]()
             if ProjectionField.Flag(data, "interrupted") != true {
-                for request in requests {
+                let metadata = ProjectionField.Items(data, "toolRequestMetadata")
+                for i in 0 ... requests.Count {
+                    let request = requests[i]
                     if let id = ProjectionField.Text(request, "toolCallId") {
                         if id != "" {
-                            keys.Add(ToolPairKey(id, ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId")))
+                            let key = ToolPairKey(id, ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId"))
+                            if i < metadata.Count && ProjectionField.Flag(metadata[i], "executionSuppressed") == true {
+                                suppressed.Add(key)
+                            } else { candidates.Add(key) }
                         }
                     }
                 }
             }
-            return RejectedAssistantTools(ReplayToolScope.Read(data), keys.AsReadOnly())
+            return RejectedAssistantTools(ReplayToolScope.Read(data), candidates.AsReadOnly(), suppressed.AsReadOnly())
         }
     }
 }
@@ -53,10 +60,9 @@ internal sealed class ReplayToolIntake(rejected ImmutableDictionary[ToolPairKey,
         internal let Empty ReplayToolIntake = ReplayToolIntake(ImmutableDictionary[ToolPairKey, ImmutableHashSet[ReplayToolScope]].Empty)
     }
 
-    internal func Reject(assistant RejectedAssistantTools, active ReplayToolScope?) ReplayToolIntake {
-        let correlation = assistant.Scope.Within(active)
+    internal func Reject(keys IReadOnlyList[ToolPairKey], correlation ReplayToolScope) ReplayToolIntake {
         var index = rejected
-        for key in assistant.Keys {
+        for key in keys {
             let scopes = index.GetValueOrDefault(key) ?? ImmutableHashSet[ReplayToolScope].Empty
             index = index.SetItem(key, scopes.Add(correlation))
         }

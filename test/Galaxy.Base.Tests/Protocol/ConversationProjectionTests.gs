@@ -602,6 +602,19 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func SuppressionBlocksFallbackOnlyInACompatibleInteraction() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"legacy\",\"interactionId\":\"A\",\"content\":\"\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"suppressed\",\"turnId\":\"0\",\"interactionId\":\"B\",\"content\":\"\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}],\"toolRequestMetadata\":[{\"executionSuppressed\":true}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"success\":true,\"result\":{\"content\":\"ambiguous\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"interactionId\":\"A\"," +
+                "\"success\":true,\"result\":{\"content\":\"matched\"}}")},
+            []string{"matched"})
+    }
+
+    @Fact
     public func DisplacedCompletionFindsAnAugmentingPathThroughAnotherMatch() {
         AssertToolCompletionOrder([]SessionEventEnvelope{
             ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
@@ -1008,6 +1021,31 @@ public class ConversationProjectionTests {
             "\"success\":true,\"result\":{\"content\":\"right result\"}}")
         Assert.Equal("right result", Assert.IsType[TextContent](next.ChatMessages[1].Content).Value)
         Assert.Same(Assert.Single(state.ChatMessages[0].ToolCalls!!), next.ChatMessages[1].PairedCall)
+    }
+
+    @Fact
+    public func SuppressedCallInRejectedRecordBlocksFallbackButNotAnExactMatch() {
+        let reader = EventEnvelopeReader()
+        let records = []RecordReadResult{
+            ReplayRecord(reader, 0, "assistant.message", "{\"messageId\":\"legacy\",\"content\":\"legacy\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 1, "assistant.turn_start", "{\"turnId\":\"0\",\"interactionId\":\"A\"}"),
+            ReplayRecord(reader, 2, "assistant.message", "{\"messageId\":\"runnable\",\"content\":\"runnable\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayRecord(reader, 3, "assistant.message", "{\"messageId\":\"invalid\",\"content\":\"skip\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"write\"},{\"toolCallId\":\"x\",\"name\":\"read\"}]," +
+                "\"toolRequestMetadata\":[{},{\"executionSuppressed\":true}]}"),
+            ReplayRecord(reader, 4, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"interactionId\":\"A\"," +
+                "\"success\":true,\"result\":{\"content\":\"matched\"}}"),
+            ReplayRecord(reader, 5, "tool.execution_complete", "{\"toolCallId\":\"x\",\"turnId\":\"0\",\"interactionId\":\"A\"," +
+                "\"success\":true,\"result\":{\"content\":\"must not fall back\"}}")
+        }
+        Assert.Equal(RecordClassification.Invalid, records[3].Classification)
+        let state = ConversationReducer.ReplayDurable(records)
+        Assert.Equal(3, state.ChatMessages.Count)
+        let result = state.ChatMessages[2]
+        Assert.Equal("matched", Assert.IsType[TextContent](result.Content).Value)
+        Assert.Same(Assert.Single(state.ChatMessages[1].ToolCalls!!), result.PairedCall)
     }
 
     @Theory

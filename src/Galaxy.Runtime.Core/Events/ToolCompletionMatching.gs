@@ -18,13 +18,13 @@ internal data class PendingToolTurn(Id string?)
 
 internal data class PendingToolMatches(Groups ImmutableDictionary[int64, PendingToolGroup],
                                       ByTurn ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]],
-                                      SuppressedTurns ImmutableHashSet[string],
+                                      SuppressedTurns ImmutableDictionary[string, ImmutableHashSet[ReplayToolScope]],
                                       Retirable ImmutableHashSet[int64], UnansweredCount int32,
                                       IssuedCount int64, CompletionCount int64) {
     shared {
         internal let Empty PendingToolMatches = PendingToolMatches(ImmutableDictionary[int64, PendingToolGroup].Empty,
             ImmutableDictionary[PendingToolTurn, ImmutableHashSet[int64]].Empty,
-            ImmutableHashSet.Create[string](StringComparer.Ordinal), ImmutableHashSet[int64].Empty, 0, 0, 0)
+            ImmutableDictionary[string, ImmutableHashSet[ReplayToolScope]].Empty, ImmutableHashSet[int64].Empty, 0, 0, 0)
     }
 
     internal func Issue(call ToolCall, turnId string?, interactionId string? = nil, phase object? = nil,
@@ -34,6 +34,12 @@ internal data class PendingToolMatches(Groups ImmutableDictionary[int64, Pending
 
     internal func GroupIdsInTurn(turnId string?) ImmutableHashSet[int64] ->
         ByTurn.GetValueOrDefault(PendingToolTurn(turnId)) ?? ImmutableHashSet[int64].Empty
+
+    internal func BlocksTurnlessFallback(turnId string, interactionId string?) bool {
+        if !SuppressedTurns.TryGetValue(turnId, out let scopes) { return false }
+        return interactionId == nil || scopes.Contains(ReplayToolScope(turnId, nil)) ||
+            scopes.Contains(ReplayToolScope(turnId, interactionId))
+    }
 
     internal func Add(group PendingToolGroup) PendingToolMatches -> UpdateGroup(group, true)
     internal func Remove(group PendingToolGroup) PendingToolMatches -> UpdateGroup(group, false)
@@ -72,12 +78,18 @@ internal class ToolCompletionMatching {
         internal func Issue(index ImmutableDictionary[ToolPairKey, PendingToolMatches], call ToolCall,
                             turnId string?, interactionId string?, phase object?, turnOccurrence object?)
                             ImmutableDictionary[ToolPairKey, PendingToolMatches] {
-            let receivesCompletion = CanReceiveCompletion(call)
-            if !receivesCompletion && turnId == nil { return index }
             let key = ToolPairKey(call.Id, call.Caller?.CallerId)
+            if !CanReceiveCompletion(call) { return Suppress(index, key, ReplayToolScope(turnId, interactionId)) }
             let pending = index.GetValueOrDefault(key) ?? PendingToolMatches.Empty
-            return index.SetItem(key, if receivesCompletion { pending.Issue(call, turnId, interactionId, phase, turnOccurrence) }
-                else { pending with { SuppressedTurns = pending.SuppressedTurns.Add(turnId!!) } })
+            return index.SetItem(key, pending.Issue(call, turnId, interactionId, phase, turnOccurrence))
+        }
+
+        internal func Suppress(index ImmutableDictionary[ToolPairKey, PendingToolMatches], key ToolPairKey,
+                               correlation ReplayToolScope) ImmutableDictionary[ToolPairKey, PendingToolMatches] {
+            guard let turnId = correlation.TurnId else { return index }
+            let pending = index.GetValueOrDefault(key) ?? PendingToolMatches.Empty
+            let scopes = pending.SuppressedTurns.GetValueOrDefault(turnId) ?? ImmutableHashSet[ReplayToolScope].Empty
+            return index.SetItem(key, pending with { SuppressedTurns = pending.SuppressedTurns.SetItem(turnId, scopes.Add(correlation)) })
         }
 
         internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
@@ -86,7 +98,7 @@ internal class ToolCompletionMatching {
             let affected = List[PendingToolGroup]()
             var visited = 0
             var hasExact = false
-            let allowTurnless = !strict && (turnId == nil || !batch.SuppressedTurns.Contains(turnId))
+            let allowTurnless = !strict && (turnId == nil || !batch.BlocksTurnlessFallback(turnId, interactionId))
             let exact = batch.GroupIdsInTurn(turnId)
             let primary = if turnId == nil { batch.Groups.Values } else { exact.Select(id -> batch.Groups[id]) }
             for group in primary {

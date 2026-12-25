@@ -117,6 +117,19 @@ public class HistoryPreparationTests {
         Assert.Equal(resultText, Assert.IsType[TextPart](Assert.IsType[PartsContent](result.Content).Value[0]).Text)
     }
 
+    @Fact
+    public func NonVisionToolResultKeepsAnExistingNoticeBeforeTrailingText() {
+        let noted = "output\n" + ImageOmitted + "\r\n"
+        let result = CanonicalMessage(MessageRole.Tool,
+            PartsContent([]ContentPart{TextPart(noted), ImagePart("data:image/png;base64,AA==", nil), TextPart("tail")}),
+            ToolCallId: "image")
+        let outgoing = HistoryPreparation.Prepare(ImmutableList.Create[CanonicalMessage](Call("image"), result),
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false))
+
+        let parts = Assert.IsType[PartsContent](outgoing[1].Content).Value
+        Assert.Equal[string]([]string{noted, "tail"}, parts.Select(part -> Assert.IsType[TextPart](part).Text))
+    }
+
     @Theory
     @InlineData("anthropic", false, 4)
     @InlineData("anthropic", true, 4)
@@ -166,6 +179,36 @@ public class HistoryPreparationTests {
         Assert.False(property.TryGetProperty("unknown", out _))
         Assert.True(property.GetProperty("const").GetProperty("unknown").GetBoolean())
         Assert.True(body.GetProperty("messages")[0].TryGetProperty("reasoningBlocks", out _))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func ResponsesSanitizesFlatFunctionParametersWithoutTouchingOtherTools(explicitType bool) {
+        let parameters = "\"parameters\":{\"type\":\"object\",\"unsupported\":true,\"properties\":{\"path\":{\"type\":\"string\"}}}"
+        let kind = if explicitType { "\"type\":\"function\"," } else { "" }
+        let flat = "{" + kind + "\"name\":\"read\"," + parameters + "}"
+        let custom = "{\"type\":\"custom\",\"name\":\"raw\"," + parameters + "}"
+        let body = JsonElement.Parse("{\"tools\":[" + flat + "," + custom + "]}")
+        let outgoing = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Responses, ProviderType.OpenAi, "fixture", false)).GetProperty("tools")
+
+        Assert.Equal("read", outgoing[0].GetProperty("name").GetString())
+        let schema = outgoing[0].GetProperty("parameters")
+        Assert.False(schema.TryGetProperty("unsupported", out _))
+        Assert.Equal("string", schema.GetProperty("properties").GetProperty("path").GetProperty("type").GetString())
+        Assert.Equal(custom, outgoing[1].GetRawText())
+        Assert.True(body.GetProperty("tools")[0].GetProperty("parameters").GetProperty("unsupported").GetBoolean())
+    }
+
+    @Fact
+    public func ExplicitAssistantMessagesPreserveCitationArrays() {
+        let citations = "[{\"title\":\"first\"}, {\"title\":\"\\udfff\",\"page\":2}]"
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"content\":\"answer\",\"citations\":$citations}]}")
+        let outgoing = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false))
+
+        Assert.Equal(citations, outgoing.GetProperty("messages")[0].GetProperty("citations").GetRawText())
     }
 
     @Theory

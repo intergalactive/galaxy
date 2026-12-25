@@ -55,17 +55,28 @@ internal shared class HistoryPreparation {
     private func WriteTools(writer Utf8JsonWriter, tools JsonElement, wire string) {
         writer.WriteStartArray()
         for tool in tools.EnumerateArray() {
-            if tool.ValueKind == JsonValueKind.Object && tool.TryGetProperty("function", out let function) &&
-               function.ValueKind == JsonValueKind.Object && function.TryGetProperty("parameters", out let schema) {
-                let clean = SanitizeSchema(schema, wire)
-                let definition = ProviderRequestJson.RewriteMembers(function,
-                    []KeyValuePair[string, string?]{KeyValuePair[string, string?]("parameters", clean.GetRawText())})
-                let item = ProviderRequestJson.RewriteMembers(tool,
-                    []KeyValuePair[string, string?]{KeyValuePair[string, string?]("function", definition.GetRawText())})
-                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
-            } else { writer.WriteRawValue(tool.GetRawText(), skipInputValidation: true) }
+            writer.WriteRawValue(SanitizeRequestTool(tool, wire).GetRawText(), skipInputValidation: true)
         }
         writer.WriteEndArray()
+    }
+
+    private func SanitizeRequestTool(tool JsonElement, wire string) JsonElement {
+        if tool.ValueKind != JsonValueKind.Object { return tool }
+        let nested = tool.TryGetProperty("function", out let function)
+        if !nested {
+            let kind = ProjectionField.Text(tool, "type") ??
+                (if tool.TryGetProperty("custom", out _) { "custom" } else { "function" })
+            if kind != "function" || string.IsNullOrEmpty(ProjectionField.Text(tool, "name")) { return tool }
+        }
+        let definition = if nested { function } else { tool }
+        if definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("parameters", out let schema) { return tool }
+        let clean = SanitizeSchema(schema, wire)
+        let item = ProviderRequestJson.RewriteMembers(definition,
+            []KeyValuePair[string, string?]{KeyValuePair[string, string?]("parameters", clean.GetRawText())})
+        return if nested {
+            ProviderRequestJson.RewriteMembers(tool,
+                []KeyValuePair[string, string?]{KeyValuePair[string, string?]("function", item.GetRawText())})
+        } else { item }
     }
 
     internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
@@ -214,9 +225,13 @@ internal shared class HistoryPreparation {
 
     private func AppendImageOmission(parts List[ContentPart]) {
         let notice = ImageOmission()
+        for part in parts {
+            if part is TextPart text {
+                let end = text.Text.TrimEnd('\r', '\n')
+                if end == notice || end.EndsWith("\n" + notice, StringComparison.Ordinal) { return }
+            }
+        }
         if parts.Count > 0 && parts[parts.Count - 1] is TextPart last {
-            let end = last.Text.TrimEnd('\r', '\n')
-            if end == notice || end.EndsWith("\n" + notice, StringComparison.Ordinal) { return }
             let separator = if last.Text == "" || last.Text.EndsWith('\n') { "" } else { "\n" }
             parts[parts.Count - 1] = TextPart(last.Text + separator + notice)
         } else { parts.Add(TextPart(notice)) }

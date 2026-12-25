@@ -49,7 +49,7 @@ internal class CanonicalMessageJson {
                 reasoning, serverTools, ReadString(value, "apiCallId"), ReadString(value, "providerId"),
                 ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"),
                 EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),
-                Citations: ReadObject(value, "citations")?.Clone(), OutputTokens: tokens,
+                Citations: ProjectionField.Get(value, "citations"), OutputTokens: tokens,
                 GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source,
                 Caller: ToolRecords.ReadCaller(value))
         }

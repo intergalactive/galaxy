@@ -121,7 +121,9 @@ internal class RequestDispatch {
                     throw InvalidOperationException("Only a request's connection can open its event gate.")
                 }
                 lock connection.Engine.SessionGate {
-                    enqueued = publish(body, error == nil ? notifications : nil, nil)
+                    // Closing releases ownership before the writer necessarily stops accepting replies.
+                    enqueued = (error != nil || connection.IsOpen()) &&
+                        publish(body, error == nil ? notifications : nil, nil)
                     if enqueued && error == nil {
                         let _ = eventGates.RemoveAll(attachment -> attachment.CommitClaimLocked(this))
                     }

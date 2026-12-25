@@ -659,6 +659,94 @@ public class SessionKernelTests {
         }
     }
 
+    @Fact
+    public async func EofBeforeCreateReplyRetiresTheUnacceptedRoute() Task {
+        let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let inputEnded = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let continueClose = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let writerReady = TaskCompletionSource[OutboundFrameWriter](TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None, onWriter: writer -> writerReady.SetResult(writer),
+            onInputEnd: () -> {
+                inputEnded.SetResult()
+                continueClose.Task.GetAwaiter().GetResult()
+            })
+        try {
+            let output = await writerReady.Task.WaitAsync(watchdog)
+            let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest("eof-create")))
+            let pending = engine.Requests.Start(connection, request, output)
+            await beforeReply.Task.WaitAsync(watchdog)
+            let session = Assert.IsType[SessionScope](engine.FindSession("eof-create"))
+            pipe.Writer.Complete()
+            await inputEnded.Task.WaitAsync(watchdog)
+            Assert.Equal[ConnectionCloseReason?](ConnectionCloseReason.PeerEof, connection.CloseReason)
+            Assert.True(output.IsAccepting)
+            lock engine.SessionGate { Assert.False(session.Attachments.HasOwners) }
+            releaseReply.SetResult()
+            await pending.Completion.WaitAsync(watchdog)
+            Assert.Equal(LiveSessionPhase.Disposed, session.Route!!.Phase)
+            Assert.Null(engine.FindSession("eof-create"))
+        } finally {
+            releaseReply.TrySetResult()
+            continueClose.TrySetResult()
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+        Assert.False(replies.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func RejectedCreateDestroysResourcesWhenShutdownSkipsHostRelease() Task {
+        let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let beforeRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let continueShutdown = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let joined = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        using let host = GatedConstructionHost(false)
+        host.Release.SetResult()
+        await using let engine = OpenTestEngine(host, requestHooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest("shutdown-create")))
+        let pending = engine.Requests.Start(connection, request, output)
+        var shutdown Task? = nil
+        try {
+            await beforeReply.Task.WaitAsync(watchdog)
+            let session = Assert.IsType[SessionScope](engine.FindSession("shutdown-create"))
+            session.WorkerJoinReachedForTest = joined
+            shutdown = Task.Run(() -> session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None,
+                checkActive: () -> {
+                    if beforeRelease.TrySetResult() { continueShutdown.Task.GetAwaiter().GetResult() }
+                }))
+            await beforeRelease.Task.WaitAsync(watchdog)
+            Assert.True(output.Complete())
+            releaseReply.SetResult()
+            await joined.Task.WaitAsync(watchdog)
+            Assert.True(session.IsClosing)
+        } finally {
+            releaseReply.TrySetResult()
+            continueShutdown.TrySetResult()
+            if shutdown != nil { await shutdown.WaitAsync(watchdog) }
+            await pending.Completion.WaitAsync(watchdog)
+        }
+        Assert.Equal(1, host.DestroyCount)
+        Assert.Null(engine.FindSession("shutdown-create"))
+    }
+
     private async func SendCreateAsync(writer PipeWriter, replies ChannelReader[JsonElement], name string) Task[JsonElement] {
         let _ = await writer.WriteAsync(CreateRequest(name)).AsTask().WaitAsync(watchdog)
         let result = AssertCreateReply(await replies.ReadAsync().AsTask().WaitAsync(watchdog))
@@ -1064,6 +1152,32 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func EngineDisposalDestroysSessionStillInHostPreparation() Task {
+        let host = GatedConstructionHost(false)
+        await using let engine = OpenTestEngine(host)
+        using let releaseOnExit = host
+        using let connection = engine.OpenConnection(authenticated: true)
+        let creating = Task.Run(() -> CreateAsync(connection, "{\"sessionId\":\"dispose-create\",\"availableTools\":[]}"))
+        let joined = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var disposal Task
+        try {
+            let staged = await host.Constructing.Task.WaitAsync(watchdog)
+            staged.WorkerJoinReachedForTest = joined
+            disposal = engine.DisposeAsync().AsTask()
+            await joined.Task.WaitAsync(watchdog)
+            Assert.Equal(LiveSessionPhase.Constructing, staged.Route!!.Phase)
+            Assert.Equal(0, host.DestroyCount)
+        } finally {
+            host.Release.TrySetResult()
+        }
+        let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> creating.WaitAsync(watchdog))
+        await disposal.WaitAsync(watchdog)
+        let session = await host.Constructing.Task.WaitAsync(watchdog)
+        Assert.Equal(LiveSessionPhase.Disposed, session.Route!!.Phase)
+        Assert.Equal(1, host.DestroyCount)
+    }
+
+    @Fact
     public async func FailedConstructionRunsAllCloseHooksAndReleasesBothIdsDespiteFaults() Task {
         let host = FaultingRollbackHost()
         await using let engine = OpenTestEngine(host)
@@ -1170,6 +1284,7 @@ public class SessionKernelTests {
         internal let Constructing TaskCompletionSource[SessionScope] =
             TaskCompletionSource[SessionScope](TaskCreationOptions.RunContinuationsAsynchronously)
         internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal prop DestroyCount int32 { get; private set; }
         public prop FeatureId string -> "construction-test"
         public func CreateSessionHost() SessionHost -> this
         public func Dispose() { Release.TrySetResult() }
@@ -1186,6 +1301,11 @@ public class SessionKernelTests {
             Release.Task.GetAwaiter().GetResult()
             afterRelease?.Invoke(session)
             if fail { throw InvalidOperationException("Host setup failed.") }
+        }
+
+        internal override func DestroySessionAsync(session SessionScope, token CancellationToken) Task {
+            DestroyCount++
+            return base.DestroySessionAsync(session, token)
         }
     }
 

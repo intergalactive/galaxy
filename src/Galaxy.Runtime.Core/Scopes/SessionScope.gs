@@ -288,7 +288,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             checkActive?.Invoke()
             token.ThrowIfCancellationRequested()
             failure = await CaptureDisposalFailureAsync(kind, token).ConfigureAwait(false)
-            resourceReleased = failure == nil
         }
         // Seal admission before draining settlements from the disposer. Request-owned
         // handlers can outlive this wait; the next attempt must drain the same gate.
@@ -319,15 +318,17 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func CaptureDisposalFailureAsync(kind SessionShutdownKind, token CancellationToken) Task[ExceptionDispatchInfo?] {
-        if IsClosing { return Task.FromResult[ExceptionDispatchInfo?](nil) }
+    private async func CaptureDisposalFailureAsync(kind SessionShutdownKind, token CancellationToken) Task[ExceptionDispatchInfo?] {
+        if IsClosing { return nil }
         let host = Engine.Process.SessionHost
         let pending = Engine.InvokeWorkAsync(() -> {
             if kind == SessionShutdownKind.Detach { return host.DetachSessionAsync(this, token) }
             if kind == SessionShutdownKind.Destroy { return host.DestroySessionAsync(this, token) }
             return host.ShutdownSessionAsync(this, token)
         })
-        return CaptureCloseFailureAsync(pending)
+        let failure = await CaptureCloseFailureAsync(pending).ConfigureAwait(false)
+        if failure == nil { resourceReleased = true }
+        return failure
     }
 
     private async func CaptureCloseFailureAsync(pending Task) Task[ExceptionDispatchInfo?] {
@@ -423,11 +424,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func DrainAndFinalizeAsync(route LiveSession) Task {
         let host = Engine.Process.SessionHost
         let drain = await CaptureCloseFailureAsync(route.Events.DrainAsync()).ConfigureAwait(false)
+        let mustDestroy = destroyOnClose || route.Phase == LiveSessionPhase.Constructing
         // Let an in-flight shutdown finish releasing its resources before deciding whether to destroy.
-        let released = destroyOnClose && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
+        let released = mustDestroy && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
             _ -> Task.FromResult(resourceReleased), CancellationToken.None).ConfigureAwait(false)
         let destroy = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
-            if destroyOnClose && !released { host.DestroySessionAsync(this, CancellationToken.None) }
+            if mustDestroy && !released { host.DestroySessionAsync(this, CancellationToken.None) }
             else { Task.CompletedTask })).ConfigureAwait(false)
         let cleanup = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
             host.CleanupSessionAsync(this))).ConfigureAwait(false)

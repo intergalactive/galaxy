@@ -31,10 +31,11 @@ Stage the creator's attachment and callback flags against the unpublished
 route before host preparation. Activate the route before invoking the
 created hook within the construction transaction. Keep the existing
 per-dispatch event gate: once the reply is enqueued, release the queued
-events, starting with `session.start`. If construction or the created hook
-fails, destroy the staged session and release its route and attachments.
-If all pending create replies fail before any owner accepts a new route,
-destroy it rather than retaining an unaccepted session.
+events, starting with `session.start`. Once close releases ownership, the
+connection cannot accept a provisional create reply. If no pending reply
+succeeds, destroy the unaccepted route. Construction or created-hook failure also
+requires destruction, even if engine disposal closes the staged session
+first. A skipped shutdown release does not count as releasing host resources.
 A supervised connection can own a new session like any other non-extension
 connection; create has no handoff parameter.
 

@@ -103,6 +103,25 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func CreateRefusesFolderTrustOnLiveIdBeforeCheckingProviderModel() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let requester = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"provider-create\",\"availableTools\":[]}")
+        let live = engine.FindSession("provider-create")!!
+        let options = JsonSerializer.SerializeToElement(Dictionary[string, object]{
+            ["sessionId"] = "provider-create", ["availableTools"] = Array.Empty[string](),
+            ["workingDirectory"] = System.IO.Path.GetFullPath("provider-create"), ["trustWorkingDirectory"] = true,
+            ["provider"] = Dictionary[string, string]{["modelId"] = "gpt-4o"}
+        })
+
+        let failure = await Assert.ThrowsAsync[StructuredRequestException](() -> CreateAsync(requester, options.GetRawText()))
+        Assert.Equal(-32602, failure.Error.Code)
+        Assert.Equal("trustWorkingDirectory cannot be set on an already-live session.", failure.Error.Message)
+        lock engine.SessionGate { Assert.Same(owner, Assert.Single(live.Attachments.Snapshot())) }
+    }
+
+    @Fact
     public async func CreateAdoptsLiveDescriptorAndRecordsOneRootStart() Task {
         let clock = ManualTimeProvider()
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), clock)

@@ -15,13 +15,14 @@ This extends [ADR-0098](0098-live-session-state-and-lifecycle.md).
 - `session.create` enters one core create operation. Later entry points can
   supply normalized options to that operation. Standalone prepares the
   configured session; core owns its registry entry, attachment, and response.
-- Validate the options before taking the request writer. `availableTools` is
+- Validate general options before taking the request writer. `availableTools` is
   required; `[]` chooses an empty tool surface. The optional tool-handler seam
   rejects requests for unavailable tools until the tool-policy implementation
   is installed. Runtime children inherit the creator's policy and may narrow
   it; adopting a live session cannot bypass that ceiling.
-- The exclusive `provider` form requires a nonempty session `model` before
-  constructing or adopting a live session. Omitted or empty values return
+- Under the lifecycle writer, refuse folder trust for an already-live ID first.
+  Then require a nonempty session `model` for the exclusive `provider` form
+  before construction or attachment. Omitted or empty values return
   `-32602` (SX-017), even when `provider.modelId` is set. Public resume must
   enforce the same check before reading a persisted selection or attaching.
   The `provider_config` fallback is for internal model resolution only.

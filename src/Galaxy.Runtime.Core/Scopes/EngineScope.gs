@@ -444,8 +444,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)
+            if session != nil && trust {
+                throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.")
+            }
+            SessionProviderOptions.RequireExplicitModel(options)
             if session == nil { return nil }
-            if trust { throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.") }
             let route = session.Route!!
             if ceiling != nil && !route.Tools.Policy.IsWithin(ceiling) {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")

@@ -389,22 +389,25 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                              dispatch RequestWriteMarker?) Task[HttpResponseMessage] {
         if dispatch != nil { token.ThrowIfCancellationRequested() }
         using let tracking = dialer.TrackDispatch(if customClient { nil } else { dispatch }, token)
-        let sending = client.SendAsync(message, token)
         if customClient {
-            if let marker = dispatch { return ConfirmCustomDispatchAsync(sending, token, marker) }
+            if let marker = dispatch { return ConfirmCustomDispatchAsync(client, message, token, marker) }
         }
-        return sending
+        return client.SendAsync(message, token)
     }
 
-    private async func ConfirmCustomDispatchAsync(sending Task[HttpResponseMessage], token CancellationToken,
+    private async func ConfirmCustomDispatchAsync(client HttpMessageInvoker, message HttpRequestMessage, token CancellationToken,
                                                   dispatch RequestWriteMarker) Task[HttpResponseMessage] {
         let gate = Object()
+        var sending Task[HttpResponseMessage]? = nil
         var cancelledBeforeResponse = false
         using let registration = token.UnsafeRegister(_ -> {
-            // The send task can already be complete while its await is still queued.
-            lock gate { cancelledBeforeResponse = !sending.IsCompletedSuccessfully }
+            // Until the handler supplies a task, cancellation wins. After that, inspect the task, not its await.
+            lock gate { cancelledBeforeResponse = sending?.IsCompletedSuccessfully != true }
         }, nil)
-        let response = await sending.ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
+        let pending = client.SendAsync(message, token)
+        lock gate { sending = pending }
+        let response = await pending.ConfigureAwait(false)
         lock gate {
             if !cancelledBeforeResponse { dispatch.MarkDispatched() }
         }

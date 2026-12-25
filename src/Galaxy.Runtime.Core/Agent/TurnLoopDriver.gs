@@ -156,7 +156,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let pending = RetryLoopAsync(work, context, cancellation)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
-                if failed.ProviderDispatched {
+                if failed.ProviderDispatched || !(failed.Failure is FailedRun.AbortedRun) {
                     let reporting = EmitFailureAsync(writer, work, failed)
                     await reporting.ConfigureAwait(false)
                 }

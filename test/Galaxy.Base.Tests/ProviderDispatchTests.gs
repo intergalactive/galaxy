@@ -679,6 +679,46 @@ public class ProviderDispatchTests {
         await CheckRunAbortAtDispatchAsync(fetch, registry, key, handler.Preparing.Task, dispatched: false)
     }
 
+    @Fact
+    public async func ConnectionRefusalBeforeRequestWriteStillReportsProviderFailure() Task {
+        let clock = ManualTimeProvider()
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {},
+            dial: (_, _, _) -> { throw SocketException(int32(SocketError.ConnectionRefused)) })
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:12345"})
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        using let events = SessionEventCore(RegistryKey.Issue("dispatch"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        let driver = TurnLoopDriver(events, cancellation)
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FailingReader())
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let failed = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run))
+        let error = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+        Assert.Equal("connection", error.LastAttempt.ResultClass)
+        Assert.True(subscription.TryRead(out let start))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.True(subscription.TryRead(out let failure))
+        Assert.Equal("model.call_failure", failure.Type)
+        Assert.True(subscription.TryRead(out let end))
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(subscription.TryRead(out _))
+    }
+
+    @Fact
+    public async func CustomHandlerCancellingInsideSendDoesNotConfirmDispatch() Task {
+        using let cancel = CancellationTokenSource()
+        using let response = HttpResponseMessage(HttpStatusCode.OK)
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(DeferredResponseHandler(Task.FromResult(response), () -> cancel.Cancel())))
+        let marker = RequestWriteMarker()
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Dispatch = marker
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> fetch.OpenAsync(request, cancel.Token))
+        Assert.False(marker.IsDispatched)
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)
@@ -791,8 +831,11 @@ public class ProviderDispatchTests {
         }
     }
 
-    private sealed class DeferredResponseHandler(response Task[HttpResponseMessage]) : HttpMessageHandler {
-        protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] -> response
+    private sealed class DeferredResponseHandler(response Task[HttpResponseMessage], beforeReturn Action? = nil) : HttpMessageHandler {
+        protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            beforeReturn?.Invoke()
+            return response
+        }
     }
 
     private sealed class DispatchProbeStream(stallWrite bool) : MemoryStream {

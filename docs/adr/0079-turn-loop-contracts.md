@@ -53,8 +53,9 @@ without putting it in the session transcript. It builds on the
   malformed. The loader enforces ascending bounds; editor-schema parity is
   tracked in [#294](https://github.com/intergalactive/galaxy/issues/294).
 - Keep provider result classifications and interruption reasons as internal
-  labels. An outcome before provider dispatch has no provider result class,
-  and its telemetry has no provider labels.
+  labels. An abort before provider dispatch has no provider result class
+  or provider failure telemetry. Connection and configuration failures
+  are reported separately; see [ADR-0085](0085-turn-loop-and-cancellation.md).
 
 These retry and pre-dispatch decisions were confirmed in
 [#292](https://github.com/intergalactive/galaxy/issues/292).

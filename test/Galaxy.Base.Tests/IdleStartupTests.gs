@@ -87,7 +87,7 @@ public class IdleStartupTests {
             let target = FileInfo(path).LinkTarget
             Assert.False(target?.StartsWith("socket:[", StringComparison.Ordinal) == true, "Unexpected socket: $path -> $target")
         }
-        for thread in Directory.EnumerateDirectories("/proc/$pid/task") {
+        for thread in LinuxProcfs.ReadTaskDirectories("/proc/$pid/task") {
             Assert.True(string.IsNullOrWhiteSpace(LinuxProcfs.ReadThreadChildren(thread)), "Child of $thread")
         }
     }

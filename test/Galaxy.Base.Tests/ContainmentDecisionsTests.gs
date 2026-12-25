@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Processes
+import Galaxy.Testing.Common
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
@@ -25,6 +26,19 @@ public class ContainmentDecisionsTests {
         let failure = IOException("I/O error", 5)
         let thrown = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadText("/proc/42/stat", _ -> throw failure) })
         Assert.Same(failure, thrown)
+    }
+
+    @OsFact(TestOs.Linux, "Uses the native error from a non-directory procfs path component.")
+    public func ProcfsReadAndScanDoNotTreatNotADirectoryAsDisappearance() {
+        let read = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadText("/proc/self/stat/child") })
+        let children = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadThreadChildren("/proc/self/stat") })
+        let scan = Assert.Throws[IOException](() -> { let _ = LinuxProcfs.ReadTaskDirectories("/proc/self/stat") })
+        Assert.Equal(20, read.HResult) // ENOTDIR
+        Assert.Equal(20, children.HResult)
+        Assert.Equal(20, scan.HResult)
+        Assert.Null(LinuxProcfs.ReadText("/proc/-1/stat"))
+        Assert.Null(LinuxProcfs.ReadThreadChildren("/proc/-1/task/-1"))
+        Assert.Empty(LinuxProcfs.ReadTaskDirectories("/proc/-1/task"))
     }
 
     @Theory

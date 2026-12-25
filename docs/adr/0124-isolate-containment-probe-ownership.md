@@ -25,8 +25,9 @@ probe's temporary pipe ends.
   process group does not end cleanup.
 - On Linux the owner is a subreaper in the verified procfs PID namespace.
   It uses the existing per-process identity checks and pidfds where available.
-  A process whose procfs identity vanishes during a scan counts as exited;
-  an unreadable identity does not. This does not replace the child-reaping check.
+  The owner preserves native procfs errors: only `ENOENT` and `ESRCH` count
+  as disappearance, not `ENOTDIR` or other read failures. This does not
+  replace the child-reaping check.
   Escaped descendants are adopted and reaped. The owner does not acknowledge
   cleanup until `waitpid` confirms there are no children. It does not signal
   a numeric process group.

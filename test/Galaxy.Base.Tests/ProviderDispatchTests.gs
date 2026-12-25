@@ -238,8 +238,10 @@ public class ProviderDispatchTests {
         Assert.NotNull(two.Client)
     }
 
-    @Fact
-    public async func AttemptsUseFreshIdsAndApplyChatRules() Task {
+    @Theory
+    @InlineData("{\"type\":\"function\",\"function\":{\"name\":\"enabled\"}}")
+    @InlineData("\"required\"")
+    public async func AttemptsUseFreshIdsAndApplyChatRules(choice string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("openai")
@@ -249,8 +251,9 @@ public class ProviderDispatchTests {
             "{\"role\":\"assistant\",\"reasoning_content\":\"reasoning only\"}," +
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[]}," +
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call\"}]}]," +
-            "\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]," +
-            "\"tool_choice\":{\"function\":{\"name\":\"disabled\"}}}")
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"enabled\"}}," +
+            "{\"type\":\"function\",\"function\":{\"name\":\"disabled\"}}]," +
+            "\"tool_choice\":" + choice + "}")
         let allowed = HashSet[string](StringComparer.Ordinal){"enabled"}
         let first = turn.PrepareAttempt(request, allowedTools: allowed)
         let retry = turn.PrepareAttempt(request, allowedTools: allowed)
@@ -267,11 +270,286 @@ public class ProviderDispatchTests {
         Assert.Equal(42, body.GetProperty("max_completion_tokens").GetInt32())
         Assert.False(body.TryGetProperty("max_tokens", out _))
         Assert.False(body.TryGetProperty("temperature", out _))
-        Assert.False(body.TryGetProperty("tool_choice", out _))
+        Assert.Equal(request.GetProperty("tool_choice").GetRawText(), body.GetProperty("tool_choice").GetRawText())
         Assert.Equal("", body.GetProperty("messages")[0].GetProperty("content").GetString())
         Assert.Equal("", body.GetProperty("messages")[1].GetProperty("content").GetString())
         Assert.Equal(JsonValueKind.Null, body.GetProperty("messages")[2].GetProperty("content").ValueKind)
         Assert.Equal("enabled", Assert.Single(body.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+    }
+
+    @Theory
+    @InlineData("{\"tool_choice\":\"required\"}", nil)
+    @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"disabled\"}}]}", "enabled")
+    @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"disabled\"}},\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]}", "enabled")
+    @InlineData("{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"render\"}},\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}]}", nil)
+    @InlineData("{\"tool_choice\":{\"type\":\"custom\",\"name\":\"render\"},\"tools\":[{\"type\":\"function\",\"name\":\"render\"}]}", "render")
+    @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
+    @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
+    @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"tool_search\",\"execution\":\"client\"}]}", nil)
+    @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}", nil)
+    @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true},{\"function\":{\"name\":\"write\"}}]}", nil)
+    public async func UnavailableForcedToolFailsBeforeOmission(json string, allowedName string?) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let converter = RecordingConverter()
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        let request = JsonElement.Parse(json)
+        let allowed = if allowedName != nil { HashSet[string](StringComparer.Ordinal){allowedName} } else { nil }
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = turn.PrepareAttempt(request, allowedTools: allowed)
+        })
+        let expected = InterfaceStrings.Format(StringKeys.S06_093)
+        Assert.Equal("The selected model and available tools cannot satisfy the required tool choice.", expected)
+        Assert.Equal(expected, error.Message)
+        Assert.Empty(converter.RequestOptions)
+        if allowed == nil {
+            let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> request, FailingReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal(expected, outcome.Message)
+        }
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}", "{\"type\":\"tool\",\"name\":\"render\"}", false, false)
+    @InlineData("{\"type\":\"tool\",\"name\":\"render\"}", "{\"type\":\"tool\",\"name\":\"render\"}", true, true)
+    @InlineData("\"required\"", "\"required\"", true, false)
+    @InlineData("\"required\"", "{\"type\":\"any\"}", true, true)
+    public async func AnthropicChecksCanonicalKindAndFinalChoiceSyntax(choice string, converted string,
+                                                                       converts bool, succeeds bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let request = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"render\"}}],\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{\"tools\":[{\"name\":\"render\"}],\"tool_choice\":$converted}")
+        let converter = RecordingConverter((_ JsonElement) -> wire)
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        if succeeds {
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+            Assert.Equal(converted, body.GetProperty("tool_choice").GetRawText())
+        } else {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Equal(0, handler.Attempts)
+        }
+        Assert.Equal(if converts { 1 } else { 0 }, converter.RequestOptions.Count)
+    }
+
+    @Theory
+    @InlineData("claude-fable-5.1")
+    @InlineData("claude-fable-5-1")
+    @InlineData("claude-fable-5.2")
+    @InlineData("claude-fable-5-2")
+    @InlineData("claude-fable-5-2-20261130")
+    @InlineData("claude-opus-5.5")
+    @InlineData("claude-opus-5-5")
+    @InlineData("claude-opus-5.5-20261130")
+    @InlineData("claude-sonnet-5.5")
+    @InlineData("claude-sonnet-5-5")
+    public async func UnsupportedClaudeForcedChoicesFailBeforeConversion(model string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelId: model, WireModel: "fixture-deployment"})
+        let converter = RecordingConverter()
+        let expected = InterfaceStrings.Format(StringKeys.S06_093)
+        for choice in []string{"\"required\"", "{\"type\":\"any\"}", "{\"type\":\"tool\",\"name\":\"read\"}"} {
+            let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"}],\"tool_choice\":" + choice + "}")
+            let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model,
+                42.0, clientKind -> converter, userAgent: fixtureAgent), _ -> request, FailingReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal(expected, outcome.Message)
+        }
+        Assert.Empty(converter.RequestOptions)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData("claude-opus-5.6", "{\"type\":\"any\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}")
+    @InlineData("claude-opus-5.5", "{\"type\":\"auto\"}")
+    public async func ClaudePreservesSupportedToolChoices(model string, choice string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let turn = Turn(fetch, registry, key, fixtureAgent, model)
+        let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"}],\"tool_choice\":" + choice + "}")
+        let attempt = turn.PrepareAttempt(request)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.Equal(choice, body.GetProperty("tool_choice").GetRawText())
+    }
+
+    @Theory
+    @InlineData("\"required\"", "{\"tool_choice\":\"required\"}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}},\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]}")
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}},\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"web_search\"},{\"type\":\"tool_search\"},{\"type\":\"function\",\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}")
+    @InlineData("\"required\"", "{\"tool_choice\":\"auto\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}")
+    public async func ConversionCannotRemoveForcedChoiceOrItsOffer(choice string, wire string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let converter = RecordingConverter((_ JsonElement) -> JsonElement.Parse(wire))
+        let tools = if choice == "\"required\"" { "[{\"function\":{\"name\":\"read\"}}]" }
+                    else { "[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]" }
+        let request = JsonElement.Parse("{\"tools\":" + tools + ",\"tool_choice\":" + choice + "}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model",
+            42.0, clientKind -> converter, userAgent: fixtureAgent), _ -> request, FailingReader())
+        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+        Assert.Equal("configuration_failure", outcome.ResultClass)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), outcome.Message)
+        Assert.Single(converter.RequestOptions)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(false, "\"required\"", false)
+    @InlineData(false, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}},{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]}}", false)
+    @InlineData(true, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}}", false)
+    @InlineData(false, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}}", true)
+    @InlineData(true, "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}}", true)
+    public async func ChatPreservesRequiredToolRestrictions(unrestricted bool, converted string, succeeds bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let tools = "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}," +
+            "{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]"
+        let choice = if unrestricted { "\"required\"" } else {
+            "{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}}"
+        }
+        let request = JsonElement.Parse("{$tools,\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{$tools,\"tool_choice\":$converted}")
+        let converter = RecordingConverter((_ JsonElement) -> wire)
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        if succeeds {
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+            Assert.Equal(converted, body.GetProperty("tool_choice").GetRawText())
+        } else {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Equal(0, handler.Attempts)
+        }
+        Assert.Single(converter.RequestOptions)
+    }
+
+    @Theory
+    @InlineData("\"required\"", "\"auto\"")
+    @InlineData("\"required\"", nil)
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"type\":\"function\",\"name\":\"write\"}")
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"type\":\"custom\",\"name\":\"read\"}")
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"auto\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}")
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"custom\",\"name\":\"write\"}]}")
+    public async func ResponsesRejectsChangedOrOmittedForcedChoice(choice string, convertedChoice string?) Task {
+        let tools = "\"tools\":[{\"type\":\"function\",\"name\":\"read\"},{\"type\":\"function\",\"name\":\"write\"}," +
+            "{\"type\":\"custom\",\"name\":\"read\"}]"
+        let request = JsonElement.Parse("{$tools,\"tool_choice\":$choice}")
+        let convertedField = if convertedChoice != nil { ",\"tool_choice\":$convertedChoice" } else { "" }
+        let wire = JsonElement.Parse("{" + tools + convertedField + "}")
+        for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
+            let handler = CaptureHandler()
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{})
+            let converter = RecordingConverter((_ JsonElement) -> wire)
+            let client = ProviderModelClient(_ -> ResponsesTurn(fetch, registry, key, converter, route),
+                _ -> request, FailingReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let error = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", error.ResultClass)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Single(converter.RequestOptions)
+            Assert.Equal(0, handler.Attempts)
+        }
+    }
+
+    @Theory
+    @InlineData("\"required\"", "\"required\"", false)
+    @InlineData("\"required\"", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}", false)
+    @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"type\":\"function\",\"name\":\"read\"}", true)
+    @InlineData("{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}", "{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]}", false)
+    public async func ResponsesPreservesEquivalentForcedChoice(choice string, convertedChoice string, namespaced bool) Task {
+        let request = JsonElement.Parse("{\"tools\":[{\"function\":{\"name\":\"read\"}}],\"tool_choice\":$choice}")
+        let definition = "{\"type\":\"function\",\"name\":\"read\",\"allowed_callers\":[\"programmatic\",\"direct\"]}"
+        let tool = if namespaced { "{\"type\":\"namespace\",\"name\":\"files\",\"tools\":[$definition]}" } else { definition }
+        let wire = JsonElement.Parse("{\"tools\":[$tool],\"tool_choice\":$convertedChoice}")
+        for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
+            let handler = CaptureHandler()
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{})
+            let converter = RecordingConverter((_ JsonElement) -> wire)
+            using let turn = ResponsesTurn(fetch, registry, key, converter, route)
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+            Assert.Equal(convertedChoice, body.GetProperty("tool_choice").GetRawText())
+        }
+    }
+
+    @Theory
+    @InlineData("\"required\"", "{\"type\":\"function\",\"function\":{\"name\":\"read\"}}")
+    @InlineData("{\"type\":\"function\",\"name\":\"read\"}", "{\"type\":\"namespace\",\"name\":\"files\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}")
+    @InlineData("\"required\"", "{\"type\":\"function\",\"name\":\"read\",\"allowed_callers\":[\"programmatic\"]}")
+    @InlineData("{\"type\":\"custom\",\"name\":\"read\"}", "{\"type\":\"namespace\",\"name\":\"files\",\"tools\":[{\"type\":\"custom\",\"name\":\"read\",\"allowed_callers\":[\"programmatic\"]}]}")
+    public func ResponsesRequiresDirectCallableWireShapes(choice string, definition string) {
+        let request = JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"name\":\"read\"},{\"type\":\"custom\",\"name\":\"read\"}],\"tool_choice\":$choice}")
+        let wire = JsonElement.Parse("{\"tools\":[$definition],\"tool_choice\":$choice}")
+        for route in []string{ClientKind.Responses, ClientKind.WebSocketResponses} {
+            let handler = CaptureHandler()
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{})
+            let converter = RecordingConverter((_ JsonElement) -> wire)
+            using let turn = ResponsesTurn(fetch, registry, key, converter, route)
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Single(converter.RequestOptions)
+            Assert.Equal(0, handler.Attempts)
+        }
+    }
+
+    @Theory
+    @InlineData("\"required\"", false)
+    @InlineData("\"required\"", true)
+    @InlineData("{\"type\":\"function\",\"name\":\"web_search\"}", false)
+    public func ResponsesRejectsForcedChoiceWhenOnlyHostedSearchRemains(choice string, filterClientTools bool) {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let converter = RecordingConverter()
+        using let turn = ResponsesTurn(fetch, registry, key, converter, ClientKind.Responses)
+        Assert.True(turn.Policy.Capabilities.AllowsHostedWebSearch(turn.Route.ClientKind))
+        let clientTools = if filterClientTools { ",\"tools\":[{\"type\":\"function\",\"name\":\"disabled\"}]" } else { "" }
+        let request = JsonElement.Parse("{\"tool_choice\":" + choice + clientTools + "}")
+        let allowed = if filterClientTools { HashSet[string](StringComparer.Ordinal) } else { nil }
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = turn.PrepareAttempt(request, allowedTools: allowed, hostedWebSearch: true)
+        })
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+        Assert.Empty(converter.RequestOptions)
+        Assert.Equal(0, handler.Attempts)
     }
 
     @Fact
@@ -1056,6 +1334,22 @@ public class ProviderDispatchTests {
     private func Turn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey, agent ProviderUserAgent,
                       model string = "fixture") ProviderTurn ->
         fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0, _ -> RecordingConverter(), userAgent: agent)
+
+    // Exercise preparation for the gated Responses routes without enabling their dispatchers.
+    private func ResponsesTurn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,
+                               converter RecordingConverter, client string) ProviderTurn {
+        let provider = registry.Resolve(key)
+        let config = provider.Configuration
+        let model = config.PlanModel("fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
+        let policy = config.ResolvePolicy(model.BehaviorId, nil)
+        let transport = if client == ClientKind.WebSocketResponses { "websockets" } else { "http" }
+        let route = ProviderPlanning.Route(ProviderBinding("openai", key.Kind, "responses", transport), policy.Capabilities)
+        Assert.Equal(client, route.ClientKind)
+        return ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
+            DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
+            ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
+            replay: false)
+    }
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->
         EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},

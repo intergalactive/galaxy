@@ -16,11 +16,15 @@ an older send is still preparing, the immediate send waits for the earlier
 admission decision rather than buffering steering for a turn that might
 never start. It checks the fence again on retry.
 
-A send with `wait: true` waits for the drain that actually consumes it. A
-declined pop does not settle it, and clearing a pending item ends its wait
-without running it. Background completions admitted during initial
-processing can withhold their pending preview and wake the drainer when the
-last background lease is released.
+A send with `wait: true` observes its receipt independently of the
+session-owned drain. Clearing a pending item ends its wait even during setup.
+Cancelling the wait does not cancel admitted work. A declined pop may be
+restored only if no full clear intervened. When abort cleanup clears the queue,
+retirement replays admission wakes only for work newer than that clear.
+After the run driver returns, immediate sends join the FIFO even while
+post-run hooks still hold the reservation. Background completions admitted
+during initial processing can withhold their preview until the last background
+lease is released.
 
 An explicit `null` mode is equivalent to omission. `interrupt` is rejected
 until the runtime can interrupt a live attempt. This decision does not add

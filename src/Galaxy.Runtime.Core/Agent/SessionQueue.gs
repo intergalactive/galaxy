@@ -93,7 +93,8 @@ internal data class ImmediateEntry(Order int64, MessageId string, Options Valida
     Submission SendSubmission? = nil, Waiter SendDrainWait? = nil)
 internal data class PendingQueueSnapshot(Items []FifoWork, Immediate []ImmediateEntry, LastOrder int64)
 internal data class SendAdmissionFence(RegistryGeneration uint64, MessageAdmissionGeneration int64)
-internal data class SendQueueStatus(Running bool, Compacting bool, QueuedOrPaused bool)
+internal data class FullQueueClear(Generation int64, ThroughOrder int64)
+internal data class SendQueueStatus(Reserved bool, Compacting bool, QueuedOrPaused bool)
 internal enum QueueWake { Admission, Resume, IdleCheck }
 
 // The session event writer guards both lanes and their publication order.
@@ -105,19 +106,21 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     private let pauses HashSet[QueuePause] = HashSet[QueuePause]()
     private var lastOrder int64
     private var runningOrder int64?
+    private var runningGeneration int64
     private var restoreAfter LinkedListNode[FifoWork]?
     private var paused int32
-    private var messageAdmissionGeneration int64
+    private var fullClear FullQueueClear = FullQueueClear(0L, 0L)
     internal let WakeDrainer SetOnce[Action[QueueWake, int64]] = SetOnce[Action[QueueWake, int64]]()
     internal let ConsumingDrain SetOnce[Func[TaskCompletionSource?]] = SetOnce[Func[TaskCompletionSource?]]()
     internal prop IsPaused bool -> Volatile.Read(in paused) != 0
+    internal prop LastFullClear FullQueueClear -> Volatile.Read(in fullClear)
 
     // The idle claim reads this while holding the event writer.
     internal prop HasIdleBlockingWork bool -> fifo.Count != 0 || runningOrder != nil ||
         immediate.Any(entry -> entry.Class != ImmediateClass.Memory && !entry.WaitForNextTurn)
 
     internal func CaptureAdmissionFence(registryGeneration uint64) SendAdmissionFence ->
-        SendAdmissionFence(registryGeneration, Volatile.Read(in messageAdmissionGeneration))
+        SendAdmissionFence(registryGeneration, LastFullClear.Generation)
 
     internal func PrepareSend(request ValidatedSend) ValidatedSend -> SendRequests.AdmitAttachments(request, sessionName)
 
@@ -125,7 +128,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                                  plan Func[SendQueueStatus, SendPlan], messageId string, visible bool,
                                  submission SendSubmission?, waiter SendDrainWait?, token CancellationToken) Task[SendDecision] ->
         events.ChangePendingMessagesAsync[SendDecision](() -> {
-            if !isCurrent(fence.RegistryGeneration) || fence.MessageAdmissionGeneration != messageAdmissionGeneration {
+            if !isCurrent(fence.RegistryGeneration) || fence.MessageAdmissionGeneration != fullClear.Generation {
                 throw SessionSendAdmission.QueueCleared()
             }
             let planned = plan(SendQueueStatus(runningOrder != nil, pauses.Contains(QueuePause.ManualCompaction),
@@ -226,6 +229,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                 restoreAfter = node.Previous
                 fifo.Remove(node)
                 runningOrder = work.Item.Order
+                runningGeneration = fullClear.Generation
             })
         }, token)
 
@@ -240,6 +244,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal func RestoreFifoItemAsync(work FifoWork) Task[bool] ->
         events.ChangePendingMessagesAsync[bool](() -> {
             if runningOrder != work.Item.Order { return PendingMessageChange[bool](false) }
+            if runningGeneration != fullClear.Generation {
+                work.Waiter?.Clear()
+                return PendingMessageChange[bool](false)
+            }
             return PendingMessageChange[bool](true, () -> {
                 if let previous = restoreAfter { let _ = fifo.AddAfter(previous, work) }
                 else { let _ = fifo.AddFirst(work) }
@@ -301,6 +309,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let needsIdleCheck = HasIdleBlockingWork && runningOrder == nil && queued.Count == fifo.Count &&
                 immediate.All(entry -> entry.Class == ImmediateClass.Memory || entry.WaitForNextTurn || matches(entry.Order))
             return PendingMessageChange[Removal](Removal(count, lastOrder, needsIdleCheck), () -> {
+                if invalidateAdmissions { InvalidateAdmissions() }
                 for node in queued {
                     if Object.ReferenceEquals(node, restoreAfter) { restoreAfter = node.Previous }
                     fifo.Remove(node)
@@ -310,11 +319,11 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                     immediate.Remove(node)
                     node.Value.Waiter?.Clear()
                 }
-                if invalidateAdmissions { InvalidateAdmissions() }
             })
         }, token)
 
-    private func InvalidateAdmissions() { let _ = Interlocked.Increment(ref messageAdmissionGeneration) }
+    private func InvalidateAdmissions() ->
+        Volatile.Write(ref fullClear, FullQueueClear(fullClear.Generation + 1L, lastOrder))
 
     internal func TakeReadyImmediateAsync(token CancellationToken = default(CancellationToken)) Task[[]ImmediateEntry] ->
         events.ChangePendingMessagesAsync[[]ImmediateEntry](() -> {

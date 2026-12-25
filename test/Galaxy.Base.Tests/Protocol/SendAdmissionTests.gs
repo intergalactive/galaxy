@@ -35,12 +35,13 @@ public class SendAdmissionTests {
             tasks = OwnedTaskScope(clock)
             Drainer = SessionQueueDrainer(Queue, Events, tasks, () -> Current, () -> false,
                 () -> "interactive", _ -> Task.CompletedTask, _ -> {})
-            Admission = SessionSendAdmission(key, Queue, Drainer, () -> Current, () -> Mode, () -> false, clock)
+            Admission = SessionSendAdmission(key, Queue, Drainer, () -> Current, () -> Mode, clock)
         }
 
-        internal func Send(prompt string, fields string = "", options SendAdmissionOptions? = nil) Task[string] ->
+        internal func Send(prompt string, fields string = "", options SendAdmissionOptions? = nil,
+                           token CancellationToken = default(CancellationToken)) Task[string] ->
             Admission.SendAsync(JsonElement.Parse("{\"sessionId\":\"send\",\"prompt\":\"" + prompt + "\"" + fields + "}"),
-                options: options)
+                token, options)
 
         public async func DisposeAsync() ValueTask {
             await tasks.DisposeAsync()
@@ -178,6 +179,136 @@ public class SendAdmissionTests {
         Assert.Equal(1, await fixture.Queue.ClearAllAsync().WaitAsync(timeout))
         let error = await Assert.ThrowsAsync[StructuredRequestException](() -> sending.WaitAsync(timeout))
         Assert.Equal(RequestErrorCode.RequestCancelled, error.Error.Code)
+    }
+
+    @Fact
+    public async func FullClearPreventsAnInFlightDeclineFromRestoringItsItem() Task {
+        await using let fixture = Fixture()
+        let popped = Gate()
+        let decline = Gate()
+        let seen = List[string]()
+        fixture.Drainer.Driver.SetOrThrow(Driver(async (work FifoWork, token CancellationToken) -> {
+            let prompt = Assert.IsType[FifoItem.Message](work.Item).DisplayText
+            seen.Add(prompt)
+            if prompt != "discard" { return DrainStep.TurnCompleted() }
+            popped.SetResult()
+            await decline.Task.WaitAsync(token)
+            return DrainStep.NotProcessed()
+        }))
+        let discarded = fixture.Send("discard", ",\"wait\":true")
+        await popped.Task.WaitAsync(timeout)
+        Assert.Equal(0, await fixture.Queue.ClearAllAsync().WaitAsync(timeout))
+        decline.SetResult()
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() -> discarded.WaitAsync(timeout))
+        Assert.Equal(RequestErrorCode.RequestCancelled, error.Error.Code)
+        Assert.Contains("queue was cleared", error.Error.Message)
+        let _ = await fixture.Send("fresh", ",\"wait\":true").WaitAsync(timeout)
+        Assert.Equal([]string{"discard", "fresh"}, seen.ToArray())
+        Assert.Empty((await fixture.Queue.SnapshotAsync()).Items)
+    }
+
+    @Fact
+    public async func AdmissionAfterAnAbortClearWakesWhenAftermathRetires() Task {
+        await using let fixture = Fixture()
+        let started = Gate()
+        let abort = Gate()
+        let cleared = Gate()
+        let retire = Gate()
+        let seen = List[string]()
+        fixture.Drainer.Driver.SetOrThrow(Driver(async (work FifoWork, token CancellationToken) -> {
+            let prompt = Assert.IsType[FifoItem.Message](work.Item).DisplayText
+            seen.Add(prompt)
+            if prompt == "running" {
+                started.SetResult()
+                await abort.Task.WaitAsync(token)
+            }
+            return DrainStep.TurnCompleted()
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abort.Task.IsCompleted && !retire.Task.IsCompleted { DrainStop.Abort } else { DrainStop.None },
+            AbortAftermath: async (token CancellationToken) -> {
+                Assert.Equal(1, await fixture.Queue.ClearAllAsync(token))
+                cleared.SetResult()
+                await retire.Task.WaitAsync(token)
+            }))
+        let _ = await fixture.Send("running").WaitAsync(timeout)
+        await started.Task.WaitAsync(timeout)
+        let _ = await fixture.Send("cleared").WaitAsync(timeout)
+        abort.SetResult()
+        await cleared.Task.WaitAsync(timeout)
+        let sending = fixture.Send("after-clear", ",\"wait\":true")
+        let queued = Assert.Single((await fixture.Queue.SnapshotAsync()).Items)
+        Assert.Equal("after-clear", Assert.IsType[FifoItem.Message](queued.Item).DisplayText)
+        Assert.False(sending.IsCompleted)
+        retire.SetResult()
+        let _ = await sending.WaitAsync(timeout)
+        Assert.Equal([]string{"running", "after-clear"}, seen.ToArray())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func WaitingDuringSetupCanEndWithoutStoppingTheOwnedDrain(cancelCaller bool) Task {
+        await using let fixture = Fixture()
+        using let caller = CancellationTokenSource()
+        let setup = Gate()
+        let release = Gate()
+        let seen = List[string]()
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(AwaitMcpLoad: (token CancellationToken) -> {
+            setup.SetResult()
+            return release.Task.WaitAsync(token)
+        }))
+        fixture.Drainer.Driver.SetOrThrow(Driver((work FifoWork, _ CancellationToken) -> {
+            seen.Add(Assert.IsType[FifoItem.Message](work.Item).DisplayText)
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted())
+        }))
+        let sending = fixture.Send("pending", ",\"wait\":true", token: caller.Token)
+        await setup.Task.WaitAsync(timeout)
+        let drained = fixture.Drainer.WaitForReservationReleaseAsync()
+        if cancelCaller {
+            caller.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> sending.WaitAsync(timeout))
+            Assert.Single((await fixture.Queue.SnapshotAsync()).Items)
+        } else {
+            Assert.Equal(1, await fixture.Queue.ClearAllAsync().WaitAsync(timeout))
+            let error = await Assert.ThrowsAsync[StructuredRequestException](() -> sending.WaitAsync(timeout))
+            Assert.Equal(RequestErrorCode.RequestCancelled, error.Error.Code)
+            Assert.Contains("queue was cleared", error.Error.Message)
+        }
+        Assert.False(drained.IsCompleted)
+        Assert.Empty(seen)
+        release.SetResult()
+        await drained.WaitAsync(timeout)
+        Assert.Equal(if cancelCaller { []string{"pending"} } else { Array.Empty[string]() }, seen.ToArray())
+        Assert.Empty((await fixture.Queue.SnapshotAsync()).Items)
+    }
+
+    @Fact
+    public async func ImmediateAfterDriverReturnsQueuesWhileAfterItemIsStillRunning() Task {
+        await using let fixture = Fixture()
+        let afterItem = Gate()
+        let release = Gate()
+        let seen = List[string]()
+        fixture.Drainer.Driver.SetOrThrow(Driver((work FifoWork, _ CancellationToken) -> {
+            seen.Add(Assert.IsType[FifoItem.Message](work.Item).DisplayText)
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted())
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(AfterItem: (work FifoWork, _ DrainStep, token CancellationToken) -> {
+            if Assert.IsType[FifoItem.Message](work.Item).DisplayText != "initial" { return Task.CompletedTask }
+            afterItem.SetResult()
+            return release.Task.WaitAsync(token)
+        }))
+        let _ = await fixture.Send("initial").WaitAsync(timeout)
+        await afterItem.Task.WaitAsync(timeout)
+        let sending = fixture.Send("next", ",\"mode\":\"immediate\",\"wait\":true")
+        let snapshot = await fixture.Queue.SnapshotAsync()
+        Assert.Empty(snapshot.Immediate)
+        let queued = Assert.IsType[FifoItem.Message](Assert.Single(snapshot.Items).Item)
+        Assert.Equal("next", queued.DisplayText)
+        Assert.Equal(FifoDelivery.Queued, queued.Delivery)
+        release.SetResult()
+        Assert.Equal(queued.MessageId, await sending.WaitAsync(timeout))
+        Assert.Equal([]string{"initial", "next"}, seen.ToArray())
     }
 
     @Fact

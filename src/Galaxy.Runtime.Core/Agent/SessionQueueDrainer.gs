@@ -45,7 +45,7 @@ internal data class DrainHooks(
     SessionIdle Func[CancellationToken, Task[bool]]? = nil)
 
 internal sealed class SessionQueueDrainer {
-    private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool)
+    private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool, ClearGeneration int64)
     private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
                                  ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false,
                                  RateLimited bool = false)
@@ -77,6 +77,8 @@ internal sealed class SessionQueueDrainer {
     private var state SessionProcessingState
     private var workerStarted bool
     private var reservedUntil TaskCompletionSource?
+    private var startingDriver bool
+    private var steeringRun Task[DrainStep]?
     private var admittedOrder int64
     private var ignoreAdmissionsThrough int64
     private var resumePending bool
@@ -112,6 +114,9 @@ internal sealed class SessionQueueDrainer {
         get { lock gate { return state } }
     }
     internal prop IsProcessing bool -> State != SessionProcessingState.Idle
+    internal prop HasSteeringConsumer bool {
+        get { lock gate { return startingDriver || steeringRun?.IsCompleted == false } }
+    }
     internal prop HasBackground bool {
         get { lock gate { return HasBackgroundWork() } }
     }
@@ -162,11 +167,6 @@ internal sealed class SessionQueueDrainer {
         return if TrySchedule(completion) { completion.Task } else { Task.FromResult(false) }
     }
 
-    internal func DrainInlineAsync(order int64) Task {
-        if !TrySchedule(nil, QueueWake.Admission, order, inline: true) { return Task.CompletedTask }
-        return ExecuteAsync(Scheduled(nil, false), tasks.Token)
-    }
-
     internal async func WaitForSendAsync(waiter SendDrainWait, token CancellationToken) Task {
         using let linked = CancellationTokenSource.CreateLinkedTokenSource(token, tasks.Token)
         let waiting = waiter.WaitUntilConsumedAsync(linked.Token)
@@ -176,7 +176,7 @@ internal sealed class SessionQueueDrainer {
             await released.ConfigureAwait(false)
         }
         if consumed.Failure != nil { throw consumed.Failure }
-        let dispatched = events.DrainAsync()
+        let dispatched = events.DrainAsync().WaitAsync(linked.Token)
         await dispatched.ConfigureAwait(false)
     }
 
@@ -209,8 +209,7 @@ internal sealed class SessionQueueDrainer {
         return idleOnly || !queue.IsPaused
     }
 
-    private func TrySchedule(completion TaskCompletionSource[bool]?, kind QueueWake = QueueWake.Resume, order int64 = 0L,
-                             inline bool = false) bool {
+    private func TrySchedule(completion TaskCompletionSource[bool]?, kind QueueWake = QueueWake.Resume, order int64 = 0L) bool {
         let idleOnly = kind == QueueWake.IdleCheck
         if !CanStart(idleOnly) { return false }
         lock gate {
@@ -221,12 +220,12 @@ internal sealed class SessionQueueDrainer {
             }
             if idleOnly && !idleOwed { return false }
             if tasks.Token.IsCancellationRequested || (!idleOnly && queue.IsPaused) { return false }
-            if !inline && !workerStarted {
+            if !workerStarted {
                 try { let _ = tasks.Spawn(PumpAsync) }
                 catch (ObjectDisposedException) { return false }
                 workerStarted = true
             }
-            if !inline && !scheduled.Writer.TryWrite(Scheduled(completion, idleOnly)) { return false }
+            if !scheduled.Writer.TryWrite(Scheduled(completion, idleOnly, queue.LastFullClear.Generation)) { return false }
             reservedUntil = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             if state == SessionProcessingState.Idle { state = SessionProcessingState.Draining }
             return true
@@ -278,10 +277,15 @@ internal sealed class SessionQueueDrainer {
                 released = reservedUntil
                 reservedUntil = nil
                 if !idleOwed { state = SessionProcessingState.Idle }
-                // Admission callbacks run after their writer commits and can arrive after the clear.
-                if let boundary = result.ClearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
+                // A direct clear in abort cleanup has the same ordering boundary as a stop result.
+                let fullClear = queue.LastFullClear
+                var clearedThrough = result.ClearedThrough
+                if fullClear.Generation != work.ClearGeneration {
+                    clearedThrough = Math.Max(clearedThrough ?? 0L, fullClear.ThroughOrder)
+                }
+                if let boundary = clearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
                 resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
-                order = if admittedOrder > ignoreAdmissionsThrough && (result.Recheck || result.ClearedThrough != nil) {
+                order = if admittedOrder > ignoreAdmissionsThrough && (result.Recheck || clearedThrough != nil) {
                     admittedOrder
                 } else { 0L }
                 idleCheck = idleOwed && (idleCheckPending ||
@@ -445,7 +449,23 @@ internal sealed class SessionQueueDrainer {
         if notification != nil && hooks.IsNotification?.Invoke(work) == true {
             run = await notification(work, token).ConfigureAwait(false)
         }
-        let step = if run { await Driver.Value.RunAsync(work, token).ConfigureAwait(false) } else { DrainStep.Continue() }
+        var step DrainStep = DrainStep.Continue()
+        if run {
+            lock gate { startingDriver = true }
+            try {
+                let pending = Driver.Value.RunAsync(work, token)
+                lock gate {
+                    steeringRun = pending
+                    startingDriver = false
+                }
+                step = await pending.ConfigureAwait(false)
+            } finally {
+                lock gate {
+                    steeringRun = nil
+                    startingDriver = false
+                }
+            }
+        }
         let afterItem = hooks.AfterItem
         if afterItem != nil { await afterItem(work, step, token).ConfigureAwait(false) }
         let foreground = hooks.ForegroundIdle
@@ -453,7 +473,10 @@ internal sealed class SessionQueueDrainer {
             await FlushAsync(flushDetached, token).ConfigureAwait(false)
             await foreground(token).ConfigureAwait(false)
         }
-        if step is DrainStep.NotProcessed { let _ = await queue.RestoreFifoItemAsync(work).ConfigureAwait(false) }
+        if step is DrainStep.NotProcessed {
+            let restored = await queue.RestoreFifoItemAsync(work).ConfigureAwait(false)
+            if !restored { return DrainStep.Continue() }
+        }
         return step
     }
 

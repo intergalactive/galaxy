@@ -30,7 +30,7 @@ internal data class SendPlan(Route SendRoute, Request ValidatedSend, Preparation
 internal data class SendDecision(Route SendRoute, Order int64 = 0L, Preparation TaskCompletionSource? = nil)
 
 internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, drainer SessionQueueDrainer,
-    isCurrent Func[bool], mode Func[SessionMode], turnActive Func[bool], clock TimeProvider) {
+    isCurrent Func[bool], mode Func[SessionMode], clock TimeProvider) {
     private let gate object = Object()
     private let preparing LinkedList[TaskCompletionSource] = LinkedList[TaskCompletionSource]()
 
@@ -70,10 +70,7 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
         }
         if decision.Route == SendRoute.Background { drainer.WakeAfterBackground(decision.Order) }
         else if decision.Route is SendRoute.Start or SendRoute.Queued {
-            if waiter != nil && decision.Route == SendRoute.Start {
-                let drain = drainer.DrainInlineAsync(decision.Order)
-                await drain.ConfigureAwait(false)
-            } else { queue.WakeDrainer.Value.Invoke(QueueWake.Admission, decision.Order) }
+            queue.WakeDrainer.Value.Invoke(QueueWake.Admission, decision.Order)
         }
         if waiter != nil { await drainer.WaitForSendAsync(waiter, token).ConfigureAwait(false) }
         return messageId
@@ -86,12 +83,11 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
             return SendPlan(SendRoute.Background, request)
         }
         if context.DeferInitialProcessing || status.Compacting { return SendPlan(SendRoute.Deferred, request) }
-        let live = status.Running || turnActive()
         if request.Options.Mode == SendMode.Immediate {
-            if live { return SendPlan(SendRoute.Steering, request) }
+            if drainer.HasSteeringConsumer { return SendPlan(SendRoute.Steering, request) }
             if let earlier = EarlierPreparation(preparation) { return SendPlan(SendRoute.Steering, request, earlier) }
         }
-        let busy = live || drainer.IsProcessing || status.QueuedOrPaused
+        let busy = status.Reserved || drainer.IsProcessing || status.QueuedOrPaused
         return SendPlan(if busy { SendRoute.Queued } else { SendRoute.Start }, request)
     }
 

@@ -198,7 +198,7 @@ internal sealed class LiveSession : IDisposable {
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
             beginSetup: session.TurnCancellation.BeginSetup)
         let admission = SessionSendAdmission(key, queue, drainer, () -> engine.Routes.IsCurrent(key),
-            () -> Mode.Current, () -> session.TurnCancellation.HasActiveRun, engine.Clock)
+            () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)

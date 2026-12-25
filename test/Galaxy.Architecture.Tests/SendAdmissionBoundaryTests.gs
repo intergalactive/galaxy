@@ -36,7 +36,7 @@ public class SendAdmissionBoundaryTests {
             () -> "interactive", _ -> Task.CompletedTask, _ -> {})
         let driver = RecordingDriver()
         drainer.Driver.SetOrThrow(driver)
-        let admission = SessionSendAdmission(key, queue, drainer, () -> true, () -> SessionMode.Interactive, () -> false, clock)
+        let admission = SessionSendAdmission(key, queue, drainer, () -> true, () -> SessionMode.Interactive, clock)
         let id = await admission.SendAsync(JsonElement.Parse(
             "{\"prompt\":\"hello\",\"wait\":true}")).WaitAsync(TimeSpan.FromSeconds(15))
         let consumed = Assert.Single(driver.Handled)

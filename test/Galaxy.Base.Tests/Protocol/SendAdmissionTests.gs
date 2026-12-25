@@ -482,6 +482,24 @@ public class SendAdmissionTests {
     }
 
     @Fact
+    public async func BoundSendPreservesRawAttachmentFieldsWhenAddingLabels() Task {
+        await using let fixture = Fixture(_ -> "Original name")
+        let directory = "{\"type\":\"directory\", \"path\":\"dir\", \"opaque\":\"\\ud800\"}"
+        let opaque = "{\"text\":\"\\ud800\", \"number\":1e+2}"
+        let reference = "{\"type\":\"session_reference\",\"sessionId\":\"other\",\"opaque\":$opaque}"
+        let id = await fixture.Send("deferred", ",\"mode\":null,\"attachments\":[$directory,$reference]",
+            SendAdmissionOptions(DeferInitialProcessing: true)).WaitAsync(timeout)
+        let item = Assert.IsType[FifoItem.Message](Assert.Single((await fixture.Queue.SnapshotAsync()).Items).Item)
+        Assert.Equal(id, item.MessageId)
+        Assert.False(item.ParamsJson.TryGetProperty("mode", out _))
+        Assert.Equal(1, item.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let attachments = item.ParamsJson.GetProperty("attachments")
+        Assert.Equal(directory, attachments[0].GetRawText())
+        Assert.Equal(opaque, attachments[1].GetProperty("opaque").GetRawText())
+        Assert.Equal("Original name", attachments[1].GetProperty("label").GetString())
+    }
+
+    @Fact
     public async func ImmediateWithoutAConsumerWaitsForEarlierPreparation() Task {
         using let release = ManualResetEventSlim()
         let entered = Gate()

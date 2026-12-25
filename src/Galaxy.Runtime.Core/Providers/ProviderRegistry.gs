@@ -54,6 +54,17 @@ internal sealed class ProviderRegistry : IDisposable {
         throw ProviderHttpConfigurationException("The selected provider is not registered in this session.")
     }
 
+    internal func FindProviderType(id string) string? {
+        var type string? = nil
+        for provider in ordered {
+            if provider.Key.Id != id { continue }
+            let candidate = provider.Configuration.Type
+            if type != nil && type != candidate { return nil }
+            type = candidate
+        }
+        return type
+    }
+
     internal func ListModels(includeHidden bool = false) ImmutableArray[CataloguedProviderModel] ->
         CollectModels(picker: true, includeHidden: includeHidden)
 

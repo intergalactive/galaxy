@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import System
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -15,10 +16,13 @@ internal class AssistantChunkCoalescer {
                 let key = first.CoalesceKey
                 var end = start + 1
                 var reasoningText = first.ReasoningText
+                var reasoningWireField = first.ReasoningWireField
                 var reasoning = first.ReasoningBlocks
                 var hosted = first.ServerTools
                 var phase = PhaseOrAbsent(first)
                 var status = first.ResponsesMessageStatus
+                var citations = first.Citations
+                var outputTokens = first.OutputTokens
                 // Ordered blocks describe the entire chunk's replay sequence.
                 if key != nil && first.ReasoningBlocks?.OrderedBlocks == nil && !(first.Content is SegmentedSystemContent) &&
                    first.GalaxyInterruptedSeparator == nil {
@@ -28,22 +32,36 @@ internal class AssistantChunkCoalescer {
                         if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
                            key.ProviderId != next.ProviderId || first.Name != next.Name || next.Content is SegmentedSystemContent ||
                            IsSigned(next) || next.GalaxyInterruptedSeparator != nil || next.EncryptedContent != nil ||
-                           next.Citations != nil || next.OutputTokens != nil || next.ReasoningWireField != nil ||
+                           Conflicts(reasoningWireField, next.ReasoningWireField) ||
+                           CitationsConflict(citations, next.Citations) ||
+                           (outputTokens != nil && next.OutputTokens != nil && outputTokens != next.OutputTokens) ||
                            (hosted != nil && next.ServerTools != nil) ||
                            Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
                            Conflicts(status, next.ResponsesMessageStatus) || EnvelopesConflict(reasoning, next.ReasoningBlocks) {
                             break
                         }
                         reasoningText = reasoningText ?? next.ReasoningText
+                        reasoningWireField = reasoningWireField ?? next.ReasoningWireField
                         reasoning = reasoning ?? next.ReasoningBlocks
                         hosted = hosted ?? next.ServerTools
                         phase = phase ?? nextPhase
                         status = status ?? next.ResponsesMessageStatus
+                        citations = citations ?? next.Citations
+                        outputTokens = outputTokens ?? next.OutputTokens
                         end++
                     }
                 }
                 result.Add(if end == start + 1 { first } else {
-                    MergeRun(messages, start, end, reasoningText, reasoning, hosted, phase, status)
+                    MergeRun(messages, start, end, first with {
+                        ReasoningText = reasoningText,
+                        ReasoningWireField = reasoningWireField,
+                        ReasoningBlocks = reasoning,
+                        ServerTools = hosted,
+                        Phase = phase,
+                        ResponsesMessageStatus = status,
+                        Citations = citations,
+                        OutputTokens = outputTokens
+                    })
                 })
                 start = end
             }
@@ -51,8 +69,7 @@ internal class AssistantChunkCoalescer {
         }
 
         private func MergeRun(messages IReadOnlyList[CanonicalMessage], start int32, end int32,
-                              reasoningText string?, reasoning ReasoningEnvelope?, hosted ServerToolsEnvelope?,
-                              phase string?, status string?) CanonicalMessage {
+                              metadata CanonicalMessage) CanonicalMessage {
             var contentText StringBuilder? = nil
             var contentParts List[ContentPart]? = nil
             var nullContent MessageContent? = nil
@@ -79,18 +96,13 @@ internal class AssistantChunkCoalescer {
                 calls = AppendItems[ToolCall](calls, message.ToolCalls)
                 refusal = AppendText(refusal, message.Refusal)
             }
-            return messages[start] with {
+            return metadata with {
                 Content = if contentParts != nil {
                     PartsContent(contentParts.AsReadOnly())
                 } else if contentText != nil {
                     TextContent(contentText.ToString())
                 } else { nullContent },
                 ToolCalls = calls?.AsReadOnly(),
-                ReasoningText = reasoningText,
-                ReasoningBlocks = reasoning,
-                ServerTools = hosted,
-                Phase = phase,
-                ResponsesMessageStatus = status,
                 Refusal = refusal?.ToString()
             }
         }
@@ -103,6 +115,15 @@ internal class AssistantChunkCoalescer {
 
         private func Conflicts(first string?, next string?) bool ->
             first != nil && next != nil && first != next
+
+        private func CitationsConflict(first JsonElement?, next JsonElement?) bool {
+            if first is not JsonElement left || next is not JsonElement right { return false }
+            if left.GetRawText() == right.GetRawText() { return false }
+            // Distinct opaque payloads may not decode to strings for structural comparison.
+            try { return !JsonElement.DeepEquals(left, right) }
+            catch (InvalidOperationException) { return true }
+            catch (JsonException) { return true }
+        }
 
         private func EnvelopesConflict(first ReasoningEnvelope?, next ReasoningEnvelope?) bool ->
             first != nil && next != nil && !System.Object.ReferenceEquals(first, next) &&

@@ -125,7 +125,11 @@ internal shared class RequestToolOptions {
             return sent.Allowed != nil && sent.Allowed.IsSubsetOf(allowed)
         }
         if let target = original.Named {
-            if let selected = sent.Named { return SameIdentity(selected, target, client) }
+            if let selected = sent.Named {
+                // Messages has one named choice for both canonical function and custom tools.
+                return if client == ClientKind.Anthropic { selected.Name == target.Name }
+                    else { SameIdentity(selected, target, client) }
+            }
             return sent.Allowed != nil && sent.Allowed.Count == 1 && sent.Allowed.Contains(target)
         }
         return sent.Named == nil

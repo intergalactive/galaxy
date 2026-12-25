@@ -24,6 +24,7 @@ internal shared class AnthropicRequest {
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
         let turns = List[AnthropicTurn]()
+        let tools = ToolDefinitions(request)
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
             let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
@@ -60,7 +61,13 @@ internal shared class AnthropicRequest {
                 writer.WriteEndObject()
             }
             writer.WriteEndArray()
+            if tools.Count != 0 {
+                writer.WritePropertyName("tools")
+                ProviderToolDefinitions.Write(writer, tools, ClientKind.Anthropic)
+                WriteToolChoice(writer, request)
+            }
             Copy(writer, request, "temperature")
+            Copy(writer, request, "thinking")
             let format = ProjectionField.Member(request, "response_format")
             if ProjectionField.Text(format, "type") == "json_schema" {
                 let schema = ProjectionField.Member(ProjectionField.Member(format, "json_schema"), "schema")
@@ -149,7 +156,8 @@ internal shared class AnthropicRequest {
                     leading = false
                 }
             } else {
-                let blocks = ContentBlocks(content, role, documents)
+                let parts = ContentBlocks(content, role, documents)
+                let blocks = if role == MessageRole.Assistant { AnthropicAssistant.Blocks(message, parts) } else { parts }
                 if blocks.Count != 0 {
                     let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
                     candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction))
@@ -158,6 +166,50 @@ internal shared class AnthropicRequest {
             }
         }
         return candidates
+    }
+
+    private func ToolDefinitions(request JsonElement) List[ToolDefinition] {
+        let definitions = List[ToolDefinition]()
+        for tool in ProjectionField.Items(request, "tools") {
+            if ProjectionField.Flag(tool, "defer_loading") == true { continue }
+            let kind = ProjectionField.Text(tool, "type") ??
+                (if ProjectionField.Member(tool, "custom").ValueKind == JsonValueKind.Object { "custom" } else { "function" })
+            if kind is not ("function" or "custom") { continue }
+            let nested = ProjectionField.Member(tool, kind)
+            let payload = if nested.ValueKind == JsonValueKind.Object { nested } else { tool }
+            let name = ProjectionField.Text(payload, "name")
+            if string.IsNullOrEmpty(name) { continue }
+            let description = ProjectionField.Text(payload, "description")
+            let schema = ProjectionField.Member(payload, "parameters")
+            let inputSchema = if schema.ValueKind == JsonValueKind.Object { schema }
+                              else { ProjectionField.Member(payload, "input_schema") }
+            let shape ToolShape = if kind == "custom" { CustomTool(name, description, nil) }
+                else { FunctionTool(name, description, if inputSchema.ValueKind == JsonValueKind.Object { inputSchema }
+                    else { JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}") }, nil, nil) }
+            definitions.Add(ToolDefinition(shape, nil, nil, nil))
+        }
+        return definitions
+    }
+
+    private func WriteToolChoice(writer Utf8JsonWriter, request JsonElement) {
+        let choice = ProjectionField.Member(request, "tool_choice")
+        let mode = if choice.ValueKind == JsonValueKind.String { ProjectionField.DecodeString(choice) }
+                   else { ProjectionField.Text(choice, "type") }
+        let parallelOff = ProjectionField.Flag(request, "parallel_tool_calls") == false
+        let forced = RequestToolOptions.ReadForcedChoice(choice)
+        let name = forced?.Named?.Name
+        let kind = switch mode {
+            case "auto": "auto"
+            case "none": "none"
+            case "required" or "any": "any"
+            default: if name != nil { "tool" } else if mode == nil && parallelOff { "auto" } else { nil }
+        }
+        if kind == nil { return }
+        writer.WriteStartObject("tool_choice")
+        writer.WriteString("type", kind)
+        if name != nil { writer.WriteString("name", name) }
+        if parallelOff && kind != "none" { writer.WriteBoolean("disable_parallel_tool_use", true) }
+        writer.WriteEndObject()
     }
 
     private func CanKeepInstructions(candidates List[AnthropicTurn]) bool {
@@ -356,8 +408,7 @@ internal shared class AnthropicRequest {
     }
 
     private func PlainText(block JsonElement) string? ->
-        if ProjectionField.Text(block, "type") == "text" &&
-            ProjectionField.Member(block, "cache_control").ValueKind == JsonValueKind.Undefined {
+        if ProjectionField.Text(block, "type") == "text" && block.GetPropertyCount() == 2 {
             ProjectionField.Text(block, "text")
         } else { nil }
 

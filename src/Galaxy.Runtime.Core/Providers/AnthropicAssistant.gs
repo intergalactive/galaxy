@@ -1,0 +1,135 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Runtime.Core.Events
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
+
+internal shared class AnthropicAssistant {
+    internal func Blocks(message JsonElement, text List[JsonElement]) List[JsonElement] {
+        let calls = List[JsonElement]()
+        var matchable = true
+        for call in ProjectionField.Items(message, "tool_calls") {
+            let (block, validInput) = ToolUse(call)
+            if let tool = block { calls.Add(tool) }
+            matchable = matchable && validInput
+        }
+        let blocks = List[JsonElement]()
+        let envelope = ProjectionField.Member(message, "reasoningBlocks")
+        if ProjectionField.Text(envelope, "provider") == ReasoningFamily.AnthropicMessages {
+            let ordered = ProjectionField.Member(envelope, "orderedBlocks")
+            if matchable && ordered.ValueKind == JsonValueKind.Array && Matches(ordered, text, calls) {
+                blocks.AddRange(ordered.EnumerateArray())
+                return blocks
+            }
+            let thinking = if ordered.ValueKind == JsonValueKind.Array { ordered }
+                           else { ProjectionField.Member(envelope, "blocks") }
+            if thinking.ValueKind == JsonValueKind.Array {
+                for block in thinking.EnumerateArray() {
+                    if !ValidThinking(block) { break }
+                    blocks.Add(block)
+                }
+            }
+        }
+        for block in text {
+            let trimmed = ProjectionField.Text(block, "text")?.TrimEnd()
+            if !string.IsNullOrEmpty(trimmed) {
+                if ProjectionField.Text(block, "text") == trimmed { blocks.Add(block) }
+                else { blocks.Add(ProviderRequestJson.RewriteMembers(block, []KeyValuePair[string, string?]{
+                    KeyValuePair[string, string?]("text", JsonSerializer.Serialize(trimmed))
+                })) }
+            }
+        }
+        blocks.AddRange(calls)
+        return blocks
+    }
+
+    private func Matches(ordered JsonElement, text List[JsonElement], calls List[JsonElement]) bool {
+        var index = 0
+        for block in ordered.EnumerateArray() {
+            let kind = ProjectionField.Text(block, "type")
+            switch kind {
+                case "thinking" or "redacted_thinking": {
+                    if !ValidThinking(block) { return false }
+                }
+                case "text": {
+                    let value = ProjectionField.Text(block, "text")
+                    if index >= text.Count || value == nil || value != ProjectionField.Text(text[index], "text") { return false }
+                    index++
+                }
+                case "tool_use": {
+                    let call = index - text.Count
+                    if call < 0 || call >= calls.Count || !SameCall(block, calls[call]) { return false }
+                    index++
+                }
+                case "server_tool_use" or "mcp_tool_use": {}
+                default: {
+                    if kind?.EndsWith("_tool_result", StringComparison.Ordinal) != true { return false }
+                }
+            }
+        }
+        return index == text.Count + calls.Count
+    }
+
+    private func SameCall(block JsonElement, call JsonElement) bool {
+        if ProjectionField.Text(block, "id") != ProjectionField.Text(call, "id") ||
+           ProjectionField.Text(block, "name") != ProjectionField.Text(call, "name") { return false }
+        let input = ProjectionField.Member(block, "input")
+        if input.ValueKind != JsonValueKind.Object { return false }
+        let expected = call.GetProperty("input")
+        if input.GetRawText() == expected.GetRawText() { return true }
+        try { return JsonElement.DeepEquals(input, expected) }
+        catch (InvalidOperationException) { return false }
+    }
+
+    private func ValidThinking(block JsonElement) bool -> switch ProjectionField.Text(block, "type") {
+        case "thinking": ProjectionField.Member(block, "thinking").ValueKind == JsonValueKind.String &&
+            HasOpaqueString(block, "signature")
+        case "redacted_thinking": HasOpaqueString(block, "data")
+        default: false
+    }
+
+    private func HasOpaqueString(block JsonElement, name string) bool {
+        let value = ProjectionField.Member(block, name)
+        return value.ValueKind == JsonValueKind.String && value.GetRawText().Length > 2
+    }
+
+    private func ToolUse(call JsonElement) (JsonElement?, bool) {
+        let source = ProjectionField.Text(call, "type")
+        if source is not ("function" or "custom") { return (nil, false) }
+        let payload = ProjectionField.Member(call, source)
+        let id = ProjectionField.Text(call, "id")
+        let name = ProjectionField.Text(payload, "name")
+        if string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name) { return (nil, false) }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("type", "tool_use")
+        writer.WriteString("id", id)
+        writer.WriteString("name", name)
+        writer.WritePropertyName("input")
+        var valid = true
+        if source == "custom" {
+            let input = ProjectionField.Text(payload, "input")
+            valid = input != nil
+            writer.WriteStartObject()
+            writer.WriteString("input", input ?? "")
+            writer.WriteEndObject()
+        } else {
+            var input = default(JsonElement)
+            let arguments = ProjectionField.Text(payload, "arguments")
+            if arguments != nil {
+                try { input = JsonElement.Parse(arguments, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}) }
+                catch (JsonException) {}
+            }
+            valid = input.ValueKind == JsonValueKind.Object
+            if valid {
+                writer.WriteRawValue(input.GetRawText(), skipInputValidation: true)
+            } else { writer.WriteRawValue("{}") }
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return (JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}), valid)
+    }
+}

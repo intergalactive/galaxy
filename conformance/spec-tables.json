@@ -237,6 +237,11 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
+    "06-1-U018": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SupportedToolChoicesKeepWireMapping",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UnavailableForcedToolFailsBeforeOmission",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UnsupportedForcedChoiceFailsLocallyWithoutSending"
+    ],
     "06-1-U042": [
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedLeadingUserDoesNotEndInstructionPrefix",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedUserDoesNotAuthorizeAnInlineInstruction",
@@ -249,9 +254,18 @@
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserPartsAndSchemaKeepOrderAndExactFallbacks",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicConverterUsesThePlannedRouteAndDispatcher"
     ],
+    "06-1-U044": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AssistantReplayRequiresMatchingOrderedContent",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.RebuiltAssistantMessageReplaysRecordedThinkingOnLaterRequests",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FilteredMessagesAttemptReplaysNativeThinkingBytes"
+    ],
     "06-1-U045": [
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.CompactionAppendsInsideOnlyTheTrailingResult",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserMergingRespectsCacheAndToolResultBoundaries"
+    ],
+    "06-1-U046": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.GoldenBodyBuildsOnlyCanonicalClientTools",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SupportedToolChoicesKeepWireMapping"
     ],
     "06-1-U052": [
       "xunit:Galaxy.Base.Tests.AnthropicStreamTests.AppendsCitationsWithoutExtraChunks",

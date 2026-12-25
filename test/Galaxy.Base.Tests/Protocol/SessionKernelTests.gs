@@ -41,14 +41,15 @@ public class SessionKernelTests {
     }
 
     @Theory
-    @InlineData("{\"sessionId\":\"create-test\"}", "Missing required field 'availableTools'.")
-    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools': tool policy is not available in this build.")
-    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[],\"tools\":[{\"name\":\"custom\"}]}", "Unsupported value for 'tools': external tools are not available in this build.")
-    @InlineData("{\"permissionMode\":\"unknown\",\"sessionId\":\"invalid/id\"}", "Invalid permissionMode 'unknown'. Supported values are: manual, assisted, allow-all.")
-    @InlineData("{\"sessionId\":\"a/b\",\"availableTools\":[]}", "Rejected session.create request with invalid sessionId: a/b")
-    @InlineData("{\"availableTools\":[],\"verbosity\":\"loud\"}", "Invalid verbosity 'loud'. Supported values are: low, medium, high.")
-    @InlineData("{\"availableTools\":[],\"errorCodesToRetry\":[\"x\"]}", "errorCodesToRetry[0] must be an HTTP status or an ascending HTTP status range.")
-    public async func CreateRejectsInvalidOptionsWithoutBuilding(body string, message string) Task {
+    @InlineData("{\"sessionId\":\"create-test\"}", "Missing required field 'availableTools'.", -32602)
+    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools': tool policy is not available in this build.", -32602)
+    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[],\"tools\":[{\"name\":\"custom\"}]}", "Unsupported value for 'tools': external tools are not available in this build.", -32602)
+    @InlineData("{\"permissionMode\":\"unknown\",\"sessionId\":\"invalid/id\"}", "Invalid permissionMode 'unknown'. Supported values are: manual, assisted, allow-all.", -32602)
+    @InlineData("{\"sessionId\":\"a/b\",\"availableTools\":[]}", "Rejected session.create request with invalid sessionId: a/b", -32602)
+    @InlineData("{\"availableTools\":[],\"verbosity\":\"loud\"}", "Invalid verbosity 'loud'. Supported values are: low, medium, high.", -32602)
+    @InlineData("{\"availableTools\":[],\"errorCodesToRetry\":[\"x\"]}", "errorCodesToRetry[0] must be an HTTP status or an ascending HTTP status range.", -32602)
+    @InlineData("{\"availableTools\":[],\"tools\":[{\"name\":\"custom\"},{\"name\":\"custom\"}]}", "Request session.create failed with message: Duplicate external tool name 'custom'.", -32603)
+    public async func CreateRejectsInvalidOptionsWithoutBuilding(body string, message string, code int32) Task {
         using let host = GatedConstructionHost(false)
         using let directory = TestTempDirectory("create-validation")
         await using let engine = OpenTestEngine(host, dataDirectory: directory.Path)
@@ -66,7 +67,7 @@ public class SessionKernelTests {
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
             let response = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             let error = response.GetProperty("error")
-            Assert.Equal(-32602, error.GetProperty("code").GetInt32())
+            Assert.Equal(code, error.GetProperty("code").GetInt32())
             Assert.Equal(message, error.GetProperty("message").GetString())
             Assert.False(host.Constructing.Task.IsCompleted)
             Assert.Empty(engine.SnapshotSessionsForShutdown())
@@ -160,6 +161,30 @@ public class SessionKernelTests {
         Assert.Equal(-32602, failure.Error.Code)
         Assert.Equal("trustWorkingDirectory cannot be set on an already-live session.", failure.Error.Message)
         lock engine.SessionGate { Assert.Same(owner, Assert.Single(live.Attachments.Snapshot())) }
+    }
+
+    @Fact
+    public async func CreateValidatesProviderOptionsBeforeAdoptingLiveId() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let requester = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"provider-adoption\",\"availableTools\":[]}")
+        let live = engine.FindSession("provider-adoption")!!
+        let providers = live.Route!!.Model.Providers
+        let request = JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{\"sessionId\":\"provider-adoption\",\"availableTools\":[],\"model\":\"gpt-4o\",\"provider\":{\"baseUrl\":42}}}\n"))
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = requester.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        let rejected = engine.Requests.Start(requester, Assert.IsType[Request](request), output)
+        await rejected.Completion.WaitAsync(watchdog)
+        let error = (await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("error")
+        Assert.Equal(-32602, error.GetProperty("code").GetInt32())
+        Assert.Equal("provider contains a value of the wrong shape.", error.GetProperty("message").GetString())
+        Assert.False(requester.HasOwningAttachment(live))
+        let _ = await CreateAsync(requester,
+            "{\"sessionId\":\"provider-adoption\",\"availableTools\":[],\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
+        Assert.True(requester.HasOwningAttachment(live))
+        Assert.Same(providers, live.Route!!.Model.Providers)
     }
 
     @Fact
@@ -514,7 +539,8 @@ public class SessionKernelTests {
     public async func RejectedWireCreateReplyDiscardsAttachment(adopt bool) Task {
         let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (request, _) -> {
+            if request.Message.Id.GetInt32() != 1 { return Task.CompletedTask }
             beforeReply.SetResult()
             return releaseReply.Task
         }}
@@ -545,6 +571,16 @@ public class SessionKernelTests {
             if adopt {
                 Assert.Same(existing, session)
                 Assert.True(first.HasOwningAttachment(session))
+                Assert.Same(session, engine.FindSession(name))
+            } else {
+                Assert.Null(engine.FindSession(name))
+                Assert.Equal(LiveSessionPhase.Disposed, session.Route!!.Phase)
+                let retryOutput = first.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+                let retry = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name, id: 2)))
+                await engine.Requests.Start(first, retry, retryOutput).Completion.WaitAsync(watchdog)
+                let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+                Assert.Equal(name, AssertCreateReply(reply, expectedId: 2).GetProperty("sessionId").GetString())
+                Assert.NotSame(session, engine.FindSession(name))
             }
         } finally {
             releaseReply.TrySetResult()
@@ -552,9 +588,10 @@ public class SessionKernelTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func OverlappingWireCreatesCommitOnAnySuccessfulReply(rejectFirst bool) Task {
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func OverlappingWireCreatesRetireOnlyWhenEveryReplyFails(rejectFirst bool, rejectBoth bool) Task {
         let beforeFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let beforeSecond = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -577,20 +614,33 @@ public class SessionKernelTests {
         let rejected = OutboundFrameWriter(connection.Tasks, codec, CaptureFrames(replies), UnexpectedWriterFailure)
         Assert.True(rejected.Complete())
         let name = "overlapping-create"
+        using let peer = if rejectBoth { engine.OpenConnection(authenticated: true) } else { nil }
+        let secondOutput = if peer == nil { output } else {
+            let refused = peer.StartWriter(codec, CaptureFrames(replies), UnexpectedWriterFailure)
+            Assert.True(refused.Complete())
+            refused
+        }
         let first = engine.Requests.Start(connection, Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name))), rejected)
         try {
             await beforeFirst.Task.WaitAsync(watchdog)
             let session = Assert.IsType[SessionScope](engine.FindSession(name))
             let secondRequest = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name, id: 2)))
-            let second = engine.Requests.Start(connection, secondRequest, output)
+            let second = engine.Requests.Start(peer ?? connection, secondRequest, secondOutput)
             await beforeSecond.Task.WaitAsync(watchdog)
             if rejectFirst {
                 releaseFirst.SetResult()
                 await first.Completion.WaitAsync(watchdog)
-                Assert.True(connection.HasOwningAttachment(session))
+                Assert.Same(session, engine.FindSession(name))
+                Assert.True((peer ?? connection).HasOwningAttachment(session))
             }
             releaseSecond.SetResult()
             await second.Completion.WaitAsync(watchdog)
+            if rejectBoth {
+                Assert.Null(engine.FindSession(name))
+                Assert.Equal(LiveSessionPhase.Disposed, session.Route!!.Phase)
+                Assert.False(replies.Reader.TryRead(out _))
+                return
+            }
             let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal(name, AssertCreateReply(reply, expectedId: 2).GetProperty("sessionId").GetString())
             AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "session.start")
@@ -1030,32 +1080,65 @@ public class SessionKernelTests {
         Assert.Same(retry, engine.Routes.FindByNative("native")!!.Scope)
     }
 
-    private sealed class FaultingRollbackHost : SessionHost, IHostProtocolEngine {
+    @Fact
+    public async func SessionCreatedHookFailureDestroysTheActivatedSession() Task {
+        let host = FaultingRollbackHost(failOnCreated: true)
+        await using let engine = OpenTestEngine(host)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest("created-hook-fault")))
+        await engine.Requests.Start(connection, request, output).Completion.WaitAsync(watchdog)
+        let error = (await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("error")
+        Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+        Assert.Equal("Request session.create failed with message: SessionCreated failed.", error.GetProperty("message").GetString())
+        let staged = Assert.IsType[SessionScope](host.Staged)
+        Assert.True(staged.CloseCompletion.IsCompletedSuccessfully)
+        Assert.Equal(LiveSessionPhase.Disposed, staged.Route!!.Phase)
+        Assert.Equal[string]([]string{"destroy", "cleanup", "finalize"}, host.Hooks)
+        Assert.Null(engine.FindSession(staged.PublicId))
+        lock engine.SessionGate { Assert.Empty(staged.Attachments.Snapshot()) }
+        Assert.False(replies.Reader.TryRead(out _))
+    }
+
+    private sealed class FaultingRollbackHost(failOnCreated bool = false) : SessionHost, IHostProtocolEngine {
         internal let Hooks List[string] = List[string]()
-        private var staged SessionScope?
+        internal prop Staged SessionScope? { get; private set; }
 
         public prop FeatureId string -> "rollback-hooks-test"
         public func CreateSessionHost() SessionHost -> this
+        internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+                                             operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+            SessionCreate.Construct(connection, settings, operation, token)
 
         internal override func PrepareSessionRoute(session SessionScope) {
-            if staged != nil { return }
-            staged = session
+            if failOnCreated || Staged != nil { return }
+            Staged = session
             throw InvalidOperationException("Host preparation failed.")
+        }
+
+        internal override func SessionCreated(session SessionScope) {
+            if !failOnCreated || Staged != nil { return }
+            Assert.Equal(LiveSessionPhase.LiveUnsaved, session.Route!!.Phase)
+            Staged = session
+            throw InvalidOperationException("SessionCreated failed.")
         }
 
         internal override func DestroySessionAsync(session SessionScope, token CancellationToken) Task {
             Hooks.Add("destroy")
+            if failOnCreated { return Task.CompletedTask }
             throw InvalidOperationException("Host destroy failed.")
         }
 
         internal override func CleanupSessionAsync(session SessionScope) Task {
-            if session != staged { return Task.CompletedTask }
+            if session != Staged { return Task.CompletedTask }
             Hooks.Add("cleanup")
+            if failOnCreated { return Task.CompletedTask }
             return Task.FromException(InvalidOperationException("Host cleanup failed."))
         }
 
         internal override func FinalizeSessionCloseAsync(session SessionScope) Task {
-            if session == staged { Hooks.Add("finalize") }
+            if session == Staged { Hooks.Add("finalize") }
             return Task.CompletedTask
         }
     }

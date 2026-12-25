@@ -328,7 +328,7 @@ internal shared class SessionCreate {
                 throw Invalid("External tool name contains invalid characters or exceeds 64 characters.")
             }
             if name is "tool_search_tool" or "run_program" { throw Invalid("External tool name '$name' is reserved.") }
-            if !names.Add(name) { throw Invalid("Duplicate external tool name '$name'.") }
+            if !names.Add(name) { throw InvalidOperationException("Duplicate external tool name '$name'.") }
         }
         return external
     }

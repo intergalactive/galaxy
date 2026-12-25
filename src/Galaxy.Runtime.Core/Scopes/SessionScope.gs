@@ -46,6 +46,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let PendingRequests PendingRequestStore = PendingRequestStore()
+    // Set only for a new wire create, and shared by all claims adopting that generation.
+    internal var AwaitingFirstCreateReplyLocked bool
+    internal var PendingCreateClaimsLocked int32
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -61,6 +64,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
+    private var destroyOnClose bool
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
@@ -250,9 +254,19 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         var start bool
         lock Engine.SessionGate { start = TryClaimCloseLocked() }
         return () -> {
-            if start { StartClose() }
+            if start { return RollbackCreateAsync() }
             return CloseCompletion
         }
+    }
+
+    internal func TryClaimFailedCreateReplyLocked() bool ->
+        AwaitingFirstCreateReplyLocked && PendingCreateClaimsLocked == 0 &&
+        Engine.IsSessionLiveLocked(this) && !Attachments.HasOwners && TryClaimCloseLocked()
+
+    internal func RollbackCreateAsync() Task {
+        destroyOnClose = true
+        StartClose()
+        return CloseCompletion
     }
 
     internal func AbortUnpublished(constructionGuard WriteLockGuard) {
@@ -409,8 +423,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func DrainAndFinalizeAsync(route LiveSession) Task {
         let host = Engine.Process.SessionHost
         let drain = await CaptureCloseFailureAsync(route.Events.DrainAsync()).ConfigureAwait(false)
+        // Let an in-flight shutdown finish releasing its resources before deciding whether to destroy.
+        let released = destroyOnClose && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
+            _ -> Task.FromResult(resourceReleased), CancellationToken.None).ConfigureAwait(false)
         let destroy = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
-            if route.Phase == LiveSessionPhase.Constructing { host.DestroySessionAsync(this, CancellationToken.None) }
+            if destroyOnClose && !released { host.DestroySessionAsync(this, CancellationToken.None) }
             else { Task.CompletedTask })).ConfigureAwait(false)
         let cleanup = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
             host.CleanupSessionAsync(this))).ConfigureAwait(false)

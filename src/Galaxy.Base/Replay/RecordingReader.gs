@@ -111,6 +111,7 @@ internal shared class RecordingReader {
         let fields = Fields(node)
         let id = Text(Required(fields, "id", node))
         let name = Text(Required(fields, "name", node))
+        let arguments = Text(Required(fields, "arguments", node))
         if let kind = Get(fields, "type") {
             let type = Text(kind)
             if type == "custom" {
@@ -118,7 +119,7 @@ internal shared class RecordingReader {
             }
             if type != "function" { throw Invalid(kind, "invalid tool call type") }
         }
-        return RecordedToolCall(id, name, RecordedToolCallKind.Function, Text(Required(fields, "arguments", node)))
+        return RecordedToolCall(id, name, RecordedToolCallKind.Function, arguments)
     }
 
     private func ReadUsage(node YamlNode) RecordedUsage {

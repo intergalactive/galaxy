@@ -19,15 +19,23 @@ depend on the leaf, and no new public API is needed.
 Project recorded messages into the same canonical JSON shape as live model
 requests. Redact both sides with the active filter. Use the already-normalized
 input path for format-1 recordings so an inner success envelope stored as
-tool content is not unwrapped again. For a tool call, omitted `type` defaults
-to `function` with JSON `arguments`. A `type: custom` call instead stores
-`input` as raw text. Matching preserves the kind and compares custom input
-without JSON compaction.
+tool content is not unwrapped again. Apply per-test callbacks only to the
+live request; recordings already include their output. Apply the same
+session path settings to both sides.
+
+Every tool call retains the required format-1 `arguments` string. Omitted
+`type` defaults to `function`, which uses JSON `arguments`. A custom call
+uses the optional `type: custom` and `input` fields and supplies `'{}'` as
+its compatibility `arguments` value. Older format-1 readers can still load
+the record, ignoring the extension. The matcher uses raw `input` for custom
+calls without JSON compaction.
 
 Fold adjacent user messages only in the match view so the original recording
 is still available for reply rendering. Omit an absent standalone image
 message only when the recording explicitly marks the user message
-`relocatedToolImage: true`. Unmarked legacy messages stay in the match even
+`relocatedToolImage: true`, regardless of paragraph breaks in its description.
+Align each user run so optional images cannot consume a required attachment.
+Unmarked legacy messages stay in the match even
 after a successful `view`: adjacency and `[image]` do not establish origin. See
 [intergalactive/galaxy#499](https://github.com/intergalactive/galaxy/issues/499).
 

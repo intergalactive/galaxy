@@ -734,8 +734,10 @@
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.ConsecutiveUserMessagesMergeOnBothSides",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.CustomToolContinuationPreservesKindAndRawInput",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.DropsViewedImageOnlyWhenNotCarried",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.IdenticalRelocatedImageDoesNotConsumeRequiredAttachment",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.NestedToolEnvelopeRoundTripsWithoutASecondUnwrap",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.PreservesUnmarkedAttachmentAfterView",
+    "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RecordedToolResultDoesNotRepeatPerTestNormalization",
     "xunit:Galaxy.Runtime.Replay.Tests.ReplayMatcherTests.RedactsBothBodiesBeforeMatchingOrReportingAMiss"
   ],
   "19-U003@P03": [

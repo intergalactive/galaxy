@@ -46,6 +46,10 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
 
     internal func Match(body JsonObject, options ReplayNormalizationOptions, shellToolName string) ReplayMatch {
         let live = ReplayRequestNormalizer.NormalizeJson(Redact(body), options)
+        let recordedOptions = if options.ExtraToolNormalizers.Count == 0 { options } else {
+            ReplayNormalizationOptions(workingDirectory: options.WorkingDirectory, sessionDirectory: options.SessionDirectory,
+                windowsPathFlavor: options.WindowsPathFlavor)
+        }
         let messages = FoldUserRuns(live, nil, ImmutableArray[RecordedMessage].Empty)
         let mappings = ReplayRenderMappings(options.WorkingDirectory, shellToolName, "read_$shellToolName", live.Mappings)
         let actualFormat = ReplayRequestComparer.NormalizeRecordingFormat(live.ResponseFormat)
@@ -54,7 +58,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
 
         for i in 0 ... index.Recording.Conversations.Length {
             let conversation = index.Recording.Conversations[i]
-            let recorded = NormalizeRecording(conversation, options)
+            let recorded = NormalizeRecording(conversation, recordedOptions)
             let expected = FoldUserRuns(recorded, messages, conversation.Messages)
             let position = EqualPrefix(expected, messages)
             let exactFormat = recorded.HasResponseFormat == live.HasResponseFormat &&
@@ -93,7 +97,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                 let _ = interruptions.Add(i)
             }
         }
-        // A stored result is already past transport-envelope unwrapping.
+        // A stored result is already past transport-envelope unwrapping and per-test callbacks.
         return ReplayRequestNormalizer.Normalize(ReplayRequestInput(body, interruptions.ToFrozenSet()), options)
     }
 
@@ -183,30 +187,14 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                 let role = Role(node)
                 if role == "user" {
                     let liveNode = if live != nil { At(live, result.Count) } else { nil }
-                    var liveText = if Role(liveNode) == "user" { ReplayJson.GetStringOrEmpty(liveNode!!.AsObject(), "content") } else { "" }
-                    var merged JsonObject? = nil
-                    let content = StringBuilder()
+                    let parts = List[UserRunPart]()
                     while i < normalized.Count && Role(normalized[i]) == "user" {
                         let user = normalized[i]!!.AsObject()
                         let text = ReplayJson.GetStringOrEmpty(user, "content")
+                        parts.Add(UserRunPart(user, text, live != nil && user.Remove(relocatedImageKey)))
                         i++
-                        let relocated = live != nil && user.Remove(relocatedImageKey)
-                        if liveText == text {
-                            liveText = ""
-                        } else if liveText.StartsWith(text + userSeparator, StringComparison.Ordinal) {
-                            liveText = liveText.Substring(text.Length + userSeparator.Length)
-                        } else if relocated && IsRelocatedImageMessage(text) {
-                            continue
-                        }
-                        if merged == nil {
-                            merged = user
-                        } else {
-                            let _ = content.Append(userSeparator)
-                        }
-                        let _ = content.Append(text)
                     }
-                    if merged != nil {
-                        merged["content"] = JsonValue.Create(content.ToString())
+                    if let merged = FoldUserRun(parts, liveNode) {
                         result.Add(MatchMessage(merged, false, -1))
                     }
                     continue
@@ -231,14 +219,66 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
             return result
         }
 
+        private func FoldUserRun(parts List[UserRunPart], liveNode JsonNode?) JsonObject? {
+            var firstRequired JsonObject? = nil
+            var hasOptional = false
+            let required = StringBuilder()
+            for part in parts {
+                if part.Optional {
+                    hasOptional = true
+                    continue
+                }
+                if firstRequired == nil {
+                    firstRequired = part.Node
+                } else {
+                    let _ = required.Append(userSeparator)
+                }
+                let _ = required.Append(part.Text)
+            }
+            let requiredText = required.ToString()
+            if hasOptional && Role(liveNode) == "user" {
+                let liveText = ReplayJson.GetStringOrEmpty(liveNode!!.AsObject(), "content")
+                if firstRequired == nil || requiredText != liveText {
+                    if let first = AlignOptionalImages(parts, liveText) {
+                        first["content"] = JsonValue.Create(liveText)
+                        return first
+                    }
+                }
+            }
+            if firstRequired != nil { firstRequired["content"] = JsonValue.Create(requiredText) }
+            return firstRequired
+        }
+
+        private func AlignOptionalImages(parts List[UserRunPart], liveText string) JsonObject? {
+            var reachable = Dictionary[int32, JsonObject?]()
+            var next = Dictionary[int32, JsonObject?]()
+            // Equal offsets have the same possible continuations; -1 means no message was kept yet.
+            reachable.Add(-1, nil)
+            for part in parts {
+                next.Clear()
+                for prefix in reachable {
+                    if part.Optional { let _ = next.TryAdd(prefix.Key, prefix.Value) }
+                    var start = 0
+                    if prefix.Key >= 0 {
+                        if !liveText.AsSpan(prefix.Key).StartsWith(userSeparator.AsSpan(), StringComparison.Ordinal) { continue }
+                        start = prefix.Key + userSeparator.Length
+                    }
+                    if liveText.AsSpan(start).StartsWith(part.Text.AsSpan(), StringComparison.Ordinal) {
+                        let _ = next.TryAdd(start + part.Text.Length, prefix.Value ?? part.Node)
+                    }
+                }
+                if next.Count == 0 { return nil }
+                let previous = reachable
+                reachable = next
+                next = previous
+            }
+            return reachable.GetValueOrDefault(liveText.Length)
+        }
+
         private func Role(node JsonNode?) string ->
             if node is JsonObject message { ReplayJson.GetStringOrEmpty(message, "role") } else { "" }
-
-        private func IsRelocatedImageMessage(text string) bool ->
-            text == ReplayPlaceholders.Image ||
-                (text.EndsWith("\n" + ReplayPlaceholders.Image, StringComparison.Ordinal) &&
-                 !text.Contains(userSeparator, StringComparison.Ordinal))
     }
 }
 
 internal data class MatchMessage(Node JsonNode?, Interrupted bool, OriginalAssistant int32)
+internal data class UserRunPart(Node JsonObject, Text string, Optional bool)

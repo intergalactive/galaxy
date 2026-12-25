@@ -139,9 +139,10 @@ public class ReplayMatcherTests {
 
     @Fact
     public func DropsViewedImageOnlyWhenNotCarried() {
-        let matcher = Create(ViewRecording("      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n"))
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: \"A picture\\n\\n\\nMore detail\\n[image]\", relocatedToolImage: true}\n"))
         Assert.Equal(4, Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + continuation)).ReplyIndex)
-        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("A picture") + continuation))
+        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("A picture\n\n\nMore detail") + continuation))
         Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + Image("Another picture") + continuation))
 
         let mixed = Create(ViewRecording(
@@ -149,6 +150,19 @@ public class ReplayMatcherTests {
             "      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n"))
         Assert.IsType[ReplayMatchedReply](Match(mixed, viewEcho + Image("An attachment") + continuation))
         Assert.IsType[ReplayMatchMiss](Match(mixed, viewEcho + continuation))
+    }
+
+    @Fact
+    public func IdenticalRelocatedImageDoesNotConsumeRequiredAttachment() {
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n" +
+            "      - {role: user, content: \"A picture\\n[image]\"}\n" +
+            "      - {role: user, content: \"Another image\\n[image]\", relocatedToolImage: true}\n"))
+        let image = Image("A picture")
+        for carried in []string{image, image + image, image + Image("Another image")} {
+            Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + carried + continuation))
+        }
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + Image("Another image") + continuation))
     }
 
     @Fact
@@ -179,12 +193,37 @@ public class ReplayMatcherTests {
     }
 
     @Fact
+    public func RecordedToolResultDoesNotRepeatPerTestNormalization() {
+        var invocations = 0
+        let extra = ReplayToolResultNormalizer.ForTool("check", "read", text -> {
+            invocations++
+            return text + " checked"
+        })
+        let options = ReplayNormalizationOptions(workingDirectory: "/workspace", extraToolNormalizers: []ReplayToolResultNormalizer{extra})
+        let live = "{\"messages\":[{\"role\":\"user\",\"content\":\"read /workspace/file\"}," +
+            "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"live-id\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"live-id\",\"content\":\"result\"}]}"
+        let result = ReplayRequestNormalizer.NormalizeJson(live, options).Messages[2]!!["content"]!!.GetValue[string]()
+        Assert.Equal("result checked", result)
+        let matcher = Create(
+            "  - messages:\n" +
+            "      - {role: user, content: 'read /workspace/file'}\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: read, arguments: '{}'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: '$result'}\n" +
+            "      - {role: assistant, content: done}\n")
+        invocations = 0
+        let reply = Assert.IsType[ReplayMatchedReply](matcher.Match(JsonNode.Parse(live)!!.AsObject(), options, "bash"))
+        Assert.Equal("done", reply.Reply.Content)
+        Assert.Equal(1, invocations)
+    }
+
+    @Fact
     public func CustomToolContinuationPreservesKindAndRawInput() {
         let payload = " {\"z\": 2, \"a\": 1} "
         let matcher = Create(
             "  - messages:\n" +
             "      - {role: user, content: run}\n" +
-            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: run_edit, type: custom, input: '$payload'}]}\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: run_edit, arguments: '{}', type: custom, input: '$payload'}]}\n" +
             "      - {role: tool, toolCallId: toolcall_0, content: edited}\n" +
             "      - {role: assistant, content: done}\n")
         let prompt = "{\"role\":\"user\",\"content\":\"run\"}"

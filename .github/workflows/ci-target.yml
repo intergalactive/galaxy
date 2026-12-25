@@ -31,9 +31,9 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ fromJSON(inputs.target).rid == 'osx-x64' && 55 || (fromJSON(inputs.target).rid == 'linux-musl-arm64' || fromJSON(inputs.target).rid == 'win-x64') && 45 || 30 }}
+    timeout-minutes: ${{ (fromJSON(inputs.target).rid == 'linux-x64' || fromJSON(inputs.target).rid == 'linux-musl-arm64' || fromJSON(inputs.target).rid == 'win-x64') && 45 || 30 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ fromJSON(inputs.target).rid == 'osx-x64' && 55 || (fromJSON(inputs.target).rid == 'linux-musl-arm64' || fromJSON(inputs.target).rid == 'win-x64') && 45 || 30 }}
+      CI_JOB_TIMEOUT_MINUTES: ${{ (fromJSON(inputs.target).rid == 'linux-x64' || fromJSON(inputs.target).rid == 'linux-musl-arm64' || fromJSON(inputs.target).rid == 'win-x64') && 45 || 30 }}
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
       # Product packages use a representative per OS/libc family on PRs.
       # The separate full-trim probe keeps its existing RID coverage.

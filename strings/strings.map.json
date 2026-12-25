@@ -611,6 +611,18 @@
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "DeadlineMapsToTheStandardTimeoutExceptionAndExactCatalogText"
   },
+  "S16-015": {
+    "sliceId": "P03.79",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSessionEventTests",
+    "testMethod": "ForceStopFailsBothKindsOfWaitAndAbortsInvocations"
+  },
+  "S16-016": {
+    "sliceId": "P03.79",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSessionEventTests",
+    "testMethod": "ForceStopFailsBothKindsOfWaitAndAbortsInvocations"
+  },
   "S16-021": {
     "sliceId": "P02.17",
     "testAssembly": "Galaxy.Sdk.Tests",
@@ -683,17 +695,47 @@
     "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
     "testMethod": "SessionReferencesEndWithExactGuard"
   },
+  "S18-010": {
+    "sliceId": "P03.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "ImagesFollowTextAndOmissionNotes"
+  },
   "S18-013": {
     "sliceId": "P03.43",
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
   },
+  "S18-014": {
+    "sliceId": "P03.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "ImagesFollowTextAndOmissionNotes"
+  },
+  "S18-017": {
+    "sliceId": "P03.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "UserShellCompletionIsUserMessageWithExactEnvelope"
+  },
+  "S18-018": {
+    "sliceId": "P03.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "UserShellCompletionIsUserMessageWithExactEnvelope"
+  },
   "S18-019": {
     "sliceId": "P03.12",
-    "testAssembly": "Galaxy.StringCatalog.Tests",
-    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
-    "testMethod": "InterruptionAliasesShareResource"
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "RepairMovesDropsOrSynthesizesWithCounts"
+  },
+  "S18-020": {
+    "sliceId": "P03.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "MalformedCallsCarryExactPrecomputedFailures"
   },
   "S18-021": {
     "sliceId": "P03.42",
@@ -718,6 +760,12 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "SharedWaitingInstructionIsStable"
+  },
+  "S18-057": {
+    "sliceId": "P03.12",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "ContentFilterStoresReplacementOrRefusal"
   },
   "S18-061": {
     "sliceId": "P01.14",

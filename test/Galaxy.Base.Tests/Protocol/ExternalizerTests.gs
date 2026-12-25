@@ -85,6 +85,18 @@ public class ExternalizerTests {
     }
 
     @Fact
+    public func PrivateFieldFilteringKeepsCompletePublicMemberBytes() {
+        let first = "\"\\u0061\" \t: [1e+2,{\"__galaxyNested\":true}]"
+        let second = "\"a\":\n\"\\uD800\""
+        let input = Envelope("user.message",
+            "{\"__galaxyFirst\":null,$first,\"\\u005f_galaxyMiddle\\uD800\":{},$second,\"__galaxyLast\":[]}")
+        let expected = "{$first,$second}"
+        Assert.Equal(expected, externalizer.Live(input)!!.Data.GetRawText())
+        Assert.Equal(expected, externalizer.History(input)!!.Data.GetRawText())
+        Assert.Equal(expected, externalizer.Page(input)!!.Data.GetRawText())
+    }
+
+    @Fact
     public func PublicAttachmentsLoseOnlyReservedMetadata() {
         let extra = "{\"type\":\"extension_context\",\"__galaxyAttachment\":\"caller content\",\"text\":\"\\ud800\"}"
         let input = Envelope("user.message", "{\"content\":\"hello\",\"__galaxyAttachmentShapes\":1,\"attachments\":[$extra]}")
@@ -139,11 +151,18 @@ public class ExternalizerTests {
     public func PageProjectionPreservesEscapedLoneSurrogatesInRetainedValues(retained string) {
         let content = "\"\\uDC00\""
         let input = Envelope("tool.execution_complete",
-            "{\"result\":{\"content\":$content,\"contents\":[{\"type\":\"shell_exit\"},$retained]}}")
+            "{\"root\\ud800\":1,\"result\":{\"detail\\uDC00\":2,\"content\":$content,\"contents\":[{\"type\":\"shell_exit\"},$retained]}}")
         Assert.Equal(input.Data.GetRawText(), externalizer.History(input)!!.Data.GetRawText())
-        let result = externalizer.Page(input)!!.Data.GetProperty("result")
-        Assert.Equal(content, result.GetProperty("content").GetRawText())
-        Assert.Equal("[$retained]", result.GetProperty("contents").GetRawText())
+        Assert.Equal("{\"root\\ud800\":1,\"result\":{\"detail\\uDC00\":2,\"content\":$content,\"contents\":[$retained]}}",
+            externalizer.Page(input)!!.Data.GetRawText())
+    }
+
+    @Fact
+    public func PageProjectionUsesLastTypePastOpaquePrefixSiblings() {
+        let retained = "{\"type\":\"shell_exit\",\"\\u0074ype\":\"text\",\"ty\\uD800pe\":true}"
+        let removed = "{\"type\":\"text\",\"\\u0074ype\":\"shell_exit\",\"ty\\udfffpe\":true}"
+        let input = Envelope("tool.execution_complete", "{\"result\":{\"contents\":[$removed,$retained]}}")
+        Assert.Equal("{\"result\":{\"contents\":[$retained]}}", externalizer.Page(input)!!.Data.GetRawText())
     }
 
     @Theory
@@ -151,14 +170,22 @@ public class ExternalizerTests {
     @InlineData("2.0")
     @InlineData("2e0")
     public func SkillRefsAreExpandedOrFailWithoutLeakingTheRef(length string) {
-        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":$length}")
+        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"old\",\"contentLength\":1," +
+            "\"\\u0063ontentId\":\"ref\",\"\\u0063ontentLength\":$length,\"contentId\\ud800\":true,\"contentLength\\uDFFF\":true}")
+        let faults = List[Exception]()
+        Assert.Null(externalizer.Live(input, faults.Add))
+        AssertUnavailableError(Assert.IsType[StructuredRequestException](Assert.Single(faults)).Error, input.Id, "ref")
+        let failure = Assert.Throws[StructuredRequestException](() -> { let _ = externalizer.History(input) })
+        AssertUnavailableError(failure.Error, input.Id, "ref")
         let projected = externalizer.Page(input, id -> if id == "ref" { "😀" } else { nil })!!
         Assert.Equal("skill.invoked", projected.Type)
         Assert.Equal(input.Id, projected.Id)
         Assert.Equal("😀", projected.Data.GetProperty("content").GetString())
         Assert.Equal("sample", projected.Data.GetProperty("name").GetString())
-        Assert.False(projected.Data.TryGetProperty("contentId", out _))
-        Assert.False(projected.Data.TryGetProperty("contentLength", out _))
+        Assert.Contains("\"contentId\\ud800\":true", projected.Data.GetRawText())
+        Assert.Contains("\"contentLength\\uDFFF\":true", projected.Data.GetRawText())
+        Assert.Equal(JsonValueKind.Undefined, ProjectionField.Member(projected.Data, "contentId").ValueKind)
+        Assert.Equal(JsonValueKind.Undefined, ProjectionField.Member(projected.Data, "contentLength").ValueKind)
         Assert.Equal("skill.invoked_ref", externalizer.Archive(input)!!.Type)
     }
 
@@ -170,6 +197,47 @@ public class ExternalizerTests {
         let input = Envelope("skill.invoked_ref", "{\"contentId\":\"ref\",\"contentLength\":$length}")
         let failure = Assert.Throws[StructuredRequestException](() -> { let _ = externalizer.History(input, _ -> "😀") })
         AssertUnavailableError(failure.Error, input.Id, "ref")
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EphemeralSkillReferencesExpandLiveButStayOutOfHistory(redact bool) Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let key = RegistryKey.Issue("ephemeral-skill")
+        let timeout = TimeSpan.FromSeconds(10)
+        let liveReference = TaskCompletionSource[SessionEventEnvelope](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            redaction: filter, reportFault: error -> { let _ = liveReference.TrySetException(error) })
+        await using let tasks = OwnedTaskScope(clock)
+        let worker = core.StartDetachedHostDelivery(tasks, (record, _) -> {
+            if record.Ordinal == 2L { let _ = liveReference.TrySetResult(record.Envelope) }
+            return Task.CompletedTask
+        })
+        let content = "skill-test-secret"
+        let expected = if redact { "******" } else { content }
+        try {
+            using let registration = if redact { filter.Register(content) } else { nil }
+            let inline = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"$content\"}"),
+                false, nil, CancellationToken.None)
+            let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
+                JsonElement.Parse("{\"contentId\":\"${ContentId(content)}\",\"contentLength\":${content.Length}}"),
+                true, nil, CancellationToken.None)
+            let live = await liveReference.Task.WaitAsync(timeout)
+            Assert.Equal(reference.Id, live.Id)
+            Assert.Equal("skill.invoked", live.Type)
+            Assert.True(live.Ephemeral == true)
+            Assert.Equal(expected, live.Data.GetProperty("content").GetString())
+            Assert.False(live.Data.TryGetProperty("contentId", out _))
+            Assert.False(live.Data.TryGetProperty("contentLength", out _))
+            let history = Assert.Single(core.ReadPublicHistory())
+            Assert.Equal(inline.Id, history.Id)
+            Assert.Equal(expected, history.Data.GetProperty("content").GetString())
+        } finally {
+            core.Dispose()
+            await worker.Completion.WaitAsync(timeout)
+        }
     }
 
     @Fact
@@ -189,17 +257,22 @@ public class ExternalizerTests {
         try {
             using let registration = filter.Register(secret)
             let id = ContentId(secret)
-            let inline = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"$secret\"}"),
+            let inline = await core.EmitAsync(key.Id, "skill.invoked",
+                JsonElement.Parse("{\"content\":\"$secret\",\"content\\uD800\":true}"),
                 nil, nil, CancellationToken.None)
             registration.Dispose()
             let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
-                JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":${secret.Length}e0}"), nil, nil, CancellationToken.None)
-            Assert.Equal("******", inline.Snapshot().Data.GetProperty("content").GetString())
-            Assert.Equal(6, reference.Snapshot().Data.GetProperty("contentLength").GetInt32())
-            Assert.Equal(ContentId("******"), reference.Snapshot().Data.GetProperty("contentId").GetString())
+                JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":${secret.Length}e0,\"contentId\\uDFFF\":true}"),
+                nil, nil, CancellationToken.None)
+            Assert.Equal("******", ProjectionField.Text(inline.Snapshot().Data, "content"))
+            let rebound = reference.Snapshot().Data
+            Assert.Equal(6, Externalizer.SkillContentLength(rebound))
+            Assert.Equal(ContentId("******"), ProjectionField.Text(rebound, "contentId"))
+            Assert.Contains("\"contentId\\uDFFF\":true", rebound.GetRawText())
             let live = await liveReference.Task.WaitAsync(timeout)
             Assert.Equal(reference.Id, live.Id)
             Assert.Equal("******", live.Data.GetProperty("content").GetString())
+            Assert.Contains("\"contentId\\uDFFF\":true", live.Data.GetRawText())
             Assert.Equal("******", core.ReadPublicHistory()[1].Data.GetProperty("content").GetString())
             let bad = await core.EmitAsync(key.Id, "skill.invoked_ref",
                 JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":7}"), nil, nil, CancellationToken.None)
@@ -324,11 +397,14 @@ public class ExternalizerTests {
     @Fact
     public func MissingAssetKeepsInlineFallbackAndOnlyMarksMissingBytes() {
         let input = Envelope("tool.execution_complete",
-            "{\"result\":{\"binaryResultsForLlm\":[{\"assetId\":\"missing\",\"data\":\"YQ==\",\"byteLength\":1},{\"assetId\":\"missing\"}]}}")
-        let results = externalizer.History(input, nil, Dictionary[string, JsonElement]())!!.Data
-            .GetProperty("result").GetProperty("binaryResultsForLlm")
+            "{\"root\\ud800\":1,\"result\":{\"binaryResultsForLlm\":[{\"assetId\":\"missing\",\"data\":\"YQ==\"," +
+            "\"byteLength\":1,\"assetId\\uDFFF\":true},{\"assetId\":\"missing\"}]}}")
+        let projected = externalizer.History(input, nil, Dictionary[string, JsonElement]())!!.Data
+        let results = projected.GetProperty("result").GetProperty("binaryResultsForLlm")
+        Assert.Contains("\"root\\ud800\":1", projected.GetRawText())
+        Assert.Contains("\"assetId\\uDFFF\":true", results[0].GetRawText())
         Assert.Equal("YQ==", results[0].GetProperty("data").GetString())
-        Assert.False(results[0].TryGetProperty("assetId", out _))
+        Assert.Equal(JsonValueKind.Undefined, ProjectionField.Member(results[0], "assetId").ValueKind)
         Assert.False(results[0].TryGetProperty("omittedReason", out _))
         Assert.Equal("asset_unavailable", results[1].GetProperty("omittedReason").GetString())
     }

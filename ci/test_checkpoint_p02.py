@@ -41,10 +41,10 @@ class CheckpointGateTests(unittest.TestCase):
             capture_output=True, text=True, timeout=15,
         )
 
-    def test_accepts_complete_evidence_for_eight_rids(self):
+    def test_accepts_complete_evidence_for_all_product_rids(self):
         result = self.verify()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(8, len(result.stdout.splitlines()), result.stdout)
+        self.assertEqual(list(RIDS), [line.split(":", 1)[0] for line in result.stdout.splitlines()])
 
     def test_rejects_missing_rid(self):
         self.checkpoint.parent.rename(self.reports / "unused")

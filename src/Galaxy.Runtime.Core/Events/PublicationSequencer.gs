@@ -4,6 +4,8 @@ import Galaxy.Base.Concurrency
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
+import System.Runtime.InteropServices
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -19,10 +21,29 @@ internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope Ses
     internal prop Type string -> envelope.Type
     internal prop AgentId string? -> envelope.AgentId
     internal prop Ephemeral bool -> envelope.Ephemeral == true
+    internal prop DeliveryPayloadBytes int64 {
+        get {
+            var bytes = RawJsonBytes(envelope.Data) + Encoding.UTF8.GetByteCount(envelope.Type) +
+                Utf8Bytes(envelope.AgentId)
+            if let privateControls = Controls {
+                bytes += RawJsonBytes(privateControls.ContinuationCount) + RawJsonBytes(privateControls.ContinuationLease) +
+                    Utf8Bytes(privateControls.OriginatingMessageId)
+            }
+            return bytes
+        }
+    }
     internal func Snapshot() SessionEventEnvelope -> envelope.CopyForRecord(envelope.Type, envelope.Data)
     internal let Publication Task = ticket?.Completion.Task ?? Task.CompletedTask
     internal let Controls UserMessageControls? = controls
     internal let Assets IReadOnlyDictionary[string, JsonElement]? = assets
+
+    shared {
+        private func RawJsonBytes(value JsonElement) int64 ->
+            if value.ValueKind == JsonValueKind.Undefined { 0L } else { int64(JsonMarshal.GetRawUtf8Value(value).Length) }
+
+        private func Utf8Bytes(value string?) int32 ->
+            if value == nil { 0 } else { Encoding.UTF8.GetByteCount(value) }
+    }
 }
 
 // Sinks only hand off work; they must not block or wait for clients.

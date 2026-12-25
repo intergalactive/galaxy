@@ -49,7 +49,9 @@ public sealed class NativeContractRoute {
                 paramRules IEnumerable[NativeParamRule]? = nil) {
         WireName = wireName
         Scope = methodScope
-        ImplementationPath = Array.AsReadOnly(implementationPath.Split('.'))
+        let parts = List[string]()
+        for part in implementationPath.Split('.') { parts.Add(part!!) }
+        ImplementationPath = parts.AsReadOnly()
         DeclaresParams = declaresParams
         ImplementationNameOverride = implementationNameOverride
         Access = access

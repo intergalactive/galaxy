@@ -138,7 +138,12 @@ internal data class CanonicalMessage(
     GalaxyInterruptedSeparator string? = nil,
     ResponsesReasoning ResponsesReasoningBaseline? = nil,
     Source MessageSource? = nil,
-    Durability MessageDurability = MessageDurability.Durable
+    Durability MessageDurability = MessageDurability.Durable,
+    Caller ProgramCaller? = nil,
+    Synthetic bool = false,
+    ReplayPlaceholder bool = false,
+    PairedCall ToolCall? = nil,
+    PrecomputedPlaceholder bool = false
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

@@ -123,7 +123,7 @@ internal class AnthropicResponse {
             }
 
         internal func TryWriteReplayContent(writer Utf8JsonWriter, assistant CanonicalMessage) bool {
-            let envelope = ReasoningReplay.NativeEnvelope(assistant, ReasoningFamily.AnthropicMessages, nil, nil)
+            let envelope = ReasoningReplay.NativeEnvelope(assistant, ReasoningFamily.AnthropicMessages, nil)
             if assistant.Role != MessageRole.Assistant || envelope?.OrderedBlocks is not IReadOnlyList[JsonElement] blocks {
                 return false
             }

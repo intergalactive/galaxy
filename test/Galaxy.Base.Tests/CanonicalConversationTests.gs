@@ -40,10 +40,12 @@ public class CanonicalConversationTests {
     @InlineData("gemini-interactions", "gemini-interactions", nil, nil, false)
     public func ReplaysReasoningOnlyToCompatibleTargets(sourceFamily string, destinationFamily string,
                                                        sourceType string?, destinationType string?, expected bool) {
-        let envelope = ReasoningEnvelope(sourceFamily, System.Array.Empty[JsonElement]())
+        let envelope = ReasoningEnvelope(sourceFamily, System.Array.Empty[JsonElement](), SourceProviderType: sourceType)
         let message = CanonicalMessage(MessageRole.Assistant, ReasoningBlocks: envelope)
         Assert.Same(if expected { envelope } else { nil },
-            ReasoningReplay.NativeEnvelope(message, destinationFamily, sourceType, destinationType))
+            ReasoningReplay.NativeEnvelope(message, destinationFamily, destinationType))
+        let restored = CanonicalMessageJson.Read(Write(writer -> CanonicalMessageJson.Write(writer, message)))
+        Assert.Equal(expected, ReasoningReplay.NativeEnvelope(restored, destinationFamily, destinationType) != nil)
     }
 
     @Theory
@@ -219,6 +221,25 @@ public class CanonicalConversationTests {
         Assert.Equal("completed", messages[0].ResponsesMessageStatus)
         Assert.Equal("summary", messages[0].ReasoningText)
         Assert.Same(third, messages[1])
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func CoalescingKeepsOneSidedUsageAndCitationsButSplitsOnDifferentValues(tokenConflict bool) {
+        let citations = JsonElement.Parse("{\"title\":\"report\",\"page\":2}")
+        let first = Assistant("one") with { Citations = citations }
+        let second = Assistant("two") with { OutputTokens = 12 }
+        let equal = Assistant("three") with { OutputTokens = 12, Citations = JsonElement.Parse("{\"page\":2,\"title\":\"report\"}") }
+        let conflict = if tokenConflict {
+            Assistant("four") with { OutputTokens = 13 }
+        } else { Assistant("four") with { Citations = JsonElement.Parse("{\"page\":3,\"title\":\"report\"}") } }
+        let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second, equal, conflict}, ClientKind.Chat)
+        Assert.Equal(2, messages.Count)
+        Assert.Equal("onetwothree", Assert.IsType[TextContent](messages[0].Content).Value)
+        Assert.Equal(12, messages[0].OutputTokens)
+        Assert.Equal(citations.GetRawText(), messages[0].Citations?.GetRawText())
+        Assert.Same(conflict, messages[1])
     }
 
     @Theory

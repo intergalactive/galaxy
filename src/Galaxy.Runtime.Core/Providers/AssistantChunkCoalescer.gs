@@ -19,6 +19,8 @@ internal class AssistantChunkCoalescer {
                 var hosted = first.ServerTools
                 var phase = PhaseOrAbsent(first)
                 var status = first.ResponsesMessageStatus
+                var citations = first.Citations
+                var outputTokens = first.OutputTokens
                 // Ordered blocks describe the entire chunk's replay sequence.
                 if key != nil && first.ReasoningBlocks?.OrderedBlocks == nil && !(first.Content is SegmentedSystemContent) &&
                    first.GalaxyInterruptedSeparator == nil {
@@ -28,7 +30,9 @@ internal class AssistantChunkCoalescer {
                         if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
                            key.ProviderId != next.ProviderId || first.Name != next.Name || next.Content is SegmentedSystemContent ||
                            IsSigned(next) || next.GalaxyInterruptedSeparator != nil || next.EncryptedContent != nil ||
-                           next.Citations != nil || next.OutputTokens != nil || next.ReasoningWireField != nil ||
+                           next.ReasoningWireField != nil ||
+                           (citations != nil && next.Citations != nil && !JsonElement.DeepEquals(citations.Value, next.Citations.Value)) ||
+                           (outputTokens != nil && next.OutputTokens != nil && outputTokens != next.OutputTokens) ||
                            (hosted != nil && next.ServerTools != nil) ||
                            Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
                            Conflicts(status, next.ResponsesMessageStatus) || EnvelopesConflict(reasoning, next.ReasoningBlocks) {
@@ -39,11 +43,21 @@ internal class AssistantChunkCoalescer {
                         hosted = hosted ?? next.ServerTools
                         phase = phase ?? nextPhase
                         status = status ?? next.ResponsesMessageStatus
+                        citations = citations ?? next.Citations
+                        outputTokens = outputTokens ?? next.OutputTokens
                         end++
                     }
                 }
                 result.Add(if end == start + 1 { first } else {
-                    MergeRun(messages, start, end, reasoningText, reasoning, hosted, phase, status)
+                    MergeRun(messages, start, end, first with {
+                        ReasoningText = reasoningText,
+                        ReasoningBlocks = reasoning,
+                        ServerTools = hosted,
+                        Phase = phase,
+                        ResponsesMessageStatus = status,
+                        Citations = citations,
+                        OutputTokens = outputTokens
+                    })
                 })
                 start = end
             }
@@ -51,8 +65,7 @@ internal class AssistantChunkCoalescer {
         }
 
         private func MergeRun(messages IReadOnlyList[CanonicalMessage], start int32, end int32,
-                              reasoningText string?, reasoning ReasoningEnvelope?, hosted ServerToolsEnvelope?,
-                              phase string?, status string?) CanonicalMessage {
+                              metadata CanonicalMessage) CanonicalMessage {
             var contentText StringBuilder? = nil
             var contentParts List[ContentPart]? = nil
             var nullContent MessageContent? = nil
@@ -79,18 +92,13 @@ internal class AssistantChunkCoalescer {
                 calls = AppendItems[ToolCall](calls, message.ToolCalls)
                 refusal = AppendText(refusal, message.Refusal)
             }
-            return messages[start] with {
+            return metadata with {
                 Content = if contentParts != nil {
                     PartsContent(contentParts.AsReadOnly())
                 } else if contentText != nil {
                     TextContent(contentText.ToString())
                 } else { nullContent },
                 ToolCalls = calls?.AsReadOnly(),
-                ReasoningText = reasoningText,
-                ReasoningBlocks = reasoning,
-                ServerTools = hosted,
-                Phase = phase,
-                ResponsesMessageStatus = status,
                 Refusal = refusal?.ToString()
             }
         }

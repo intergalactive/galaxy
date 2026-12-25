@@ -146,10 +146,10 @@ internal shared class HistoryPreparation {
             default: ""
         }
         let copilotChat = options.Wire == ClientKind.Chat && options.ProviderType == ProviderType.GitHubCopilot
-        let source = if family == ReasoningFamily.GeminiInteractions || copilotChat {
+        let source = if copilotChat {
             if let id = message.ProviderId { options.SourceProviderType?.Invoke(id) } else { nil }
         } else { nil }
-        let envelope = ReasoningReplay.NativeEnvelope(message, family, source, options.ProviderType)
+        let envelope = ReasoningReplay.NativeEnvelope(message, family, options.ProviderType)
         let hosted = message.ServerTools?.ForReplay(family, options.WireModel)
         let responses = family == ReasoningFamily.OpenAiResponses
         let keepOpaque = (responses && envelope != nil) ||

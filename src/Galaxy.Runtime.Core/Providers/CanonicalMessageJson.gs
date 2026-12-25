@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -88,6 +89,7 @@ internal class CanonicalMessageJson {
                 } else {
                     writer.WriteStartObject("reasoningBlocks")
                     writer.WriteString("provider", envelope.Provider)
+                    WriteString(writer, "providerType", envelope.SourceProviderType)
                     WriteArray(writer, "blocks", envelope.Blocks, modelVisible)
                     WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks, modelVisible)
                     writer.WriteEndObject()
@@ -202,7 +204,8 @@ internal class CanonicalMessageJson {
             ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"))
 
         private func ReadFile(value JsonElement) FilePart ->
-            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"))
+            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ProjectionField.Text(value, "title"),
+                ProjectionField.Flag(value, "citations") ?? ProjectionField.Flag(ProjectionField.Member(value, "citations"), "enabled"))
 
         private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool) {
             switch content {
@@ -242,6 +245,8 @@ internal class CanonicalMessageJson {
                     writer.WriteStartObject("file")
                     writer.WriteString("filename", file.Filename)
                     writer.WriteString("file_data", file.FileData)
+                    WriteString(writer, "title", file.Title)
+                    if let citations = file.CitationsEnabled { writer.WriteBoolean("citations", citations) }
                     writer.WriteEndObject()
                 }
                 case tool is ToolReferencePart: {

@@ -223,7 +223,10 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
     "06-1-U017": [
+      "xunit:Galaxy.Base.Tests.CanonicalConversationTests.CoalescingKeepsOneSidedUsageAndCitationsButSplitsOnDifferentValues",
+      "xunit:Galaxy.Base.Tests.HistoryPreparationTests.AnthropicRequestPreservesPdfTitleAndCitations",
       "xunit:Galaxy.Base.Tests.HistoryPreparationTests.CoalescesBeforeMatchingAndRemapsReusedIdsByOccurrence",
+      "xunit:Galaxy.Base.Tests.HistoryPreparationTests.GeminiReplayUsesTheRecordedTypeNotTheReconfiguredProvider",
       "xunit:Galaxy.Base.Tests.HistoryPreparationTests.ProjectsCompatibleReasoningAndSanitizesOnlySchemaNodes"
     ],
     "06-1-U052": [

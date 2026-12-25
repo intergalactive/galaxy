@@ -18,9 +18,11 @@ its restrictions must not change what a later model or replay sees.
   Reuse projection pair repair, then normalize direct call IDs and their
   paired results together. A synthetic interruption is request-only.
 - Place instructions for the destination and keep signed reasoning only
-  where its provenance permits replay. Gemini signatures require a known,
-  matching provider type. Tool schema sanitizers touch schema nodes, not
-  user-defined keys or literal values.
+  where its provenance permits replay. Gemini signatures require a matching
+  `providerType` recorded in the original reasoning envelope. Missing or
+  unrecognized provenance drops the envelope; a current provider with the
+  same name does not establish its original type. Tool schema sanitizers
+  touch schema nodes, not user-defined keys or literal values.
 - Apply vision support independently of the 50-image fallback. Count across
   user and tool content in request order. Keep non-vision omission text
   separate from cap enforcement.

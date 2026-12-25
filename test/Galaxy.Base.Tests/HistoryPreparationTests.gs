@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Time
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
@@ -165,13 +166,44 @@ public class HistoryPreparationTests {
         Assert.False(property.TryGetProperty("unknown", out _))
         Assert.True(property.GetProperty("const").GetProperty("unknown").GetBoolean())
         Assert.True(body.GetProperty("messages")[0].TryGetProperty("reasoningBlocks", out _))
+    }
 
-        let message = CanonicalMessageJson.Read(body.GetProperty("messages")[0]) with { ProviderId = "source" }
-        let native = HistoryPreparationOptions(ClientKind.Interactions, ProviderType.Google, "fixture", false,
-            SourceProviderType: (_ string) -> ProviderType.Google)
-        let history = ImmutableList.Create[CanonicalMessage](message)
-        Assert.Same(message.ReasoningBlocks, HistoryPreparation.Prepare(history, native)[0].ReasoningBlocks)
-        Assert.Null(HistoryPreparation.Prepare(history, native with { ProviderType = ProviderType.GoogleVertex })[0].ReasoningBlocks)
+    @Theory
+    @InlineData("\"google\"", ProviderType.Google, true)
+    @InlineData("\"google\"", ProviderType.GoogleVertex, false)
+    @InlineData("\"google-vertex\"", ProviderType.GoogleVertex, true)
+    @InlineData(nil, ProviderType.GoogleVertex, false)
+    @InlineData("17", ProviderType.GoogleVertex, false)
+    public func GeminiReplayUsesTheRecordedTypeNotTheReconfiguredProvider(recordedType string?, targetType string, keep bool) {
+        let typeField = if recordedType != nil { ",\"providerType\":$recordedType" } else { "" }
+        let raw = "{\"provider\":\"gemini-interactions\",\"blocks\":[{\"type\":\"thought\",\"signature\":\"opaque\"}]$typeField}"
+        let data = JsonElement.Parse("{\"messageId\":\"reply\",\"providerId\":\"same-name\",\"content\":\"answer\"," +
+            "\"reasoningBlocks\":$raw}")
+        let replayed = ConversationReducer.Replay([]SessionEventEnvelope{
+            SessionEventEnvelope{Type: "assistant.message", Data: data}
+        }).ChatMessages
+        let options = HistoryPreparationOptions(ClientKind.Interactions, targetType, "fixture", false,
+            SourceProviderType: (_ string) -> targetType)
+        let envelope = HistoryPreparation.Prepare(replayed, options)[0].ReasoningBlocks
+        Assert.Equal(keep, envelope != nil)
+        if keep { Assert.Equal(raw, envelope!!.Raw?.GetRawText()) }
+        Assert.Equal(raw, Assert.Single(replayed).ReasoningBlocks!!.Raw?.GetRawText())
+    }
+
+    @Theory
+    @InlineData("true", true)
+    @InlineData("{\"enabled\":true}", true)
+    @InlineData("{\"enabled\":false}", false)
+    public func AnthropicRequestPreservesPdfTitleAndCitations(citations string, enabled bool) {
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"file\":" +
+            "{\"filename\":\"fixture.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"," +
+            "\"title\":\"Quarterly report\",\"citations\":$citations}}]}]}")
+        let prepared = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "fixture", false))
+        let file = prepared.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("file")
+        Assert.Equal("Quarterly report", file.GetProperty("title").GetString())
+        Assert.Equal("fixture.pdf", file.GetProperty("filename").GetString())
+        Assert.Equal(enabled, file.GetProperty("citations").GetBoolean())
     }
 
     private func Call(id string) CanonicalMessage ->

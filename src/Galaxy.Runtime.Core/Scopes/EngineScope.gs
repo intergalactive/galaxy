@@ -23,6 +23,7 @@ internal enum RequestShutdownPhase { Running, Preparing, Finalizing }
 
 internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Process ProcessScope
+    internal let Knobs EnvironmentKnobRegistry
     internal let ServerId uint32
     internal let HostId uint32
     internal let RuntimeInstanceId Guid
@@ -36,6 +37,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let ManagedPolicySources ImmutableArray[(string?, string)]
     private let settingsResolution SettingsResolution
     private let providerConfigSources ImmutableArray[string]
+    internal prop PromptConfigSources ImmutableArray[string] -> providerConfigSources
+    internal let PromptAdditionalDirectories ImmutableArray[string]
     internal let Clock TimeProvider
     internal let Fetch EngineFetch
     internal let Secrets RuntimeSecrets
@@ -133,8 +136,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  secrets RuntimeSecrets, execution ExecutionRouter) {
+                  secrets RuntimeSecrets, execution ExecutionRouter, knobs EnvironmentKnobRegistry) {
         Process = process
+        Knobs = knobs
         Fetch = fetch
         Secrets = secrets
         Execution = execution
@@ -154,6 +158,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         ProviderGates = providerGates
         this.settingsResolution = settingsResolution
         providerConfigSources = launch.ConfigSources.Select(path -> Path.GetFullPath(path)).ToImmutableArray()
+        PromptAdditionalDirectories = launch.AdditionalDirectories
         RuntimeSettings = runtimeSettings
         ManagedPolicySources = policySources
         Clock = clock
@@ -414,7 +419,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
                         dispatch, sessionOptions, operation))
                     let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd,
-                        creatingClientName)
+                        creatingClientName, sessionOptions ?? default(JsonElement))
                     staged.Route = route
                     if construction != nil && owner != nil && !owner.IsDirect {
                         staged.AwaitingFirstCreateReplyLocked = dispatch != nil

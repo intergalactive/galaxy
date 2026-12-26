@@ -32,6 +32,40 @@ import Xunit
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
+    @Fact
+    public async func ExplicitRunModelBindsBothInferenceAndPreparedPrompt() Task {
+        let clock = ManualTimeProvider()
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: knobs)
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let options = JsonElement.Parse("{\"model\":\"initial/default\",\"providers\":[" +
+            "{\"name\":\"initial\",\"type\":\"anthropic\",\"baseUrl\":\"https://initial.invalid\",\"apiKey\":\"initial-fixture\"}," +
+            "{\"name\":\"override\",\"type\":\"anthropic\",\"baseUrl\":\"https://override.invalid\",\"apiKey\":\"override-fixture\"}]," +
+            "\"models\":[{\"provider\":\"initial\",\"id\":\"default\",\"name\":\"Session default\",\"wireModel\":\"default-wire\"," +
+            "\"systemMessage\":{\"content\":\"default prompt\"}},{\"provider\":\"override\",\"id\":\"run\",\"name\":\"Run offering\"," +
+            "\"wireModel\":\"run-wire\",\"systemMessage\":{\"content\":\"run prompt\"}}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let config = TurnLoopConfig.ForTurn(session.TurnLoop, "override/run", "{}", ClientKind.Anthropic, []string{})
+        let converter = AnthropicConverter(_ -> throw NotSupportedException())
+        let client = ProviderModelClient(fetch, session.Providers, _ -> converter,
+            _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader())
+        let route = session.Route!!
+        Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(config, client, ContinuationState())))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        let sent = Assert.Single(handler.Requests)
+        Assert.Equal("https://override.invalid/v1/messages", sent.Url.AbsoluteUri)
+        Assert.Equal("run-wire", JsonElement.Parse(sent.Body).GetProperty("model").GetString())
+        Assert.Equal("initial/default", session.ModelSelection.Model)
+        let record = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "system.message")).Snapshot()
+        let content = record.Data.GetProperty("content").GetString()!!
+        Assert.Contains("name=\"Run offering\" id=\"override/run\"", content)
+        Assert.EndsWith("run prompt", content)
+        Assert.DoesNotContain("default prompt", content)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -57,8 +91,10 @@ public class ProviderDispatchTests {
         let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
         let pending = session.Route!!.TurnDriver.RunAsync(work, runningCancellation)
         let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
-        let snapshot = model.Calls[0].FlagSnapshot!!
-        using let running = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection, _ -> RecordingConverter(), snapshot)
+        let first = model.Calls[0]
+        let snapshot = first.FlagSnapshot!!
+        let prompt = first.PreparedPrompt!!
+        using let running = engine.Fetch.CreateProviderTurn(session.Providers, first.BoundModel!!, _ -> RecordingConverter(), snapshot)
         Assert.True(running.Policy.Reasoning.Anthropic.DisplayUpdates)
         if named { Assert.Equal(AdaptiveThinking.Unsupported, running.Policy.Reasoning.Anthropic.Adaptive) }
 
@@ -68,9 +104,12 @@ public class ProviderDispatchTests {
         clock.Advance(TimeSpan.FromSeconds(1))
         Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(2, model.Calls.Length)
-        Assert.Same(snapshot, model.Calls[1].FlagSnapshot)
-        using let followUp = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
-            _ -> RecordingConverter(), model.Calls[1].FlagSnapshot)
+        let second = model.Calls[1]
+        Assert.Same(snapshot, second.FlagSnapshot)
+        Assert.Same(prompt, second.PreparedPrompt)
+        Assert.Equal(first.BoundModel, second.BoundModel)
+        using let followUp = engine.Fetch.CreateProviderTurn(session.Providers, second.BoundModel!!,
+            _ -> RecordingConverter(), second.FlagSnapshot)
         Assert.True(followUp.Policy.Reasoning.Anthropic.DisplayUpdates)
 
         let provider = session.Providers.Resolve(session.ModelSelection.RequireIdentity().Provider!!)

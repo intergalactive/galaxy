@@ -1,0 +1,160 @@
+package Galaxy.Runtime.Core.PromptPreparation
+
+import Galaxy.Base
+import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+import System.Text.Json.Nodes
+
+internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
+                                        readKnob Func[string, string?]) {
+    private let config JsonElement = CopyOption(options, "systemMessage")
+    private let requestedTools JsonElement = CopyOption(options, "requestedTools")
+    private let externalToolsDigest string? = Digest(Member(options, "tools"))
+    private let features SessionCreateFeatures = SessionCreate.ReadFeatures(if options.ValueKind == JsonValueKind.Object {
+        options
+    } else { JsonElement.Parse("{}") })
+
+    internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil) PromptCapture {
+        let owner = session.Scope
+        let selected = owner.ModelSelection.Identity
+        let effective = owner.Providers.BindRunModel(selected, work.Config.Model)
+        let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
+        let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
+        let providerConfig = model?.SystemMessage ?? default(JsonElement)
+        let windows = OperatingSystem.IsWindows()
+        let assembler = JsonObject()
+        assembler["version"] = JsonValue.Create(BuildIdentity.Version)
+        assembler["currentWorkingDirectory"] = JsonValue.Create(session.WorkingDirectory.Cwd ?? "")
+        assembler["osType"] = JsonValue.Create(if windows { "windows" } else if OperatingSystem.IsMacOS() { "macos" } else { "linux" })
+        assembler["isWindows"] = JsonValue.Create(windows)
+        assembler["additionalDirectories"] = Strings(owner.Engine.PromptAdditionalDirectories)
+        assembler["modelId"] = JsonValue.Create(effective?.SelectionId)
+        assembler["modelPolicyId"] = JsonValue.Create(effective?.BehaviorId)
+        assembler["modelDisplayName"] = JsonValue.Create(model?.Entry.Name)
+        assembler["hasInteractiveMode"] = JsonValue.Create(features.Capabilities.Contains("interactive-mode"))
+        assembler["enableEnvironmentContext"] = Node(Member(features.Ambient, "enableEnvironmentContext"))
+        // Only append text is rendered by the current assembler. Other layouts belong to later slices.
+        let effectiveConfig = if providerConfig.ValueKind == JsonValueKind.Object { providerConfig } else { config }
+        let appendMode = EventEmissionFields.Text(effectiveConfig, "mode")
+        if appendMode == nil || appendMode == "append" {
+            if let content = AppendText(Member(effectiveConfig, "content")) {
+                assembler["systemMessageContent"] = JsonValue.Create(content)
+            }
+        }
+
+        let trailer = JsonObject()
+        trailer["sessionId"] = JsonValue.Create(session.Key.Id)
+        if let name = session.Identity.CreatingClientName { trailer["clientName"] = JsonValue.Create(name) }
+        let settings = JsonObject()
+        for field in owner.Settings.Values { settings[field.Key] = Node(field.Value) }
+        let flags = JsonObject()
+        for flag in (flagSnapshot ?? owner.FeatureFlags.Snapshot()).Values { flags[flag.Key] = JsonValue.Create(flag.Value) }
+        let models = JsonArray()
+        for available in owner.Providers.ListModels(includeHidden: true) {
+            let row = JsonObject()
+            row["identity"] = Model(available.Identity)
+            row["displayName"] = JsonValue.Create(available.Entry.Name)
+            row["available"] = JsonValue.Create(available.Executable)
+            row["excluded"] = JsonValue.Create(available.Excluded)
+            row["subagentOnly"] = JsonValue.Create(available.SubagentOnly)
+            models.Insert(models.Count, row)
+        }
+        let tools = session.Tools.Policy
+        let configSources = Strings(owner.Engine.PromptConfigSources)
+        let document = JsonObject()
+        let variables = JsonObject()
+        variables["gitCommitTrailer"] = trailer
+        let working = JsonObject()
+        working["trusted"] = JsonValue.Create(session.WorkingDirectory.Trusted)
+        document["assembler"] = assembler
+        document["variables"] = variables
+        document["mode"] = JsonValue.Create(mode)
+        document["workingDirectoryContext"] = working
+        document["selectedModel"] = Model(selected)
+        document["effectiveModel"] = Model(effective)
+        document["models"] = models
+        document["settings"] = settings
+        document["modelFamily"] = JsonValue.Create(owner.Settings.ModelFamily)
+        document["featureFlags"] = flags
+        document["capabilities"] = Strings(features.Capabilities.Distinct(StringComparer.Ordinal).OrderBy(name -> name, StringComparer.Ordinal))
+        document["ambient"] = Node(features.Ambient)
+        document["allowTools"] = Strings(tools.Available)
+        document["denyTools"] = Strings(tools.Excluded)
+        document["requestedTools"] = Node(requestedTools)
+        document["externalToolsDigest"] = JsonValue.Create(externalToolsDigest)
+        document["systemMessageConfig"] = Node(config)
+        document["providerSystemMessageConfig"] = Node(providerConfig)
+        document["skipCustomInstructions"] = JsonValue.Create(session.Settings.SkipCustomInstructions)
+        document["configSources"] = configSources
+        document["environment"] = EnvironmentInputs(windows, readKnob)
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth})
+        document.WriteTo(writer)
+        writer.Flush()
+        return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective)
+    }
+
+    shared {
+        internal func EnvironmentInputs(windows bool, readKnob Func[string, string?]) JsonObject {
+            let homeKey = if windows { "USERPROFILE" } else { "HOME" }
+            let result = JsonObject()
+            result["PATH"] = JsonValue.Create(readKnob("PATH"))
+            result[homeKey] = JsonValue.Create(readKnob(homeKey))
+            result["GH_HOST"] = JsonValue.Create(readKnob("GH_HOST"))
+            return result
+        }
+
+        private func Digest(value JsonElement) string? ->
+            if value.ValueKind == JsonValueKind.Undefined { nil } else { PreparedPromptCache.Fingerprint(value) }
+
+        private func AppendText(value JsonElement) string? {
+            if value.ValueKind == JsonValueKind.String { return value.GetString() }
+            if value.ValueKind != JsonValueKind.Array { return nil }
+            let blocks = List[string]()
+            for block in value.EnumerateArray() {
+                let text = Member(block, "content")
+                if text.ValueKind == JsonValueKind.String { blocks.Add(text.GetString()!!) }
+            }
+            return string.Join("\n\n", blocks)
+        }
+
+        private func CopyOption(options JsonElement, name string) JsonElement {
+            let value = Member(options, name)
+            return if value.ValueKind == JsonValueKind.Undefined { value } else { value.Clone() }
+        }
+
+        private func Member(value JsonElement, name string) JsonElement ->
+            if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out let member) { member }
+            else { default(JsonElement) }
+
+        private func Node(value JsonElement) JsonNode? ->
+            if value.ValueKind == JsonValueKind.Undefined { nil } else {
+                JsonNode.Parse(value.GetRawText(), documentOptions: JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            }
+
+        private func Strings(values IEnumerable[string]) JsonArray {
+            let result = JsonArray()
+            for value in values { result.Insert(result.Count, JsonValue.Create(value)) }
+            return result
+        }
+
+        private func Model(value ModelIdentity?) JsonObject? {
+            if value == nil { return nil }
+            let result = JsonObject()
+            result["selectionId"] = JsonValue.Create(value.SelectionId)
+            result["catalogSelectionId"] = JsonValue.Create(value.CatalogSelectionId)
+            result["behaviorId"] = JsonValue.Create(value.BehaviorId)
+            result["wireModel"] = JsonValue.Create(value.WireModel)
+            result["providerId"] = JsonValue.Create(value.Provider?.Id)
+            result["providerKind"] = JsonValue.Create(value.Provider?.Kind.ToString())
+            return result
+        }
+    }
+}

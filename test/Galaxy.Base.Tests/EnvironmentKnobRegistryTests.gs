@@ -64,7 +64,11 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_BASH_PATH", EnvironmentKnobQualifier.None, "unset", nil),
             ("USE_BUILTIN_RIPGREP", EnvironmentKnobQualifier.None, "true", nil),
             ("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", EnvironmentKnobQualifier.None, "20480", nil),
-            ("GALAXY_KEEP_TEMP_FILES", EnvironmentKnobQualifier.None, "off", nil)
+            ("GALAXY_KEEP_TEMP_FILES", EnvironmentKnobQualifier.None, "off", nil),
+            ("PATH", EnvironmentKnobQualifier.None, "unset", nil),
+            ("HOME", EnvironmentKnobQualifier.None, "unset", nil),
+            ("USERPROFILE", EnvironmentKnobQualifier.None, "unset", nil),
+            ("GH_HOST", EnvironmentKnobQualifier.None, "unset", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)
         for (name, qualifier, defaultDescription, fallback) in expected {

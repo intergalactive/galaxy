@@ -183,7 +183,7 @@ internal class PrefixIndex {
     }
 }
 
-internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) {
+internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex, RotationVersion int64) {
     // A complete string has one registration snapshot and no stream history.
     private class RawScan {
         private let snapshot MatcherSnapshot
@@ -273,6 +273,11 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
 
     internal func Redact(text string, budget MatchBudget, scanTokens bool = true) string {
         return RedactionPass().Run(this, text, text.Length, budget, scanTokens: scanTokens)
+    }
+
+    internal func RedactText(text string, scanTokens bool) string {
+        try { return Redact(text, MatchBudget(), scanTokens) }
+        catch (RedactionLimitException) { return RedactionFilter.Marker }
     }
 
     internal func HasMatch(text string) bool {

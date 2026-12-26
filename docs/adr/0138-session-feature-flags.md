@@ -37,6 +37,7 @@ cancels only that wait and returns `-32800` with `Revision read cancelled`.
 Open protocol details are tracked in [intergalactive/galaxy#521](https://github.com/intergalactive/galaxy/issues/521).
 
 Capture a single immutable flag map at model-run admission and carry it on
-every attempt, including retries and follow-ups. Standalone provider runs
+every attempt, including retries and follow-ups. Prompt preparation and
+provider policy use that same snapshot. Standalone provider runs
 capture it when the provider turn is built. Later updates affect live reads
 and subsequent runs, not in-flight policy.

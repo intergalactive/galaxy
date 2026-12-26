@@ -61,7 +61,11 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", EnvironmentKnobQualifier.None, "false", nil),
             ("TERM_PROGRAM", EnvironmentKnobQualifier.None, "unset", nil),
             ("THINKING_DISPLAY_UPDATES", EnvironmentKnobQualifier.None, "off", nil),
-            ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
+            ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil),
+            ("GALAXY_BASH_PATH", EnvironmentKnobQualifier.None, "unset", nil),
+            ("USE_BUILTIN_RIPGREP", EnvironmentKnobQualifier.None, "true", nil),
+            ("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", EnvironmentKnobQualifier.None, "20480", nil),
+            ("GALAXY_KEEP_TEMP_FILES", EnvironmentKnobQualifier.None, "off", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)
         for (name, qualifier, defaultDescription, fallback) in expected {
@@ -268,14 +272,15 @@ public class EnvironmentKnobRegistryTests {
         }
     }
 
-    @OsFact(TestOs.Unix, "Checks native getenv and child inheritance independently of the managed snapshot.")
-    public async func UnixStartupSettingsReachManagedNativeAndGrandchildEnvironments() Task {
+    @OsFact(TestOs.Unix, "Verifies a native child receives startup overrides without mutating its parent.")
+    public async func UnixStartupSettingsReachTheSupervisorEnvironment() Task {
         using let temp = TestTempDirectory("startup-environment-probe")
         File.WriteAllText(temp.ChildPath("settings.json"),
             "{\"proxyUrl\":\"http://proxy.test:8080\",\"proxyKerberosServicePrincipal\":\"HTTP@proxy.test\"}")
         let options = ProbeOptions("startup-environment")
         options.ArgumentList.Add(temp.Path)
         options.Environment["https_proxy"] = " \t"
+        options.Environment["GALAXY_STARTUP_UNRELATED"] = "inherited"
         await RunProbeAsync(options, "startup-environment")
     }
 

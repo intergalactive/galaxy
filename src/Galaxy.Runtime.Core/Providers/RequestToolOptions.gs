@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -37,12 +38,16 @@ internal shared class RequestToolOptions {
         return nil
     }
 
-    internal func ValidateModel(behaviorId string, providerType string) {
-        let model = ModelCatalog.BuiltIn.FindIdentityRow(behaviorId, providerType)
-        if model?.Id is ("claude-fable-5.1" or "claude-fable-5.2" or "claude-opus-5.5" or "claude-sonnet-5.5") {
+    internal func ValidateModel(model ModelIdentity, providerType string) {
+        if DisallowsForcedChoice(model.BehaviorId, providerType) ||
+            (model.WireModel != model.BehaviorId && DisallowsForcedChoice(model.WireModel, providerType)) {
             throw Unsatisfiable()
         }
     }
+
+    private func DisallowsForcedChoice(id string, providerType string) bool ->
+        ModelCatalog.BuiltIn.FindIdentityRow(id, providerType)?.Id is
+            ("claude-fable-5.1" or "claude-fable-5.2" or "claude-opus-5.5" or "claude-sonnet-5.5")
 
     internal func ValidateOffers(choice ForcedToolChoice, tools IReadOnlyList[JsonElement]?, client string?) {
         if tools != nil {
@@ -59,6 +64,9 @@ internal shared class RequestToolOptions {
         var config = wire
         if wire.ValueKind != JsonValueKind.Object ||
             (client == ClientKind.Interactions && !wire.TryGetProperty("generation_config", out config)) {
+            throw Unsatisfiable()
+        }
+        if client == ClientKind.Anthropic && ProjectionField.Text(ProjectionField.Member(wire, "thinking"), "type") == "enabled" {
             throw Unsatisfiable()
         }
         if config.ValueKind == JsonValueKind.Object && config.TryGetProperty("tool_choice", out let value) {
@@ -125,7 +133,11 @@ internal shared class RequestToolOptions {
             return sent.Allowed != nil && sent.Allowed.IsSubsetOf(allowed)
         }
         if let target = original.Named {
-            if let selected = sent.Named { return SameIdentity(selected, target, client) }
+            if let selected = sent.Named {
+                // Messages has one named choice for both canonical function and custom tools.
+                return if client == ClientKind.Anthropic { selected.Name == target.Name }
+                    else { SameIdentity(selected, target, client) }
+            }
             return sent.Allowed != nil && sent.Allowed.Count == 1 && sent.Allowed.Contains(target)
         }
         return sent.Named == nil
@@ -171,7 +183,7 @@ internal shared class RequestToolOptions {
     private func IsDeferred(tool JsonElement) bool ->
         tool.TryGetProperty("defer_loading", out let deferred) && deferred.ValueKind == JsonValueKind.True
 
-    private func Unsatisfiable() ProviderHttpConfigurationException ->
+    internal func Unsatisfiable() ProviderHttpConfigurationException ->
         ProviderHttpConfigurationException(InterfaceStrings.Format(StringKeys.S06_093))
 
     private func IsResponses(client string?) bool -> client is (ClientKind.Responses or ClientKind.WebSocketResponses)

@@ -1,0 +1,612 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Base.Strings
+import Galaxy.Base.Network
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Globalization
+import System.Text.RegularExpressions
+import System.Text.Json
+
+internal shared class AnthropicRequest {
+    private let locationStart Regex = Regex(
+        "(?<url>\\bhttps?://[^\\s<>\"'`)]+)|\\$(?=[.\\[])|(?<![\\w:/])/(?=[a-z_~])|" +
+        "(?<![\\w.\\]])\\[(?=\\s*(?:\"[^\"]+\"|'[^']+'|[+-]?[0-9]+)\\s*\\])|" +
+        "\\b(?:[a-z_]\\w*(?=\\[|\\s+\\[\\s*[+-]?[0-9]|\\.[a-z0-9_])|" +
+        "messages(?=\\s*(?:\\[|\\.(?=\\S|\\s*[0-9])|/)|['\"]\\s*\\]\\s*[.\\[]))",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+    private let instructionLocation Regex = Regex(
+        "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+
+    internal func ValidateHistory(request JsonElement, options ProviderWireOptions) {
+        let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
+        if AnthropicThinkingRequest.Resolve(request, options, maximum).Type != "enabled" { return }
+        let messages = ProjectionField.Member(request, "messages")
+        if messages.ValueKind == JsonValueKind.Array {
+            let turns = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
+        }
+    }
+
+    internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
+        let system = List[JsonElement]()
+        let turns = List[AnthropicTurn]()
+        let tools = ToolDefinitions(request)
+        let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
+        let thinking = AnthropicThinkingRequest.Resolve(request, options, maximum)
+        let manual = thinking.Type == "enabled"
+        var dropManual = false
+        let messages = ProjectionField.Member(request, "messages")
+        if messages.ValueKind == JsonValueKind.Array {
+            let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            let manualThinking = manual && !LastAssistantToolUseLacksThinking(candidates)
+            if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
+            let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
+            let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
+            for candidate in candidates {
+                if candidate.Role == MessageRole.System {
+                    if candidate.LeadingInstruction || !inlineSystem { system.AddRange(candidate.Blocks) }
+                    else { turns.Add(candidate) }
+                } else if !candidate.Compaction || !AppendCompaction(turns, candidate.Blocks) {
+                    AddTurn(turns, candidate, cache, manualThinking)
+                }
+            }
+            dropManual = manual && LastAssistantToolUseLacksThinking(turns)
+            if manualThinking && !dropManual { ValidateSignedToolResults(turns) }
+            if manualThinking && !dropManual && turns.Count >= 3 {
+                let last = turns.Count - 1
+                if IsPlainAssistant(turns[last]) && turns[last - 1].ToolResults && HasSignedToolCall(turns[last - 2]) {
+                    throw ProviderHttpConfigurationException(
+                        "Anthropic manual thinking cannot continue: plain assistant text after a signed tool result would prefill the response.")
+                }
+            }
+        }
+
+        return Build(writer -> {
+            writer.WriteStartObject()
+            Copy(writer, request, "model")
+            writer.WriteNumber("max_tokens", if manual { Math.Max(1025.0, maximum) } else { maximum })
+            if system.Count != 0 {
+                writer.WritePropertyName("system")
+                WriteBlocks(writer, system)
+            }
+            writer.WriteStartArray("messages")
+            for turn in turns {
+                writer.WriteStartObject()
+                writer.WriteString("role", turn.Role)
+                writer.WritePropertyName("content")
+                WriteBlocks(writer, turn.Blocks)
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
+            if tools.Count != 0 {
+                writer.WritePropertyName("tools")
+                ProviderToolDefinitions.Write(writer, tools, ClientKind.Anthropic)
+                WriteToolChoice(writer, request)
+            }
+            if thinking.Type is ("adaptive" or "enabled") { writer.WriteNumber("temperature", 1) }
+            else { Copy(writer, request, "temperature") }
+            if !dropManual {
+                thinking.Write(writer, options.AnthropicThinking, options.AnthropicBindingRejected, options.AnthropicBetas)
+            }
+            let format = ProjectionField.Member(request, "response_format")
+            let schema = ProjectionField.Member(ProjectionField.Member(format, "json_schema"), "schema")
+            let structured = ProjectionField.Text(format, "type") == "json_schema" && schema.ValueKind == JsonValueKind.Object
+            if thinking.Effort != nil || structured {
+                writer.WriteStartObject("output_config")
+                if let effort = thinking.Effort { writer.WriteString("effort", effort) }
+                if structured {
+                    writer.WriteStartObject("format")
+                    writer.WriteString("type", "json_schema")
+                    writer.WritePropertyName("schema")
+                    ModelVisibleJson.Write(writer, schema, stripPrivate: false)
+                    writer.WriteEndObject()
+                }
+                writer.WriteEndObject()
+            }
+            writer.WriteEndObject()
+        })
+    }
+
+    private func LastAssistantToolUseLacksThinking(turns List[AnthropicTurn]) bool {
+        var index = turns.Count
+        while index > 0 {
+            index--
+            let turn = turns[index]
+            if turn.Role != MessageRole.Assistant { continue }
+            if ProjectionField.Text(turn.Blocks[0], "type") is ("thinking" or "redacted_thinking") { return false }
+            for block in turn.Blocks {
+                if ProjectionField.Text(block, "type") == "tool_use" { return true }
+            }
+            return false
+        }
+        return false
+    }
+
+    internal func HasInlineSystem(wire JsonElement) bool -> InlineSystemIndices(wire).Length != 0
+
+    internal func InlineSystemIndices(wire JsonElement) []int32 {
+        let messages = ProjectionField.Member(wire, "messages")
+        if messages.ValueKind != JsonValueKind.Array { return Array.Empty[int32]() }
+        let indices = List[int32]()
+        var index = 0
+        for message in messages.EnumerateArray() {
+            if IsInlineInstruction(message) { indices.Add(index) }
+            index += 1
+        }
+        return indices.ToArray()
+    }
+
+    private func IsInlineInstruction(message JsonElement) bool {
+        if ProjectionField.Text(message, "role") != MessageRole.System || message.TryGetProperty("output_config", out _) {
+            return false
+        }
+        let content = ProjectionField.Member(message, "content")
+        if content.ValueKind != JsonValueKind.Array || content.GetArrayLength() == 0 { return false }
+        for block in content.EnumerateArray() {
+            if ProjectionField.Text(block, "type") != "text" || ProjectionField.Text(block, "text") == nil { return false }
+        }
+        return true
+    }
+
+    internal func RejectsInlineSystem(error WireError, systemIndices ([]int32)?) bool {
+        if systemIndices == nil || systemIndices.Length == 0 || error.Status != 400 || error.Type != "invalid_request_error" { return false }
+        guard let details = error.Error else { return false }
+        guard let message = ProjectionField.Text(details, "message") else { return false }
+        let explicitRejection = Mentions(message, "system messages are not allowed in the messages array") ||
+            Mentions(message, "system messages in the messages array are not supported")
+        if !explicitRejection && !Mentions(message, "unexpected role \"system\"") { return false }
+        var found = false
+        // Validate at every candidate start, including malformed paths rather than accepting a valid prefix.
+        for location in locationStart.Matches(message) {
+            if location.Groups["url"].Success { continue }
+            found = true
+            let path = instructionLocation.Match(message, location.Index)
+            if !path.Success { return false }
+            let digits = if path.Groups[1].Success { path.Groups[1].Value } else { path.Groups[2].Value }
+            if !int32.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out let index) ||
+                Array.IndexOf(systemIndices, index) < 0 {
+                return false
+            }
+        }
+        return found || explicitRejection || Mentions(message, "input message role")
+    }
+
+    private func Mentions(message string, phrase string) bool -> message.Contains(phrase, StringComparison.OrdinalIgnoreCase)
+
+    private func ConvertTurns(messages JsonElement, documents IReadOnlySet[string]?) List[AnthropicTurn] {
+        let candidates = List[AnthropicTurn]()
+        var leading = true
+        for message in messages.EnumerateArray() {
+            guard let role = ProjectionField.Text(message, "role") else { continue }
+            let content = ProjectionField.Member(message, "content")
+            if role is MessageRole.System or MessageRole.Developer {
+                let instructions = InstructionBlocks(content)
+                if instructions.Count != 0 {
+                    candidates.Add(AnthropicTurn(MessageRole.System, instructions, LeadingInstruction: leading))
+                }
+                continue
+            }
+            if role is not (MessageRole.User or MessageRole.Assistant or MessageRole.Tool) { continue }
+            if role == MessageRole.Tool {
+                if let id = ProjectionField.Text(message, "tool_call_id") {
+                    candidates.Add(AnthropicTurn(MessageRole.User, List[JsonElement]{ToolResult(id, content, documents)}, true))
+                    leading = false
+                }
+            } else {
+                let parts = ContentBlocks(content, role, documents)
+                let (blocks, unsigned) = if role == MessageRole.Assistant { AnthropicAssistant.Blocks(message, parts) }
+                                         else { (parts, nil) }
+                if blocks.Count != 0 {
+                    let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
+                    candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction, UnsignedBlocks: unsigned))
+                    leading = false
+                }
+            }
+        }
+        return candidates
+    }
+
+    private func ToolDefinitions(request JsonElement) List[ToolDefinition] {
+        let definitions = List[ToolDefinition]()
+        for tool in ProjectionField.Items(request, "tools") {
+            if ProjectionField.Flag(tool, "defer_loading") == true { continue }
+            let kind = ProjectionField.Text(tool, "type") ??
+                (if ProjectionField.Member(tool, "custom").ValueKind == JsonValueKind.Object { "custom" } else { "function" })
+            if kind is not ("function" or "custom") { continue }
+            let nested = ProjectionField.Member(tool, kind)
+            let payload = if nested.ValueKind == JsonValueKind.Object { nested } else { tool }
+            let name = ProjectionField.Text(payload, "name")
+            if string.IsNullOrEmpty(name) { continue }
+            let description = ProjectionField.Text(payload, "description")
+            let schema = ProjectionField.Member(payload, "parameters")
+            let inputSchema = if schema.ValueKind == JsonValueKind.Object { schema }
+                              else { ProjectionField.Member(payload, "input_schema") }
+            let shape ToolShape = if kind == "custom" { CustomTool(name, description, nil) }
+                else { FunctionTool(name, description, if inputSchema.ValueKind == JsonValueKind.Object { inputSchema }
+                    else { JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}") }, nil, nil) }
+            definitions.Add(ToolDefinition(shape, nil, nil, nil))
+        }
+        return definitions
+    }
+
+    private func WriteToolChoice(writer Utf8JsonWriter, request JsonElement) {
+        let choice = ProjectionField.Member(request, "tool_choice")
+        let mode = if choice.ValueKind == JsonValueKind.String { ProjectionField.DecodeString(choice) }
+                   else { ProjectionField.Text(choice, "type") }
+        let parallelOff = ProjectionField.Flag(request, "parallel_tool_calls") == false
+        let forced = RequestToolOptions.ReadForcedChoice(choice)
+        let name = forced?.Named?.Name
+        let kind = switch mode {
+            case "auto": "auto"
+            case "none": "none"
+            case "required" or "any": "any"
+            default: if name != nil { "tool" } else if mode == nil && parallelOff { "auto" } else { nil }
+        }
+        if kind == nil { return }
+        writer.WriteStartObject("tool_choice")
+        writer.WriteString("type", kind)
+        if name != nil { writer.WriteString("name", name) }
+        if parallelOff && kind != "none" { writer.WriteBoolean("disable_parallel_tool_use", true) }
+        writer.WriteEndObject()
+    }
+
+    private func CanKeepInstructions(candidates List[AnthropicTurn]) bool {
+        var previous string? = nil
+        for candidate in candidates {
+            if candidate.LeadingInstruction { continue }
+            if candidate.Role == MessageRole.System && previous != MessageRole.User { return false }
+            previous = candidate.Role
+        }
+        return true
+    }
+
+    private func InstructionBlocks(content JsonElement) List[JsonElement] {
+        let segments = ProjectionField.Member(content, "blocks")
+        if segments.ValueKind != JsonValueKind.Array { return ContentBlocks(content, MessageRole.System, nil) }
+        let blocks = List[JsonElement](segments.GetArrayLength())
+        for segment in segments.EnumerateArray() {
+            let text = ProjectionField.Member(segment, "content")
+            if text.ValueKind == JsonValueKind.String { blocks.Add(TextBlock(text, segment)) }
+        }
+        return blocks
+    }
+
+    private func ContentBlocks(content JsonElement, role string, documents IReadOnlySet[string]?) List[JsonElement] {
+        let blocks = List[JsonElement]()
+        if content.ValueKind == JsonValueKind.String {
+            if role is not (MessageRole.User or MessageRole.Assistant) || !content.ValueEquals("") {
+                blocks.Add(TextBlock(content))
+            }
+        } else if content.ValueKind == JsonValueKind.Array {
+            for part in content.EnumerateArray() {
+                switch ProjectionField.Text(part, "type") {
+                    case "text": {
+                        let text = ProjectionField.Member(part, "text")
+                        if text.ValueKind == JsonValueKind.String &&
+                            (role is not (MessageRole.User or MessageRole.Tool) || !text.ValueEquals("")) {
+                            blocks.Add(TextBlock(text, part))
+                        }
+                    }
+                    case "image_url": {
+                        if role is MessageRole.User or MessageRole.Tool {
+                            blocks.Add(ImageBlock(ProjectionField.Member(part, "image_url"), part))
+                        }
+                    }
+                    case "file": {
+                        if role is MessageRole.User or MessageRole.Tool {
+                            blocks.Add(DocumentBlock(ProjectionField.Member(part, "file"), part, role == MessageRole.Tool, documents))
+                        }
+                    }
+                    case "tool_reference": {
+                        if role == MessageRole.Tool {
+                            if let name = ProjectionField.Text(part, "tool_name") {
+                                blocks.Add(Build(writer -> {
+                                    writer.WriteStartObject()
+                                    writer.WriteString("type", "tool_reference")
+                                    writer.WriteString("tool_name", name)
+                                    writer.WriteEndObject()
+                                }))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return blocks
+    }
+
+    private func ImageBlock(image JsonElement, part JsonElement) JsonElement {
+        let url = ProjectionField.Text(image, "url") ?? ""
+        if url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(url, UriKind.Absolute, out let uri) && uri.Host.Length != 0 {
+            return Build(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("type", "image")
+                writer.WriteStartObject("source")
+                writer.WriteString("type", "url")
+                writer.WriteString("url", url)
+                writer.WriteEndObject()
+                CopyMarker(writer, part)
+                writer.WriteEndObject()
+            })
+        }
+        let (mime, data) = ReadDataUrl(url)
+        let canonical = switch mime {
+            case "image/jpg" or "image/pjpeg": "image/jpeg"
+            case "image/x-png": "image/png"
+            default: mime
+        }
+        if data != nil && canonical is ("image/jpeg" or "image/png" or "image/gif" or "image/webp") {
+            return Build(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("type", "image")
+                WriteSource(writer, canonical, data)
+                CopyMarker(writer, part)
+                writer.WriteEndObject()
+            })
+        }
+        let text = InterfaceStrings.Format(StringKeys.S06_084, []StringSlot{StringSlot("media type", canonical)})
+        return TextBlock(StringValue(text), part)
+    }
+
+    private func DocumentBlock(file JsonElement, part JsonElement, result bool, documents IReadOnlySet[string]?) JsonElement {
+        let (mime, data) = ReadDataUrl(ProjectionField.Text(file, "file_data") ?? "")
+        let filename = ProjectionField.Text(file, "filename") ?? ""
+        if mime == "application/pdf" && data != nil && (!result || documents?.Contains(mime) == true) {
+            return Build(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("type", "document")
+                WriteSource(writer, mime, data)
+                let title = ProjectionField.Text(file, "title") ?? filename
+                if title.Length != 0 { writer.WriteString("title", title) }
+                let citations = ProjectionField.Member(file, "citations")
+                if citations.ValueKind == JsonValueKind.True || ProjectionField.Flag(citations, "enabled") == true {
+                    writer.WriteStartObject("citations")
+                    writer.WriteBoolean("enabled", true)
+                    writer.WriteEndObject()
+                }
+                CopyMarker(writer, part)
+                writer.WriteEndObject()
+            })
+        }
+        let text = InterfaceStrings.Format(StringKeys.S06_085, []StringSlot{StringSlot("name value", filename)})
+        return TextBlock(StringValue(text), part)
+    }
+
+    private func ReadDataUrl(url string) (string, string?) {
+        if !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase) { return ("unknown", nil) }
+        let comma = url.IndexOf(',', 5)
+        let header = if comma < 0 { url.Substring(5) } else { url.Substring(5, comma - 5) }
+        let separator = header.IndexOf(';')
+        let media = (if separator < 0 { header } else { header.Substring(0, separator) }).Trim().ToLowerInvariant()
+        let data = if comma >= 0 && header.EndsWith(";base64", StringComparison.OrdinalIgnoreCase) {
+            url.Substring(comma + 1)
+        } else { nil }
+        return (if media.Length == 0 { "unknown" } else { media }, data)
+    }
+
+    private func WriteSource(writer Utf8JsonWriter, mime string, data string) {
+        writer.WriteStartObject("source")
+        writer.WriteString("type", "base64")
+        writer.WriteString("media_type", mime)
+        writer.WriteString("data", data)
+        writer.WriteEndObject()
+    }
+
+    private func ToolResult(id string, content JsonElement, documents IReadOnlySet[string]?) JsonElement ->
+        Build(writer -> {
+            writer.WriteStartObject()
+            writer.WriteString("type", "tool_result")
+            writer.WriteString("tool_use_id", id)
+            writer.WritePropertyName("content")
+            if content.ValueKind == JsonValueKind.String {
+                writer.WriteRawValue(content.GetRawText(), skipInputValidation: true)
+            }
+            else { WriteBlocks(writer, ContentBlocks(content, MessageRole.Tool, documents)) }
+            writer.WriteEndObject()
+        })
+
+    private func AppendCompaction(turns List[AnthropicTurn], instruction List[JsonElement]) bool {
+        if turns.Count == 0 { return false }
+        let previous = turns[turns.Count - 1]
+        if !previous.ToolResults || previous.Blocks.Count == 0 { return false }
+        let last = previous.Blocks.Count - 1
+        let result = previous.Blocks[last]
+        let content = ProjectionField.Member(result, "content")
+        let blocks = List[JsonElement]()
+        if content.ValueKind == JsonValueKind.Array { blocks.AddRange(content.EnumerateArray()) }
+        else if content.ValueKind == JsonValueKind.String && !content.ValueEquals("") { blocks.Add(TextBlock(content)) }
+        blocks.AddRange(instruction)
+        previous.Blocks[last] = Build(writer -> {
+            writer.WriteStartObject()
+            Copy(writer, result, "type")
+            Copy(writer, result, "tool_use_id")
+            writer.WritePropertyName("content")
+            WriteBlocks(writer, blocks)
+            writer.WriteEndObject()
+        })
+        return true
+    }
+
+    private func RestoreSignedToolResultBoundaries(turns List[AnthropicTurn]) {
+        for i in 0 ... turns.Count {
+            let signed = turns[i]
+            if !HasSignedToolCall(signed) ||
+                ProjectionField.Text(signed.Blocks[0], "type") is not ("thinking" or "redacted_thinking") { continue }
+            let textStart = i + 1
+            var resultStart = textStart
+            while resultStart < turns.Count && IsPlainAssistant(turns[resultStart]) { resultStart++ }
+            if resultStart == textStart { continue }
+
+            let pending = HashSet[string](StringComparer.Ordinal)
+            var unique = true
+            for block in signed.Blocks {
+                if ProjectionField.Text(block, "type") == "tool_use" {
+                    let id = ProjectionField.Text(block, "id")
+                    if id == nil || !pending.Add(id) {
+                        unique = false
+                        break
+                    }
+                }
+            }
+            if !unique { continue }
+            var end = resultStart
+            while pending.Count != 0 && end < turns.Count && turns[end].ToolResults {
+                let id = ProjectionField.Text(turns[end].Blocks[0], "tool_use_id")
+                if id == nil || !pending.Remove(id) { break }
+                end++
+            }
+            if pending.Count == 0 && end > resultStart && end < turns.Count &&
+                turns[end].Role == MessageRole.User && !turns[end].ToolResults {
+                // Only move a complete run of matching results, as in canonical tool-pair repair.
+                // A following user message keeps the relocated text from becoming an assistant prefill.
+                let results = turns.GetRange(resultStart, end - resultStart)
+                turns.RemoveRange(resultStart, results.Count)
+                turns.InsertRange(textStart, results)
+            }
+        }
+    }
+
+    private func IsPlainAssistant(turn AnthropicTurn) bool {
+        if turn.Role != MessageRole.Assistant || turn.UnsignedBlocks != nil { return false }
+        for block in turn.Blocks {
+            if PlainText(block) == nil { return false }
+        }
+        return true
+    }
+
+    private func HasSignedToolCall(turn AnthropicTurn) bool {
+        if turn.UnsignedBlocks == nil { return false }
+        for block in turn.Blocks {
+            if ProjectionField.Text(block, "type") == "tool_use" { return true }
+        }
+        return false
+    }
+
+    private func ValidateSignedToolResults(turns List[AnthropicTurn], beforeRepair bool = false) {
+        for i in 0 ... turns.Count {
+            let signed = turns[i]
+            if !HasSignedToolCall(signed) { continue }
+            var next = i + 1
+            if beforeRepair {
+                // Plain assistant text can move after the result; user text cannot.
+                while next < turns.Count && IsPlainAssistant(turns[next]) { next++ }
+            }
+            if next == turns.Count || turns[next].Role != MessageRole.User {
+                throw InvalidSignedToolResults()
+            }
+            let pending = HashSet[string](StringComparer.Ordinal)
+            for block in signed.Blocks {
+                if ProjectionField.Text(block, "type") == "tool_use" {
+                    let id = ProjectionField.Text(block, "id")
+                    if id == nil || !pending.Add(id) { throw InvalidSignedToolResults() }
+                }
+            }
+            var resultPrefix = true
+            while true {
+                for block in turns[next].Blocks {
+                    if ProjectionField.Text(block, "type") != "tool_result" {
+                        resultPrefix = false
+                        continue
+                    }
+                    let id = ProjectionField.Text(block, "tool_use_id")
+                    if !resultPrefix || id == nil || !pending.Remove(id) {
+                        throw InvalidSignedToolResults()
+                    }
+                }
+                next++
+                if !beforeRepair || next == turns.Count || !turns[next].ToolResults { break }
+            }
+            if pending.Count != 0 { throw InvalidSignedToolResults() }
+        }
+    }
+
+    private func InvalidSignedToolResults() ProviderHttpConfigurationException ->
+        ProviderHttpConfigurationException(
+            "Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.")
+
+    private func AddTurn(turns List[AnthropicTurn], current AnthropicTurn, cache bool, manualThinking bool) {
+        if turns.Count != 0 {
+            let last = turns.Count - 1
+            let previous = turns[last]
+            if previous.Role == current.Role && previous.ToolResults == current.ToolResults {
+                if manualThinking && (HasSignedToolCall(previous) || HasSignedToolCall(current)) {
+                    throw ProviderHttpConfigurationException(
+                        "Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay.")
+                }
+                // A signed block belongs to its original message, not to a merged turn.
+                let leftBlocks = previous.UnsignedBlocks ?? previous.Blocks
+                let rightBlocks = current.UnsignedBlocks ?? current.Blocks
+                if previous.UnsignedBlocks != nil {
+                    turns[last] = previous with { Blocks = leftBlocks, UnsignedBlocks = nil }
+                }
+                if !cache && leftBlocks.Count == 1 && rightBlocks.Count == 1 {
+                    let left = PlainText(leftBlocks[0])
+                    let right = PlainText(rightBlocks[0])
+                    if left != nil && right != nil {
+                        leftBlocks[0] = TextBlock(StringValue(left + "\n\n\n" + right))
+                        return
+                    }
+                }
+                leftBlocks.AddRange(rightBlocks)
+                if leftBlocks.Count == 0 { turns.RemoveAt(last) }
+                return
+            }
+        }
+        turns.Add(current)
+    }
+
+    private func PlainText(block JsonElement) string? ->
+        if ProjectionField.Text(block, "type") == "text" && block.GetPropertyCount() == 2 {
+            ProjectionField.Text(block, "text")
+        } else { nil }
+
+    private func TextBlock(text JsonElement, marker JsonElement = default(JsonElement)) JsonElement ->
+        Build(writer -> {
+            writer.WriteStartObject()
+            writer.WriteString("type", "text")
+            writer.WritePropertyName("text")
+            writer.WriteRawValue(text.GetRawText(), skipInputValidation: true)
+            CopyMarker(writer, marker)
+            writer.WriteEndObject()
+        })
+
+    private func CopyMarker(writer Utf8JsonWriter, value JsonElement) {
+        if ProjectionField.Member(value, "cache_control").ValueKind == JsonValueKind.Object {
+            Copy(writer, value, "cache_control")
+        }
+    }
+
+    private func Copy(writer Utf8JsonWriter, source JsonElement, name string) {
+        let value = ProjectionField.Member(source, name)
+        if value.ValueKind != JsonValueKind.Undefined {
+            writer.WritePropertyName(name)
+            ModelVisibleJson.Write(writer, value)
+        }
+    }
+
+    private func WriteBlocks(writer Utf8JsonWriter, blocks IEnumerable[JsonElement]) {
+        writer.WriteStartArray()
+        for block in blocks { writer.WriteRawValue(block.GetRawText(), skipInputValidation: true) }
+        writer.WriteEndArray()
+    }
+
+    private func StringValue(text string) JsonElement -> Build(writer -> writer.WriteStringValue(text))
+
+    private func Build(write Action[Utf8JsonWriter]) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        write(writer)
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+    }
+
+    private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false,
+                                     LeadingInstruction bool = false, Compaction bool = false,
+                                     UnsignedBlocks List[JsonElement]? = nil)
+}

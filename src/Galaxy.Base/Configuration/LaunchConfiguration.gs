@@ -67,6 +67,7 @@ public sealed class LaunchConfiguration {
     internal prop ReplayIndex RecordingIndex?
     internal prop Parsed bool
     internal prop ContainmentHelperPath string?
+    internal prop StartupEnvironmentOverlay IReadOnlyDictionary[string, string?]?
 
     public init(dataDirectory string? = nil, configSources IEnumerable[string]? = nil,
                 secretStore SecretStoreKind = SecretStoreKind.Memory, secretStoreKey SecretStoreKeySource? = nil,

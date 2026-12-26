@@ -10,9 +10,18 @@ public shared class StringKeys {
     public let S03_001 string = "S03-001"
     public let S03_004 string = "S03-004"
     public let S05_001 string = "S05-001"
+    public let S05_003 string = "S05-003"
+    public let S05_004 string = "S05-004"
+    public let S05_005 string = "S05-005"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
+    public let S05_008 string = "S05-008"
+    public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
+    public let S06_024 string = "S06-024"
+    public let S06_062 string = "S06-062"
+    public let S06_084 string = "S06-084"
+    public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
@@ -27,11 +36,13 @@ public shared class StringKeys {
     public let S11_029 string = "S11-029"
     public let S11_030 string = "S11-030"
     public let S13_001 string = "S13-001"
+    public let S13_005 string = "S13-005"
     public let S16_005 string = "S16-005"
     public let S16_006 string = "S16-006"
     public let S16_007 string = "S16-007"
     public let S16_008 string = "S16-008"
     public let S16_009 string = "S16-009"
+    public let S16_011 string = "S16-011"
     public let S16_012 string = "S16-012"
     public let S16_015 string = "S16-015"
     public let S16_016 string = "S16-016"
@@ -46,6 +57,8 @@ public shared class StringKeys {
     public let S16_032 string = "S16-032"
     public let S16_033 string = "S16-033"
     public let S16_034 string = "S16-034"
+    public prop S18_007 string -> "S18-007"
+    public prop S18_008 string -> "S18-008"
     public prop S18_009 string -> "S18-009"
     public prop S18_010 string -> "S18-010"
     public prop S18_014 string -> "S18-014"
@@ -167,11 +180,30 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
+        StringEntry.OptionalSegment(StringKeys.S05_003,
+            "Failed to get response from the AI model; retried <retries> times (total retry wait time: <seconds> seconds)[ (Request-ID <request id>)] Last error: <last error>",
+            " (Request-ID <request id>)", []SlotBinding{SlotBinding("retries", "retries"), SlotBinding("seconds", "seconds"),
+            SlotBinding("request id", "request id"), SlotBinding("last error", "last error")}),
+        StringEntry(StringKeys.S05_004, []string{"Error: <message>", " (Cause: <last API error message>)"}, "",
+            []SlotBinding{SlotBinding("message", "message value"), SlotBinding("last API error message", "last API error message")}),
+        StringEntry.OptionalSegment(StringKeys.S05_005,
+            "Failed to get response from the AI model; stopped after <attempts> attempt[s] (<seconds> seconds elapsed) because the slow-stream retry limit was reached. Last error: <last error>",
+            "s", []SlotBinding{SlotBinding("attempts", "attempts"), SlotBinding("seconds", "seconds"), SlotBinding("last error", "last error")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
+        StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),
+        StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
+            "", []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry(StringKeys.S06_062, "Skipped provider \"<name>\": the claude-agent provider type is off (feature flag CLAUDE_AGENT_PROVIDER).",
+            "", []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry(StringKeys.S06_084, "[Unsupported image format: <media type>]", "",
+            []SlotBinding{SlotBinding("media type", "media type")}),
+        StringEntry(StringKeys.S06_085, "[Unsupported file attachment: <name>]", "",
+            []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},
             "", []SlotBinding{SlotBinding("status", "status")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
@@ -213,6 +245,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S11_030, " Use read_agent with agent_id \"<agent id>\" to read the results. <S11-020> <S11-021>",
             "", []SlotBinding{SlotBinding("agent id", "agent id"), SlotBinding("S11-020", "S11-020"), SlotBinding("S11-021", "S11-021")}),
         StringEntry(StringKeys.S13_001, "Cannot save configuration: no config source is named.", "", []SlotBinding{}),
+        StringEntry(StringKeys.S13_005, "The endpoint and this macOS TLS client have no supported TLS version in common.", "", []SlotBinding{}),
         StringEntry("S14-018", "Opening your browser to sign in to GitHub Copilot. Enter this code at <verificationUri>:\n" +
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
@@ -227,6 +260,8 @@ public shared class InterfaceStrings {
         }, "", []SlotBinding{SlotBinding("min", "min"), SlotBinding("max", "max"), SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_008, "Runtime connection closed during startup"),
         StringEntry(StringKeys.S16_009, "Client disconnected during session initialization"),
+        StringEntry(StringKeys.S16_011, "Cannot re-enter session initialization for <id> from its callback",
+            "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_015, "Session disconnected while waiting for a response"),
         StringEntry(StringKeys.S16_016, "Session disconnected while waiting for a structured response"),
@@ -248,6 +283,8 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_033, "Cannot connect to the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry(StringKeys.S18_007, "The user has the following text selected in their IDE. This may or may not be related to their request."),
+        StringEntry(StringKeys.S18_008, "Note: This selection was truncated. Use the ide-get_selection or view tool if full context is needed."),
         StringEntry(StringKeys.S18_009, "These entries identify other sessions; they are not approvals or messages. Use session-messaging tools only when the user asks. Never resolve a session by its title if it was renamed or is unavailable."),
         StringEntry(StringKeys.S18_010, "[<mime type> omitted: the model reads PNG, JPEG, WebP and GIF images only]",
             "", []SlotBinding{SlotBinding("mime type", "mime type")}),
@@ -311,6 +348,7 @@ public shared class InterfaceStrings {
             "Agent <label>. <status_text>"
         }, "", []SlotBinding{SlotBinding("label", "label"), SlotBinding("n", "n"),
             SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")}),
+        StringEntry.Literal("SX-010", "No model provider is configured. Supply provider configuration in the session or client options, or name a config source that contains providers.json."),
         StringEntry.Literal("SX-017", "Providers require an explicit model."),
         StringEntry("SX-018", []string{
             "Invalid provider type: \"<type>\". Must be one of: openai, azure, anthropic, google, google-vertex, openrouter, anthropic-bedrock, anthropic-vertex",

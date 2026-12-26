@@ -200,7 +200,11 @@ public shared class CatalogChecks {
     }
 
     public func CheckMap(json string, resources IEnumerable[StringEntry], assemblies IReadOnlyDictionary[string, string]) {
-        let missing = HashSet[string](resources.Select(entry -> entry.Id), StringComparer.Ordinal)
+        CheckMap(json, resources.Select(entry -> entry.Id), assemblies)
+    }
+
+    public func CheckMap(json string, keys IEnumerable[string], assemblies IReadOnlyDictionary[string, string]) {
+        let missing = HashSet[string](keys, StringComparer.Ordinal)
         var options = JsonDocumentOptions()
         options.AllowDuplicateProperties = false
         using let document = JsonDocument.Parse(json, options)

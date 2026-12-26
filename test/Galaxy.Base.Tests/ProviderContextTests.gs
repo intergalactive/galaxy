@@ -30,8 +30,8 @@ public class ProviderContextTests {
     }
 
     @Theory
-    @InlineData("{\"providers\":[]}", "providers")
-    @InlineData("{\"models\":[]}", "models")
+    @InlineData("{\"providers\":null}", "providers")
+    @InlineData("{\"models\":null}", "models")
     @InlineData("{\"provider\":{},\"model\":\"explicit\",\"providers\":null}", "providers")
     @InlineData("{\"provider\":{},\"model\":\"explicit\",\"models\":null}", "models")
     @InlineData("{\"provider\":null,\"model\":\"explicit\"}", "provider")
@@ -47,12 +47,16 @@ public class ProviderContextTests {
         File.WriteAllText(directory.ChildPath("providers.json"), "not-json")
         File.WriteAllText(directory.ChildPath("settings.json"), "{\"model\":\"settings-model\"}")
         using let engine = Process().OpenEngine(LaunchConfiguration(configSources: []string{directory.Path}))
-        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"behavior\"},\"model\":\"explicit\"}")
+        let options = JsonElement.Parse("{\"provider\":{\"baseUrl\":\"https://provider.invalid\",\"modelId\":\"behavior\"},\"model\":\"explicit\"}")
         using let configured = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let selected = configured.Providers.Resolve(key)
         Assert.Equal("explicit", selected.SessionModel)
         Assert.Equal("behavior", selected.Configuration.DeclaredModelId)
         Assert.Equal("settings-model", configured.Settings.Get("model")!!.GetString())
+        let error = Assert.Throws[StructuredRequestException](() ->
+            engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}")))
+        Assert.Equal(-32602, error.Error.Code)
+        File.Delete(directory.ChildPath("providers.json"))
         using let unconfigured = engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}"))
         AssertNoProvider(unconfigured)
     }
@@ -63,7 +67,7 @@ public class ProviderContextTests {
     public func SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId(wireId string?) {
         using let engine = Process().OpenEngine(LaunchConfiguration())
         let wireField = if wireId == nil { "" } else { ",\"wireModel\":\"$wireId\"" }
-        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"claude-sonnet-5.5\"$wireField}," +
+        let options = JsonElement.Parse("{\"provider\":{\"baseUrl\":\"https://provider.invalid\",\"modelId\":\"claude-sonnet-5.5\"$wireField}," +
             "\"model\":\"claude-sonnet-5-5\"}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         Assert.Equal("provider_config", session.ModelSelection.Source)
@@ -75,7 +79,7 @@ public class ProviderContextTests {
     @Fact
     public func SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId() {
         using let engine = Process().OpenEngine(LaunchConfiguration())
-        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"gpt-6.3-astra\",\"wireModel\":\"deployment-astra\"}," +
+        let options = JsonElement.Parse("{\"provider\":{\"baseUrl\":\"https://provider.invalid\",\"modelId\":\"gpt-6.3-astra\",\"wireModel\":\"deployment-astra\"}," +
             "\"model\":\"gpt-6.4-astra\"}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         Assert.Equal("provider_config", session.ModelSelection.Source)
@@ -89,7 +93,7 @@ public class ProviderContextTests {
     public func SessionCreateKeepsRequestWhenConfiguredModelOnlySharesNearestFallback(type string, configured string,
                                                                                       requested string) {
         using let engine = Process().OpenEngine(LaunchConfiguration())
-        let options = JsonElement.Parse("{\"provider\":{$type\"modelId\":\"$configured\",\"wireModel\":\"deployment\"}," +
+        let options = JsonElement.Parse("{\"provider\":{$type\"baseUrl\":\"https://provider.invalid\",\"modelId\":\"$configured\",\"wireModel\":\"deployment\"}," +
             "\"model\":\"$requested\"}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         Assert.Equal("client", session.ModelSelection.Source)
@@ -100,7 +104,7 @@ public class ProviderContextTests {
     @InlineData("auto")
     @InlineData("github-copilot/auto")
     public func ExplicitCopilotAutoFailsBeforeSessionPublication(model string) {
-        AssertRejected("{\"provider\":{},\"model\":\"$model\"}", "not supported in this build")
+        AssertRejected("{\"provider\":{\"baseUrl\":\"https://provider.invalid\"},\"model\":\"$model\"}", "not supported in this build")
     }
 
     @Fact
@@ -114,7 +118,7 @@ public class ProviderContextTests {
             builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
         using let engine = process.OpenEngine(LaunchConfiguration())
-        let provider = "{\"provider\":{\"modelId\":\"claude-sonnet-5.5\",\"wireModel\":\"gpt-6.3-astra\"},\"model\":"
+        let provider = "{\"provider\":{\"baseUrl\":\"https://provider.invalid\",\"modelId\":\"claude-sonnet-5.5\",\"wireModel\":\"gpt-6.3-astra\"},\"model\":"
         for id in []string{"claude-sonnet-5-5", "gpt-6.3-astra", "gpt-6.4-astra"} {
             let options = JsonElement.Parse(provider + "\"$id\"}")
             let failure = Assert.Throws[StructuredRequestException](() ->
@@ -131,7 +135,7 @@ public class ProviderContextTests {
             Assert.Equal("claude-sonnet-5.5", unrelated.Providers.ResolveModel(id)?.Identity.BehaviorId)
         }
 
-        let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
+        let config = ProviderConfiguration.Read(JsonElement.Parse("{\"baseUrl\":\"https://provider.invalid\"}"), process.Redaction, _ -> {})
         using let registry = ProviderRegistry([]ProviderInstance{
             ProviderInstance("helper", config, "claude-sonnet-5-5"),
             ProviderInstance("hidden", config, "claude-sonnet-5"),
@@ -144,8 +148,8 @@ public class ProviderContextTests {
     }
 
     @Theory
-    @InlineData("{}")
-    @InlineData("{\"modelId\":\"gpt-6.2-astra\",\"wireModel\":\"deployment-astra\"}")
+    @InlineData("{\"baseUrl\":\"https://provider.invalid\"}")
+    @InlineData("{\"baseUrl\":\"https://provider.invalid\",\"modelId\":\"gpt-6.2-astra\",\"wireModel\":\"deployment-astra\"}")
     public func SessionCreateAndPickerAllowDistinctModelNearSubagentOnlyVersion(provider string) {
         let catalog = SubagentOnlyAstraCatalog()
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
@@ -161,13 +165,13 @@ public class ProviderContextTests {
         let catalog = SubagentOnlyAstraCatalog()
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
         using let engine = process.OpenEngine(LaunchConfiguration())
-        let options = JsonElement.Parse("{\"provider\":{},\"model\":\"astra-helper\"}")
+        let options = JsonElement.Parse("{\"provider\":{\"baseUrl\":\"https://provider.invalid\"},\"model\":\"astra-helper\"}")
         let failure = Assert.Throws[StructuredRequestException](() ->
             engine.OpenSession(CancellationToken.None, sessionOptions: options))
         Assert.Equal(-32602, failure.Error.Code)
         Assert.Contains("subagents", failure.Error.Message)
 
-        let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
+        let config = ProviderConfiguration.Read(JsonElement.Parse("{\"baseUrl\":\"https://provider.invalid\"}"), process.Redaction, _ -> {})
         using let registry = ProviderRegistry([]ProviderInstance{
             ProviderInstance("helper", config, "astra-helper")
         }, catalog: catalog)
@@ -242,10 +246,10 @@ public class ProviderContextTests {
                 AssertNoProvider(unconfigured)
                 Assert.Null(unconfigured.ModelSelection.Model)
                 using let configured = engine.OpenSession(CancellationToken.None,
-                    sessionOptions: JsonElement.Parse("{\"provider\":{},\"model\":\"explicit\"}"))
+                    sessionOptions: JsonElement.Parse("{\"provider\":{\"baseUrl\":\"https://fixture.invalid/v1\"},\"model\":\"explicit\"}"))
                 Assert.Equal("explicit", configured.ModelSelection.Model)
                 let provider = configured.Providers.Resolve(key).Configuration
-                Assert.Equal(ProviderConfiguration.OpenAiBaseUrl, provider.BaseUrl)
+                Assert.Equal("https://fixture.invalid/v1", provider.BaseUrl)
                 Assert.Empty(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))
                 if name is "IDENTITY_ENDPOINT" or "IDENTITY_HEADER" {
                     let options = JsonElement.Parse("{\"provider\":{\"type\":\"azure\",\"azure\":{\"managedIdentity\":true}}," +

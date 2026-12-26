@@ -104,3 +104,43 @@ verdict and artifact links in [P02](../checkpoints/P02.md).
 product matrix on `main`. Its failures are always `P0`, deduplicate by leg and
 test or step, and close after verified recovery. This exception does not change
 the priority rule for other scheduled workflows or the required CI gate.
+
+## Update (2026-12-24)
+
+`gate` requires the result of the standalone Spike compile job on product
+runs and requires it to be skipped on docs-only PRs and release tags.
+The job runs in parallel with the product matrix, so it cannot delay the
+Linux product leg's evidence uploads. The runner and verdict checks, the
+product timeout headroom from [#432](https://github.com/intergalactive/galaxy/pull/432),
+and scheduled failure reporting are unchanged.
+
+[ADR-0125](0125-shadow-affected-component-selection.md) compares shadow
+proposals against actual CI evidence after the run. Missing or invalid
+shadow evidence does not block `gate` and never authorizes a skip.
+
+Scheduled reporting treats an Actions job cancellation as a timeout only
+when the runner's job check annotation explicitly reports an execution
+limit. A runner queue timeout is tracked separately from an execution
+timeout. Elapsed time and log text are not proof. A default-branch
+completion watchdog reconciles red or timed-out product nightlies,
+benchmarks, and toolchain runs if the primary reporter did not succeed.
+It revalidates the repository, workflow, branch, event, and completed
+attempt before writing issues. Reporter jobs serialize their writes by
+source workflow. Attempt markers are checked before log-derived
+fingerprints so a retry cannot open a duplicate when logs become
+available. The required `gate` and product timeout ceilings
+are unchanged by this reporting update.
+
+## Update (2026-12-26)
+
+The Linux x64 product leg still checks that its shipped NativeAOT wrapper
+reaches cold startup before publishing. On the same publish-enabled runs,
+the parallel job that compiles spikes builds the separate hook-enabled
+Debug NativeAOT wrapper and exercises supervisor inheritance and the warm
+cache negative control, even if spike compilation failed after setup.
+Both jobs are required by `gate`, and a publish-enabled run must record a
+successful hook smoke in the current attempt. Use **Re-run all jobs** if
+retrying would reuse that evidence. The hook-enabled binary is never
+uploaded. A failed hook fixture fails the required job and remains
+reportable on nightlies. See the
+[post-stack timing record](../ci-budgets.md#post-stack-sample-2026-12-26).

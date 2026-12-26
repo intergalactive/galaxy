@@ -1,7 +1,6 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
-import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.IO
@@ -13,8 +12,10 @@ public class ToolPlanningTests {
     @Fact
     public func ToolPlanningHasNoFileNetworkOrClockAccess() {
         using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Tools.dll"))
-        let violations = Check(image)
-        Assert.True(violations.Length == 0, string.Join("\n", violations))
+        using let sharedPlan = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Base.dll"))
+        let violations = List[string](Check(image))
+        violations.AddRange(Check(sharedPlan, "Galaxy.Base.Tools."))
+        Assert.True(violations.Count == 0, string.Join("\n", violations))
     }
 
     @Fact
@@ -24,7 +25,7 @@ public class ToolPlanningTests {
     }
 
     @Fact
-    public func FixtureGateIsAbsentFromProductAndSessionCreate() {
+    public func FixtureGateIsAbsentFromProduct() {
         let paths = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "registration-guard-products.txt"))
         Assert.NotEmpty(paths)
         for path in paths {
@@ -32,20 +33,22 @@ public class ToolPlanningTests {
             Assert.DoesNotContain(image.Metadata.TypeDefinitions, handle ->
                 image.Metadata.GetString(image.Metadata.GetTypeDefinition(handle).Name) == "AllowAllFixtureGate")
         }
-        // The reserved method has no active route or parameters in this build.
-        Assert.DoesNotContain(NativeRouterTable.All, route -> route.WireName == "session.create")
     }
 
-    private func Check(image ManagedAssembly) []string {
+    private func Check(image ManagedAssembly, typePrefix string? = nil) []string {
         let resolver = UninstantiatedTypeNames(image)
         let violations = List[string]()
         let localTypes = HashSet[string](StringComparer.Ordinal)
         for handle in image.Metadata.TypeDefinitions {
-            let _ = localTypes.Add(image.TypeName(image.Metadata.GetTypeDefinition(handle)))
+            let name = image.TypeName(image.Metadata.GetTypeDefinition(handle))
+            if typePrefix == nil || name.StartsWith(typePrefix, StringComparison.Ordinal) {
+                let _ = localTypes.Add(name)
+            }
         }
         for handle in image.Metadata.MethodDefinitions {
             let method = image.Metadata.GetMethodDefinition(handle)
             let owner = image.TypeName(image.Metadata.GetTypeDefinition(method.GetDeclaringType()))
+            if !localTypes.Contains(owner) { continue }
             let origin = "$owner::${image.Metadata.GetString(method.Name)}"
             if (method.Attributes & MethodAttributes.PinvokeImpl) != 0 {
                 violations.Add("$origin uses a native import")
@@ -76,8 +79,16 @@ public class ToolPlanningTests {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
         }
         if owner == "System.Func`2" {
+            if caller == "Galaxy.Base.Tools.BuiltinToolPlan" { return target.MethodName == ".ctor" }
+            if caller == "Galaxy.Base.Tools.ToolOrder" ||
+                caller.StartsWith("Galaxy.Base.Tools.ToolOrder+", StringComparison.Ordinal) {
+                return target.MethodName is ".ctor" or "Invoke"
+            }
             return (caller is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.SessionToolInvoker") &&
                 target.MethodName == "Invoke"
+        }
+        if owner == "System.Linq.Enumerable" {
+            return caller == "Galaxy.Base.Tools.ToolOrder" && (target.MethodName is "OrderBy" or "Concat")
         }
         if caller == "Galaxy.Runtime.Tools.ToolMetadata" {
             if owner == "System.Runtime.InteropServices.JsonMarshal" {
@@ -89,6 +100,7 @@ public class ToolPlanningTests {
         }
         if target.Signature.Contains("System.IO.", StringComparison.Ordinal) { return false }
         return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||
+            owner.StartsWith("System.Collections.Immutable.ImmutableArray", StringComparison.Ordinal) ||
             (owner is "System.Object" or "System.Enum" or "System.String" or "System.Char" or "System.StringComparer" or
                       "System.Array" or "System.IDisposable" or "System.HashCode" or "System.InvalidOperationException" or
                       "System.Collections.IEnumerator" or

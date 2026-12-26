@@ -30,6 +30,7 @@ internal class SdkRpcRequests {
     private let childExited Func[bool]?
     private let describeWriteLoss Func[Exception, Exception]?
     private let recordWriteLoss Action[Exception]?
+    private let initialization SdkSessionInitialization?
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
@@ -48,7 +49,8 @@ internal class SdkRpcRequests {
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
                   beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
                   childExited Func[bool]? = nil, clock TimeProvider? = nil,
-                  describeWriteLoss Func[Exception, Exception]? = nil, recordWriteLoss Action[Exception]? = nil) {
+                  describeWriteLoss Func[Exception, Exception]? = nil, recordWriteLoss Action[Exception]? = nil,
+                  initialization SdkSessionInitialization? = nil) {
         this.transport = transport
         this.clock = clock ?? TimeProvider.System
         this.serializeRequest = serializeRequest
@@ -62,6 +64,7 @@ internal class SdkRpcRequests {
         this.childExited = childExited
         this.describeWriteLoss = describeWriteLoss
         this.recordWriteLoss = recordWriteLoss
+        this.initialization = initialization
         Termination = termination.Task
     }
 
@@ -106,9 +109,18 @@ internal class SdkRpcRequests {
         return Task.WhenAll(reader, writer)
     }
 
-    internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken,
-                                  timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
-                                  handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) Task[JsonElement] {
+    internal func CallAsync(method string, parameters JsonElement?, token CancellationToken,
+                            timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
+                            handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil)
+
+    internal func CallWithResponseAsync(method string, parameters JsonElement, token CancellationToken,
+                                        settlement SdkRpcSettlement) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement)
+
+    private async func CallCoreAsync(method string, parameters JsonElement?, token CancellationToken, timeoutMilliseconds int32,
+                                     handshake SdkConnectDeadline?, escalation SdkStopEscalation?,
+                                     settlement SdkRpcSettlement?) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -121,7 +133,7 @@ internal class SdkRpcRequests {
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
             let id = nextId
-            call = PendingSdkRequest(id, token, handshake, escalation)
+            call = PendingSdkRequest(id, token, handshake, escalation, settlement)
             pending.Add(id, call)
             call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
         }
@@ -187,12 +199,24 @@ internal class SdkRpcRequests {
         pending.TryGetValue(call.Id, out let current) && Object.ReferenceEquals(call, current)
 
     private func FailRequest(call PendingSdkRequest, error Exception) {
+        if let settlement = call.Settlement {
+            // Claim and roll back under the routing lock. The reader releases the RPC lock
+            // before routing notifications, so it cannot see an unsettled failed mapping.
+            lock settlement.Gate {
+                if TryTakeFailedRequest(call) { call.Fail(error) }
+            }
+        } else if TryTakeFailedRequest(call) {
+            call.Fail(error)
+        }
+    }
+
+    private func TryTakeFailedRequest(call PendingSdkRequest) bool {
         lock gate {
-            if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return }
+            if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return false }
             let _ = pending.Remove(call.Id)
             RemoveQueuedWriteLocked(call)
+            return true
         }
-        let _ = call.Completion.TrySetException(error)
     }
 
     private func CheckHandshakeDeadline(call PendingSdkRequest) {
@@ -225,7 +249,13 @@ internal class SdkRpcRequests {
                 else { remaining.Add(call) }
             }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
-            for callback in activeCallbacks { callback.Abandon() }
+            for callback in activeCallbacks {
+                callback.Context?.Dispose()
+                callback.Abandon()
+            }
+            for write in outgoing {
+                if let reply = write as CallbackWrite { reply.Context?.Dispose() }
+            }
             pending.Clear()
             callbacks.Clear()
             outgoing.Clear()
@@ -282,6 +312,7 @@ internal class SdkRpcRequests {
             }
             var frame ReadOnlyMemory[uint8]
             var request SdkRequestWrite? = nil
+            using let callbackContext = if let reply = work as CallbackWrite { reply.Context } else { nil }
             switch work {
                 case outbound is RequestWrite {
                     if !TryPrepareRequest(outbound.Work, out frame) { continue }
@@ -520,7 +551,7 @@ internal class SdkRpcRequests {
         var call SdkInboundCall
         lock gate {
             if closed != nil || callbacks.ContainsKey(key) { return }
-            call = SdkInboundCall(key, id, method, FinishCallback)
+            call = SdkInboundCall(key, id, method, FinishCallback, initialization?.CaptureCallback(payload))
             callbacks.Add(key, call)
         }
         call.Start(dispatch, payload, TryClaimCallbackStart, scheduleCallback, timing)
@@ -537,7 +568,7 @@ internal class SdkRpcRequests {
         lock gate {
             if callbacks.TryGetValue(call.Key, out let active) && Object.ReferenceEquals(call, active) {
                 let _ = callbacks.Remove(call.Key)
-                let _ = Enqueue(CallbackWrite(reply))
+                let _ = Enqueue(CallbackWrite(reply, call.Context))
             }
         }
     }
@@ -549,7 +580,8 @@ internal class SdkRpcRequests {
             call = active
             let _ = callbacks.Remove(key)
             call.Abandon()
-            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled()))))
+            let reply = SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled()))
+            let _ = Enqueue(CallbackWrite(reply, call.Context))
         }
         call.SignalCancellation()
     }
@@ -590,6 +622,8 @@ internal class SdkRpcRequests {
     }
 }
 
+internal data class SdkRpcSettlement(Gate object, Apply Action[JsonElement?])
+
 internal class PendingSdkRequest {
     internal prop Id int64 { get; }
     internal prop Token CancellationToken { get; }
@@ -599,20 +633,33 @@ internal class PendingSdkRequest {
     internal var CancelQueued bool
     internal let Handshake SdkConnectDeadline?
     internal let Escalation SdkStopEscalation?
+    internal let Settlement SdkRpcSettlement?
     internal var HandshakeTimer ITimer?
 
-    internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) {
+    internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil,
+                  settlement SdkRpcSettlement? = nil) {
         Id = id
         Token = token
         Handshake = handshake
         Escalation = escalation
+        Settlement = settlement
     }
 
     internal class SdkHandshakeTimeoutException : TimeoutException { }
 
     internal func Settle(read Func[JsonElement]) {
-        try { let _ = Completion.TrySetResult(read.Invoke()) }
-        catch (ex Exception) { let _ = Completion.TrySetException(ex) }
+        try {
+            let reply = read.Invoke()
+            Settlement?.Apply.Invoke(reply)
+            let _ = Completion.TrySetResult(reply)
+        } catch (ex Exception) {
+            Fail(ex)
+        }
+    }
+
+    internal func Fail(error Exception) {
+        Settlement?.Apply.Invoke(nil)
+        let _ = Completion.TrySetException(error)
     }
 }
 
@@ -631,7 +678,7 @@ internal enum SdkIncomingEnvelope {
 
 internal enum SdkWireWrite {
     RequestWrite(Work SdkRequestWrite);
-    CallbackWrite(Reply SdkCallbackReply);
+    CallbackWrite(Reply SdkCallbackReply, Context SdkSessionInitialization.CallbackContext?);
     ParseErrorWrite;
     InvalidRequestWrite
 }

@@ -13,12 +13,13 @@ import System.Threading.Tasks
 
 public enum GalaxyClientState { Disconnected, Connecting, Connected, Recovering, Error }
 
-public class GalaxyClient : IAsyncDisposable {
+public partial class GalaxyClient : IAsyncDisposable {
     private let configuration ClientConfiguration
     private let identity ClientIdentity?
     private let clock TimeProvider
     private let recoverySupervisor IGalaxyRecoverySupervisor?
     private let logger ILogger?
+    private let sessionEventLog SdkSessionEventLog?
     private let spawn Func[ISdkStdioChild]?
     private let spawnTcp Func[string, ISdkStdioChild]
     private let connectTcp Func[Socket, string, int32, Task]
@@ -89,6 +90,7 @@ public class GalaxyClient : IAsyncDisposable {
         this.clock = clock ?? throw ArgumentNullException("clock")
         this.recoverySupervisor = recoverySupervisor
         this.logger = logger
+        sessionEventLog = if logger != nil { SdkSessionEventLog(logger) } else { nil }
         this.spawn = spawn
         this.spawnTcp = spawnTcp ?? (token -> SdkStdioLaunch.Spawn(configuration, logger, tcpToken: token))
         this.connectTcp = connectTcp ?? SdkTcpSocket.Connect
@@ -104,13 +106,19 @@ public class GalaxyClient : IAsyncDisposable {
     }
 
     public func StartAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
+        return StartAsync(cancellationToken, out let _)
+    }
+
+    private func StartAsync(cancellationToken CancellationToken,
+                            out initialization (int64, CancellationToken)) Task {
         var attempt SdkStartAttempt
         lock gate {
+            initialization = (generation, lifetime?.Token ?? CancellationToken.None)
             if stopping != nil { return Task.FromException(SdkErrorMessages.InitializationInterrupted()) }
             if let existing = starting { return WaitForCaller(existing.Completion.Task, cancellationToken) }
             if cancellationToken.IsCancellationRequested { return Task.FromCanceled(cancellationToken) }
             if state == GalaxyClientState.Connected {
-                return !losing && activeEpoch != 0 ? Task.CompletedTask : Task.FromException(SdkErrorMessages.InitializationInterrupted())
+                return !losing && activeEpoch != 0 ? Task.FromResult(true) : Task.FromException(SdkErrorMessages.InitializationInterrupted())
             }
             if retained?.HasLiveChild == true { return Task.FromException(SdkErrorMessages.PreviousRuntimeStillOwned()) }
             if state != GalaxyClientState.Disconnected {
@@ -122,6 +130,7 @@ public class GalaxyClient : IAsyncDisposable {
             activeEpoch = epoch
             let source = CancellationTokenSource()
             lifetime = source
+            initialization = (generation, source.Token)
             attempt = SdkStartAttempt(epoch, source)
             starting = attempt
             state = GalaxyClientState.Connecting
@@ -177,7 +186,7 @@ public class GalaxyClient : IAsyncDisposable {
         candidate.AttachRpc(Connection.Framing, logger,
             (method, parameters, cancel) -> Dispatch(attempt.Epoch, method, parameters, cancel),
             (method, parameters) -> Notify(attempt.Epoch, method, parameters),
-            error -> RecordWriteLoss(attempt.Epoch, error))
+            error -> RecordWriteLoss(attempt.Epoch, error), sessionInitialization)
         let reply = await candidate.StartupCallAsync("connect",
             SdkHandshake.ConnectParameters(effectiveToken, identity, configuration.Options.Experimental), token,
             handshake: true).ConfigureAwait(false)
@@ -487,7 +496,7 @@ public class GalaxyClient : IAsyncDisposable {
         lock gate {
             let _ = ActiveRpc(nil)
             if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
-            let session = GalaxySession(id, logger, detach)
+            let session = GalaxySession(id, sessionEventLog, detach)
             sessions.Add(id, session)
             return session
         }

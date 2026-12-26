@@ -1,0 +1,163 @@
+# CI timing and advisory budgets
+
+Measure first. Nothing in this report changes the required `gate`, launch
+conditions, job ceilings, test inventory, or publish coverage.
+
+| Cohort | Advisory target |
+| --- | --- |
+| Three-RID publish PRs | p90 ≤25 min from run creation to `gate`; p50 ≤70 native runner-minutes |
+| Full matrix | Per-RID p90 runner duration ≤80% of that leg's ceiling (24 min at a 30-min ceiling) |
+
+These are starting targets after tuning, not measured promises. The
+[machine-readable budgets](../ci/ci-budgets.json) require 30 comparable
+first-attempt successes before reporting `within` or `over`. Review every
+aborted attempt separately. Review a sustained regression of more than 10%
+over three windows or any ceiling hit; when making an exception, record its
+owner and expiry. Do not interpret hosted queue variance as a code regression.
+
+## What is measured
+
+- Both product scripts emit the same `ci-phase` markers and append timestamped
+  events. The timing report covers identity, build (including implicit restore),
+  catalog, tests, evidence collection, the connection probe where applicable,
+  each executable/form publish, and verification/packaging. SDK setup and
+  runner provisioning are outside the script; use Actions step timestamps
+  for those, including the combined Alpine step. No additional restore runs.
+- `cold` and `warm` mean the NuGet global packages directory is empty/missing
+  or contains entries, respectively, before the script starts. They do not
+  imply a measured cache hit or that every output was rebuilt. A missing
+  journal means cache state is unknown.
+- TRX counts and durations come from individual test results, including
+  theory rows. Slow methods are sorted by summed case duration, not elapsed
+  wall time, and their argument values are not copied into the report.
+  Malformed and missing inputs are not treated as passing evidence.
+- The report runs on test failures as well as successes and uses already-staged TRX files; no
+  diagnostics upload is replaced. An unfinished phase has no duration, and
+  an interval spanning a missing marker is not assigned to either phase.
+  Reporting is skipped near the product deadline. Cancellation or a hard job timeout can prevent the reporting step itself;
+  recover the last `ci-phase` marker from the log when available.
+- The history collector joins the selected CI or nightly runs to their
+  attempt-specific job records. Queue is job creation to start, native time
+  is execution start to finish, and gate wall time is first-attempt run
+  creation to gate completion. Failed-step completion estimates first
+  observed failure; verify suspected timeouts from Actions annotations.
+  Reused job intervals are not counted as new retry work. Never count an
+  unstarted cancellation as elapsed runner time.
+
+## Collect and retain history
+
+From the repository root with an authenticated `gh`, download `ci-timing`
+artifacts for a reviewed sample and pass the same run IDs to the read-only
+collector. Here `RUN_ID` is a completed CI or Product CI nightly run:
+
+```bash
+gh run download RUN_ID --repo intergalactive/galaxy \
+  --pattern 'ci-timing-*' --dir artifacts/ci-history/RUN_ID
+python3 ci/ci_history.py --repo intergalactive/galaxy \
+  --reports artifacts/ci-history --observations RUN_ID
+```
+
+Batch up to 30 explicit run IDs per call. Reports are optional for inspecting
+API timing and are not required for budget samples. The collector gets the
+plan, job ceiling and publish-form selection from the Actions cohort
+step name, and confirms publishing with the required upload steps.
+Older successful combined uploads imply both forms. For older jobs without that
+metadata, it uses the event and historical ceilings explicitly recorded in
+the budget file. Missing publish, ceiling or timestamp metadata is listed
+under `unclassifiable_attempts`; available elapsed time remains visible
+without treating unknown metadata as a match for a known budget.
+Compare gate wall time by the entire executed matrix, including retired
+targets in historical runs, and the Wire job selection. A skipped Wire
+job and a missing Wire record are separate cohorts. Supported
+runner-minute totals still exclude retired targets. Compare runs by
+event, plan, exact RID and per-RID publish-form sets; per-RID phase
+detail additionally separates measured cache states. Budget percentiles
+do not split missing artifacts into a separate cache cohort. The collector
+warns about malformed timing files and continues without them.
+Percentiles use nearest rank. Record the UTC
+window, run IDs, exclusions, sample sizes, p50/p90/p95, and any budget or
+abort findings here through review before artifacts expire. Retain the
+aggregates, not raw test logs or case arguments.
+
+## Reviewed baseline
+
+| UTC period | Cohort | Evidence and aggregate |
+| --- | --- | --- |
+| 2026-12-24, 05:49–18:37 | Historical CI research, 100 runs; timing excludes Intel Mac | [Research and methodology](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8043188721). 41 confirmed ceiling hits across 33 runs; do not combine cancellations or retries with successful baseline samples. |
+| 2026-12-24 | One main run, seven supported legs | [Run 51620675936](https://github.com/intergalactive/galaxy/actions/runs/51620675936): 170.5 native runner-minutes; tests 85.0, build/catalog 35.4 after initial restore, ReadyToRun 27.6, NativeAOT 13.7, other 8.8. This single historical run does not establish a percentile or a budget outcome. |
+
+## Post-stack sample (2026-12-26)
+
+Snapshot: 05:41:24–07:04 UTC, starting at `986da0e7`. The matched PR
+sample is four first-attempt green runs with seven legs and four
+publishing RIDs:
+[51908952608](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
+[51908735101](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
+[51906938694](https://github.com/intergalactive/galaxy/actions/runs/51906938694),
+and [51906871964](https://github.com/intergalactive/galaxy/actions/runs/51906871964).
+The main columns are from the first runs at
+[`986da0e7`](https://github.com/intergalactive/galaxy/actions/runs/51904381907)
+and [`ec3b5f11` (#526)](https://github.com/intergalactive/galaxy/actions/runs/51907762026).
+Use job start-to-end for wall time, job creation-to-start for queue, and
+matched `ci-timing-*-attempt-1` reports for phases. Build includes catalog
+and may include restore; publish is the sum of per-form build phases
+before verification. Dashes mean the form did not run or telemetry was
+missing, not zero duration. Durations below are seconds.
+
+| RID | Baseline PR wall | Post-stack PR wall / max | Queue median | Baseline test / build / AOT / R2R | Post-stack test / build / AOT / R2R |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| linux-x64 | 1,256 | 1,690 / 1,845 | 2 | 609 / 229 / 95 / 189 | 766 / 410 / 119 / 220 |
+| linux-arm64 | 1,063 | 1,139 / 1,415 | 4 | 722 / 306 / — / — | 695 / 411 / — / — |
+| linux-musl-x64 | 1,065 | 1,492 / 1,942 | 2 | 694 / 315 / — / — | 958 / 470 / — / — |
+| linux-musl-arm64 | 1,749 | 1,980 / 2,082 | 4 | 824 / 399 / 156 / 307 | 941 / 520 / 166 / 307 |
+| osx-arm64 | 1,273 | 1,904 / 2,059 | 3 | 693 / 300 / 106 / 199 | 910 / 486 / 138 / 249 |
+| win-x64 | 1,552 | 1,875 / 2,068 | 2 | 806 / 323 / 116 / 239 | 931 / 490 / 140 / 262 |
+| win-arm64 | 1,208 | 1,582 / 1,684 | 2 | 806 / 348 / — / — | 986 / 527 / — / — |
+
+PR native runner time was 195.8 minutes median (baseline 154.7),
+while native wall was 34.5 minutes median (baseline 41.8) and the gate
+tail was 33–45 seconds. The longest PR legs were musl ARM64 (34:42),
+Windows x64 (34:28) and Mac ARM64 (34:19). Mac queue was 3 seconds
+median versus 17.7 minutes in the original sample; no matched job waited
+more than 7 seconds. This is a queue-load difference, not proof of a
+code-speed improvement. Tests were the largest phase throughout. The
+older build timings exclude an approximate initial restore, so the
+build columns are directional comparisons only.
+
+| RID | Stack: wall / queue | Stack: test / build / AOT / R2R | #526: wall / queue | #526: test / build / AOT / R2R |
+| --- | ---: | ---: | ---: | ---: |
+| linux-x64 | 1,752 / 1 | 810 / 409 / 125 / 243 | 1,590 / 2 | 729 / 361 / 112 / 214 |
+| linux-arm64 | 1,735 / 4 | 857 / 447 / 142 / 251 | 1,764 / 4 | 868 / 455 / 144 / 260 |
+| linux-musl-x64 | 1,323 / 1 | 647 / 303 / 98 / 220 | 1,549 / 1 | 740 / 395 / 122 / 232 |
+| linux-musl-arm64 | 1,925 / 4 | 892 / 542 / 157 / 290 | 1,985 / 4 | 967 / 519 / 156 / 298 |
+| osx-arm64 | 1,940 / 2 | 976 / 506 / 141 / 252 | 2,107 / 4 | 1,058 / 525 / 154 / 294 |
+| win-x64 | 1,381 / 1 | 704 / 340 / 101 / 201 | 2,489 / 2 | 1,204 / 722 / 179 / 338 |
+| win-arm64 | 1,808 timeout / 1 | — | 1,808 timeout / 2 | — |
+
+Linux ARM64 main timings come from the same phase markers in job logs
+because timing artifacts were absent. Main consumed 197.7 and 221.5
+native runner-minutes respectively,
+including two annotation-confirmed Windows ARM64 timeouts, versus the
+historical single green run's 170.5. At #526, Windows x64 was longest
+(41:29); Linux x64 went from 29:12 to 26:30, with test time falling
+81 seconds, but other legs rose. The [#526 PR run](https://github.com/intergalactive/galaxy/actions/runs/51904433700)
+used no product publishing and consumed 161.8 native runner-minutes;
+its longest leg was Windows x64 (30:57). Do not infer a causal #526
+speedup from these unmatched executions. The PR queue, running-only
+durations, and successful timing artifacts all exclude unrelated
+superseded attempts. These small cohorts are not budget verdicts.
+
+The existing Linux x64 hook-enabled startup fixture spent 89–107 seconds
+(103 median) between its start log and its negative-control success in
+the six publishing runs above. Moving it to the existing parallel
+compile job removes that serial work from the product leg while keeping
+the shipped-binary check immediately before upload. In a replay of
+those timestamps, the compile job took 108–168 seconds before the move,
+had at least 29:33 of slack to the last native job, and Linux x64 was
+never last. Charging the full observed fixture span to the compile job
+puts its modeled wall time at no more than 275 seconds, below its
+600-second ceiling. Expect roughly 1.7 minutes earlier Linux evidence,
+not a faster overall gate for this sample or a reduction in total
+compute. The replay is not a post-change CI measurement. Alpine
+provisioning took only 12–22 seconds in three sampled musl ARM64 logs,
+making a cache trial less compelling than this measured serial tail.

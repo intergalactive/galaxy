@@ -127,7 +127,7 @@ internal class DocumentProof {
         }
         let beforeVersion = if eventDeclaration { VersionedEventArray(before) } else { nil }
         let afterVersion = if eventDeclaration { VersionedEventArray(after) } else { nil }
-        let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, afterVersion, beforeVersion)
+        let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, after, beforeVersion, afterVersion, path)
         let publicItemSite = file == "session-events.schema.json" && path.StartsWith("/events/", StringComparison.Ordinal) &&
             path.Split('/').Length == 5 && path.Split('/')[3] == "properties"
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
@@ -142,7 +142,9 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        if persisted && ProvesHistoricalObjectAlternative(before, after) { return }
+        if persisted && (ProvesHistoricalObjectAlternative(before, after) ||
+                         (!UsedInDirection(before, after, CompatDirection.Response) &&
+                          ProvesOpenObjectAlternativeWidening(before, after))) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -223,11 +225,32 @@ internal class DocumentProof {
             required != nil && originalRequired?.IsSupersetOf(required) == true
     }
 
-    private func ProvesVersionedEventArray(before JsonElement, after EventArrayVersion, prior EventArrayVersion?) bool {
-        if prior != nil && (prior.Member != after.Member || prior.ArrayName != after.ArrayName ||
-                            !Same(prior.VersionSchema, after.VersionSchema)) { return false }
-        let legacy = prior?.LegacyArray ?? Field(Field(before, "properties"), after.ArrayName)
-        return SameEffectiveSchema(Field(legacy, "items"), Field(after.LegacyArray, "items"), HashSet[(JsonElement, JsonElement)]())
+    private func ProvesVersionedEventArray(before JsonElement, after JsonElement, prior EventArrayVersion?,
+                                           next EventArrayVersion, path string) bool {
+        let oldArray = Field(Field(before, "properties"), next.ArrayName)
+        if prior != nil && (prior.Member != next.Member || prior.ArrayName != next.ArrayName) { return false }
+        if prior == nil && (SchemaDiffEngine.OpaqueShape(before) || HasReference(before)) { return false }
+        let oldMarker = prior?.MarkerSchema ?? DirectPropertyRule(before, next.Member)
+        if oldMarker.ValueKind != JsonValueKind.False {
+            if !SameEffectiveSchema(oldMarker, next.MarkerSchema, HashSet[(JsonElement, JsonElement)]()) { return false }
+            let oldMarked = Field(if prior?.CurrentArray.ValueKind == JsonValueKind.Object { prior!!.CurrentArray } else { oldArray }, "items")
+            let newMarked = Field(if next.CurrentArray.ValueKind == JsonValueKind.Undefined {
+                Field(Field(after, "properties"), next.ArrayName)
+            } else { next.CurrentArray }, "items")
+            // This writer already admitted all marked attachments against the current shapes.
+            let attachmentTransition = file == "session-events.schema.json" && path == "/events/user.message" &&
+                next.Member == "__galaxyAttachmentShapes" && next.ArrayName == "attachments" &&
+                prior != nil && prior.CurrentArray.ValueKind == JsonValueKind.Undefined &&
+                next.CurrentArray.ValueKind == JsonValueKind.Object && Field(next.MarkerSchema, "minimum").GetInt32() == 1 &&
+                Text(oldMarked, "$$ref") == "#/definitions/MessageAttachment" &&
+                Text(newMarked, "$$ref") == "#/definitions/CurrentMessageAttachment" &&
+                ProvesWriterAttachmentInclusion(oldMarked, newMarked)
+            if !attachmentTransition && !SameEffectiveSchema(oldMarked, newMarked, HashSet[(JsonElement, JsonElement)]()) {
+                return false
+            }
+        }
+        let legacy = prior?.LegacyArray ?? oldArray
+        return SameEffectiveSchema(Field(legacy, "items"), Field(next.LegacyArray, "items"), HashSet[(JsonElement, JsonElement)]())
     }
 
     private func EffectivePublicItems(array JsonElement, legacy JsonElement, uses CompatUseSites) JsonElement {
@@ -267,6 +290,74 @@ internal class DocumentProof {
         return target
     }
 
+    private func ProvesOpenObjectAlternativeWidening(before JsonElement, after JsonElement) bool {
+        // Keep the wrapper and legacy arm unchanged; allow only optional nulls in the current arm.
+        if !IsOpenObjectAlternatives(before) || !IsOpenObjectAlternatives(after) ||
+           ChangedKeys(before, after).Any(key -> key != "anyOf") ||
+           before.EnumerateObject().Any(entry -> entry.Name != "anyOf" &&
+               !SameEffectiveSchema(entry.Value, Field(after, entry.Name), HashSet[(JsonElement, JsonElement)]())) { return false }
+        let oldArms = Field(before, "anyOf")
+        let newArms = Field(after, "anyOf")
+        if !SameEffectiveSchema(oldArms[1], newArms[1], HashSet[(JsonElement, JsonElement)]()) { return false }
+
+        let oldCurrent = ResolveAliases(oldArms[0], baseUses)
+        let newCurrent = ResolveAliases(newArms[0], candUses)
+        return ProvesOptionalStringNullWidening(oldCurrent, newCurrent)
+    }
+
+    private func ProvesOptionalStringNullWidening(oldCurrent JsonElement, newCurrent JsonElement) bool {
+        if !IsPlainOpenAlternativeArm(oldCurrent) || !IsPlainOpenAlternativeArm(newCurrent) ||
+           ChangedKeys(oldCurrent, newCurrent).Any(key -> key is not ("properties" or "visibility")) { return false }
+        let oldFields = Field(oldCurrent, "properties")
+        let newFields = Field(newCurrent, "properties")
+        let required = StringSet(Field(oldCurrent, "required"))
+        if oldFields.ValueKind != JsonValueKind.Object || newFields.ValueKind != JsonValueKind.Object ||
+           required == nil || !Keys(oldFields).SequenceEqual(Keys(newFields), StringComparer.Ordinal) { return false }
+        return oldFields.EnumerateObject().All(entry -> {
+            let next = Field(newFields, entry.Name)
+            if SameEffectiveSchema(entry.Value, next, HashSet[(JsonElement, JsonElement)]()) { return true }
+            return !required.Contains(entry.Name) && IsSimpleScalar(entry.Value) && IsSimpleScalar(next) &&
+                Text(entry.Value, "type") == "string" && ScalarTypes(Field(next, "type"))?.SetEquals([]string{"string", "null"}) == true &&
+                ChangedKeys(entry.Value, next).All(key -> key == "type")
+        })
+    }
+
+    private func IsPlainOpenAlternativeArm(node JsonElement) bool ->
+        Text(node, "type") == "object" && Field(node, "additionalProperties").ValueKind == JsonValueKind.True &&
+        node.EnumerateObject().All(entry -> (entry.Name is "type" or "properties" or "required" or "additionalProperties" or "visibility") ||
+            (entry.Name != "x-raw-json" && SchemaDiffEngine.IsAnnotation(entry.Name)))
+
+    private func ProvesWriterAttachmentInclusion(before JsonElement, after JsonElement) bool {
+        let left = ResolveAliases(before, baseUses)
+        let right = ResolveAliases(after, candUses)
+        if Text(left, "type") != "object" || Text(left, "x-discriminator") != "type" ||
+           left.EnumerateObject().Any(entry -> !(entry.Name is "type" or "x-discriminator" or "oneOf") &&
+               (entry.Name == "x-raw-json" || !SchemaDiffEngine.IsAnnotation(entry.Name))) { return false }
+        return ProvesDiscriminatedItemInclusion(left, right, (oldArm, newArm, tag) -> {
+            // Only these variants used historical alternatives outside the marked writer's admission shape.
+            let writerRef = switch tag {
+                case "directory": "#/definitions/SendAttachmentDirectoryData"
+                case "selection": "#/definitions/SendAttachmentSelectionData"
+                case "extension_context": "#/definitions/SendAttachmentExtensionContextData"
+                default: ""
+            }
+            if writerRef == "" {
+                return SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]())
+            }
+            if !IsOpenObjectAlternatives(oldArm) { return false }
+            let current = Field(oldArm, "anyOf")[0]
+            if Text(current, "$$ref") != writerRef { return false }
+            let writer = ResolveAliases(current, baseUses)
+            if tag == "directory" {
+                // Admission also accepts an explicit null name even though the old send schema did not say so.
+                let displayName = Field(Field(newArm, "properties"), "displayName")
+                return ScalarTypes(Field(displayName, "type"))?.SetEquals([]string{"string", "null"}) == true &&
+                    ProvesOptionalStringNullWidening(writer, newArm)
+            }
+            return SameEffectiveSchema(writer, newArm, HashSet[(JsonElement, JsonElement)]())
+        }, allowInternalVisibility: true)
+    }
+
     private func ProvesPublicItemInclusion(before JsonElement, after JsonElement) bool {
         if SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) { return true }
         let left = ResolveAliases(before, baseUses)
@@ -275,11 +366,21 @@ internal class DocumentProof {
             return ChangedKeys(left, right).All(key -> SchemaDiffEngine.IsAnnotation(key) ||
                 ProvesScalarInclusion(key, Field(left, key), Field(right, key)))
         }
-        // A discriminated union may widen each arm without making two arms overlap.
+        return ProvesDiscriminatedItemInclusion(left, right, (oldArm, newArm, _) ->
+            SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]()) ||
+            ProvesHistoricalObjectAlternative(oldArm, newArm) || ProvesOpenObjectAlternativeWidening(oldArm, newArm))
+    }
+
+    private func ProvesDiscriminatedItemInclusion(left JsonElement, right JsonElement,
+                                                includes Func[JsonElement, JsonElement, string, bool],
+                                                allowInternalVisibility bool = false) bool {
+        // Distinct required tags prevent widening an arm from making two arms overlap.
         let oldArms = Field(left, "oneOf")
         let newArms = Field(right, "oneOf")
         let tag = Text(left, "x-discriminator")
-        if tag.Length == 0 || !ChangedKeys(left, right).All(key -> key == "oneOf" || SchemaDiffEngine.IsAnnotation(key)) ||
+        if tag.Length == 0 || !ChangedKeys(left, right).All(key -> key == "oneOf" ||
+           (key == "visibility" && allowInternalVisibility && Text(right, key) == "internal") ||
+           (SchemaDiffEngine.IsAnnotation(key) && (!allowInternalVisibility || key != "x-raw-json"))) ||
            oldArms.ValueKind != JsonValueKind.Array || newArms.ValueKind != JsonValueKind.Array ||
            oldArms.GetArrayLength() != newArms.GetArrayLength() { return false }
         let tags = HashSet[string](StringComparer.Ordinal)
@@ -291,8 +392,7 @@ internal class DocumentProof {
             return oldTag.ValueKind == JsonValueKind.String && tags.Add(oldTag.GetString()!!) && Same(oldTag, newTag) &&
                 StringSet(Field(oldArm, "required"))?.Contains(tag) == true &&
                 StringSet(Field(newArm, "required"))?.Contains(tag) == true &&
-                (SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]()) ||
-                 ProvesHistoricalObjectAlternative(oldArm, newArm))
+                includes(oldArm, newArm, oldTag.GetString()!!)
         }).All(included -> included)
     }
 

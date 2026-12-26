@@ -13,12 +13,19 @@ internal enum ToolArgumentStatus {
     IncompleteResponse
 }
 
-internal data class CheckedToolCall(Status ToolArgumentStatus, Call ToolCall, Failure CanonicalMessage? = nil)
+internal data class CheckedToolCall(Status ToolArgumentStatus, Call ToolCall, Failure CanonicalMessage? = nil,
+                                  AddedClosingDelimiter bool = false, ArgumentError string? = nil)
 
 internal class ToolArguments {
     shared {
-        // The reducer sets this flag from wire completion metadata, before attempting any salvage.
+        internal func MissingNameFailure(raw string) string ->
+            InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", raw)})
+
+        internal func AnthropicInputFailure(raw string, error string = "Expected a JSON object") string ->
+            InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
+
         internal func Check(call ToolCall, wire string, truncated bool = false) CheckedToolCall {
+            if call.MissingName && call.PrecomputedFailure is string missingName { return Fail(call, missingName) }
             if truncated {
                 let cleared = call with { Input = if call.Input is CustomInput {
                     CustomInput(call.Input.Name, "")
@@ -41,10 +48,11 @@ internal class ToolArguments {
                         }
                     } catch (exception JsonException) {
                         error = exception.Message
-                        if let arguments = TryRepair(raw) {
+                        var addedClosingDelimiter = false
+                        if let arguments = TryRepair(raw, ref addedClosingDelimiter) {
                             return CheckedToolCall(ToolArgumentStatus.Repaired, call with {
                                 Input = FunctionInput(function.Name, arguments)
-                            })
+                            }, AddedClosingDelimiter: addedClosingDelimiter)
                         }
                     }
                 } catch (exception InvalidOperationException) {
@@ -53,16 +61,18 @@ internal class ToolArguments {
                     error = exception.Message
                 }
                 let message = if wire == ClientKind.Anthropic {
-                    InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
+                    AnthropicInputFailure(raw, error)
                 } else { "Tool call failed: ${error.TrimEnd('.')}." }
-                return Fail(call with { Input = FunctionInput(function.Name, "{}") }, message)
+                return Fail(call with { Input = FunctionInput(function.Name, "{}") }, message,
+                    if wire == ClientKind.Anthropic { error } else { nil })
             }
             return CheckedToolCall(ToolArgumentStatus.Ready, call)
         }
 
-        private func Fail(call ToolCall, text string) CheckedToolCall ->
+        private func Fail(call ToolCall, text string, argumentError string? = nil) CheckedToolCall ->
             CheckedToolCall(ToolArgumentStatus.Failed, call,
-                CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, Caller: call.Caller))
+                CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, Caller: call.Caller),
+                ArgumentError: argumentError)
 
         // Parsing can succeed before a property name or string value is decoded.
         private func ValidateStrings(value JsonElement) {
@@ -80,7 +90,7 @@ internal class ToolArguments {
             }
         }
 
-        private func TryRepair(raw string) string? {
+        private func TryRepair(raw string, ref addedClosingDelimiter bool) string? {
             let closes = Stack[char]()
             let commas = List[int32]()
             var comma = -1
@@ -111,6 +121,7 @@ internal class ToolArguments {
             if inString { return nil }
             if closes.Count != 0 && comma >= 0 { commas.Add(comma) }
             if closes.Count == 0 && commas.Count == 0 { return nil }
+            addedClosingDelimiter = closes.Count != 0
             let candidate = StringBuilder(raw)
             for c in closes { let _ = candidate.Append(c) }
             let text = candidate.ToString()

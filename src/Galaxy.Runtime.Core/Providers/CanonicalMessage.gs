@@ -52,13 +52,14 @@ internal data class SystemBlock(Raw JsonElement) {
         ProjectionField.Text(Raw, "content") ?? throw JsonException("Canonical JSON requires 'content'.")
 }
 
-internal sealed class ContentPart {}
+internal sealed class ContentPart(CacheControl JsonElement? = nil) {}
 
-internal class TextPart(Text string) : ContentPart {}
+internal class TextPart(Text string, cacheControl JsonElement? = nil) : ContentPart(cacheControl) {}
 
-internal class ImagePart(Url string, Detail string?) : ContentPart {}
+internal class ImagePart(Url string, Detail string?, cacheControl JsonElement? = nil) : ContentPart(cacheControl) {}
 
-internal class FilePart(Filename string, FileData string) : ContentPart {}
+internal class FilePart(Filename string, FileData string, Title string? = nil, CitationsEnabled bool? = nil,
+                        cacheControl JsonElement? = nil) : ContentPart(cacheControl) {}
 
 internal class ToolReferencePart(ToolName string) : ContentPart {}
 
@@ -70,20 +71,25 @@ internal class ReasoningFamily {
 }
 
 internal data class ReasoningEnvelope(Provider string, Blocks IReadOnlyList[JsonElement],
-                                      OrderedBlocks IReadOnlyList[JsonElement]? = nil, Raw JsonElement? = nil) {
+                                      OrderedBlocks IReadOnlyList[JsonElement]? = nil, Raw JsonElement? = nil,
+                                      SourceProviderType string? = nil) {
     internal prop IsSignatureBound bool ->
         Provider == ReasoningFamily.AnthropicMessages || Provider == ReasoningFamily.GeminiInteractions ||
         Provider == ReasoningFamily.OpenRouterChat
 
-    internal func CanReplayTo(destinationFamily string, sourceProviderType string?, destinationProviderType string?) bool ->
-        Provider == destinationFamily &&
-        switch Provider {
+    internal func CanReplayTo(destinationFamily string, destinationProviderType string?) bool {
+        if Provider != destinationFamily { return false }
+        return switch Provider {
             case ReasoningFamily.OpenAiResponses or ReasoningFamily.AnthropicMessages or ReasoningFamily.OpenRouterChat: true
-            case ReasoningFamily.GeminiInteractions:
-                (sourceProviderType == ProviderType.Google || sourceProviderType == ProviderType.GoogleVertex) &&
-                sourceProviderType == destinationProviderType
+            case ReasoningFamily.GeminiInteractions: MatchesRecordedGeminiType(destinationProviderType)
             default: false
         }
+    }
+
+    private func MatchesRecordedGeminiType(destinationProviderType string?) bool {
+        let source = if let raw = Raw { ProjectionField.Text(raw, "providerType") } else { SourceProviderType }
+        return source is (ProviderType.Google or ProviderType.GoogleVertex) && source == destinationProviderType
+    }
 }
 
 internal data class ServerToolsEnvelope(Provider string, Model string, Items IReadOnlyList[JsonElement]? = nil,
@@ -143,7 +149,8 @@ internal data class CanonicalMessage(
     Synthetic bool = false,
     ReplayPlaceholder bool = false,
     PairedCall ToolCall? = nil,
-    PrecomputedPlaceholder bool = false
+    PrecomputedPlaceholder bool = false,
+    GalaxyCompactionInstruction bool = false
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

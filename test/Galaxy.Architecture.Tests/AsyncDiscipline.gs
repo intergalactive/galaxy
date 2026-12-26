@@ -102,6 +102,11 @@ internal class AsyncDiscipline {
         internal func CheckAssembly(assembly ManagedAssembly, allowlist BlockingAllowlist) []string {
             return CheckDiagnostics([]ManagedAssembly{assembly}, allowlist).Select(v -> v.Text).ToArray()
         }
+
+        internal func CheckAsyncMethod(assembly ManagedAssembly, owner string, method string) []string {
+            return AsyncDiscipline(assembly, BlockingAllowlist.Empty(), HashSet[string](StringComparer.Ordinal))
+                .Run(owner, method).Select(v -> v.Text).ToArray()
+        }
     }
 
     private let assembly ManagedAssembly
@@ -122,11 +127,16 @@ internal class AsyncDiscipline {
         this.matchedAllowlistKeys = matchedAllowlistKeys
     }
 
-    private func Run() []AsyncDiagnostic {
+    private func Run(asyncOwner string? = nil, asyncMethod string? = nil) []AsyncDiagnostic {
         let findings = List[AsyncDiagnostic]()
+        var checkedAsyncBody = false
         for typeHandle in reader.TypeDefinitions {
             let typeDef = reader.GetTypeDefinition(typeHandle)
             let rawTypeName = assembly.TypeName(typeDef)
+            if asyncOwner != nil && (!stateMachines.TryGetValue(rawTypeName, out let origin) ||
+                origin.TypeName != asyncOwner || origin.MethodName != asyncMethod) {
+                continue
+            }
             let isAsyncStateMachine = typeNames.ImplementsInterface(
                 typeDef,
                 "System.Runtime.CompilerServices.IAsyncStateMachine"
@@ -141,6 +151,10 @@ internal class AsyncDiscipline {
                 let rawSignature = typeNames.FormatMethodSignature(methodDef)
                 let isMoveNext = isAsyncStateMachine &&
                     (rawMethodName == "MoveNext" || rawMethodName.EndsWith(".MoveNext", StringComparison.Ordinal))
+                if asyncOwner != nil {
+                    if !isMoveNext { continue }
+                    checkedAsyncBody = true
+                }
                 let site = ResolveLogicalSite(rawTypeName, rawMethodName, rawSignature, isMoveNext)
                 let siteKey = SiteKey(site)
                 let violations = List[string]()
@@ -166,6 +180,9 @@ internal class AsyncDiscipline {
                     AddDiagnostics(violations, findings, site, methodDef, isMoveNext)
                 }
             }
+        }
+        if asyncOwner != nil && !checkedAsyncBody {
+            throw InvalidOperationException("No async body for $asyncOwner::$asyncMethod in ${assembly.Name}.")
         }
         return findings.ToArray()
     }

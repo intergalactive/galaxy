@@ -961,7 +961,10 @@ func ForbiddenRequiredMembers(node JsonElement) List[string]? {
 
 internal data class StringMemberCondition(Discriminator string, Tag string, Member string)
 
-internal data class EventArrayVersion(Member string, ArrayName string, VersionSchema JsonElement, LegacyArray JsonElement)
+internal data class EventArrayVersion(Member string, ArrayName string, VersionSchema JsonElement, LegacyArray JsonElement) {
+    internal prop MarkerSchema JsonElement -> Field(Field(VersionSchema, "properties"), Member)
+    internal prop CurrentArray JsonElement -> Field(Field(VersionSchema, "properties"), ArrayName)
+}
 
 func VersionedEventArray(node JsonElement) EventArrayVersion? {
     let condition = Field(node, "if")
@@ -980,7 +983,7 @@ func VersionedEventArray(node JsonElement) EventArrayVersion? {
     let maximum = Field(version, "maximum")
     if Text(versioned, "type") != "object" || versioned.GetPropertyCount() != 3 ||
        versionedRequired.ValueKind != JsonValueKind.Array || !JsonElement.DeepEquals(required, versionedRequired) ||
-       scopedProperties.ValueKind != JsonValueKind.Object || scopedProperties.GetPropertyCount() != 1 ||
+       scopedProperties.ValueKind != JsonValueKind.Object || scopedProperties.GetPropertyCount() is not (1 or 2) ||
        Text(version, "type") != "integer" || version.GetPropertyCount() != 3 ||
        minimum.ValueKind != JsonValueKind.Number || !minimum.TryGetInt32(out _) ||
        maximum.ValueKind != JsonValueKind.Number || !JsonElement.DeepEquals(minimum, maximum) { return nil }
@@ -994,6 +997,11 @@ func VersionedEventArray(node JsonElement) EventArrayVersion? {
     if Text(legacy.Value, "type") != "array" || legacy.Value.GetPropertyCount() != 2 ||
        !RefArm(Field(legacy.Value, "items")) || Text(array, "type") != "array" ||
        !RefArm(Field(array, "items")) { return nil }
+    if scopedProperties.GetPropertyCount() == 2 {
+        let current = Field(scopedProperties, legacy.Name)
+        if Text(current, "type") != "array" || current.GetPropertyCount() != 2 ||
+           !RefArm(Field(current, "items")) { return nil }
+    }
     return EventArrayVersion(member, legacy.Name, versioned, legacy.Value)
 }
 

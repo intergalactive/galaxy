@@ -28,7 +28,7 @@ internal data class ConversationProjection(
     DurableOpenCanvases ImmutableDictionary[string, JsonElement],
     ToolSearchActivations ImmutableHashSet[string],
     PermissionRecovery ImmutableDictionary[string, JsonElement],
-    PendingToolCalls ImmutableDictionary[string, ImmutableList[ToolCall]],
+    PendingToolCalls ImmutableDictionary[ToolPairKey, PendingToolMatches],
     CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
@@ -47,7 +47,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, JsonElement].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
-            ImmutableDictionary[string, ImmutableList[ToolCall]].Empty,
+            ImmutableDictionary[ToolPairKey, PendingToolMatches].Empty,
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
@@ -99,11 +99,18 @@ internal class ConversationReducer {
                     ProjectionField.Text(data, "reasoningEffort"), ProjectionField.Text(data, "reasoningEffortModel"),
                     ProjectionField.Flag(data, "reasoningEffortManaged"), ProjectionField.Text(data, "reasoningSummary"),
                     ProjectionField.Get(data, "contextTier"), ProjectionField.Flag(data, "contextTierManaged")) }
+                case "session.model_change" when ProjectionField.Flag(data, "reasoningInvalidated") == true:
+                    state with { ChatMessages = state.ChatMessages.ConvertAll(message ->
+                        if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
+                            message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
+                        } else { message }) }
                 case "user.message": User(state, data, rejectRenderedAttachments)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start":
                     if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
                     else { state }
+                case "assistant.turn_end" when state.TurnOutput != nil &&
+                    state.TurnOutput.TurnId == ProjectionField.Text(data, "turnId"): state with { TurnOutput = nil }
                 case "assistant.message": Assistant(state, data, replay)
                 case "tool.execution_complete": CompleteTool(state, data)
                 case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
@@ -123,7 +130,10 @@ internal class ConversationReducer {
         private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {
             guard let display = ProjectionField.Text(data, "content") else { return state }
             let text = ProjectionField.Text(data, "transformedContent") ?? display
-            let source = ProjectionField.Text(data, "source") ?? ""
+            let sourceField = ProjectionField.Member(data, "source")
+            let decodedSource = ContractValidation.ReadString(sourceField)
+            let human = sourceField.ValueKind == JsonValueKind.Undefined || IsHumanSource(decodedSource)
+            let source = decodedSource ?? ProjectionField.DecodeString(sourceField) ?? ""
             let attribution = if source.StartsWith("skill-", StringComparison.Ordinal) {
                 MessageSource("skill", source.Substring(6))
             } else if source == "memory" { MessageSource("memory") }
@@ -133,12 +143,12 @@ internal class ConversationReducer {
             let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text, rejectRenderedAttachments),
                 ResponsesReasoning: ReadReasoningBaseline(data), Source: attribution)
             let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
-            let original = !string.IsNullOrWhiteSpace(display) && (IsHumanSource(source) ||
+            let original = !string.IsNullOrWhiteSpace(display) && (human ||
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
                 ChatMessages = state.ChatMessages.Add(message),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
-                AutoApprovalHumanUserMessages = if original && IsHumanSource(source) {
+                AutoApprovalHumanUserMessages = if original && human {
                     state.AutoApprovalHumanUserMessages.Add(entry)
                 } else { state.AutoApprovalHumanUserMessages }
             }
@@ -152,9 +162,9 @@ internal class ConversationReducer {
             } else { nil }
         }
 
-        private func IsHumanSource(source string) bool ->
-            source == "" || source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
-            source.StartsWith("schedule-", StringComparison.Ordinal)
+        private func IsHumanSource(source string?) bool ->
+            source != nil && (source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
+                source.StartsWith("schedule-", StringComparison.Ordinal))
 
         private func SystemContext(state ConversationProjection, data JsonElement) ConversationProjection {
             let role = ProjectionField.Text(data, "role")
@@ -178,6 +188,8 @@ internal class ConversationReducer {
 
         private func Assistant(state ConversationProjection, data JsonElement, replay bool) ConversationProjection {
             guard let rawText = ProjectionField.Text(data, "content") else { return state }
+            let turn = state.TurnOutput
+            let turnId = ProjectionField.Text(data, "turnId") ?? turn?.TurnId
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
@@ -195,11 +207,7 @@ internal class ConversationReducer {
                     let call = ReadCall(request, details, id)
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
-                    if call.Caller == nil {
-                        let prior = index.GetValueOrDefault(id)
-                        let pending = prior ?? ImmutableList[ToolCall].Empty
-                        index = index.SetItem(id, pending.Add(call))
-                    }
+                    index = ToolCompletionMatching.Issue(index, call, turnId)
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
                     let refusal = ProjectionField.Text(data, "refusal")
@@ -223,14 +231,13 @@ internal class ConversationReducer {
                 ToolCalls: if calls.Count == 0 { nil } else { calls.ToImmutable() },
                 ReasoningText: ProjectionField.Text(data, "reasoningText"),
                 ReasoningOpaque: ProjectionField.Text(data, "reasoningOpaque"),
+                Refusal: ProjectionField.Text(data, "refusal"),
                 ReasoningBlocks: reasoning, ServerTools: tools,
                 ApiCallId: ProjectionField.Text(data, "apiCallId"), ProviderId: ProjectionField.Text(data, "providerId"),
                 Phase: ProjectionField.Text(data, "phase"), EncryptedContent: ProjectionField.Text(data, "encryptedContent"),
                 ReasoningWireField: ProjectionField.Text(data, "reasoningWireField"), Citations: ProjectionField.Get(data, "citations"),
                 OutputTokens: ProjectionField.Int(data, "outputTokens"),
                 GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
-            let turn = state.TurnOutput
-            let turnId = ProjectionField.Text(data, "turnId")
             let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
@@ -249,6 +256,7 @@ internal class ConversationReducer {
             let arguments = ProjectionField.Member(request, "arguments")
             let truncated = ProjectionField.Flag(metadata, "argumentsTruncated") == true
             let missing = string.IsNullOrEmpty(rawName)
+            let originalArguments = ProjectionField.Text(metadata, "rawArguments")
             let customText = if custom { ProjectionField.DecodeString(arguments) } else { nil }
             if custom && arguments.ValueKind != JsonValueKind.Undefined && customText == nil && !missing && !truncated {
                 throw JsonException("Custom tool arguments must be a string.")
@@ -256,38 +264,48 @@ internal class ConversationReducer {
             let raw = if arguments.ValueKind == JsonValueKind.Undefined { if custom { "" } else { "{}" } }
                 else { customText ?? ProjectionField.Compact(arguments) }
             let failure = if missing {
-                let original = ProjectionField.Text(metadata, "rawArguments") ?? customText ??
+                let original = originalArguments ?? customText ??
                     (if arguments.ValueKind == JsonValueKind.Undefined { raw } else { arguments.GetRawText() })
-                InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", original)})
+                ToolArguments.MissingNameFailure(original)
             } else if truncated {
                 InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", name)})
+            } else if !custom && arguments.ValueKind == JsonValueKind.Null && originalArguments != nil {
+                // A failed function input retains diagnostics, not the cleared input used for native replay.
+                let detail = ProjectionField.Text(metadata, "argumentError") ?? "Expected a JSON object"
+                ToolArguments.AnthropicInputFailure(originalArguments, detail)
             } else { nil }
-            let input ToolInput = if custom { CustomInput(name, if truncated { "" } else { raw }) }
-                else { FunctionInput(name, if truncated { "{}" } else { raw }) }
+            let input ToolInput = if custom { CustomInput(name, if failure != nil { "" } else { raw }) }
+                else { FunctionInput(name, if failure != nil { "{}" } else { raw }) }
             let callerData = ProjectionField.Member(request, "caller")
             let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
-            return ToolCall(id, input, caller, PrecomputedFailure: failure)
+            return ToolCall(id, input, caller, PrecomputedFailure: failure, MissingName: missing,
+                ExecutionSuppressed: ProjectionField.Flag(metadata, "executionSuppressed") == true)
         }
 
         private func CompleteTool(state ConversationProjection, data JsonElement) ConversationProjection {
-            if !string.IsNullOrEmpty(ProjectionField.Text(data, "programToolCallId")) { return state }
+            if ProjectionField.Text(data, "programToolCallId") != nil { return state }
             guard let id = ProjectionField.Text(data, "toolCallId") else { return state }
             if ProjectionField.Flag(data, "isUserRequested") == true {
                 let content = ToolResultProjection.RenderUserShell(data, state.UserRequestedCommands.GetValueOrDefault(id))
                 return state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(MessageRole.User, content)),
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
-            if state.PendingToolCalls.TryGetValue(id, out let pending) {
-                let success = ProjectionField.Flag(data, "success") == true
-                // The tool phase emits precomputed failures before executable results.
-                let match = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success)
-                if success && match < 0 { return state }
-                let occurrence = Math.Max(0, match)
-                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
-                    ToolCallId: id, PairedCall: pending[occurrence])
-                let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
-                let remaining = pending.RemoveAt(occurrence)
-                let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
+            let callerData = ProjectionField.Member(data, "responses_caller")
+            var caller ProgramCaller? = nil
+            if callerData.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) {
+                guard let callerId = ProjectionField.Text(callerData, "callerId") else { return state }
+                if ProjectionField.Text(callerData, "type") != "program" { return state }
+                caller = ProgramCaller(callerId)
+            }
+            let key = ToolPairKey(id, caller?.CallerId)
+            if state.PendingToolCalls.TryGetValue(key, out let pending) {
+                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id, Caller: caller)
+                let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
+                    ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, state.ChatMessages)
+                if object.ReferenceEquals(remaining, pending) { return state }
+                let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
+                let index = if remaining.Groups.IsEmpty && remaining.SuppressedTurns.IsEmpty { state.PendingToolCalls.Remove(key) }
+                    else { state.PendingToolCalls.SetItem(key, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }
             return state

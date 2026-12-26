@@ -12,14 +12,16 @@ internal data class ResolvedModelPolicy(Slot ConfigurationSlot, Policy ModelPoli
 internal data class ModelClientCapabilities(
     AnthropicCacheControl bool, WebSocketResponsesDisabled bool, ProgrammaticToolCalling bool,
     ExplicitPromptCaching bool, CustomTools bool, ToolCallIds ToolCallIdStyle,
-    HostedWebSearch bool, GenericToolSearch bool, ResponsesTextOptions JsonElement?) {
+    HostedWebSearch bool, GenericToolSearch bool, ResponsesTextOptions JsonElement?,
+    MidConversationSystemMessages bool = false) {
 
     internal func AllowsHostedWebSearch(client string?) bool ->
         HostedWebSearch && client is (ClientKind.Responses or ClientKind.WebSocketResponses)
 
     shared {
         internal func Derive(id string, slot ConfigurationSlot, legacyProfile string?,
-                             slotPolicy ModelPolicy?, policy ModelPolicy) ModelClientCapabilities {
+                             slotPolicy ModelPolicy?, policy ModelPolicy,
+                             declaredCapabilities JsonElement = default(JsonElement)) ModelClientCapabilities {
             let key = slot.Key ?? ""
             let gpt = key.StartsWith("gpt-5", StringComparison.Ordinal) || IsGpt6(key)
             let kimi = key.StartsWith("kimi", StringComparison.Ordinal)
@@ -38,7 +40,21 @@ internal data class ModelClientCapabilities(
                 policy.ClientOptions.TryGetValue("responsesTextConfig", out let options) &&
                 options.ValueKind == JsonValueKind.Object { options } else { nil }
             return ModelClientCapabilities(cache, key == "gpt-5-mini", programmatic, explicitCaching, custom,
-                style, hosted, HasSupport(policy, "genericToolSearch"), text)
+                style, hosted, HasSupport(policy, "genericToolSearch"), text,
+                AllowsMidConversationSystemMessages(declaredCapabilities, policy))
+        }
+
+        private func AllowsMidConversationSystemMessages(declared JsonElement, policy ModelPolicy) bool {
+            let canonical = ReasoningPolicy.Capability(declared, "mid_conversation_system_messages")
+            if canonical.ValueKind is JsonValueKind.True or JsonValueKind.False { return canonical.ValueKind == JsonValueKind.True }
+            let alias = ReasoningPolicy.Capability(declared, "midConversationSystemMessages")
+            if alias.ValueKind is JsonValueKind.True or JsonValueKind.False { return alias.ValueKind == JsonValueKind.True }
+            if declared.ValueKind == JsonValueKind.Object && declared.TryGetProperty("midConversationSystemMessages", out let flat) &&
+                flat.ValueKind is (JsonValueKind.True or JsonValueKind.False) { return flat.ValueKind == JsonValueKind.True }
+            if policy.Supports.TryGetValue("mid_conversation_system_messages", out let builtIn) {
+                return builtIn.ValueKind == JsonValueKind.True
+            }
+            return HasSupport(policy, "midConversationSystemMessages")
         }
 
         private func IsGpt6(id string) bool -> id is ("gpt-6-astra" or "gpt-6-sol" or "gpt-6.1-sol" or

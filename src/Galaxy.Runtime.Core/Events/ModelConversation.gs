@@ -58,7 +58,7 @@ internal class ModelConversation {
                             let slot = ToolPairSlot(call)
                             slots.Add(slot)
                             issued[call] = slot
-                            if !call.UiOnly {
+                            if !call.UiOnly && ToolCompletionMatching.CanReceiveCompletion(call) {
                                 Enqueue(pending, ToolPairKey(call.Id, call.Caller?.CallerId), slot)
                             }
                         }
@@ -68,8 +68,8 @@ internal class ModelConversation {
                     var target ToolPairSlot? = nil
                     if let id = message.ToolCallId {
                         let key = ToolPairKey(id, message.Caller?.CallerId)
-                        if let call = message.PairedCall {
-                            target = issued.GetValueOrDefault(call)
+                        if message.PairedCall != nil {
+                            target = BoundSlot(issued, message, key)
                         } else {
                             target = NextPending(pending, key)
                         }
@@ -88,10 +88,11 @@ internal class ModelConversation {
             for i in unmatched {
                 let result = history[i]
                 if let id = result.ToolCallId {
-                    let slot = if let call = result.PairedCall {
-                        issued.GetValueOrDefault(call)
+                    let key = ToolPairKey(id, result.Caller?.CallerId)
+                    let slot = if result.PairedCall != nil {
+                        BoundSlot(issued, result, key)
                     } else {
-                        NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true)
+                        NextPending(pending, key, requireEmpty: true)
                     }
                     if slot != nil {
                         let provisional = result.ReplayPlaceholder || result.PrecomputedPlaceholder
@@ -172,6 +173,14 @@ internal class ModelConversation {
             default: true
         }
 
+        private func BoundSlot(issued Dictionary[ToolCall, ToolPairSlot], result CanonicalMessage, key ToolPairKey) ToolPairSlot? {
+            let call = result.PairedCall!!
+            if call.Id != key.Id || call.Caller?.CallerId != key.CallerId { return nil }
+            // A local placeholder may pair with a suppressed call to satisfy the native tool protocol.
+            if !ToolCompletionMatching.CanReceiveCompletion(call) && !result.Synthetic && !result.PrecomputedPlaceholder { return nil }
+            return issued.GetValueOrDefault(call)
+        }
+
         private func Enqueue(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey, slot ToolPairSlot) {
             if !index.TryGetValue(key, out var queue) {
                 queue = Queue[ToolPairSlot]()
@@ -191,14 +200,19 @@ internal class ModelConversation {
         }
 
         internal func Write(writer Utf8JsonWriter, state ConversationProjection,
-                            requestOnly IReadOnlyList[CanonicalMessage]? = nil) {
+                            requestOnly IReadOnlyList[CanonicalMessage]? = nil, options HistoryPreparationOptions? = nil) {
             var history = state.ChatMessages
             if requestOnly != nil {
                 history = history.AddRange(requestOnly.Select(message -> message with { Durability = MessageDurability.RequestOnly }))
             }
+            let prefix = state.SystemContextMessages.OrderBy(entry -> if entry.Key.Role == MessageRole.System { 0 } else { 1 })
+                .ThenBy(entry -> entry.Key.Name, StringComparer.Ordinal)
+            if options != nil {
+                HistoryPreparation.WriteMessages(writer, history.InsertRange(0, prefix.Select(slot -> slot.Value.Message)), options)
+                return
+            }
             writer.WriteStartArray()
-            for slot in state.SystemContextMessages.OrderBy(entry -> if entry.Key.Role == MessageRole.System { 0 } else { 1 })
-                .ThenBy(entry -> entry.Key.Name, StringComparer.Ordinal) {
+            for slot in prefix {
                 CanonicalMessageJson.Write(writer, slot.Value.Message, modelVisible: true)
             }
             for message in RepairToolPairs(history).Messages {

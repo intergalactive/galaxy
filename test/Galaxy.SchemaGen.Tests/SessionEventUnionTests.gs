@@ -679,7 +679,7 @@ public class SessionEventUnionTests {
                 "    \"RequiredLabel\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/SharedLabel\"}],\"required\":[\"label\"],\"properties\":{}},\n" +
                 "    \"Category\":{\"type\":\"string\",\"x-extensible-enum\":[\"known\"]},\n" +
                 "    \"BuilderCheckData\": {\"type\":\"object\",\"required\":[\"count\",\"child\"],\"properties\":{\n" +
-                "      \"count\":{\"type\":[\"integer\",\"null\"]},\n" +
+                "      \"count\":{\"type\":[\"integer\",\"null\"],\"minimum\":1,\"maximum\":1},\n" +
                 "      \"child\":{\"anyOf\":[{\"$$ref\":\"#/definitions/Child\"},{\"type\":\"null\"}]},\n" +
                 "      \"category\":{\"anyOf\":[{\"$$ref\":\"#/definitions/Category\"},{\"type\":\"null\"}]},\n" +
                 "      \"groups\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Child\"}}}},\n" +
@@ -784,6 +784,8 @@ public class SessionEventUnionTests {
                 "    groups[0][\"g\"][0].Amount = 0\n" +
                 "    let _ = TestBuilderCheckEventBuilder(nil, nil).WithGroups(groups).BuildRawData()\n" +
                 "    let tag = \"test.builder_check\"\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":1.0,\\\"child\\\":null}\")).IsValid, \"required nullable fixed integer accepts the matching number\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":2,\\\"child\\\":null}\")).IsValid, \"required nullable fixed integer rejects other numbers\")\n" +
                 "    let builderPrefix = \"{\\\"count\\\":null,\\\"child\\\":null,\"\n" +
                 "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"optionalLabel\\\":{\\\"label\\\":null},\\\"requiredLabel\\\":{\\\"label\\\":\\\"ok\\\"}}\")).IsValid, \"optional null in the same ref remains allowed\")\n" +
                 "    let nullLabel = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"requiredLabel\\\":{\\\"label\\\":null}}\"))\n" +
@@ -953,6 +955,7 @@ public class SessionEventUnionTests {
     }
 
     @Fact
+    @Trait("Cost", "NativeParity")
     public async func ProductionLifecycleEventsRoundTripAndValidateUnderNativeAotWithZeroWarnings() Task {
         let repoRoot = RepoPaths.FindRepoRoot()
         let contractsProject = Path.Combine(repoRoot, "src", "Galaxy.Contracts", "Galaxy.Contracts.gsproj")

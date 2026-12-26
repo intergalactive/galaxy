@@ -431,6 +431,24 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "UnknownToolCatalogTextsAndRecognizerNormalizeEqual"
   },
+  "S05-003": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
+  "S05-004": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
+  "S05-005": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
   "S05-006": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
@@ -442,6 +460,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.Protocol.SendQueueTests",
     "testMethod": "PromptErrorUsesExactInterfaceText"
+  },
+  "S05-008": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+  },
+  "S05-009": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
   },
   "S05-033": {
     "sliceId": "P01.14",
@@ -460,6 +490,30 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
+  },
+  "S06-024": {
+    "sliceId": "P03.72",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.NamedProviderTests",
+    "testMethod": "GatedNamedProviderWarnsOnceAndSkipsItsModels"
+  },
+  "S06-062": {
+    "sliceId": "P03.72",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.NamedProviderTests",
+    "testMethod": "GatedNamedProviderWarnsOnceAndSkipsItsModels"
+  },
+  "S06-084": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.AnthropicRequestTests",
+    "testMethod": "UserPartsAndSchemaKeepOrderAndExactFallbacks"
+  },
+  "S06-085": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.AnthropicRequestTests",
+    "testMethod": "UserPartsAndSchemaKeepOrderAndExactFallbacks"
   },
   "S06-087": {
     "sliceId": "P03.22",
@@ -575,6 +629,12 @@
     "testType": "Galaxy.Base.Tests.PersistenceTests",
     "testMethod": "NoNamedSourceUsesExactDiagnosticAndWritesNothing"
   },
+  "S13-005": {
+    "sliceId": "P03.20",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "TlsVersionRejectionStopsTheRunWithATypedSessionError"
+  },
   "S14-018": {
     "sliceId": "P24.25",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -610,6 +670,12 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
+  },
+  "S16-011": {
+    "sliceId": "P03.81",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "CallbackCannotReenterCreateThatDependsOnItsInitialization"
   },
   "S16-012": {
     "sliceId": "P02.17",
@@ -694,6 +760,18 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
+  },
+  "S18-007": {
+    "sliceId": "P03.61",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.UserMessageTemplateTests",
+    "testMethod": "SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy"
+  },
+  "S18-008": {
+    "sliceId": "P03.61",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.UserMessageTemplateTests",
+    "testMethod": "SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy"
   },
   "S18-009": {
     "sliceId": "P03.43",
@@ -820,6 +898,12 @@
     "testAssembly": "Galaxy.Architecture.Tests",
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
+  },
+  "SX-010": {
+    "sliceId": "P03.38",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "NoModelFailsBeforeAnyHttp"
   },
   "SX-013": {
     "sliceId": "P03.42",

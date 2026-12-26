@@ -133,7 +133,7 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   fixture schema bundle (`conformance/selftest/schema/bundle.json`), and
   self-test scenarios (`conformance/selftest/scenarios/`) strictly under
   `conformance/selftest/`. Invoke them via `Galaxy.Conformance.Runner selftest`;
-  never register them in `conformance/manifests/` or `conformance/coverage.json`.
+  never register them in `conformance/manifests/` or `conformance/coverage/`.
   The self-test driver settles pending calls on transport loss, but does not
   spawn a replacement until it has observed the prior process exit. Once
   recovery is exhausted, new calls report `recoveryFailed`. A pending step can
@@ -173,7 +173,7 @@ dotnet run --project conformance/runner -c Release --no-build -- selftest \
   under CI load compared to `FileSystemWatcher` combined with a bounded async
   wait.
 - **Adding self-test scenarios to `conformance/scenarios/`:** Would pollute
-  SDK manifests and `coverage.json` with non-SDK fixture coverage.
+  SDK manifests and coverage fragments with non-SDK fixture coverage.
 
 ## Consequences
 

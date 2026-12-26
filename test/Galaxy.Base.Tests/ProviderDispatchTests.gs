@@ -16,6 +16,7 @@ import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Net
@@ -24,11 +25,130 @@ import System.Net.Sockets
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
+
+    @Theory
+    @InlineData(false, nil)
+    @InlineData(true, nil)
+    @InlineData(true, "api-key-fixture")
+    public func NoModelFailsBeforeAnyHttp(configured bool, apiKey string?) {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let unconfigured = engine.OpenSession(CancellationToken.None,
+            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\"}"), suppressStart: true)
+        using let registry = if configured {
+            Registry(key, ProviderConfig{ApiKey: apiKey})
+        } else { ProviderRegistry(Array.Empty[ProviderInstance]()) }
+        let selection = if configured {
+            ModelSelection.Resolve(ModelCatalog.BuiltIn, true, singleProvider: registry.Resolve(key))
+        } else { unconfigured.ModelSelection }
+        let noProvider = InterfaceStrings.Format("SX-010")
+        Assert.Equal("No model provider is configured. Supply provider configuration in the session or client options, or name a config source that contains providers.json.", noProvider)
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let _ = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        })
+        Assert.Equal(if apiKey == nil { noProvider } else { "Providers require an explicit model." }, error.Message)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Fact
+    public async func LoopbackOpenAiNeedsNoCredential() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:8000/v1/", ModelId: "claude-sonnet-5-5"})
+        let selection = ModelSelection.Resolve(ModelCatalog.BuiltIn, true,
+            availableModels: registry.ListModels())
+        Assert.Equal("claude-sonnet-5.5", selection.Model)
+        using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        let body = JsonElement.Parse("{\"model\":\"claude-sonnet-5.5\"}")
+        using let response = await turn.PrepareAttempt(body).OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal("http://127.0.0.1:8000/v1/chat/completions", request.Url.ToString())
+        Assert.False(request.Headers.ContainsKey("authorization"))
+        Assert.Equal("text/event-stream", request.Headers["accept"])
+        Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
+    }
+
+    @Theory
+    @InlineData(nil, "default", "second", "claude-sonnet-5-5")
+    @InlineData("first/claude-sonnet-4.6", "config", "first", "first-deployment")
+    @InlineData("second/claude-sonnet-5-5", "client", "second", "claude-sonnet-5-5")
+    @InlineData("first/claude-sonnet-4.6", "session", "first", "first-deployment")
+    public async func DispatchUsesTheSelectedProvidersEndpointAndWireModel(requested string?, source string,
+                                                                           owner string, wireModel string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("first", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://first.invalid", ApiKey: "first-fixture",
+                ModelId: "claude-sonnet-4.6", WireModel: "first-deployment"
+            }, redaction, _ -> {})),
+            ProviderInstance("second", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://second.invalid", ApiKey: "second-fixture",
+                ModelId: "claude-sonnet-5-5"
+            }, redaction, _ -> {}))
+        })
+        let selection = ModelSelection.Resolve(ModelCatalog.BuiltIn, true, availableModels: registry.ListModels(),
+            sessionModel: if source == "client" { requested } else { nil },
+            persistedModel: if source == "session" { requested } else { nil },
+            configModel: if source == "config" { requested } else { nil })
+        Assert.Equal(source, selection.Source)
+        let selectedId = requested ?? "claude-sonnet-5.5"
+        Assert.Equal(selectedId, selection.Model)
+        using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        Assert.Equal(selectedId, turn.Model.SelectionId)
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal("https://$owner.invalid/v1/messages", request.Url.AbsoluteUri)
+        Assert.Equal("$owner-fixture", request.Headers["x-api-key"])
+        Assert.Equal(wireModel, JsonElement.Parse(request.Body).GetProperty("model").GetString())
+    }
+
+    @Theory
+    @InlineData("client")
+    @InlineData("session")
+    @InlineData("config")
+    public async func ReselectingTheCanonicalDefaultKeepsTheOfferingAndWireId(source string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("first", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://first.invalid", ApiKey: "first-fixture",
+                ModelId: "claude-sonnet-5-5"
+            }, redaction, _ -> {})),
+            ProviderInstance("second", ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), BaseUrl: "https://second.invalid", ApiKey: "second-fixture",
+                ModelId: "claude-sonnet-5.5"
+            }, redaction, _ -> {}))
+        })
+        let catalog = ModelCatalog.BuiltIn
+        let chosen = ModelSelection.Resolve(catalog, true, availableModels: registry.ListModels())
+        Assert.Equal("default", chosen.Source)
+        Assert.Equal("claude-sonnet-5.5", chosen.Model)
+        let selection = ModelSelection.Resolve(catalog, true,
+            sessionModel: if source == "client" { chosen.Model } else { nil },
+            persistedModel: if source == "session" { chosen.Model } else { nil },
+            configModel: if source == "config" { chosen.Model } else { nil })
+        Assert.Equal(source, selection.Source)
+        using let turn = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
+        Assert.Equal(chosen.Model, turn.Model.SelectionId)
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal("https://first.invalid/v1/messages", request.Url.AbsoluteUri)
+        Assert.Equal("first-fixture", request.Headers["x-api-key"])
+        Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
+    }
 
     @Fact
     public func OfflineCatalogKeepsDeniedRowsWithoutHttp() {
@@ -140,7 +260,10 @@ public class ProviderDispatchTests {
             ["x-ReQuEsT-Id"] = "configured-id", [credentialHeader.ToUpperInvariant()] = "configured-credential",
             ["x-stainless-lang"] = "forbidden", ["TRACEPARENT"] = "forbidden"
         }
-        if type == "anthropic" { configured.Add("Anthropic-Version", "configured-version") }
+        if type == "anthropic" {
+            configured.Add("Anthropic-Version", "2026-10-21")
+            configured.Add("Anthropic-Beta", "mid-conversation-tool-changes-2026-07-01")
+        }
         let config = ProviderConfig{
             Type: ProviderConfigType(type), BaseUrl: "https://provider.invalid/prefix/?deployment=fixture",
             ApiKey: "fixture-key", BearerToken: if type == "openai" { "fixture-token" } else { nil },
@@ -164,10 +287,10 @@ public class ProviderDispatchTests {
             FetchHeader("Accept", "application/fixture"), FetchHeader("content-length", "bogus"),
             FetchHeader("content-TYPE", "application/fixture"),
             FetchHeader(credentialHeader.ToUpperInvariant(), "per-call")}
-        let betas = if type == "anthropic" { []string{"fixture-beta-one", "fixture-beta-two"} } else { Array.Empty[string]() }
         let attempt = turn.PrepareAttempt(JsonElement.Parse("{\"stream\":true}"),
-            if type == "anthropic" { extras.Append(FetchHeader("authorization", "per-call")) } else { extras.AsEnumerable() },
-            messagesBetas: betas)
+            if type == "anthropic" { extras.Append(FetchHeader("authorization", "per-call"))
+                .Append(FetchHeader("anthropic-version", "2026-10-21"))
+                .Append(FetchHeader("anthropic-beta", "mid-conversation-tool-changes-2026-07-01")) } else { extras.AsEnumerable() })
         Assert.Equal(owned.Length, warnings.Count)
         for name in owned {
             Assert.Contains("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.", warnings)
@@ -200,7 +323,7 @@ public class ProviderDispatchTests {
         Assert.True(process.Logging.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
         await using let first = engine.OpenSession(CancellationToken.None,
-            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\"}}"),
+            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\",\"baseUrl\":\"https://api.openai.com/v1\"}}"),
             suppressStart: true)
         await using let second = engine.OpenSession(CancellationToken.None,
             sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"second\"," +
@@ -345,22 +468,23 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("claude-fable-5.1")
-    @InlineData("claude-fable-5-1")
-    @InlineData("claude-fable-5.2")
-    @InlineData("claude-fable-5-2")
-    @InlineData("claude-fable-5-2-20261130")
-    @InlineData("claude-opus-5.5")
-    @InlineData("claude-opus-5-5")
-    @InlineData("claude-opus-5.5-20261130")
-    @InlineData("claude-sonnet-5.5")
-    @InlineData("claude-sonnet-5-5")
-    public async func UnsupportedClaudeForcedChoicesFailBeforeConversion(model string) Task {
+    @InlineData("claude-fable-5.1", "fixture-deployment")
+    @InlineData("claude-fable-5-1", "fixture-deployment")
+    @InlineData("claude-fable-5.2", "fixture-deployment")
+    @InlineData("claude-fable-5-2", "fixture-deployment")
+    @InlineData("claude-fable-5-2-20261130", "fixture-deployment")
+    @InlineData("claude-opus-5.5", "fixture-deployment")
+    @InlineData("claude-opus-5-5", "fixture-deployment")
+    @InlineData("claude-opus-5.5-20261130", "fixture-deployment")
+    @InlineData("claude-sonnet-5.5", "fixture-deployment")
+    @InlineData("claude-sonnet-5-5", "fixture-deployment")
+    @InlineData("claude-sonnet-4.6", "claude-sonnet-5-5")
+    public async func UnsupportedForcedChoiceFailsLocallyWithoutSending(model string, wireModel string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
-            ModelId: model, WireModel: "fixture-deployment"})
+            ModelId: model, WireModel: wireModel})
         let converter = RecordingConverter()
         let expected = InterfaceStrings.Format(StringKeys.S06_093)
         for choice in []string{"\"required\"", "{\"type\":\"any\"}", "{\"type\":\"tool\",\"name\":\"read\"}"} {
@@ -377,20 +501,68 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("claude-opus-5.6", "{\"type\":\"any\"}")
-    @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}")
-    @InlineData("claude-opus-5.5", "{\"type\":\"auto\"}")
-    public async func ClaudePreservesSupportedToolChoices(model string, choice string) Task {
+    @InlineData("claude-opus-5.6", "\"required\"", "{\"type\":\"any\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "{\"type\":\"tool\",\"name\":\"read\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}", "{\"type\":\"tool\",\"name\":\"render\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}", "{\"type\":\"tool\",\"name\":\"read\"}")
+    @InlineData("claude-opus-5.5", "\"auto\"", "{\"type\":\"auto\"}")
+    @InlineData("claude-sonnet-5.5", "\"none\"", "{\"type\":\"none\"}")
+    public async func SupportedToolChoicesKeepWireMapping(model string, choice string, expected string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
-        using let turn = Turn(fetch, registry, key, fixtureAgent, model)
-        let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"}],\"tool_choice\":" + choice + "}")
-        let attempt = turn.PrepareAttempt(request)
-        using let response = await attempt.OpenAsync(CancellationToken.None)
-        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
-        Assert.Equal(choice, body.GetProperty("tool_choice").GetRawText())
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        for hint in []string{"", ",\"parallel_tool_calls\":true", ",\"parallel_tool_calls\":false"} {
+            let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"},{\"type\":\"custom\",\"name\":\"render\"}]," +
+                "\"tool_choice\":$choice$hint}")
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(handler.Requests[handler.Requests.Count - 1].Body)
+            let shape = if hint.EndsWith(":false", StringComparison.Ordinal) && choice != "\"none\"" {
+                expected.Substring(0, expected.Length - 1) + ",\"disable_parallel_tool_use\":true}"
+            } else { expected }
+            Assert.Equal(shape, body.GetProperty("tool_choice").GetRawText())
+        }
+    }
+
+    @Theory
+    @InlineData("\"required\"", "any", "", nil, nil)
+    @InlineData("{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "tool", "", nil, nil)
+    @InlineData("\"auto\"", "auto", "", nil, "enabled")
+    @InlineData("\"required\"", nil, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}", nil, nil)
+    @InlineData("{\"type\":\"tool\",\"name\":\"read\"}", nil, ",\"requestOptions\":{\"thinkingBudget\":1024}", nil, nil)
+    @InlineData("\"required\"", nil, "", "low", nil)
+    public async func AnthropicForcedChoiceSuppressesDefaultManualThinkingAndRejectsExplicitRequests(
+        choice string, wireChoice string?, controls string, effort string?, thinking string?) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let model = if effort == nil { "claude-haiku-4.5" } else { "claude-opus-4.6" }
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"adaptive_thinking\":false}}")})
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/$model", model, model, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        let request = JsonElement.Parse("{\"temperature\":0.5,\"max_tokens\":1000,\"tools\":[{\"name\":\"read\"}]," +
+            "\"tool_choice\":$choice$controls}")
+        let reasoning = ProviderReasoningOptions(ReasoningPolicy.ParseEffort(effort))
+        if wireChoice == nil {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+                let _ = turn.PrepareAttempt(request, reasoning: reasoning)
+            })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Equal(0, handler.Attempts)
+            return
+        }
+        using let response = await turn.PrepareAttempt(request, reasoning: reasoning).OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        let selected = body.GetProperty("tool_choice")
+        Assert.Equal(wireChoice, ProjectionField.Text(selected, "type"))
+        if wireChoice == "tool" { Assert.Equal("read", ProjectionField.Text(selected, "name")) }
+        Assert.Equal(thinking, ProjectionField.Text(ProjectionField.Member(body, "thinking"), "type"))
+        Assert.Equal(if thinking == nil { 1000 } else { 1025 }, body.GetProperty("max_tokens").GetInt32())
+        Assert.Equal(if thinking == nil { 0.5 } else { 1.0 }, body.GetProperty("temperature").GetDouble())
     }
 
     @Theory
@@ -576,37 +748,100 @@ public class ProviderDispatchTests {
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
             ModelCapabilities: JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[\"none\",\"low\"]}}")})
-        let converter = RecordingConverter((request JsonElement) -> {
-            let assistant = CanonicalMessageJson.Read(request.GetProperty("messages")[0])
-            using let buffer = MemoryStream()
-            using let writer = Utf8JsonWriter(buffer)
-            writer.WriteStartObject()
-            writer.WritePropertyName("tools")
-            request.GetProperty("tools").WriteTo(writer)
-            writer.WriteStartArray("messages")
-            writer.WriteStartObject()
-            writer.WriteString("role", "assistant")
-            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, assistant))
-            writer.WriteEndObject()
-            writer.WriteEndArray()
-            writer.WriteEndObject()
-            writer.Flush()
-            return JsonElement.Parse(buffer.ToArray())
-        })
         using let turn = fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2",
-            "gpt-5.2", 42.0, _ -> converter, userAgent: fixtureAgent)
+            "gpt-5.2", 42.0, _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
         let block = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
         let request = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"reasoningBlocks\":" +
             "{\"provider\":\"anthropic-messages\",\"blocks\":[],\"orderedBlocks\":[" + block + "]}}]," +
             "\"tools\":[{\"function\":{\"name\":\"keep\"}},{\"function\":{\"name\":\"drop\"}}]}")
         let allowed = HashSet[string](StringComparer.Ordinal){"keep"}
-        let attempt = turn.PrepareAttempt(request, nil, allowed, nil, ProviderAttemptMode.Generation,
-            nil, false, CatalogEffort.None, nil)
+        let attempt = turn.PrepareAttempt(request, allowedTools: allowed, reasoning: ProviderReasoningOptions(CatalogEffort.None))
         using let response = await attempt.OpenAsync(CancellationToken.None)
         let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
         Assert.Equal("disabled", sent.GetProperty("thinking").GetProperty("type").GetString())
-        Assert.Equal("keep", Assert.Single(sent.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+        Assert.Equal("keep", Assert.Single(sent.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
         Assert.Equal(block, sent.GetProperty("messages")[0].GetProperty("content")[0].GetRawText())
+    }
+
+    @Theory
+    @InlineData(true, true)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally(signedFirst bool, nextUser bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let signed = "{\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+            "\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let plain = "{\"role\":\"assistant\",\"content\":\"plain reply\"}"
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let history = if signedFirst { "$signed,$plain,$result" } else { "$plain,$signed,$result" }
+        let next = if nextUser { ",{\"role\":\"user\",\"content\":\"continue\"}" } else { "" }
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"read\"},$history$next],\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let makeTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if !signedFirst || !nextUser {
+            let client = ProviderModelClient(_ -> makeTurn(), _ -> request, FailingReader())
+            let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            let expected = if signedFirst {
+                "Anthropic manual thinking cannot continue: plain assistant text after a signed tool result would prefill the response."
+            } else {
+                "Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay."
+            }
+            Assert.Equal(expected, outcome.Message)
+            Assert.Equal(0, handler.Attempts)
+            return
+        }
+        using let turn = makeTurn()
+        using let response = await turn.PrepareAttempt(turn.PrepareHistory(request, nil)).OpenAsync(CancellationToken.None)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        let messages = sent.GetProperty("messages")
+        Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        Assert.Equal(5, messages.GetArrayLength())
+        Assert.Equal("[$thinking,$tool]", messages[1].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", messages[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+        Assert.Equal("plain reply", messages[3].GetProperty("content")[0].GetProperty("text").GetString())
+        Assert.Equal("user", messages[4].GetProperty("role").GetString())
+    }
+
+    @Theory
+    @InlineData("missing")
+    @InlineData("separated")
+    @InlineData("duplicate")
+    public async func ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending(kind string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let suffix = switch kind {
+            case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
+            case "duplicate": ",$result,$result"
+            default: ""
+        }
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"read\"},{\"role\":\"assistant\",\"content\":null," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
+            "\"thinking\":\"read first\",\"signature\":\"sig\"}]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}$suffix]," +
+            "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent), _ -> request, FailingReader())
+        let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
+        Assert.Equal("configuration_failure", outcome.ResultClass)
+        Assert.Equal("Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.",
+            outcome.Message)
+        Assert.Equal(0, handler.Attempts)
     }
 
     @Fact
@@ -620,8 +855,154 @@ public class ProviderDispatchTests {
         let request = JsonElement.Parse("{\"system\":$system,\"max_tokens\":42.0}")
         let attempt = turn.PrepareAttempt(request)
         using let response = await attempt.OpenAsync(CancellationToken.None)
-        Assert.Equal[uint8](Encoding.UTF8.GetBytes("{\"system\":$system,\"max_tokens\":42,\"stream\":true}"),
+        Assert.Equal[uint8](Encoding.UTF8.GetBytes("{\"system\":$system,\"max_tokens\":42,\"model\":\"fixture\",\"stream\":true}"),
             Assert.Single(handler.Requests).BodyBytes)
+    }
+
+    @Fact
+    public async func AnthropicConverterUsesThePlannedRouteAndDispatcher() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelId: "claude-sonnet-5.5", WireModel: "claude-sonnet-5-5"})
+        using let turn = fetch.CreateProviderTurn(registry, key, "claude-sonnet-5.5", "claude-sonnet-5.5", "claude-sonnet-5.5", 42.0,
+            kind -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-5.5\",\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"call\"," +
+            "\"content\":[{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\"," +
+            "\"title\":\"Report\",\"citations\":true}}]}]}")
+        let preview = JsonElement.Parse(turn.SerializeRequest(request))
+        Assert.Equal("claude-sonnet-5-5", preview.GetProperty("model").GetString())
+        let attempt = turn.PrepareAttempt(request)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal("claude-sonnet-5-5", body.GetProperty("model").GetString())
+        Assert.True(body.GetProperty("stream").GetBoolean())
+        let document = body.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("content")[0]
+        Assert.Equal("document", document.GetProperty("type").GetString())
+        Assert.Equal("Report", document.GetProperty("title").GetString())
+        Assert.True(document.GetProperty("citations").GetProperty("enabled").GetBoolean())
+    }
+
+    @Theory
+    @InlineData("claude-fable-5", true, false, "updates", false)
+    @InlineData("claude-fable-5.1", true, false, "updates", true)
+    @InlineData("claude-sonnet-5-5", false, false, "summarized", true)
+    @InlineData("claude-fable-5.1", true, true, "updates", false)
+    @InlineData("claude-haiku-5.5", true, false, nil, false)
+    public async func AnthropicBetasFollowOnlyTheSentThinkingFields(id string, updates bool, rejected bool,
+                                                                   display string?, binding bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let flags = SessionFeatureFlags(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", updates))
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"}, flags: flags)
+        let openTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/$id", id, id, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if rejected {
+            using let first = openTurn()
+            first.RecordThinkingBindingRejection()
+        }
+        using let turn = openTurn()
+        let request = JsonElement.Parse("{}")
+        using let response = await turn.PrepareAttempt(request,
+            reasoning: ProviderReasoningOptions(DisableThinking: display == nil)).OpenAsync(CancellationToken.None)
+        let observed = Assert.Single(handler.Requests)
+        let wire = JsonElement.Parse(observed.BodyBytes)
+        let thinking = wire.GetProperty("thinking")
+        Assert.Equal(display, ProjectionField.Text(thinking, "display"))
+        let block = ProjectionField.Member(thinking, "block_binding")
+        Assert.Equal(if binding { "drop_block" } else { nil }, ProjectionField.Text(block, "prefix_mismatch_behavior"))
+        let expected = List[string]()
+        if binding { expected.Add("thinking-binding-controls-2026-08-01") }
+        if display == "updates" { expected.Add("thinking-display-updates-2026-08-18") }
+        Assert.Equal("2023-06-01", observed.Headers["anthropic-version"])
+        Assert.Equal(expected.Count != 0, observed.Headers.TryGetValue("anthropic-beta", out let beta))
+        if expected.Count != 0 { Assert.Equal(string.Join(",", expected), beta) }
+    }
+
+    @Theory
+    @InlineData("", 4096, 4096)
+    @InlineData("\"maxOutputTokens\":100000,", 100000, 64000)
+    public async func NamedAnthropicTurnUsesCatalogOutputLimitThenPolicyCap(direct string, catalogLimit int32, wireLimit int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",$direct" +
+            "\"capabilities\":{\"limits\":{\"max_output_tokens\":4096}}}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let model = Assert.Single(session.Providers.ListModels())
+        Assert.Equal(int64(catalogLimit), model.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Theory
+    @InlineData(4096, 4096)
+    @InlineData(0, 64000)
+    public async func AnthropicTurnReadsDeclaredOutputLimitDespiteNullPromptLimit(declared int32, expected int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let model = "claude-sonnet-5.5"
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelId: model, ModelCapabilities: JsonElement.Parse(
+                "{\"limits\":{\"max_output_tokens\":$declared,\"max_prompt_tokens\":null}}")})
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/$model", model, model, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(expected, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Theory
+    @InlineData(4096, 100000, true, 100000)
+    @InlineData(4096, 1024, true, 1024)
+    @InlineData(4096, 0, false, 0)
+    public async func AnthropicExplicitGenerationLimitTakesPrecedenceWithoutChangingCacheKeepAlive(catalogLimit int32,
+                                                      requested int32, generation bool, wireLimit int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",\"maxOutputTokens\":$catalogLimit}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        let mode = if generation { ProviderAttemptMode.Generation } else { ProviderAttemptMode.MessagesCacheKeepAlive }
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[],\"max_tokens\":$requested}"), mode: mode)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(generation, wire.GetProperty("stream").GetBoolean())
+        Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Fact
+    public async func AnthropicTurnUsesTheCatalogLimitSynthesizedFromTheNamedProvider() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"claude-sonnet-5.5\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"," +
+            "\"modelId\":\"claude-sonnet-5.5\",\"maxOutputTokens\":4096}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let model = Assert.Single(session.Providers.ListModels())
+        Assert.Equal("x/claude-sonnet-5.5", model.Entry.Id)
+        Assert.Equal(4096L, model.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(4096, wire.GetProperty("max_tokens").GetInt32())
     }
 
     @Theory
@@ -697,10 +1078,14 @@ public class ProviderDispatchTests {
             ServerKind: if server == nil { nil } else { ProviderConfigServerKind(server) },
             ModelCapabilities: JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[\"none\",\"low\"]}}")
         })
-        using let turn = Turn(fetch, registry, key, fixtureAgent, if server == nil { "gpt-5.2" } else { "fixture" })
+        using let turn = if provider == "anthropic" {
+            fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2", "gpt-5.2", 42.0,
+                _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        } else { Turn(fetch, registry, key, fixtureAgent, if server == nil { "gpt-5.2" } else { "fixture" }) }
         Assert.True(turn.Policy.Reasoning.AllowedEfforts.Contains(CatalogEffort.None))
         let input = if provider == "anthropic" {
-            "{\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"none\",\"other\":true},\"reasoning_effort\":\"none\"}"
+            "{\"thinking\":{\"type\":\"adaptive\"},\"response_format\":{\"type\":\"json_schema\"," +
+                "\"json_schema\":{\"schema\":{\"type\":\"object\"}}},\"reasoning_effort\":\"none\"}"
         } else if server == "llama-server" {
             "{\"reasoning_effort\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":true,\"other\":true}}"
         } else { "{\"reasoning_effort\":\"none\"}" }
@@ -709,7 +1094,9 @@ public class ProviderDispatchTests {
         switch field {
             case "thinking": {
                 Assert.Equal("{\"type\":\"disabled\"}", body.GetProperty("thinking").GetRawText())
-                Assert.Equal("{\"other\":true}", body.GetProperty("output_config").GetRawText())
+                let output = body.GetProperty("output_config")
+                Assert.False(output.TryGetProperty("effort", out _))
+                Assert.Equal("object", output.GetProperty("format").GetProperty("schema").GetProperty("type").GetString())
             }
             case "think": Assert.False(body.GetProperty("think").GetBoolean())
             case "chat_template_kwargs": {
@@ -747,8 +1134,6 @@ public class ProviderDispatchTests {
         let key = Key(provider)
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
         let converter = RecordingConverter()
-        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
-            _ -> converter, userAgent: fixtureAgent)
         let session = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
@@ -763,21 +1148,60 @@ public class ProviderDispatchTests {
         let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", reply), CancellationToken.None)
         using let admitted = core.AdmitRun()!!
         using let conversation = admitted.BeginConversation()
-        let option = "{ \"nested\" : [\"\\udc00\", 3.00] }"
-        let input = ProviderModelClient.WithConversation(JsonElement.Parse("{\"opaqueOption\":$option}"), conversation)
-        let attempt = turn.PrepareAttempt(input)
-        using let response = await attempt.OpenAsync(CancellationToken.None)
-        let marker = converter.LastRequest.GetProperty("messages")[0]
+        let option = "{ \"nested\" : [\"\\udc00\", 3.00], \"deep\" : $opaque }"
+        let input = JsonElement.Parse("{\"opaqueOption\":$option}", JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> converter, userAgent: fixtureAgent), _ -> input, FixtureStreamReader())
+        let context = ModelContext() with { Conversation = conversation }
+        let _ = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let canonical = converter.LastRequest.GetProperty("messages")
+        let assistant = canonical[canonical.GetArrayLength() - 1]
         if provider == "anthropic" {
+            let marker = canonical[0]
             Assert.Equal(MessageRole.ResponsesReasoningBoundary, marker.GetProperty("role").GetString())
             Assert.Equal("medium", marker.GetProperty("responsesReasoning").GetProperty("effort").GetString())
-        }
+            Assert.Equal(shape, assistant.GetProperty("reasoningBlocks").GetRawText())
+        } else { Assert.False(assistant.TryGetProperty("reasoningBlocks", out _)) }
         let body = JsonElement.Parse(Assert.Single(handler.Requests).Body, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         let output = Assert.Single(body.GetProperty("messages").EnumerateArray())
         Assert.Equal("assistant", output.GetProperty("role").GetString())
-        Assert.Equal(shape, output.GetProperty("reasoningBlocks").GetRawText())
+        Assert.False(output.TryGetProperty("reasoningBlocks", out _))
         Assert.Equal(option, body.GetProperty("opaqueOption").GetRawText())
         Assert.True(body.GetProperty("stream").GetBoolean())
+    }
+
+    @Fact
+    public async func PreparedAnthropicRequestKeepsCacheMarkersAndPlacesInstructionsAfterFiltering() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"mid_conversation_system_messages\":true,\"vision\":true}}")})
+        let marker = "{\"type\":\"ephemeral\"}"
+        let request = JsonElement.Parse("{\"messages\":[" +
+            "{\"role\":\"user\",\"content\":[]}," +
+            "{\"role\":\"developer\",\"content\":\"leading\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\",\"cache_control\":" + marker + "}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AA==\"},\"cache_control\":" + marker + "}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"fixture.pdf\",\"file_data\":\"data:application/pdf;base64,AA==\"}," +
+            "\"cache_control\":" + marker + "}]}," +
+            "{\"role\":\"developer\",\"content\":\"inline\"}]}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent),
+            _ -> request, FixtureStreamReader())
+        let _ = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.Equal("leading", body.GetProperty("system")[0].GetProperty("text").GetString())
+        let messages = body.GetProperty("messages")
+        Assert.Equal(2, messages.GetArrayLength())
+        let parts = messages[0].GetProperty("content")
+        Assert.Equal(3, parts.GetArrayLength())
+        for part in parts.EnumerateArray() {
+            Assert.Equal("ephemeral", part.GetProperty("cache_control").GetProperty("type").GetString())
+        }
+        Assert.Equal("system", messages[1].GetProperty("role").GetString())
+        Assert.Equal("inline", messages[1].GetProperty("content")[0].GetProperty("text").GetString())
     }
 
     @Theory
@@ -791,8 +1215,8 @@ public class ProviderDispatchTests {
         using let turn = fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2", "gpt-5.2", 42.0,
             _ -> converter, userAgent: fixtureAgent)
         let summary ReasoningSummary? = if concise { ReasoningSummary.Concise } else { nil }
-        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"), nil, nil, nil, ProviderAttemptMode.Generation,
-            nil, false, ReasoningPolicy.ParseEffort(effort), summary)
+        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"), reasoning: ProviderReasoningOptions(
+            ReasoningPolicy.ParseEffort(effort), summary))
 
         let options = Assert.Single(converter.RequestOptions)
         Assert.Equal(ReasoningPolicy.ParseEffort(expectedEffort), options.ReasoningEffort)
@@ -818,7 +1242,7 @@ public class ProviderDispatchTests {
         let filter = RedactionFilter(TimeProvider.System)
         let secret = "request-only-fixture-token"
         using let fetch = FixtureFetch(CaptureHandler())
-        using let config = ProviderConfiguration.Validate(ProviderConfig{}, filter, _ -> {})
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid"}, filter, _ -> {})
         let endpoint = Uri(config.BaseUrl)
         let extras = []FetchHeader{FetchHeader("x-api-key", secret)}
         using let response = await fetch.CreateProviderClient().OpenAsync(config, endpoint, HttpMethod.Post,
@@ -847,7 +1271,7 @@ public class ProviderDispatchTests {
             throw HttpRequestException("Fixture request failed.")
         })
         using let fetch = FixtureFetch(handler)
-        using let config = ProviderConfiguration.Validate(ProviderConfig{}, filter, _ -> {})
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid"}, filter, _ -> {})
         let client = fetch.CreateProviderClient()
         let extras = []FetchHeader{FetchHeader("x-api-key", secret)}
         let openRequest = () -> client.OpenAsync(config, Uri(config.BaseUrl), HttpMethod.Post, extras, nil, cancellation.Token)
@@ -855,6 +1279,271 @@ public class ProviderDispatchTests {
         else { let _ = await Assert.ThrowsAsync[HttpRequestException](openRequest) }
         Assert.Equal("echo: " + secret, filter.RedactLogText("echo: " + secret))
     }
+
+    @Theory
+    @InlineData("success")
+    @InlineData("hoisted-503")
+    @InlineData("hoisted-timeout")
+    @InlineData("hoisted-slow-timeout")
+    @InlineData("hoisted-slow-limit-one")
+    @InlineData("exhausted")
+    @InlineData("subagent")
+    @InlineData("repeat")
+    @InlineData("cancel")
+    @InlineData("veto")
+    @InlineData("credits")
+    @InlineData("nested-credits")
+    @InlineData("embedded-credits")
+    @InlineData("budget")
+    @InlineData("delay-cap")
+    public async func InlineSystemRejectionUsesTurnRetryPolicy(mode string) Task {
+        let placement = "MESSAGES[1].ROLE and messages.3: Unexpected role \"system\"."
+        let message = if mode == "credits" { "credit balance is too low; " + placement } else { placement }
+        let error = RenderPlacementError(message)
+        let clock = PlacementRetryClock()
+        let slowTimeout = mode is ("hoisted-slow-timeout" or "hoisted-slow-limit-one")
+        let handler = CaptureHandler(script: (attempt int32) -> {
+            if attempt == 2 && (mode == "hoisted-timeout" || slowTimeout) ||
+                attempt == 3 && mode == "hoisted-slow-limit-one" {
+                if slowTimeout { clock.Advance(TimeSpan.FromSeconds(if mode == "hoisted-slow-timeout" { 600 } else { 300 })) }
+                throw TimeoutException()
+            }
+            let success = (attempt >= 3 && mode != "exhausted") || (attempt == 2 && mode is ("success" or "subagent"))
+            let unavailable = !success && attempt > 1 && mode is ("hoisted-503" or "exhausted")
+            let status = if success { HttpStatusCode.OK } else if unavailable { HttpStatusCode.ServiceUnavailable }
+                         else if mode is ("nested-credits" or "embedded-credits") { HttpStatusCode.TooManyRequests } else { HttpStatusCode.BadRequest }
+            let response = HttpResponseMessage(status)
+            response.Content = StringContent(if success { "{}" } else if unavailable {
+                "{\"error\":{\"message\":\"Unavailable\"}}"
+            } else if mode == "nested-credits" {
+                "{\"error\":{\"type\":\"rate_limit_error\",\"error\":{\"error\":{\"error\":{\"details\":" +
+                    "{\"error_code\":\"enforced_spend_limit_reached\"}}}}}}"
+            } else if mode == "embedded-credits" {
+                let embedded = "429 {\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}"
+                "{\"error\":{\"type\":\"rate_limit_error\",\"message\":" + JsonSerializer.Serialize(embedded) + "}}"
+            } else { error })
+            if unavailable { let _ = response.Headers.TryAddWithoutValidation("request-id", "last-503") }
+            if mode is not ("repeat" or "nested-credits" or "embedded-credits") {
+                let _ = response.Headers.TryAddWithoutValidation("Retry-After", "999")
+                let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", if mode == "delay-cap" { "181000" } else { "200" })
+            }
+            if mode == "veto" { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "False") }
+            if mode == "repeat" && attempt == 2 { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "true") }
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"mid_conversation_system_messages\":true}}")})
+        let request = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"system\",\"content\":\"first\"}," +
+            "{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"adjacent\"}," +
+            "{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":\"third\"}]}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _kind -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent),
+            _ -> request, FixtureStreamReader())
+        using let cancellation = SessionTurnCancellation()
+        let sessionKey = RegistryKey.Issue("placement")
+        using let events = SessionEventCore(sessionKey, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let subscription = events.SubscribeRecorded()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let config = ScriptedModelClient.Config() with { MaxSlowStreamRetries = if mode == "hoisted-slow-limit-one" { 1U } else { 0U } }
+        let work = TurnRunWork(config, client, ContinuationState(RetryBudgetRemaining: mode != "budget"),
+            AgentId: if mode == "subagent" { "child" } else { nil })
+        using let run = cancellation.BeginRun()
+        let pending = driver.RunAsync(work, run)
+        let limit = TimeSpan.FromSeconds(15)
+        let retries = slowTimeout || mode is ("success" or "hoisted-503" or "hoisted-timeout" or "exhausted" or "subagent" or "repeat" or "cancel")
+        if retries {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(limit)
+            if mode == "repeat" { Assert.InRange(delay.TotalMilliseconds, 400.0, 600.0) }
+            else { Assert.Equal(TimeSpan.FromSeconds(1), delay) }
+            clock.Advance(delay - TimeSpan.FromMilliseconds(1))
+            Assert.Equal(1, handler.Attempts)
+            if mode == "cancel" { await cancellation.AbortAsync() }
+            else { clock.Advance(TimeSpan.FromMilliseconds(1)) }
+        }
+        let extraRetries = if mode == "exhausted" { int32(work.Config.MaxRetries) - 1 }
+                           else if mode is ("hoisted-503" or "hoisted-timeout" or "hoisted-slow-limit-one") { 1 } else { 0 }
+        for i in Enumerable.Range(2, extraRetries) {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(limit)
+            Assert.Equal(i, handler.Attempts)
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            clock.Advance(delay)
+        }
+        let result = await pending.WaitAsync(limit)
+        await events.DrainAsync().WaitAsync(limit)
+        let progress = List[RecordedSessionEvent]()
+        let notices = List[RecordedSessionEvent]()
+        let failures = List[RecordedSessionEvent]()
+        while subscription.Reader.TryRead(out let record) {
+            if record.Type == "assistant.turn_retry" { progress.Add(record) }
+            if record.Type == "session.info" { notices.Add(record) }
+            if record.Type == "model.call_failure" { failures.Add(record) }
+        }
+        Assert.Equal(if retries && mode != "cancel" { 1 + extraRetries } else { 0 }, progress.Count)
+        Assert.Equal(if mode == "subagent" { 0 } else { progress.Count }, notices.Count)
+        for i in Enumerable.Range(0, progress.Count) {
+            let item = progress[i]
+            Assert.True(item.Ephemeral)
+            let reason = if i == 1 && (mode == "hoisted-timeout" || slowTimeout) { "streaming_error" } else { "api_error" }
+            Assert.Equal(reason, item.Snapshot().Data.GetProperty("reason").GetString())
+        }
+        for i in Enumerable.Range(0, notices.Count) {
+            let item = notices[i]
+            Assert.True(item.Ephemeral)
+            let data = item.Snapshot().Data
+            Assert.Equal("model_retry", data.GetProperty("infoType").GetString())
+            let key = if i == 1 && (mode == "hoisted-timeout" || slowTimeout) { StringKeys.S05_008 } else { StringKeys.S05_009 }
+            Assert.Equal(InterfaceStrings.Format(key), data.GetProperty("message").GetString())
+        }
+        if mode is ("hoisted-503" or "hoisted-timeout" or "exhausted") {
+            Assert.Equal(if mode == "exhausted" { 2 + extraRetries } else { 2 }, failures.Count)
+            for i in Enumerable.Range(0, failures.Count) {
+                let expectedKind = if i == 1 && mode == "hoisted-timeout" { "transport" } else { "api" }
+                Assert.Equal(expectedKind, failures[i].Snapshot().Data.GetProperty("failureKind").GetString())
+            }
+        }
+        let first = JsonElement.Parse(handler.Requests[0].Body)
+        Assert.Equal([]int32{1, 3}, AnthropicRequest.InlineSystemIndices(first))
+        if !retries || mode == "cancel" {
+            Assert.Equal(1, handler.Attempts)
+            Assert.False(clock.Armed.Reader.TryRead(out _))
+            let failed = Assert.IsType[RunResult.Failed](result)
+            if mode == "budget" { Assert.IsType[FailedRun.RetriesExhausted](failed.Failure) }
+            else if mode == "cancel" { Assert.IsType[FailedRun.AbortedRun](failed.Failure) }
+            else { Assert.IsType[FailedRun.RawApiFailure](failed.Failure) }
+            return
+        }
+        let attempts = 2 + extraRetries
+        Assert.Equal(attempts, handler.Attempts)
+        let retry = JsonElement.Parse(handler.Requests[1].Body)
+        Assert.Empty(AnthropicRequest.InlineSystemIndices(retry))
+        Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
+            "{\"type\":\"text\",\"text\":\"third\"}]", retry.GetProperty("system").GetRawText())
+        Assert.Equal("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}," +
+            "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"}]}]",
+            retry.GetProperty("messages").GetRawText())
+        Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
+        for i in Enumerable.Range(2, extraRetries) { Assert.Equal(handler.Requests[1].Body, handler.Requests[i].Body) }
+        if mode == "repeat" {
+            let failed = Assert.IsType[RunResult.Failed](result)
+            let failure = Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
+            Assert.Contains(message, failed.Message)
+            Assert.Equal(handler.Requests[1].Headers["x-request-id"],
+                Assert.IsType[AttemptOutcome.ApiError](failure.LastAttempt).LastRequestId)
+        } else if slowTimeout {
+            Assert.False(clock.Armed.Reader.TryRead(out _))
+            let failed = Assert.IsType[RunResult.Failed](result)
+            let failure = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+            Assert.IsType[AttemptOutcome.NonApiRetry](failure.LastAttempt)
+            Assert.Null(failure.LastApiError)
+            Assert.Equal(1U + uint32(extraRetries), failure.RetryCount)
+            Assert.Equal(TimeSpan.FromSeconds(1 + extraRetries), failure.TotalWait)
+            let elapsed = if extraRetries == 0 { "601" } else { "602" }
+            let last = "Provider HTTP request timed out. [ETIMEDOUT]"
+            let summary = InterfaceStrings.Format(StringKeys.S05_005, 1, []StringSlot{
+                StringSlot("attempts", if extraRetries == 0 { "2" } else { "3" }), StringSlot("seconds", elapsed),
+                StringSlot("last error", last)
+            })
+            Assert.Equal("Error: " + summary, failed.Message)
+            Assert.Contains("($elapsed seconds elapsed) because the slow-stream retry limit was reached. Last error: $last", failed.Message)
+        } else if mode == "exhausted" {
+            Assert.False(clock.Armed.Reader.TryRead(out _))
+            let failed = Assert.IsType[RunResult.Failed](result)
+            let failure = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+            Assert.Equal(5U, failure.RetryCount)
+            Assert.Equal(TimeSpan.FromSeconds(5), failure.TotalWait)
+            Assert.Equal("last-503", failure.LastRequestId)
+            let last = "503 Unavailable (Request ID: last-503)"
+            Assert.Equal(last, failure.LastMessage)
+            let summary = InterfaceStrings.Format(StringKeys.S05_003, 1, []StringSlot{
+                StringSlot("retries", "5"), StringSlot("seconds", "5.00"), StringSlot("request id", "last-503"),
+                StringSlot("last error", last)
+            })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", summary)}) +
+                InterfaceStrings.Format(StringKeys.S05_004, 1, []StringSlot{StringSlot("last API error message", last)}), failed.Message)
+            Assert.Equal("Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.00 seconds)" +
+                " (Request-ID last-503) Last error: " + last + " (Cause: " + last + ")", failed.Message)
+        } else {
+            Assert.IsType[RunResult.Completed](result)
+            Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(limit))
+            Assert.Equal(attempts + 1, handler.Attempts)
+            Assert.Equal(handler.Requests[0].Body, handler.Requests[attempts].Body)
+        }
+    }
+
+    @Fact
+    public async func RetrySharesCallIdButStartsAFreshProviderRequest() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let attempts = List[ProviderAttemptMetadata]()
+        let outcome Func[ProviderAttemptMetadata, AttemptOutcome] = attempt -> {
+            attempts.Add(attempt)
+            return switch attempts.Count {
+                case 1: AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "interrupted response")
+                case 2: AttemptOutcome.ContinuationAdded(nil)
+                default: AttemptOutcome.ResponseEmitted(nil)
+            }
+        }
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            FixtureStreamReader(outcome))
+        let clock = PlacementRetryClock()
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("call-id"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        using let run = cancellation.BeginRun()
+
+        Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run))
+        Assert.Equal(3, attempts.Count)
+        Assert.Equal(attempts[0].CallId, attempts[1].CallId)
+        Assert.NotEqual(attempts[0].CallId, attempts[2].CallId)
+        Assert.Equal(3, attempts.Select(a -> a.CorrelationId).Distinct(StringComparer.Ordinal).Count())
+        Assert.Equal(3, attempts.Select(a -> a.RequestId).Distinct(StringComparer.Ordinal).Count())
+        for i in Enumerable.Range(0, 3) {
+            Assert.Equal(attempts[i].RequestId, handler.Requests[i].Headers["x-request-id"])
+        }
+    }
+
+    @Theory
+    @InlineData("malformed")
+    @InlineData("oversized")
+    @InlineData("too-deep")
+    public func InvalidEmbeddedSpendLimitDoesNotVetoRetry(mode string) {
+        let limit = "\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}"
+        let embedded = switch mode {
+            case "malformed": "429 {" + limit + "} trailing"
+            case "oversized": "429 {" + String(' ', 16384) + limit + "}"
+            default: "429 {" + limit + ",\"extra\":" + String('[', 17) + "0" + String(']', 17) + "}"
+        }
+        let wire = WireError(429, nil, "{\"error\":{\"message\":" + JsonSerializer.Serialize(embedded) + "}}")
+        let api = AttemptOutcome.ApiError(wire.Category, JsonElement.Parse("{\"status\":429}"), nil, nil, false, false, false,
+            nil, wire.Message, wire: wire)
+        let plan = ApiRetryPolicy.Plan(ScriptedModelClient.Config(), TurnRetryBudget(), api, TimeProvider.System)
+        Assert.Equal("rate_limit", plan?.Reason)
+    }
+
+    private sealed class PlacementRetryClock : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        internal let Armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
+
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            let _ = Armed.Writer.TryWrite(dueTime)
+            return timer
+        }
+    }
+
+    private func RenderPlacementError(message string) string ->
+        "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
 
     @Theory
     @InlineData(429, false)
@@ -917,19 +1606,73 @@ public class ProviderDispatchTests {
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
 
+    @Fact
+    public async func TlsVersionRejectionStopsTheRunWithATypedSessionError() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(() -> {
+            throw HttpRequestException(HttpRequestError.ConnectionError, "outer CONNECT wrapper",
+                HttpRequestException(HttpRequestError.SecureConnectionError, "inner TLS wrapper", TlsVersionUnsupportedException()))
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler),
+            resolve: (_, _) -> throw InvalidOperationException("Unexpected resolution during TLS rejection."),
+            dial: (_, _, _) -> throw InvalidOperationException("Unexpected additional connection during TLS rejection."))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let reader = FailingReader()
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), reader)
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("tls-version"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let records = events.SubscribeRecorded()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let config = ScriptedModelClient.Config()
+        let work = TurnRunWork(config, client, ContinuationState(RetryBudgetRemaining: true), OriginatingMessageId: "fixture-root")
+        using let run = cancellation.BeginRun()
+
+        let limit = TimeSpan.FromSeconds(15)
+        let result = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run).WaitAsync(limit))
+        let terminal = Assert.IsType[FailedRun.InternalRunError](result.Failure)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](terminal.LastAttempt)
+        let expected = "The endpoint and this macOS TLS client have no supported TLS version in common."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S13_005))
+        Assert.Equal(expected, result.Message)
+        Assert.Equal("tls_version_unsupported", outcome.ResultClass)
+        Assert.Equal(TransportFailureKind.TlsVersionUnsupported, outcome.Transport?.Kind)
+        Assert.Equal(1, handler.Attempts)
+        Assert.Single(handler.Requests)
+        Assert.False(reader.Entered)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+
+        await events.DrainAsync().WaitAsync(limit)
+        let seen = List[RecordedSessionEvent]()
+        while records.Reader.TryRead(out let record) { seen.Add(record) }
+        let error = Assert.Single(seen.Where(item -> item.Type == "session.error"))
+        Assert.False(error.Ephemeral)
+        let data = error.Snapshot().Data
+        Assert.Equal("query", data.GetProperty("errorType").GetString())
+        Assert.Equal("tls_version_unsupported", data.GetProperty("errorCode").GetString())
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+        Assert.Equal("fixture-root", data.GetProperty("originatingMessageId").GetString())
+        let call = Assert.Single(seen.Where(item -> item.Type == "model.call_failure")).Snapshot().Data
+        Assert.Equal("transport", call.GetProperty("failureKind").GetString())
+        Assert.DoesNotContain(seen, item -> item.Type is "assistant.turn_retry" or "session.model_change")
+    }
+
     @Theory
-    @InlineData(false, false, 2)
-    @InlineData(true, false, 0)
-    @InlineData(false, true, 0)
-    public async func CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded(bearer bool, replay bool, spawns int32) Task {
+    @InlineData("openai", false, false, 2)
+    @InlineData("openai", true, false, 0)
+    @InlineData("openai", false, true, 0)
+    @InlineData("anthropic", false, false, 2)
+    @InlineData("anthropic", true, false, 0)
+    public async func CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded(type string, bearer bool, replay bool, spawns int32) Task {
         let fixture = CommandFixture()
         let handler = CaptureHandler(() -> {
             if !bearer { Assert.Equal("echo ******", fixture.Filter.RedactLogText("echo command-fixture-1-secret")) }
         })
         using let fetch = fixture.Fetch(handler, replay)
-        let key = Key("openai")
+        let key = Key(type)
         using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id,
-            fixture.Configuration(if bearer { "bearer-fixture-secret" } else { nil }))})
+            fixture.Configuration(if bearer { "bearer-fixture-secret" } else { nil }, type))})
         using let turn = Turn(fetch, registry, key, fixtureAgent)
         let request = JsonElement.Parse("{}")
         if replay {
@@ -939,7 +1682,14 @@ public class ProviderDispatchTests {
             for i in 1 ... 3 {
                 using let response = await turn.PrepareAttempt(request).OpenAsync(CancellationToken.None)
                 let expected = if bearer { "bearer-fixture-secret" } else { "command-fixture-$i-secret" }
-                Assert.Equal("Bearer " + expected, handler.Requests[i - 1].Headers["authorization"])
+                let headers = handler.Requests[i - 1].Headers
+                if bearer || type == "openai" {
+                    Assert.Equal("Bearer " + expected, headers["authorization"])
+                    Assert.False(headers.ContainsKey("x-api-key"))
+                } else {
+                    Assert.Equal(expected, headers["x-api-key"])
+                    Assert.False(headers.ContainsKey("authorization"))
+                }
             }
         }
         Assert.Equal(spawns, fixture.Target.Requests.Count)
@@ -1097,7 +1847,7 @@ public class ProviderDispatchTests {
         using let turn = Turn(fetch, registry, key, fixtureAgent)
         let attempt = turn.PrepareAttempt(JsonElement.Parse("{}"))
         let refusal = await Assert.ThrowsAsync[OfflineRequestRefusal](() -> attempt.OpenAsync(CancellationToken.None))
-        Assert.Equal("api.openai.com", refusal.Target)
+        Assert.Equal("provider.invalid", refusal.Target)
         Assert.Empty(fixture.Target.Requests)
         Assert.Empty(handler.Requests)
         await fixture.Router.CloseAsync()
@@ -1131,8 +1881,9 @@ public class ProviderDispatchTests {
             Command = ProviderCredentialCommand(Router, RuntimeSecrets(MemorySecretStore(), Filter), Clock)
         }
 
-        internal func Configuration(bearer string? = nil) ProviderConfiguration ->
-            ProviderConfiguration.Validate(ProviderConfig{BearerToken: bearer, ApiKey: "fallback-fixture-secret",
+        internal func Configuration(bearer string? = nil, type string = "openai") ProviderConfiguration ->
+            ProviderConfiguration.Validate(ProviderConfig{Type: ProviderConfigType(type), BaseUrl: "https://provider.invalid",
+                BearerToken: bearer, ApiKey: "fallback-fixture-secret",
                 ApiKeyCommand: if mode == "relative" { "local-helper" } else { Executable }}, Filter, _ -> {})
 
         internal func Fetch(handler CaptureHandler, replay bool = false, offline bool = false) EngineFetch ->
@@ -1257,9 +2008,9 @@ public class ProviderDispatchTests {
     private sealed class LimitReader : IProviderStreamReader {
         public async func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
                                    onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
-            using let parser = SseParser(8, 4)
+            using let parser = SseParser(8, 5)
             let _ = await response.ReadWireAsync(parser, _ -> ValueTask.CompletedTask, httpToken)
-            throw InvalidOperationException("The fixture stream should exceed a parser limit.")
+            throw InvalidOperationException("The fixture stream should hit a parser limit.")
         }
     }
 
@@ -1316,6 +2067,12 @@ public class ProviderDispatchTests {
         }
     }
 
+    private sealed class FixtureStreamReader(outcome Func[ProviderAttemptMetadata, AttemptOutcome]? = nil) : IProviderStreamReader {
+        public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                              onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] ->
+            Task.FromResult(ModelAttemptResult(outcome?.Invoke(attempt) ?? AttemptOutcome.ResponseEmitted(nil), context.Continuation))
+    }
+
     private sealed class TrackingBody : MemoryStream {
         internal var Closed bool
         protected override func Dispose(disposing bool) {
@@ -1327,9 +2084,12 @@ public class ProviderDispatchTests {
     private func Key(type string) ProviderKey ->
         ProviderKey("fixture", if type == "openai" { ProviderKind.OpenAi } else { ProviderKind.Anthropic })
 
-    private func Registry(key ProviderKey, config ProviderConfig, warn Action[string]? = nil) ProviderRegistry ->
-        ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id,
-            ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), warn ?? ((_ string) -> {})))})
+    private func Registry(key ProviderKey, config ProviderConfig, warn Action[string]? = nil,
+                          flags SessionFeatureFlags? = nil) ProviderRegistry {
+        config.BaseUrl ??= if key.Kind == ProviderKind.OpenAi { "https://api.openai.com/v1" } else { "https://api.anthropic.com" }
+        return ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id,
+            ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), warn ?? ((_ string) -> {}), flags: flags))})
+    }
 
     private func Turn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey, agent ProviderUserAgent,
                       model string = "fixture") ProviderTurn ->
@@ -1340,7 +2100,7 @@ public class ProviderDispatchTests {
                                converter RecordingConverter, client string) ProviderTurn {
         let provider = registry.Resolve(key)
         let config = provider.Configuration
-        let model = config.PlanModel("fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
+        let model = config.PlanModel(key.Id, "fixture/gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol")
         let policy = config.ResolvePolicy(model.BehaviorId, nil)
         let transport = if client == ClientKind.WebSocketResponses { "websockets" } else { "http" }
         let route = ProviderPlanning.Route(ProviderBinding("openai", key.Kind, "responses", transport), policy.Capabilities)
@@ -1348,7 +2108,8 @@ public class ProviderDispatchTests {
         return ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
             DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
             ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
-            replay: false)
+            replay: false, historyOptions: config.HistoryOptions(client, model, policy, registry.FindProviderType),
+            anthropicBudget: nil, rejectedThinkingBindings: registry.RejectedThinkingBindings)
     }
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->
@@ -1373,13 +2134,14 @@ public class ProviderDispatchTests {
     }
 
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
-                                        responseContent Func[HttpContent]? = nil, responseRequestId string? = nil) : HttpMessageHandler {
+                                        responseContent Func[HttpContent]? = nil, responseRequestId string? = nil,
+                                        script Func[int32, HttpResponseMessage]? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
         private var attempts int32
         internal prop Attempts int32 -> Volatile.Read(in attempts)
 
         protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
-            let _ = Interlocked.Increment(ref attempts)
+            let attempt = Interlocked.Increment(ref attempts)
             let headers = Dictionary[string, string](StringComparer.Ordinal)
             for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
             let content = message.Content!!
@@ -1387,6 +2149,7 @@ public class ProviderDispatchTests {
             let body = await content.ReadAsByteArrayAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
+            if let send = script { return send(attempt) }
             let response = HttpResponseMessage(status)
             if responseRequestId != nil { response.Headers.Add("x-request-id", responseRequestId) }
             response.Content = responseContent?.Invoke() ?? StringContent("{}")

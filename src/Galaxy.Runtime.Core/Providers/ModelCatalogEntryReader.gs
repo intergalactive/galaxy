@@ -67,6 +67,61 @@ internal shared class ModelCatalogEntryReader {
         }
     }
 
+    internal func ReadConfiguredOutputLimit(capabilities JsonElement) int64? {
+        if capabilities.ValueKind != JsonValueKind.Object { return nil }
+        let limits = Field(capabilities, "limits")
+        if limits.ValueKind != JsonValueKind.Object { return nil }
+        return ReadConfiguredCount(limits, "max_output_tokens", "capabilities.limits")
+    }
+
+    internal func ReadConfiguredLimits(capabilities JsonElement) ModelCatalogLimits {
+        if capabilities.ValueKind == JsonValueKind.Undefined { return ModelCatalogLimits() }
+        let limits = ConfiguredObject(capabilities, "limits", "capabilities")
+        if limits.ValueKind == JsonValueKind.Undefined { return ModelCatalogLimits() }
+        let path = "capabilities.limits"
+        let vision = ConfiguredObject(limits, "vision", path)
+        try {
+            return ModelCatalogLimits(ReadConfiguredCount(limits, "max_context_window_tokens", path),
+                ReadConfiguredCount(limits, "max_prompt_tokens", path), ReadConfiguredCount(limits, "max_output_tokens", path),
+                ReadConfiguredCount(limits, "served_context_window_tokens", path),
+                Choice(limits, "servedWindowSource", "props", "ps", "show", "models"),
+                if vision.ValueKind == JsonValueKind.Undefined { nil } else {
+                    ModelCatalogVision(Strings(vision, "supported_media_types"),
+                        ReadConfiguredCount(vision, "max_prompt_images", "$path.vision"),
+                        ReadConfiguredCount(vision, "max_prompt_image_size", "$path.vision"))
+                }, ReadConfiguredCount(limits, LongContextLimit, path))
+        } catch (JsonException) {
+            throw ProviderHttpConfigurationException("Invalid capabilities.limits in model configuration.")
+        }
+    }
+
+    private func ConfiguredObject(parent JsonElement, name string, path string) JsonElement {
+        let value = Field(parent, name)
+        if value.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined { return value }
+        throw ProviderHttpConfigurationException("$path.$name must be an object.")
+    }
+
+    internal func ReadConfiguredCount(row JsonElement, name string, path string? = nil) int64? {
+        try {
+            let count = ReadTierLimit(row, name)
+            return if count == 0L { nil } else { count }
+        } catch (JsonException) {
+            let field = if path == nil { name } else { "$path.$name" }
+            throw ProviderHttpConfigurationException("$field must be a whole number from 0 to 4294967295.")
+        }
+    }
+
+    internal func ReadConfiguredPrices(prices JsonElement) ModelCatalogPrices {
+        try {
+            for field in []string{"cacheRead", "cacheWrite", "cacheWrite1h"} {
+                if Field(prices, field).ValueKind == JsonValueKind.Null { throw JsonException("Invalid price.") }
+            }
+            return ReadPrices(prices)
+        } catch (JsonException) {
+            throw ProviderHttpConfigurationException("Invalid model prices.")
+        }
+    }
+
     private func ReadSupports(item JsonElement, adaptive AdaptiveThinking) ModelCatalogSupports {
         let toolCalls = BoolField(item, "tool_calls") ?? BoolField(item, "toolCalls")
         let declaration = Field(item, "adaptive_thinking")
@@ -80,11 +135,13 @@ internal shared class ModelCatalogEntryReader {
             AnthropicThinkingPolicy.Normalize(adaptive, declaration), Strings(item, "reasoning_effort"))
     }
 
-    private func ReadLimits(item JsonElement) ModelCatalogLimits ->
-        ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
-            Count(item, "max_output_tokens"), Count(item, "served_context_window_tokens"),
+    private func ReadLimits(item JsonElement) ModelCatalogLimits {
+        let output = TryReadTierLimit(item, "max_output_tokens")
+        return ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
+            if output > 0 { output } else { nil }, Count(item, "served_context_window_tokens"),
             Choice(item, "servedWindowSource", "props", "ps", "show", "models"),
             ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision), TryReadTierLimit(item, LongContextLimit))
+    }
 
     private func TryReadTierLimit(item JsonElement, name string) int64? {
         if item.ValueKind != JsonValueKind.Object { return nil }

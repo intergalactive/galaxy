@@ -157,7 +157,7 @@ public class TokenBudgetTests {
     public func CopilotCatalogLimitFallsBetweenDeclaredAndStatic(
         declared int64?, capability string?, billing string, staticLimit int64?, expected float64) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "fixture",
+            BaseUrl: "https://provider.invalid", ModelId: "fixture",
             ModelCapabilities: if let count = declared {
                 JsonElement.Parse("{\"limits\":{\"max_long_context_prompt_tokens\":" +
                     count.ToString(CultureInfo.InvariantCulture) + "}}")

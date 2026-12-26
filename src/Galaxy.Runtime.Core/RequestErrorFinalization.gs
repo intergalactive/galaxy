@@ -87,7 +87,7 @@ internal shared class RequestErrorFinalization {
     }
 
     internal func InvalidEnumValue(label string, value JsonElement, supported []string) RequestErrorEnvelope {
-        let received = if value.ValueKind == JsonValueKind.String { value.GetString()!! }
+        let received = if value.ValueKind == JsonValueKind.String { SessionId.ReadString(value) }
                        else { CompactJson(value) }
         let text = InterfaceStrings.Format("SX-005", []StringSlot{
             StringSlot("label", label), StringSlot("value", received), StringSlot("values", string.Join(", ", supported))

@@ -118,6 +118,20 @@ class ClassifyChangesTests(unittest.TestCase):
             self.assertEqual("[]", result["selected_rids"])
             self.assertEqual("true", result["docs_only"])
 
+            notice = root / "spikes/S9-quickjs/native/UPSTREAM.md"
+            source_in_docs = root / "docs/runtime/Example.gs"
+            for path in (notice, source_in_docs):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("build input\n")
+            inputs = commit()
+            notice.rename(root / "docs/runtime/QuickJsExample.md")
+            renamed_notice = commit()
+            source_in_docs.unlink()
+            for before, after in ((inputs, renamed_notice), (renamed_notice, commit())):
+                result = plan(before, after)
+                self.assertEqual(list(RIDS), json.loads(result["selected_rids"]))
+                self.assertEqual("false", result["docs_only"])
+
             git("checkout", "--detach", renamed)
             map_path = root / "ci/rid-change-map.json"
             policy = json.loads(map_path.read_text())
@@ -138,6 +152,16 @@ class ClassifyChangesTests(unittest.TestCase):
     def test_ordinary_docs_only_change_does_not_run_tests_or_publish(self):
         self.assertEqual((False, False, False), classify(["README.md", "docs/adr/README.md", "schema/README.md"]))
 
+    def test_only_known_markdown_documentation_can_skip_product_checks(self):
+        for path in ("docs/runtime/Example.gs", "docs/checkpoints/report.json",
+                     "docs/sdk/connections.md", "spikes/S9-quickjs/native/UPSTREAM.md",
+                     "docs/new/README.md", "docs/runtime/native/README.md",
+                     "docs/runtime/NOTICE.md", "src/Galaxy.Sdk/README.md", "ci/runners.md",
+                     ".github/pull_request_template.md", "test/Fixtures/Architecture/missing-r3.md"):
+            with self.subTest(path=path):
+                self.assertTrue(classify([path])[0])
+                self.assertEqual(RIDS, select_rids([path], []))
+
     def test_catalog_metadata_only_change_runs_tests_without_publishing(self):
         for path in ["strings/strings.index.json", "strings/strings.map.json",
                      "strings/pending-ids.txt", "strings/literal-lint-allowlist.txt"]:
@@ -145,7 +169,8 @@ class ClassifyChangesTests(unittest.TestCase):
                 self.assertEqual((True, False, False), classify([path]))
 
     def test_wire_paths_select_wire_and_its_product_build(self):
-        for path in ("conformance/coverage.json", "schema/protocol-version.json", "src/Galaxy.Sdk/Rpc/Transport.gs",
+        for path in ("conformance/coverage/P03.40.json", "conformance/spec-tables/P03.40.json",
+                     "schema/protocol-version.json", "src/Galaxy.Sdk/Rpc/Transport.gs",
                      "src/Galaxy.Sdk.Other/Connection.gs"):
             with self.subTest(path=path):
                 product, _, wire = classify([path])

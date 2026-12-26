@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Processes
 import Galaxy.Base.Time
 import Galaxy.Testing.Common
 import System
@@ -711,21 +712,14 @@ public class ChildProcessRunnerTests {
 
     private func IsProcessRunning(pid int32) bool {
         if OperatingSystem.IsLinux() {
-            let statPath = "/proc/$pid/stat"
-            if !File.Exists(statPath) {
-                return false
-            }
-            try {
-                let stat = File.ReadAllText(statPath)
-                let closeParen = stat.LastIndexOf(')')
-                if closeParen >= 0 && closeParen + 2 < stat.Length {
-                    let stateChar = stat[closeParen + 2]
-                    if stateChar == 'Z' || stateChar == 'X' || stateChar == 'x' {
-                        return false
-                    }
+            let stat = LinuxProcfs.ReadText("/proc/$pid/stat")
+            if stat == nil { return false }
+            let closeParen = stat.LastIndexOf(')')
+            if closeParen >= 0 && closeParen + 2 < stat.Length {
+                let stateChar = stat[closeParen + 2]
+                if stateChar == 'Z' || stateChar == 'X' || stateChar == 'x' {
+                    return false
                 }
-            } catch (Exception) {
-                return false
             }
         }
         try {

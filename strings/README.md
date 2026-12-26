@@ -1,4 +1,6 @@
-# Tier-2 interface strings
+# String catalogs
+
+## Tier-2 interface strings
 
 The [active resource](../src/Galaxy.Base.Strings/InterfaceStrings.gs) is the only
 product source of tier-2 wording. Call `InterfaceStrings.Format(id, slots)` with
@@ -104,3 +106,12 @@ exact exceptions, such as the `Autopilot` seam name in Core only.
 - Public slot names cannot use reserved model tags. To preserve exact source
   spellings such as `<name>` in non-model strings, map them to distinct public
   names, e.g. `SlotBinding("name", "suggestion")` for `S15-068`.
+
+## Tier-3 identity prompts
+
+The identity prose for spec 07 §4.3.1 lives in
+[`PromptStrings`](../src/Galaxy.Base.Strings/PromptStrings.gs), outside the
+tier-2 index. Register each key in [the prompt map](prompt-strings.map.json).
+The verifier checks the map against the resource keys and their named contract
+tests. Those tests check the rendered text for directive evidence and inclusive
+word-count bounds; separate raw request goldens pin its layout.

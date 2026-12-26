@@ -24,11 +24,12 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
             EnvironmentKnobRegistry.ThinkingDisplayUpdatesName}
 
         internal func Capture(registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string],
-                              windows bool) (EnvironmentSnapshot, FetchProxyEnvironment) {
+                              windows bool, startup IReadOnlyDictionary[string, string?]? = nil)
+                             (EnvironmentSnapshot, FetchProxyEnvironment) {
             var proxyValues Dictionary[string, string?]?
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
                 proxyValues = FetchProxyEnvironment.CaptureConfirmed(
-                    key -> EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows))
+                    key -> ReadProxy(key, registry, overrides, windows, startup))
             }
             let snapshot = EnvironmentSnapshot.Capture(names, key ->
                 if FetchProxyEnvironment.IsKey(key) { if proxyValues == nil { nil } else { proxyValues[key] } }
@@ -36,13 +37,27 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
             return (snapshot, FetchProxyEnvironment.FromConfirmed(proxyValues))
         }
 
-        internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool) FetchProxyEnvironment {
+        internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool,
+                                       startup IReadOnlyDictionary[string, string?]? = nil) FetchProxyEnvironment {
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
                 let values = FetchProxyEnvironment.CaptureConfirmed(key ->
-                    EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows,
+                    ReadProxy(key, registry, nil, windows, startup,
                         keepReplacementCharacter: key is "http_proxy" or "HTTP_PROXY" or "https_proxy" or "HTTPS_PROXY"))
                 // Preserve malformed URLs through alias selection so routing can reject them rather than fall back.
                 return FetchProxyEnvironment.FromConfirmed(values) with { RejectReplacementCharacter = true }
+            }
+        }
+
+        private func ReadProxy(key string, registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string]?,
+                               windows bool, startup IReadOnlyDictionary[string, string?]?,
+                               keepReplacementCharacter bool = false) string? {
+            if startup != nil && startup.TryGetValue(key, out let value) {
+                return EnvironmentSnapshot.ReadInherited(key, _ -> value, windows, keepReplacementCharacter)
+            }
+            return if overrides == nil {
+                EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows, keepReplacementCharacter)
+            } else {
+                EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows)
             }
         }
 

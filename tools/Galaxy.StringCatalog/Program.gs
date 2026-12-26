@@ -86,6 +86,7 @@ func VerifyRepository(root string, configuration string, source string?) {
         lint.Check(assembly)
     }
     CatalogChecks.CheckMap(File.ReadAllText(Path.Combine(directory, "strings.map.json")), active, outputs.Tests)
+    CatalogChecks.CheckMap(File.ReadAllText(Path.Combine(directory, "prompt-strings.map.json")), PromptStrings.Keys(), outputs.Tests)
     Console.WriteLine("Verified ${active.Count} active, ${pending.Length} pending, ${index.WithdrawnIds.Count} withdrawn; ${outputs.Products.Count} products.")
 }
 

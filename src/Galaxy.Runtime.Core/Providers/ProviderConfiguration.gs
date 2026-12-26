@@ -12,8 +12,6 @@ import System.Text.Json
 import System.Threading
 
 internal sealed class ProviderConfiguration : IDisposable {
-    internal const OpenAiBaseUrl string = "https://api.openai.com/v1"
-    internal const AnthropicBaseUrl string = "https://api.anthropic.com"
     internal let Binding ProviderBinding
     internal prop Type string -> Binding.Type
     internal prop WireApi string -> Binding.WireApi
@@ -26,6 +24,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let origin Uri
     internal let HostedVendor CatalogVendor
     internal let ApiKeyCommand string?
+    internal prop HasCredential bool -> credential != nil || !string.IsNullOrWhiteSpace(ApiKeyCommand)
     private let commandAccount string = Guid.NewGuid().ToString("N")
     private let commandGate object = Object()
     private var commandSecrets RuntimeSecrets?
@@ -44,7 +43,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
                  configuredHeaders []ProviderCredential, credential ProviderCredential?, credentialHeader string,
                  registration CredentialRegistration, warnRequest Action[string],
-                 modelFamily string?, policyFlags SessionFeatureFlags?, configuredLongContextPromptTokens int64?) {
+                 modelFamily string?, policyFlags SessionFeatureFlags?, configuredLimits ModelCatalogLimits) {
         Binding = binding
         BaseUrl = baseUrl
         ServerKind = config.ServerKind?.Value
@@ -63,14 +62,14 @@ internal sealed class ProviderConfiguration : IDisposable {
         modelCapabilities = if config.ModelCapabilities.ValueKind == JsonValueKind.Undefined {
             default(JsonElement)
         } else { config.ModelCapabilities.Clone() }
-        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens,
-            LongContextPromptTokens: configuredLongContextPromptTokens)
+        catalogLimits = configuredLimits
         this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
 
-    internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
-        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
+    internal func PlanModel(providerId string, selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
+        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel),
+            ProviderKey(providerId, Binding.Kind))
 
     internal func MatchDeclaredModel(selectionId string, catalog ModelCatalog) string? {
         let declared = if string.IsNullOrWhiteSpace(DeclaredModelId) { nil } else { DeclaredModelId }
@@ -102,16 +101,52 @@ internal sealed class ProviderConfiguration : IDisposable {
                                catalog ModelCatalog, admission NetworkAdmission?) CataloguedProviderModel {
         let selectionId = if named { providerId + "/" + nativeId } else { nativeId }
         let behaviorId = catalog.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
-        let identity = PlanModel(selectionId, behaviorId, nativeId)
+        let identity = PlanModel(providerId, selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
             subagentOnly: IsSubagentOnlySelection(nativeId, catalog),
             configuredLimits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }
 
-    internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
+    internal func CatalogNamedModel(key ProviderKey, row NamedModelRow, ordering int32, catalog ModelCatalog,
+                                    admission NetworkAdmission?) CataloguedProviderModel {
+        let identity = ModelIdentity.Resolve(key.Id, row.Id, row.ModelId, row.WireModel) with { Provider = key }
+        return ModelCatalogSynthesis.Create(identity, row.Id, key.Id, ordering, Type, HostedVendor, Origin,
+            subagentOnly: catalog.IsSubagentOnly(row.Id, row.ModelId, Type), name: row.Name,
+            namedLimits: row.Limits, declaredCapabilities: row.Capabilities, tier: row.Tier,
+            prices: row.Prices, metadata: row.Metadata, modelFamily: modelFamily, sourceCatalog: catalog,
+            unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil },
+            contextProfile: row.ContextProfile, systemMessage: row.SystemMessage)
+    }
+
+    internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?,
+                                row NamedModelRow? = nil) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
-            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
+            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: row?.Capabilities ?? modelCapabilities,
+            localOrigin: Origin.Class == ProviderOriginClass.Local)
+
+    internal func ConfiguredOutputLimit(row NamedModelRow?) int64? ->
+        if row != nil { row.Limits.MaxOutputTokens } else { catalogLimits.MaxOutputTokens }
+
+    internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
+                                 sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {
+        let declaration = ReasoningPolicy.Capability(row?.Capabilities ?? modelCapabilities, "vision")
+        let vision = switch declaration.ValueKind {
+            case JsonValueKind.True: true
+            case JsonValueKind.False: false
+            default: CatalogSupportsVision(model.BehaviorId)
+        }
+        return HistoryPreparationOptions(wire, Type, model.WireModel, vision,
+            policy.Capabilities.CustomTools && wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses),
+            policy.Capabilities.ToolCallIds, sourceProviderType)
+    }
+
+    private func CatalogSupportsVision(behaviorId string) bool {
+        let (row, _) = ModelCatalog.BuiltIn.FindBehaviorMatch(behaviorId, Type)
+        if row == nil { return false }
+        let supports = ModelPolicyCatalog.BuiltIn.Build(row.Id).Supports
+        return supports.TryGetValue("vision", out let value) && value.ValueKind == JsonValueKind.True
+    }
 
     internal func RequireRequestOrigin(target Uri) {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -144,7 +179,8 @@ internal sealed class ProviderConfiguration : IDisposable {
     }
 
     internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader], defaults IEnumerable[FetchHeader]? = nil,
-                               wire IEnumerable[FetchHeader]? = nil, requestId string? = nil) []FetchHeader {
+                               wire IEnumerable[FetchHeader]? = nil, requestId string? = nil,
+                               messagesWire bool = false) []FetchHeader {
         RequireRequestOrigin(target)
         let headers = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         if defaults != nil { ProviderHeaders.Apply(headers, defaults) }
@@ -156,9 +192,12 @@ internal sealed class ProviderConfiguration : IDisposable {
         if requestId != nil { headers["X-Request-Id"] = FetchHeader("X-Request-Id", requestId) }
         for configured in configuredHeaders {
             let header = configured.ForRequest()
-            if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }
+            if !(messagesWire && ProviderHeaders.MessagesOwned(header.Name)) && !ProviderHeaders.IsForbidden(header.Name) {
+                headers[header.Name] = header
+            }
         }
         for header in extras {
+            if messagesWire && ProviderHeaders.MessagesOwned(header.Name) { continue }
             if let name = ProviderHeaders.RuntimeOwnedName(header.Name, credentialHeader) {
                 warnRequest("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.")
             } else if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }
@@ -283,7 +322,10 @@ internal sealed class ProviderConfiguration : IDisposable {
             ValidateLimit(config.MaxContextWindowTokens, "maxContextWindowTokens")
             ValidateLimit(config.MaxOutputTokens, "maxOutputTokens")
             ValidateLimit(config.MaxConcurrentRequests, "maxConcurrentRequests")
-            let configuredLongContextPromptTokens = ModelCatalogEntryReader.ReadConfiguredLongContextLimit(config.ModelCapabilities)
+            let declaredOutput = ModelCatalogEntryReader.ReadConfiguredOutputLimit(config.ModelCapabilities)
+            let configuredLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens,
+                config.MaxOutputTokens ?? declaredOutput,
+                LongContextPromptTokens: ModelCatalogEntryReader.ReadConfiguredLongContextLimit(config.ModelCapabilities))
             if let provider = config.ModelProvider {
                 if provider.Value is not ("openai" or "anthropic" or "azure_openai" or "aws_bedrock" or
                     "google" or "google_vertex" or "openrouter" or "github_copilot" or "claude_agent" or
@@ -328,7 +370,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
             }
 
-            let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" { OpenAiBaseUrl } else { AnthropicBaseUrl }))
+            let baseUrl = NormalizeBaseUrl(config.BaseUrl ??
+                throw ProviderHttpConfigurationException("baseUrl is required for provider type \"$type\"."))
             let origin = Uri(baseUrl)
             let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
             let credential = dispatch.Credential(if config.ApiKeyCommand == nil { apiKey } else { nil }, token)
@@ -355,7 +398,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
             return ProviderConfiguration(config, binding, baseUrl,
                 origin, configured.ToArray(), if credential == nil { nil } else { ProviderCredential(credential) },
-                credentialHeader, registration, warnRequest, modelFamily, flags, configuredLongContextPromptTokens)
+                credentialHeader, registration, warnRequest, modelFamily, flags, configuredLimits)
         }
 
         private func NormalizeBaseUrl(value string) string {

@@ -143,14 +143,21 @@ public class SettingsTests {
         let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
         Assert.Empty(loaded.Problems)
         let expected = JsonElement.Parse(canonical)
-        let hasService = expected.TryGetProperty("service", out _)
-        let defaultGroups = if hasService { 1 } else { 2 } // Telemetry, plus service when not supplied.
-        Assert.Equal(expected.GetPropertyCount() + defaultGroups, loaded.Values.Count)
-        if !hasService {
-            let retryCodes = loaded.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
-            Assert.Empty(retryCodes.EnumerateArray())
+        let defaults = await SettingsFile(dir.ChildPath("defaults.json"), TimeProvider.System).ReadAsync(token)
+        Assert.Empty(defaults.Problems)
+        let retryCodes = defaults.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
+        Assert.Empty(retryCodes.EnumerateArray())
+        var expectedCount = expected.GetPropertyCount()
+        for entry in defaults.Values {
+            if !expected.TryGetProperty(entry.Key, out _) {
+                Assert.True(JsonElement.DeepEquals(entry.Value, loaded.Get(entry.Key)!!), entry.Key)
+                expectedCount += 1
+            }
         }
+        Assert.Equal(expectedCount, loaded.Values.Count)
         for member in expected.EnumerateObject() {
+            // The service case deliberately supplies a registered setting.
+            if member.Name != "service" { Assert.Null(defaults.Get(member.Name)) }
             Assert.True(JsonElement.DeepEquals(member.Value, loaded.Get(member.Name)!!), member.Name)
         }
     }
@@ -224,6 +231,30 @@ public class SettingsTests {
             SettingsArtifacts.PrepareSchemaInput(JsonElement.Parse(input, jsonc))).IsValid)
         Assert.Equal(accepted, !loaded.Problems.Any(p -> p.Code == ConfigurationProblemCodes.InvalidValue ||
             p.Code == ConfigurationProblemCodes.MalformedFile))
+    }
+
+    @Theory
+    @InlineData("[418,[599,500]]", false)
+    @InlineData("[[512,511]]", false)
+    @InlineData("[[101,100]]", false)
+    @InlineData("[418,[100,599],[511,512],[100,101],[599]]", true)
+    @InlineData("[[599,599],[5e2,500.0]]", true)
+    public func CommittedSchemaAndLoaderAgreeOnRetryRangeOrder(statuses string, accepted bool) {
+        let input = JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":$statuses}}}}")
+        let committed = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile))
+        Assert.Equal(accepted, ParseSchema(committed).Evaluate(input).IsValid)
+
+        let loaded = SettingsProjection("", SettingsRegistry.Product, ConfigurationSource.User, includeDefaults: true).ReadObject(input)
+        let retry = loaded.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
+        if accepted {
+            Assert.Empty(loaded.Problems)
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(statuses), retry))
+        } else {
+            let problem = Assert.Single(loaded.Problems)
+            Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+            Assert.Equal("service.agent.retryPolicy.errorCodesToRetry", problem.Key)
+            Assert.Empty(retry.EnumerateArray())
+        }
     }
 
     @Theory

@@ -8,7 +8,10 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Concurrent
+import System.IO
 import System.IO.Pipelines
+import System.Net
+import System.Net.Sockets
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -1109,6 +1112,37 @@ public class ServerShutdownTests {
             releaseFinalizer.SetResult()
             await disposal.WaitAsync(watchdog)
         } finally { let _ = releaseFinalizer.TrySetResult() }
+    }
+
+    @Fact
+    public async func FinalizerCanJoinFetchWaitingForHeaders() Task {
+        using let listener = TcpListener(IPAddress.Loopback, 0)
+        listener.Start()
+        using let requestLifetime = CancellationTokenSource()
+        let fetchStarted = TaskCompletionSource[Task[FetchStream]](TaskCreationOptions.RunContinuationsAsynchronously)
+        let host = RecordingHost(finish: async (_ EngineScope) -> {
+            let opening = await fetchStarted.Task
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> opening)
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(offline: true))
+        let opening = engine.Fetch.OpenAsync(FetchRequest(Uri("http://${listener.LocalEndpoint}/")), requestLifetime.Token)
+        fetchStarted.SetResult(opening)
+        try {
+            using let peer = await listener.AcceptTcpClientAsync().WaitAsync(watchdog)
+            using let reader = StreamReader(peer.GetStream(), Encoding.ASCII)
+            for {
+                let line = await reader.ReadLineAsync().WaitAsync(watchdog)
+                Assert.NotNull(line)
+                if line == "" { break }
+            }
+            Assert.False(opening.IsCompleted)
+            await engine.DisposeAsync().AsTask().WaitAsync(watchdog)
+            Assert.True(opening.IsCanceled)
+            Assert.Equal([]string{"finalize"}, host.Calls.ToArray())
+        } finally {
+            requestLifetime.Cancel()
+        }
     }
 
     @Fact

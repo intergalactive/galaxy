@@ -11,7 +11,7 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal enum SessionShutdownKind { ServerShutdown }
+internal enum SessionShutdownKind { ServerShutdown, Detach, Destroy }
 
 // A claim identifies the ownership revision until another eligible owner arrives.
 internal class OrphanRetirementClaim(key RegistryKey) {
@@ -46,6 +46,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let PendingRequests PendingRequestStore = PendingRequestStore()
+    // Set only for a new wire create, and shared by all claims adopting that generation.
+    internal var AwaitingFirstCreateReplyLocked bool
+    internal var PendingCreateClaimsLocked int32
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -61,6 +64,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
+    private var destroyOnClose bool
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
@@ -73,15 +77,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                   settings SettingsSnapshot, repository RepositorySettings, turnLoop TurnLoopConfig,
-                  provider ProviderConfiguration?, selection ModelSelectionResult) {
+                  providers ProviderRegistry, selection ModelSelectionResult) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
         Repository = repository
         ModelSelection = selection
-        Providers = ProviderRegistry(if provider == nil { Array.Empty[ProviderInstance]() } else {
-            []ProviderInstance{ProviderInstance(provider.Type, provider, selection.Model, named: false)}
-        }, engine.Fetch.Admission, engine.Process.Catalog)
+        Providers = providers
         TurnLoop = turnLoop
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
@@ -160,11 +162,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
-    internal func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
+    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
                                 trackClose Action[Task]? = nil) Task {
         Route!!.TurnDriver.ThrowIfReentrantClose()
-        return Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
+        let decision = Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
+        let _ = await decision.ConfigureAwait(false)
+        await disposal.WaitAsync(token).ConfigureAwait(false)
     }
 
     internal async func RetireOrphanAsync(claim OrphanRetirementClaim) Task {
@@ -244,20 +248,35 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return nil
     }
 
-    internal func AbortUnpublished(constructionGuard WriteLockGuard) {
+    internal func ClaimConstructionRollback() Func[Task] {
         var start bool
         lock Engine.SessionGate { start = TryClaimCloseLocked() }
-        // The closing reservation protects both IDs while staged work uses the lifecycle lock.
+        return () -> {
+            if start { return RollbackCreateAsync() }
+            return CloseCompletion
+        }
+    }
+
+    internal func TryClaimFailedCreateReplyLocked() bool ->
+        AwaitingFirstCreateReplyLocked && PendingCreateClaimsLocked == 0 &&
+        Engine.IsSessionLiveLocked(this) && !Attachments.HasOwners && TryClaimCloseLocked()
+
+    internal func RollbackCreateAsync() Task {
+        destroyOnClose = true
+        StartClose()
+        return CloseCompletion
+    }
+
+    internal func AbortUnpublished(constructionGuard WriteLockGuard) {
+        let rollback = ClaimConstructionRollback()
         constructionGuard.Dispose()
-        if start { StartClose() }
-        CloseCompletion.GetAwaiter().GetResult()
+        rollback().GetAwaiter().GetResult()
     }
 
     private async func ShutdownUnderLifecycleAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action?,
                                                    trackClose Action[Task]?) Task[bool] {
         if IsClosing {
             trackClose?.Invoke(disposal)
-            await disposal.WaitAsync(token).ConfigureAwait(false)
             return true
         }
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
@@ -267,7 +286,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             checkActive?.Invoke()
             token.ThrowIfCancellationRequested()
             failure = await CaptureDisposalFailureAsync(kind, token).ConfigureAwait(false)
-            resourceReleased = failure == nil
         }
         // Seal admission before draining settlements from the disposer. Request-owned
         // handlers can outlive this wait; the next attempt must drain the same gate.
@@ -278,7 +296,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
         BeginClose(trackClose)
-        await disposal.WaitAsync(token).ConfigureAwait(false)
         return true
     }
 
@@ -300,13 +317,30 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     private async func CaptureDisposalFailureAsync(kind SessionShutdownKind, token CancellationToken) Task[ExceptionDispatchInfo?] {
-        if IsClosing || disposeResource == nil { return nil }
+        if IsClosing { return nil }
+        let host = Engine.Process.SessionHost
+        let pending = Engine.InvokeWorkAsync(() -> {
+            if kind == SessionShutdownKind.Detach { return host.DetachSessionAsync(this, token) }
+            if kind == SessionShutdownKind.Destroy { return host.DestroySessionAsync(this, token) }
+            return host.ShutdownSessionAsync(this, token)
+        })
+        let failure = await CaptureCloseFailureAsync(pending).ConfigureAwait(false)
+        if failure == nil { resourceReleased = true }
+        return failure
+    }
+
+    private async func CaptureCloseFailureAsync(pending Task) Task[ExceptionDispatchInfo?] {
         try {
-            await Engine.InvokeWorkAsync(() -> disposeResource!!.Invoke(kind, token)).ConfigureAwait(false)
+            await pending.ConfigureAwait(false)
             return nil
         } catch (error Exception) {
             return ExceptionDispatchInfo.Capture(error)
         }
+    }
+
+    internal func ReleaseHostResourceAsync(kind SessionShutdownKind, token CancellationToken) Task {
+        if let release = disposeResource { return release(kind, token) }
+        return Task.CompletedTask
     }
 
     internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {
@@ -367,7 +401,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
         await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
         try {
-            await route.Events.DrainAsync().ConfigureAwait(false)
+            await DrainAndFinalizeAsync(route).ConfigureAwait(false)
         } finally {
             await FinishRoutingAsync(route.Key).ConfigureAwait(false)
         }
@@ -383,5 +417,22 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             }
             await Engine.Routes.CompleteDisposalAsync(key).ConfigureAwait(false)
         }
+    }
+
+    private async func DrainAndFinalizeAsync(route LiveSession) Task {
+        let host = Engine.Process.SessionHost
+        let drain = await CaptureCloseFailureAsync(route.Events.DrainAsync()).ConfigureAwait(false)
+        let mustDestroy = destroyOnClose || route.Phase == LiveSessionPhase.Constructing
+        // Let an in-flight shutdown finish releasing its resources before deciding whether to destroy.
+        let released = mustDestroy && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
+            _ -> Task.FromResult(resourceReleased), CancellationToken.None).ConfigureAwait(false)
+        let destroy = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+            if mustDestroy && !released { host.DestroySessionAsync(this, CancellationToken.None) }
+            else { Task.CompletedTask })).ConfigureAwait(false)
+        let cleanup = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+            host.CleanupSessionAsync(this))).ConfigureAwait(false)
+        let finalize = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+            host.FinalizeSessionCloseAsync(this))).ConfigureAwait(false)
+        (drain ?? destroy ?? cleanup ?? finalize)?.Throw()
     }
 }

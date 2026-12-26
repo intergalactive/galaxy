@@ -88,13 +88,15 @@ internal sealed class ModelPolicyCatalog(
         let options = policy.ToolConfigOverrides
         let style = if options.TryGetValue("editingToolsStyle", out let editing) { editing.GetString() } else { nil }
         let grep = if options.TryGetValue("grepToolName", out let search) { search.GetString() } else { nil }
-        return ModelToolVariant(style ?? toolDefaults.EditingToolsStyle, grep ?? toolDefaults.GrepToolName)
+        return ModelToolVariant(style ?? toolDefaults.EditingToolsStyle,
+            grep ?? (if style == "apply-patch" { "rg" } else { toolDefaults.GrepToolName }))
     }
 
     internal func Resolve(behaviorId string, providerType string, hostedVendor CatalogVendor, modelFamily string? = nil,
                           reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
                           toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil,
-                          declaredCapabilities JsonElement = default(JsonElement)) ResolvedModelPolicy {
+                          declaredCapabilities JsonElement = default(JsonElement),
+                          localOrigin bool = false) ResolvedModelPolicy {
         let (found, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
         let slot = ResolveSlot(behaviorId, found, providerType, hostedVendor, modelFamily, reportedVendor)
         let policy = if found != nil { BuildPolicy(behaviorId, found, match, flags, hostedVendor, false) }
@@ -109,6 +111,8 @@ internal sealed class ModelPolicyCatalog(
                          }
                      }
         let effective = if let overrides = toolConfigOverrides { policy with { ToolConfigOverrides = overrides } }
+                        else if localOrigin { policy with { ToolConfigOverrides =
+                            policy.ToolConfigOverrides.SetItems(profiles["local"].ToolConfigOverrides) } }
                         else { policy }
         let slotRow = if let key = slot.Key { ExactRow(key) } else { nil }
         let slotPolicy = if let key = slot.Key {
@@ -121,7 +125,7 @@ internal sealed class ModelPolicyCatalog(
             ReasoningPolicy.Capability(declaredCapabilities, "adaptive_thinking"), UpdatesFor(nativeId).Reasoning, flags)
         let inheritedFamily = found == nil && family != nil && slot.Key == family.Id
         return ResolvedModelPolicy(slot, effective, ModelClientCapabilities.Derive(
-            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective),
+            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective, declaredCapabilities),
             ReasoningPolicy.Resolve(effective, exact, found, family, declaredCapabilities, thinking, inheritedFamily))
     }
 
@@ -238,10 +242,31 @@ internal sealed class ModelPolicyCatalog(
         return policy.WithoutNullClientOptions()
     }
 
+    internal func AnthropicRequestLimits(modelId string, readServerMax Func[int64?]) (int32?, int32?) {
+        if !modelId.StartsWith("claude-", StringComparison.Ordinal) { return (nil, nil) }
+        if IsHaiku45(modelId) { return (1024, nil) }
+        let policy = Build(modelId)
+        let budget int32? = if policy.ClientOptions.TryGetValue("thinkingBudget", out let value) { value.GetInt32() } else { nil }
+        guard let cap = UnclampedOutputCap(modelId, policy) else { return (budget, nil) }
+        if cap <= 32000 {
+            let (matched, _) = catalog.FindBehaviorMatch(modelId)
+            let tuningKey = PolicyFor(matched)?.TuningSource ?? matched?.Id ?? modelId
+            if ListedOutputOverride(tuningKey) == nil { return (budget, cap) }
+        }
+        let serverMax = readServerMax()
+        if serverMax != nil && serverMax > 0 && serverMax < cap { return (budget, int32(serverMax)) }
+        return (budget, cap)
+    }
+
     internal func UnclampedOutputCap(modelId string, policy ModelPolicy) int32? {
         if !modelId.StartsWith("claude-", StringComparison.Ordinal) { return nil }
-        if requestDefaults.Contains(modelId) { return nil }
-        return policy.MaxOutputTokens ?? anthropicDefaultCap
+        if IsHaiku45(modelId) || requestDefaults.Contains(modelId) { return nil }
+        return policy.MaxOutputTokens ?? (if anthropicDefaultCap > 0 { anthropicDefaultCap } else { 32000 })
+    }
+
+    private func IsHaiku45(id string) bool {
+        guard let version = ModelCatalogLookup.ClaudeVersion(id) else { return false }
+        return version.Family == "claude-haiku" && version.Major == 4 && version.Minor == 5
     }
 
     private func ExactRow(id string) ModelPolicyRow? -> Rows.GetValueOrDefault(id)
@@ -254,6 +279,10 @@ internal sealed class ModelPolicyCatalog(
         if matched?.Line == CatalogVendor.Anthropic && PolicyFor(matched)?.LegacyProfile != nil {
             if let limit = matched?.Limits.Output { return Math.Min(legacyCap, limit) }
         }
+        return ListedOutputOverride(key)
+    }
+
+    private func ListedOutputOverride(key string) int32? {
         for rule in caps {
             if rule.Matches(key) { return rule.Tokens }
         }

@@ -10,11 +10,29 @@ on:
         description: One JSON-encoded row from the product RID catalog.
         type: string
         required: true
-      run_publish:
+      run_publish_aot:
+        type: boolean
+        required: true
+      run_publish_r2r:
+        type: boolean
+        required: true
+      run_connection_token_probe:
         type: boolean
         required: true
       run_wire:
         type: boolean
+        required: true
+      clean_build_linux_once:
+        type: boolean
+        default: false
+      validation_mode:
+        type: string
+        default: ""
+      validation_sha:
+        type: string
+        default: ""
+      plan_reason:
+        type: string
         required: true
 
 permissions:
@@ -31,28 +49,55 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ (fromJSON(inputs.target).rid == 'linux-x64' || fromJSON(inputs.target).rid == 'linux-musl-arm64' || fromJSON(inputs.target).rid == 'win-x64') && 45 || 30 }}
+    timeout-minutes: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ (fromJSON(inputs.target).rid == 'linux-x64' || fromJSON(inputs.target).rid == 'linux-musl-arm64' || fromJSON(inputs.target).rid == 'win-x64') && 45 || 30 }}
+      CI_JOB_TIMEOUT_MINUTES: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
+      CI_METRICS: "1"
+      CI_CLEAN_BUILD_TIER: ${{ ((github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced') || (inputs.validation_mode == 'pilot' && fromJSON(inputs.target).rid != 'osx-arm64')) && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
+      EXPECTED_SHA: ${{ inputs.validation_sha || github.sha }}
+      ARTIFACT_PREFIX: ${{ inputs.validation_mode != '' && format('validation-{0}-', inputs.validation_mode) || '' }}
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
       # Product packages use a representative per OS/libc family on PRs.
       # The separate full-trim probe keeps its existing RID coverage.
-      RUN_PUBLISH: ${{ inputs.run_publish && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
-      RUN_CONNECTION_TOKEN_PROBE: ${{ inputs.run_publish }}
+      RUN_PUBLISH_AOT: ${{ inputs.run_publish_aot && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
+      RUN_PUBLISH_R2R: ${{ inputs.run_publish_r2r && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
+      RUN_CONNECTION_TOKEN_PROBE: ${{ inputs.run_connection_token_probe }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
       GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     steps:
-      - name: Set advisory startup probe cutoff
-        if: ${{ github.event_name == 'pull_request' }}
+      - name: Require first-attempt main dispatch for validation
+        if: ${{ inputs.validation_mode != '' || inputs.validation_sha != '' }}
+        shell: bash
+        env:
+          VALIDATION_MODE: ${{ inputs.validation_mode }}
+          VALIDATION_SHA: ${{ inputs.validation_sha }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" == workflow_dispatch:refs/heads/main:1 ]]
+          [[ "$VALIDATION_MODE" == pilot || "$VALIDATION_MODE" == comparison ]]
+          [[ "$VALIDATION_SHA" =~ ^[0-9a-f]{40}$ ]]
+
+      - name: CI cohort (${{ inputs.plan_reason }}, ${{ env.CI_JOB_TIMEOUT_MINUTES }} min, aot=${{ env.RUN_PUBLISH_AOT }}, r2r=${{ env.RUN_PUBLISH_R2R }}) and advisory cutoffs
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
         run: |
-          echo "STARTUP_PROBE_CUTOFF=$(( $(date +%s) + (CI_JOB_TIMEOUT_MINUTES - 7) * 60 ))" >> "$GITHUB_ENV"
+          now=$(date +%s)
+          echo "STARTUP_PROBE_CUTOFF=$((now + (CI_JOB_TIMEOUT_MINUTES - 7) * 60))" >> "$GITHUB_ENV"
+          echo "CI_METRICS_CUTOFF=$((now + (CI_JOB_TIMEOUT_MINUTES - 3) * 60))" >> "$GITHUB_ENV"
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.validation_sha }}
+          persist-credentials: ${{ inputs.validation_mode == '' && inputs.validation_sha == '' }}
+
+      - name: Verify exact validation checkout
+        if: ${{ inputs.validation_mode != '' }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo "Validation head SHA: $EXPECTED_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Setup .NET 11.0.101
         if: ${{ !fromJSON(inputs.target).alpine }}
@@ -79,7 +124,6 @@ jobs:
         env:
           TARGET_RID: ${{ fromJSON(inputs.target).rid }}
           RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
-          EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
         run: bash ci/publish-and-verify.sh
 
@@ -90,7 +134,6 @@ jobs:
           TARGET_RID: ${{ fromJSON(inputs.target).rid }}
           RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
           CONTAINER_IMAGE: ${{ fromJSON(inputs.target).container_image }}
-          EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
         run: |
           HOST_UID="$(id -u)"
@@ -106,8 +149,11 @@ jobs:
             -e GITHUB_RUN_ID="$CI_RUN_ID" \
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
-            -e RUN_PUBLISH \
+            -e RUN_PUBLISH_AOT \
+            -e RUN_PUBLISH_R2R \
             -e RUN_CONNECTION_TOKEN_PROBE \
+            -e CI_METRICS \
+            -e CI_CLEAN_BUILD_TIER \
             -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
@@ -120,11 +166,11 @@ jobs:
             "$CONTAINER_IMAGE" sh -euxc 'exec tail -f /dev/null'
           docker exec "$PRODUCT_CONTAINER" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+              if [ "$CI_CLEAN_BUILD_TIER" != full ]; then apk add --no-cache python3; fi
               git config --global --add safe.directory /work
-              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+              bash ci/install-musl-sdk.sh 11.0.101 "$TARGET_RID" /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="/usr/local/dotnet:$PATH"
-              dotnet --info
               rc=0
               bash ci/publish-and-verify.sh || rc=$?
               chown -R "$HOST_UID:$HOST_GID" artifacts test out 2>/dev/null || true
@@ -137,15 +183,23 @@ jobs:
         env:
           TARGET_RID: ${{ fromJSON(inputs.target).rid }}
           RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
-          EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
         run: ./ci/publish-and-verify.ps1
+
+      - name: Clean-build tier (${{ env.CI_CLEAN_BUILD_TIER }})
+        shell: bash
+        env:
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: |
+          if [[ "$CI_CLEAN_BUILD_TIER" != full ]]; then
+            "$PYTHON" ci/verify_test_tiers.py --verify-trx "$CI_CLEAN_BUILD_TIER"
+          fi
 
       - name: Upload P01 JUnit report
         if: ${{ env.GALAXY_P01_JUNIT_PATH != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: checkpoint-p01-${{ fromJSON(inputs.target).rid }}
+          name: ${{ env.ARTIFACT_PREFIX }}checkpoint-p01-${{ fromJSON(inputs.target).rid }}
           path: ${{ env.GALAXY_P01_JUNIT_PATH }}
           if-no-files-found: error
           overwrite: true
@@ -169,22 +223,17 @@ jobs:
         if: ${{ fromJSON(inputs.target).rid == 'linux-x64' && inputs.run_wire }}
         uses: actions/upload-artifact@v4
         with:
-          name: wire-tools
+          name: ${{ env.ARTIFACT_PREFIX }}wire-tools
           path: artifacts/wire-tools.tar.gz
           if-no-files-found: error
           overwrite: true
           retention-days: 14
 
-      - name: Compile spike projects (compile only)
-        if: ${{ fromJSON(inputs.target).rid == 'linux-x64' }}
-        shell: bash
-        run: bash ci/build-spikes.sh
-
       - name: Upload TRX and test hang diagnostics
         if: ${{ always() && fromJSON(inputs.target).runner_mode == 'native' }}
         uses: actions/upload-artifact@v4
         with:
-          name: trx-${{ fromJSON(inputs.target).rid }}
+          name: ${{ env.ARTIFACT_PREFIX }}trx-${{ fromJSON(inputs.target).rid }}
           path: |
             artifacts/trx/${{ fromJSON(inputs.target).rid }}/*.trx
             artifacts/trx/${{ fromJSON(inputs.target).rid }}/*Sequence_*.xml
@@ -192,21 +241,29 @@ jobs:
           overwrite: true
           retention-days: 14
 
+      - name: Require exactly the selected publish forms
+        if: ${{ env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true' }}
+        shell: bash
+        env:
+          TARGET_RID: ${{ fromJSON(inputs.target).rid }}
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: "$PYTHON ci/verify_publish_artifacts.py"
+
       - name: Upload published executables (Unix tar.gz preserving +x mode)
-        if: ${{ env.RUN_PUBLISH == 'true' && fromJSON(inputs.target).os_family != 'windows' }}
+        if: ${{ (env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true') && fromJSON(inputs.target).os_family != 'windows' }}
         uses: actions/upload-artifact@v4
         with:
-          name: bin-${{ fromJSON(inputs.target).rid }}
+          name: ${{ env.ARTIFACT_PREFIX }}bin-${{ fromJSON(inputs.target).rid }}
           path: artifacts/bin/${{ fromJSON(inputs.target).rid }}/*.tar.gz
           if-no-files-found: error
           overwrite: true
           retention-days: 14
 
       - name: Upload published executables (Windows)
-        if: ${{ env.RUN_PUBLISH == 'true' && fromJSON(inputs.target).os_family == 'windows' }}
+        if: ${{ (env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true') && fromJSON(inputs.target).os_family == 'windows' }}
         uses: actions/upload-artifact@v4
         with:
-          name: bin-${{ fromJSON(inputs.target).rid }}
+          name: ${{ env.ARTIFACT_PREFIX }}bin-${{ fromJSON(inputs.target).rid }}
           path: artifacts/bin/${{ fromJSON(inputs.target).rid }}
           if-no-files-found: error
           overwrite: true
@@ -277,10 +334,43 @@ jobs:
       - name: Upload P02 JUnit report
         uses: actions/upload-artifact@v4
         with:
-          name: checkpoint-p02-${{ fromJSON(inputs.target).rid }}
+          name: ${{ env.ARTIFACT_PREFIX }}checkpoint-p02-${{ fromJSON(inputs.target).rid }}
           path: |
             artifacts/checkpoint-p02/checkpoint.xml
             artifacts/checkpoint-p02/wire.xml
           if-no-files-found: error
           overwrite: true
+          retention-days: 14
+
+      - name: Summarize advisory CI metrics
+        id: ci-metrics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          RID: ${{ fromJSON(inputs.target).rid }}
+          RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
+          PLAN_REASON: ${{ inputs.plan_reason }}
+          CI_HEAD_SHA: ${{ inputs.validation_sha || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cutoff="${CI_METRICS_CUTOFF:-0}"
+          if [[ ! "$cutoff" =~ ^[0-9]+$ ]] || (( $(date +%s) >= cutoff )); then
+            echo "Skipping telemetry upload to leave headroom before the product job deadline."
+            exit 0
+          fi
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" ci/ci_metrics.py "$RID"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload advisory CI metrics
+        if: ${{ !cancelled() && steps.ci-metrics.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}ci-timing-${{ fromJSON(inputs.target).rid }}-attempt-${{ github.run_attempt }}
+          path: artifacts/ci-metrics/report.json
+          if-no-files-found: ignore
           retention-days: 14

@@ -7,6 +7,7 @@ import Galaxy.Contracts
 import System
 import System.Buffers
 import System.Collections.Generic
+import System.Linq
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -24,6 +25,7 @@ internal class RequestPipelineHooks {
     internal prop OnRejected Action[RequestRejection]? { get; init; }
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
     internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
+    internal prop BeforeCreateReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
@@ -37,6 +39,8 @@ internal class RequestDispatch {
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease IDisposable?
+    internal prop RequestKey string? { get; init; }
+    internal prop AbandonedEventGateCleanup Task? { get; private set; }
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -53,6 +57,10 @@ internal class RequestDispatch {
     }
 
     internal func DiscardEventGates() {
+        AbandonedEventGateCleanup = DiscardEventGatesAsync()
+    }
+
+    private async func DiscardEventGatesAsync() Task {
         var pending []SessionAttachment
         lock gate {
             sealedDispatch = true
@@ -60,7 +68,8 @@ internal class RequestDispatch {
             pending = eventGates.ToArray()
             eventGates.Clear()
         }
-        for attachment in pending { attachment.Dispose() }
+        await Task.WhenAll(pending.Select(attachment -> attachment.Connection.DiscardAttachmentClaimAsync(attachment, this)))
+            .ConfigureAwait(false)
     }
 
     internal func NotifyAfterResponse(method string, parameters JsonElement) {
@@ -88,7 +97,7 @@ internal class RequestDispatch {
         }
     }
 
-    internal func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
+    internal async func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
                                 publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, ConnectedClient?, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
@@ -112,20 +121,17 @@ internal class RequestDispatch {
                     throw InvalidOperationException("Only a request's connection can open its event gate.")
                 }
                 lock connection.Engine.SessionGate {
-                    enqueued = publish(body, error == nil ? notifications : nil, nil)
+                    // Closing releases ownership before the writer necessarily stops accepting replies.
+                    enqueued = (error != nil || connection.IsOpen()) &&
+                        publish(body, error == nil ? notifications : nil, nil)
                     if enqueued && error == nil {
-                        for attachment in eventGates {
-                            attachment.CommitGate = nil
-                            attachment.Session.EventDelivery.RoutingChangedLocked()
-                        }
-                        eventGates.Clear()
+                        let _ = eventGates.RemoveAll(attachment -> attachment.CommitClaimLocked(this))
                     }
                 }
             }
         }
-        DiscardEventGates()
-        if !enqueued || error != nil { return Task.CompletedTask }
-        return RunPostWorkAsync(connection.Engine, token)
+        await DiscardEventGatesAsync().ConfigureAwait(false)
+        if enqueued && error == nil { await RunPostWorkAsync(connection.Engine, token).ConfigureAwait(false) }
     }
 
     private async func RunPostWorkAsync(engine EngineScope, token CancellationToken) Task {
@@ -177,9 +183,11 @@ internal class RequestPipeline {
     // The classified message transfers to this task; the writer owns its encoded copies.
     internal func Start(connection ConnectionScope, request Request, outbound OutboundFrameWriter,
                         token CancellationToken = default(CancellationToken), retained InboundJsonRpcMessage? = nil) OwnedTaskHandle {
-        let dispatch = RequestDispatch(engine.Queries != nil && request.Method == ServerQueries.SchemaMethod)
-        let lifetime = InboundRequestLifetime()
         let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
+        let dispatch = RequestDispatch(engine.Queries != nil && request.Method == ServerQueries.SchemaMethod) {
+            RequestKey = "${id.Item1}:${id.Item2}"
+        }
+        let lifetime = InboundRequestLifetime()
         let own = Object.ReferenceEquals(connection.Engine, engine)
         try {
             if own && !connection.TryRegisterInbound(id, lifetime) {
@@ -295,7 +303,16 @@ internal class RequestPipeline {
         using let hostScope = engine.HostEvents.EnterOrigin()
         using let clientScope = RuntimeContext.CurrentClientRequest.Push(connection.Client)
         using let requestScope = RuntimeContext.Dispatch.Push(dispatch)
-        return RunAsync(connection, request, dispatch, outbound, lifetime, id, admission, token, caller, retained)
+        let requestTask = RunAsync(connection, request, dispatch, outbound, lifetime, id, admission, token, caller, retained)
+        return JoinEventGateCleanupAsync(requestTask, dispatch)
+    }
+
+    private async func JoinEventGateCleanupAsync(requestTask Task, dispatch RequestDispatch) Task {
+        try {
+            await requestTask.ConfigureAwait(false)
+        } finally {
+            if let cleanup = dispatch.AbandonedEventGateCleanup { await cleanup.ConfigureAwait(false) }
+        }
     }
 
     private async func RunAsync(connection ConnectionScope, request Request, dispatch RequestDispatch,
@@ -309,10 +326,11 @@ internal class RequestPipeline {
         try {
             try {
                 result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
-                if dispatch.HandshakeReply != nil {
-                    if let beforeReply = hooks.BeforeHandshakeReply {
-                        await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
-                    }
+                let beforeReply = if dispatch.HandshakeReply != nil { hooks.BeforeHandshakeReply } else {
+                    if request.Method == SessionCreate.Method { hooks.BeforeCreateReply } else { nil }
+                }
+                if beforeReply != nil {
+                    await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
                 }
             } catch (rejection RequestRejectedException) {
                 error = rejection.Error
@@ -389,6 +407,9 @@ internal class RequestPipeline {
             if method == Handshake.Method && engine.Queries != nil && router.HasInboundBinding(method) {
                 dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
                 return Task.FromResult(default(JsonElement))
+            }
+            if method == SessionCreate.Method && engine.Queries != nil && router.HasInboundBinding(method) {
+                return InvokeBodyAsync(connection, method, parameters, token)
             }
             if let lifecycle = hooks.DispatchLifecycle {
                 return engine.InvokeWorkAsync[JsonElement](() -> {

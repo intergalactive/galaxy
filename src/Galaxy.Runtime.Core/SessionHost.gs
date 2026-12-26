@@ -24,6 +24,22 @@ public open class SessionHost {
     internal open prop LaunchDirectoryGrants IReadOnlyList[string] -> Array.Empty[string]()
     internal open prop BoundsEventDelivery bool -> true
     internal open func PrepareSessionRoute(session SessionScope) {}
+    internal open func ValidateCreateHandoff(connection ConnectionScope, options JsonElement) {}
+    internal open func SessionCreated(session SessionScope) {}
+    internal open func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+                                     operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+        throw FallThrough()
+    internal open func ResumeSession(connection ConnectionScope, options JsonElement,
+                                     operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+        throw FallThrough()
+    internal open func ShutdownSessionAsync(session SessionScope, token CancellationToken) Task ->
+        session.ReleaseHostResourceAsync(SessionShutdownKind.ServerShutdown, token)
+    internal open func DetachSessionAsync(session SessionScope, token CancellationToken) Task ->
+        session.ReleaseHostResourceAsync(SessionShutdownKind.Detach, token)
+    internal open func DestroySessionAsync(session SessionScope, token CancellationToken) Task ->
+        session.ReleaseHostResourceAsync(SessionShutdownKind.Destroy, token)
+    internal open func CleanupSessionAsync(session SessionScope) Task -> Task.CompletedTask
+    internal open func FinalizeSessionCloseAsync(session SessionScope) Task -> Task.CompletedTask
     internal open func AuthorizeRuntimeShutdownAsync(connection ConnectionScope, token CancellationToken) Task -> Task.CompletedTask
     internal open func PrepareServerShutdownAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask
     internal open func ShutdownServerAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask

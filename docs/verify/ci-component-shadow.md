@@ -1,0 +1,98 @@
+# Affected-component shadow validation
+
+The [plan](../adr/0125-shadow-affected-component-selection.md) is advisory.
+It does not control any existing CI job. The classification job prints
+a compact summary and uploads `component-shadow-attempt-N` for PRs whose
+verified base already contains the policy. There is intentionally no
+self-approval path during bootstrap. The artifact records the base, head,
+checkout, run, attempt, labels, policy digest, component reasons,
+candidate RID/suite inventory, both publish forms where already applicable,
+and expected reports. `ci:full` still takes effect normally; the separate
+counterfactual only measures what the candidate would retain without it.
+
+## Review or regenerate the graph
+
+On a trusted, clean Linux checkout with the SDK from `global.json`:
+
+```bash
+MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate
+git diff -- ci/project-graph.json
+MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py check
+```
+
+Stage new graph inputs before regenerating so Git lists them. Review
+reference changes and the non-reference map together. The checked-in
+graph fingerprints tracked project/build inputs; routine source changes
+do not force reevaluation. The RID definition is both a graph input and
+part of the policy digest. The main-push drift check and PR plan run in a
+separate advisory job that product jobs and `gate` do not depend on.
+Platform conditions not faithfully represented by a Linux evaluation,
+native sources, publish inputs outside the reviewed pilot, and unfamiliar
+paths remain full. The ten named test suites are whole-suite candidates;
+there is no trait or shard filtering in this step.
+
+## Compare with product runs
+
+Use authenticated `gh` with `actions:read` access. Collect a bounded sample
+without starting CI or staging artifacts on disk:
+
+```bash
+python3 ci/compare_component_shadow.py --repo intergalactive/galaxy \
+  --since 2026-12-26 --recent 60
+```
+
+The date is inclusive in UTC. The collector takes the newest completed
+PR CI runs within the bound (maximum 100), including red and cancelled runs.
+It compares their **first attempts**, so a successful retry does not erase
+a missed failure. Runs missing their first-attempt plan are reported as
+unclassifiable; expired or unusable timing artifacts cannot qualify.
+Check `sample.matching_runs` versus `sample.runs` for window truncation.
+The report uses existing job metadata, timeout annotations and small JSON
+artifacts only. It neither starts CI nor changes selection. Component hit
+rates divide selection counts by non-cancelled full first attempts whose
+plans name that component; the separate qualifying count counts distinct
+PRs within each policy digest. Cancelled attempts and explicit retries are
+diagnostic only for sample counts. Confirmed first-attempt misses (even
+when the job is later cancelled) remain in `missed_failures`; retry misses
+are reported separately under `retry_missed_failures`.
+
+To inspect a specific run or retry, collect the existing timing artifacts
+and shadow plan, keeping runs and attempts separate. For example, with
+`run` set to a completed full CI run ID:
+
+```bash
+gh run download "$run" -R intergalactive/galaxy \
+  -p 'component-shadow-attempt-1' -p 'ci-timing-*-attempt-1' \
+  -D "artifacts/shadow/$run"
+python3 ci/compare_component_shadow.py --repo intergalactive/galaxy \
+  --reports artifacts/shadow "$run:1"
+```
+
+Batch up to 30 explicit `RUN[:ATTEMPT]` identifiers per command. Use the
+full seven-RID observations for validation; keep partial observations for
+diagnosis only. The collector reads attempt jobs and matches saved suite
+observations to the plan's checkout. It lists actual and proposed RIDs,
+publish evidence, report gaps, failed suites or legs the candidate would
+omit, and per-component selection counts. The collector uses the
+recorded publish-form selection and successful upload to verify form
+coverage. Older combined uploads represent both forms. A failed
+leg without usable suite evidence, stale or missing telemetry, an empty
+suite, or a reused job is not a clean observation. Never treat a lower
+failure count from incomplete evidence as parity.
+Failed upload or verification steps can be missed even on a retained RID
+if the candidate skips the entire affected publish. Matching phase evidence
+can identify a specific failed or timed-out form. For a confirmed product-step
+failure, the collector falls back to job-log phase markers when timing JSON
+is missing or unusable. Ambiguous failures are gaps; cancellation alone is
+not a missed failure.
+
+The rollout threshold is **at least 30 distinct, gap-free full PRs for
+one reviewed policy where the candidate omits work the deployed policy
+would run without a `ci:full` override,
+with zero missed failures**, plus the synthetic fixtures. A full fallback
+that omits nothing does not count. Check `per_policy`,
+`unclassifiable`, and per-attempt `gaps` and `omissions`; never pool policy
+revisions. For example, forcing a full run on a documentation-only PR
+does not validate new narrowing. A full PR fallback keeps all seven
+build/test RIDs and Wire, but expects publishes only on the four PR
+publish representatives. Until the threshold is met, do not enable narrowing.

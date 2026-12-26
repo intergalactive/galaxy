@@ -52,7 +52,7 @@ public class EmbeddedHostStartTests {
         Assert.NotEqual(0U, id)
         await using let engine = process.FindServer(id)!!
         inherited = if enabled { "false" } else { "true" }
-        let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
+        let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let provider = session.Providers.Resolve(ProviderKey("anthropic", ProviderKind.Anthropic))
         let thinking = provider.Configuration.ResolvePolicy("claude-opus-5.5", nil).Reasoning.Anthropic
@@ -114,6 +114,25 @@ public class EmbeddedHostStartTests {
         Assert.Equal(proxy, captured.HttpsProxy)
         let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, FetchOwner(FetchOwnerKind.None))
         Assert.Equal(Uri(proxy), await FetchProxy.SelectAsync(remote, nil, CancellationToken.None))
+    }
+
+    @Fact
+    public async func LiveProxyRejectsMalformedStartupOverrideWithoutFallingBack() Task {
+        let values = Dictionary[string, string?](StringComparer.Ordinal){
+            ["https_proxy"] = "http://live.invalid", ["HTTPS_PROXY"] = "http://fallback.invalid"
+        }
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(values), TimeProvider.System)
+        let startup = Dictionary[string, string?](StringComparer.Ordinal){
+            ["https_proxy"] = "http://user:\uFFFD@proxy.invalid",
+            ["NO_PROXY"] = "example.invalid,\uFFFD"
+        }
+        let captured = FetchStartupEnvironment.CaptureLiveProxy(knobs, false, startup)
+        Assert.Null(captured.NoProxy)
+        let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, FetchOwner(FetchOwnerKind.None))
+        let failure = await Assert.ThrowsAsync[FetchProxyConfigurationException](async () -> {
+            let _ = await FetchProxy.SelectAsync(remote, nil, CancellationToken.None)
+        })
+        Assert.Equal("Invalid environment proxy URL.", failure.Message)
     }
 
     @Theory
@@ -666,14 +685,8 @@ public class EmbeddedHostStartTests {
     }
 
     private func LinuxStatFields(pid int32) ([]string)? {
-        try {
-            let stat = File.ReadAllText("/proc/$pid/stat")
-            return stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
-        } catch (FileNotFoundException) {
-            return nil
-        } catch (DirectoryNotFoundException) {
-            return nil
-        }
+        let stat = LinuxProcfs.ReadText("/proc/$pid/stat")
+        return if stat == nil { nil } else { stat.Substring(stat.LastIndexOf(')') + 2).Split(' ') }
     }
 
     @OsFact(TestOs.Unix, "Uses a restrictive umask and Unix socket address length limits.")
@@ -781,13 +794,11 @@ public class EmbeddedHostStartTests {
     private func ProbeMemberIsLive(pid int32) bool {
         try {
             using let process = Process.GetProcessById(pid)
-            return !process.HasExited && (!OperatingSystem.IsLinux() ||
-                !File.ReadAllText("/proc/$pid/status").Contains("State:\tZ", StringComparison.Ordinal))
+            if process.HasExited { return false }
+            if !OperatingSystem.IsLinux() { return true }
+            let status = LinuxProcfs.ReadText("/proc/$pid/status")
+            return status != nil && !status.Contains("State:\tZ", StringComparison.Ordinal)
         } catch (ArgumentException) {
-            return false
-        } catch (FileNotFoundException) {
-            return false
-        } catch (DirectoryNotFoundException) {
             return false
         }
     }

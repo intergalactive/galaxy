@@ -1,5 +1,8 @@
 # Configure a .NET SDK connection
 
+See [session configuration](session-configuration.md) for options that apply
+to individual sessions.
+
 Applications that supply an in-process host bridge can use
 `InProcessConnectionOptions.EncodeHostArguments` to encode the UTF-8 argument
 array for host start. Set `ContainmentHelperPath` to override the packaged
@@ -147,9 +150,11 @@ stderr tail captured at the time of failure.
 
 On a connected session, `On<T>(Action<T>)` subscribes to a generated event
 type. Use `On<SessionEvent>` for all events. Dispose the returned subscription
-to unsubscribe. Typed subscribers run before all-event subscribers, in
-registration order within each group. Broadcast handlers run independently;
-callback failures are logged without interrupting delivery.
+to unsubscribe. Subscribers see events in wire order. Typed subscribers run
+before all-event subscribers, in registration order within each group.
+Broadcast handlers run independently: a blocked subscriber does not delay
+handlers for later events. Callback failures are logged without interrupting
+delivery.
 
 The SDK delivers deltas in wire order before the corresponding final events.
 Pass a buffer for the corresponding message or reasoning ID to

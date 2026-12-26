@@ -141,6 +141,37 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
                 with self.subTest(job=job, result=result):
                     self.assertFalse(self.require_results(**{job: result}))
 
+    def test_required_gate_matches_clean_build_tiers_and_rejects_reused_evidence(self):
+        script = ci_step("Require each expected RID job to succeed")
+        mock = """gh() { printf '%s\\n' "$JOBS"; }
+        """
+        for mode, allowed, linux, secondary, attempt, error in [
+            ("true", "true", "linux-proof", "secondary", 2, ""),
+            ("true", "true", "full", "secondary", 2, "missing clean-build tier"),
+            ("true", "true", "linux-proof", "", 2, "missing clean-build tier"),
+            ("true", "true", "linux-proof", "secondary", 1, "missing clean-build tier"),
+            ("true", "false", "linux-proof", "secondary", 2, "Full clean-build evidence is required"),
+            ("false", "false", "full", "full", 2, ""),
+            ("false", "false", "full", "secondary", 2, "missing clean-build tier"),
+        ]:
+            with self.subTest(mode=mode, allowed=allowed, linux=linux, secondary=secondary, attempt=attempt):
+                jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                         "run_attempt": attempt if rid == "win-x64" else 2,
+                         "steps": [{"name": f"Clean-build tier ({tier})", "conclusion": "success"}] if tier else []}
+                        for rid, tier in zip(DEFAULT_PR_RIDS, [linux, secondary, secondary])]
+                env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/repo",
+                           GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=os.devnull,
+                           GITHUB_OUTPUT=os.devnull, SELECTED_RIDS=json.dumps(DEFAULT_PR_RIDS),
+                           PRODUCT_RIDS=json.dumps(RIDS), CLEAN_BUILD_LINUX_ONCE=mode,
+                           ALLOW_CLEAN_BUILD_DEFERRAL=allowed, PLAN_REASON="pr-verified-reduced",
+                           JOBS="\n".join(map(json.dumps, jobs)))
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", mock + script],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                output = result.stdout + result.stderr
+                self.assertEqual(not error, result.returncode == 0, output)
+                if error:
+                    self.assertIn(error, output)
+
     def test_gate_allows_classified_docs_only_skips_but_requires_verdicts(self):
         docs = dict(SELECTED_RIDS="[]", RUN_PRODUCT_MATRIX="false", BUILD_RESULT="skipped", OS_RESULT="skipped",
                     PLAN_BASE_SHA=BASE_SHA, DOCS_ONLY="true", SCHEMA_RESULT="skipped",
@@ -252,7 +283,10 @@ class RidJobGateTests(unittest.TestCase):
 
         def job(rid, status="success", prefix=""):
             return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status,
-                    "steps": [{"name": "CI cohort (full-requested, 45 min, aot=true, r2r=true) and advisory cutoffs"}]}
+                    "run_attempt": 3, "steps": [
+                        {"name": "CI cohort (full-requested, 45 min, aot=true, r2r=true) and advisory cutoffs"},
+                        {"name": "Clean-build tier (full)", "conclusion": "success"},
+                    ]}
 
         selected = [job(rid) for rid in DEFAULT_PR_RIDS]
         result, output = verify(selected + [job("osx-arm64", "skipped")])
@@ -273,7 +307,10 @@ class RidJobGateTests(unittest.TestCase):
 
     def test_gate_marks_macos_deferral_and_rejects_reuse_after_rollback(self):
         jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
-                 "steps": [{"name": "CI cohort (pr-verified-reduced, 45 min, aot=true, r2r=false) and advisory cutoffs"}]}
+                 "run_attempt": 3, "steps": [
+                     {"name": "CI cohort (pr-verified-reduced, 45 min, aot=true, r2r=false) and advisory cutoffs"},
+                     {"name": "Clean-build tier (full)", "conclusion": "success"},
+                 ]}
                 for rid in (*DEFAULT_PR_RIDS, "osx-arm64")]
         env = dict(SELECTED_RIDS=json.dumps([*DEFAULT_PR_RIDS, "osx-arm64"]), JOB_FIXTURE=json.dumps(jobs),
                    GITHUB_EVENT_NAME="pull_request", PLAN_REASON="pr-verified-reduced")

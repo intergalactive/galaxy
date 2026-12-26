@@ -237,6 +237,41 @@ The [#433 research](https://github.com/intergalactive/galaxy/issues/433#issuecom
 estimates a pilot target of 4–10 runner-minutes per eligible PR; test case
 durations can overlap and are not measured runner savings.
 
+## Update (2026-12-26): Opt-in Linux-once clean-build proofs
+
+`CI_LINUX_ONCE_CLEAN_BUILD` must be explicitly `true`. Only a base-verified,
+low-risk PR with the default three selected RIDs and no `ci:` override is
+eligible. An absent or unrecognized base policy never opts in. Platform,
+toolchain, workflow, and other full/fallback plans run all tests, as do
+full or forced PRs, main, merge queue, nightly, and manual runs. Release
+workflows retain their existing coverage.
+
+Linux x64 runs the entire suite, including both independent CleanBuild
+proofs. The secondary legs still build the entire solution. They exclude
+only the two reviewed names when those cases carry `Cost=CleanBuild`.
+Native parity, all other tiers, untagged cases, and new tests stay in
+their existing leg. Before filtering, each pilot leg validates that the
+VSTest-discovered ID multisets are disjoint and their union equals full
+discovery. A mismatch fails the leg instead of allowing the filter.
+Checkpoint evidence requirements and publish selection do not change.
+
+The required `gate` summary identifies Linux-once deferral and checks
+that each expected RID has a successful matching tier record in the
+current attempt. Leave the switch off until full and tiered evidence has
+been compared on the pilot RIDs, including the same mandatory TRX and
+checkpoint reports. Compare matched first attempts with full builds, and
+record net runner-minutes including discovery overhead. The 4–10 minute
+target is not an observed saving.
+
+For rollback, pause merges, turn the variable off, and identify open PRs
+with `Clean-build Linux-once deferral: true` on their last green gate.
+Variable changes do not invalidate existing green checks. Apply `ci:full`
+(remove and reapply it if already present) to trigger a fresh run for each
+affected PR. Before merging, require a green `gate` on the current head
+from a run triggered after rollback with deferral `false`. Do not reuse
+an old gate or rerun a subset of jobs. A new gate rejects a deferred plan
+when the switch is off, as well as missing or mismatched tier evidence.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

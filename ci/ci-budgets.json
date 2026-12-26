@@ -1,0 +1,13 @@
+{
+  "minimum_samples": 30,
+  "reduced_publish_pr": {
+    "p90_gate_seconds": 1500,
+    "p50_native_seconds": 4200
+  },
+  "full_native_p90_ceiling_fraction": 0.8,
+  "historical_ceiling_seconds": {
+    "intergalactive/galaxy": {
+      "51620675936": 1800
+    }
+  }
+}

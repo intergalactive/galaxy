@@ -65,10 +65,16 @@ internal shared class AnthropicRequest {
         return Build(writer -> {
             writer.WriteStartObject()
             Copy(writer, request, "model")
-            if ProjectionField.Member(request, "max_tokens").ValueKind == JsonValueKind.Number {
-                Copy(writer, request, "max_tokens")
-            } else if let limit = options.MaxOutputTokens {
-                writer.WriteNumber("max_tokens", limit)
+            let requested = ProjectionField.Member(request, "max_tokens")
+            let cap = options.MaxOutputTokens
+            if requested.ValueKind == JsonValueKind.Number {
+                if cap != nil && requested.TryGetDouble(out let count) && count >= cap {
+                    writer.WriteNumber("max_tokens", cap)
+                } else {
+                    Copy(writer, request, "max_tokens")
+                }
+            } else if cap != nil {
+                writer.WriteNumber("max_tokens", cap)
             }
             if system.Count != 0 {
                 writer.WritePropertyName("system")

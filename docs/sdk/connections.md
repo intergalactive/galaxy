@@ -1,5 +1,8 @@
 # Configure a .NET SDK connection
 
+See [session configuration](session-configuration.md) for options that apply
+to individual sessions.
+
 Applications that supply an in-process host bridge can use
 `InProcessConnectionOptions.EncodeHostArguments` to encode the UTF-8 argument
 array for host start. Set `ContainmentHelperPath` to override the packaged

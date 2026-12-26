@@ -15,7 +15,7 @@ internal shared class ContextBudget {
             defaultPrompt, float64(limits?.MaxOutputTokens ?? 0L), contextTier, float64(tierLimit), float64(served))
     }
 
-    private func LongContextLimit(entry ModelCatalogEntry) int64 {
+    internal func LongContextLimit(entry ModelCatalogEntry) int64 {
         let configured = entry.ConfiguredLongContextPromptTokens ?? 0L
         if configured > 0L { return configured }
         let catalog = entry.CatalogLongContextPromptTokens ?? 0L

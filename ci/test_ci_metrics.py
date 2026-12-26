@@ -1,0 +1,330 @@
+from contextlib import redirect_stderr
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+from textwrap import dedent
+import unittest
+
+from checkpoint_p02 import RIDS
+from ci_history import aggregate, load_reports, observe
+from ci_metrics import phase_sequence, read_phases, trx_summary
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUDGETS = json.loads((ROOT / "ci/ci-budgets.json").read_text())
+HEAD = "a" * 40
+
+
+def timing_report():
+    return {"version": 1, "rid": "linux-x64", "run": "42", "attempt": "1", "head_sha": HEAD,
+            "cache": "cold", "complete": True, "phases": [{"name": "test", "seconds": 700}],
+            "tests": {"cases": 120, "skipped": 10}, "unfinished_phase": None}
+
+
+class ProductTimingTests(unittest.TestCase):
+    def setUp(self):
+        artifacts = ROOT / "artifacts"
+        artifacts.mkdir(exist_ok=True)
+        self.directory = Path(self.enterContext(TemporaryDirectory(prefix="ci-metrics-test-", dir=artifacts)))
+
+    def test_metrics_match_partial_publish_overrides_and_default_probe(self):
+        output = self.directory / "artifacts/ci-metrics"
+        output.mkdir(parents=True)
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("RUN_PUBLISH") and key != "RUN_CONNECTION_TOKEN_PROBE"}
+        for rid, probe in (("linux-x64", True), ("linux-arm64", False)):
+            with self.subTest(rid=rid):
+                phases = phase_sequence(rid, True, ("r2r",), probe)
+                (output / "phases.jsonl").write_text("".join(
+                    json.dumps({"phase": phase, "at": index}) + "\n" for index, phase in enumerate(phases, 1)))
+                subprocess.run(["python3", str(ROOT / "ci/ci_metrics.py"), rid], cwd=self.directory,
+                               env={**env, "RUN_PUBLISH_AOT": "false", "RUNNER_MODE": "native"},
+                               check=True, capture_output=True)
+                report = json.loads((output / "report.json").read_text())
+                self.assertEqual(["r2r"], report["publish_forms"])
+                self.assertTrue(report["complete"], report)
+
+    def test_phase_journal_does_not_invent_duration_for_interrupted_phase(self):
+        path = self.directory / "phases.jsonl"
+        path.write_text('{"cache":"warm"}\n{"phase":"identity","at":1}\n'
+                        '{"phase":"build","at":6}\n{"phase":"aot:galaxy-runtime","at":9}\n'
+                        '{"phase":"r2r:')
+        report = read_phases(path, phase_sequence("linux-x64", True, ("aot", "r2r"), True))
+        self.assertEqual(["identity", "build", "aot:galaxy-runtime"], [p["name"] for p in report["phases"]])
+        self.assertEqual([5, None, None], [p["seconds"] for p in report["phases"]])
+        self.assertEqual("aot:galaxy-runtime", report["unfinished_phase"])
+        self.assertEqual(1, report["invalid_markers"])
+        self.assertEqual("warm", report["cache"])
+        self.assertFalse(report["complete"])
+
+    def test_missing_catalog_never_turns_build_and_catalog_into_build_time(self):
+        path = self.directory / "phases.jsonl"
+        markers = (("identity", 1), ("build", 6), ("test", 90), ("test_evidence", 120), ("done", 122))
+        path.write_text("".join(json.dumps({"phase": phase, "at": at}) + "\n" for phase, at in markers))
+        report = read_phases(path, phase_sequence("linux-x64", True, (), False))
+        self.assertFalse(report["complete"])
+        self.assertEqual(["catalog"], report["missing_phases"])
+        self.assertEqual({"identity": 5, "build": None, "test": 30, "test_evidence": 2},
+                         {p["name"]: p["seconds"] for p in report["phases"]})
+
+    def test_load_reports_keeps_valid_data_when_neighbors_are_truncated_or_invalid(self):
+        valid = self.directory / "valid"
+        valid.mkdir()
+        (valid / "report.json").write_text(json.dumps(timing_report()))
+        truncated = self.directory / "truncated"
+        truncated.mkdir()
+        (truncated / "report.json").write_text('{"version":1,"rid":')
+        invalid = self.directory / "invalid"
+        invalid.mkdir()
+        (invalid / "report.json").write_text(json.dumps({**timing_report(), "rid": "win-x64", "phases": [None]}))
+        with redirect_stderr(StringIO()) as stderr:
+            reports = load_reports(self.directory, {"42"})
+        self.assertEqual({(42, 1, "linux-x64"): timing_report()}, reports)
+        self.assertIn(str(truncated / "report.json"), stderr.getvalue())
+        self.assertIn(str(invalid / "report.json"), stderr.getvalue())
+
+    def test_trx_counts_theory_rows_and_reports_partial_input(self):
+        (self.directory / "assembly.trx").write_text("""
+          <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+            <TestDefinitions><UnitTest id="t"><TestMethod className="Suite" name="Theory" />
+            </UnitTest></TestDefinitions>
+            <Results>
+              <UnitTestResult testId="t" testName="Theory(case:secret)" outcome="Passed" duration="00:00:02.5000000" />
+              <UnitTestResult testId="t" outcome="Failed" duration="00:01:03.200" />
+              <UnitTestResult testId="s" outcome="NotExecuted" />
+              <UnitTestResult testId="u" outcome="Timeout" duration="00:00:10" />
+            </Results>
+          </TestRun>""")
+        (self.directory / "incomplete.trx").write_text("<TestRun>")
+        report = trx_summary(self.directory)
+        self.assertEqual((4, 1, 1, 1, 1, 1, 1), tuple(report[key] for key in
+                         ("cases", "passed", "failed", "skipped", "other", "untimed", "malformed")))
+        self.assertEqual([{"method": "Suite.Theory", "timed_cases": 2, "seconds": 65.7, "max_seconds": 63.2}],
+                         report["slowest_methods"])
+        self.assertNotIn("secret", json.dumps(report))
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_unix_product_script_preserves_success_and_failure_status(self):
+        self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")])
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("pwsh"), "PowerShell Unix fixture unavailable")
+    def test_windows_product_script_preserves_success_and_failure_status(self):
+        self.script_outcome(["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")])
+
+    def script_outcome(self, command):
+        for return_code in (0, 7):
+            with self.subTest(return_code=return_code):
+                work = self.directory / str(return_code)
+                work.mkdir()
+                (work / "test" / "Fake").mkdir(parents=True)
+                (work / "version.props").write_text(
+                    "<Project>\n<PropertyGroup>\n<VersionPrefix>1.0.0</VersionPrefix>\n</PropertyGroup>\n</Project>\n")
+                git = work / "git"
+                git.write_text("#!/usr/bin/env bash\nprintf '%040d\\n' 0\n")
+                git.chmod(0o755)
+                dotnet = work / "dotnet"
+                dotnet.write_text("""#!/usr/bin/env bash
+case "$1" in
+  msbuild) echo 1.0.0 ;;
+  test)
+    mkdir -p test/Fake/TestResults
+    echo '<TestRun/>' > test/Fake/TestResults/report.trx
+    exit "$FAKE_TEST_RC"
+    ;;
+esac
+""")
+                dotnet.chmod(0o755)
+                env = {**os.environ, "TARGET_RID": "linux-x64", "RUN_PUBLISH": "false",
+                       "RUNNER_MODE": "native", "RUN_CONNECTION_TOKEN_PROBE": "false",
+                       "EXPECTED_SHA": "0" * 40, "CI_METRICS": "1", "FAKE_TEST_RC": str(return_code),
+                       "PATH": f"{work}{os.pathsep}{os.environ['PATH']}"}
+                result = subprocess.run(command, cwd=work, env=env, text=True, capture_output=True, timeout=30)
+                if return_code and command[0] == "pwsh":
+                    self.assertNotEqual(0, result.returncode, result.stdout)
+                else:
+                    self.assertEqual(return_code, result.returncode, result.stderr)
+                self.assertIn("ci-phase: test ", result.stdout)
+                report = read_phases(work / "artifacts/ci-metrics/phases.jsonl",
+                                     phase_sequence("linux-x64", True, (), False))
+                self.assertEqual(not return_code, report["complete"])
+                self.assertEqual("test" if return_code else None, report["failed_phase"])
+                self.assertIsNotNone(next(p["seconds"] for p in report["phases"] if p["name"] == "test"))
+                self.assertEqual(1, len(list((work / "artifacts/trx/linux-x64").glob("*.trx"))))
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_workflow_summary_uses_headroom_and_publishes_partial_report(self):
+        workflow = (ROOT / ".github/workflows/ci-target.yml").read_text()
+        step = workflow.split("      - name: Summarize advisory CI metrics\n", 1)[1]
+        script = dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        (self.directory / "ci").symlink_to(ROOT / "ci", target_is_directory=True)
+        output = self.directory / "outputs"
+        summary = self.directory / "summary"
+        env = {**os.environ, "RUNNER_OS": "Linux", "RID": "linux-x64", "PLAN_REASON": "pr-fallback",
+               "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
+        for cutoff in ("invalid", "0", str(int(time.time()) + 600)):
+            subprocess.run(["bash", "-e", "-c", script], cwd=self.directory, check=True, capture_output=True,
+                           timeout=15, env={**env, "CI_METRICS_CUTOFF": cutoff})
+            if cutoff in ("invalid", "0"):
+                self.assertFalse(output.exists())
+            else:
+                self.assertEqual("available=true\n", output.read_text())
+                report = json.loads((self.directory / "artifacts/ci-metrics/report.json").read_text())
+                self.assertFalse(report["complete"])
+                self.assertEqual("pr-fallback", report["plan"])
+                self.assertIn("0 report(s)", summary.read_text())
+
+
+class HistoryTests(unittest.TestCase):
+    run_info = {"id": 42, "event": "pull_request", "created_at": "2026-12-24T05:00:00Z", "head_sha": HEAD}
+
+    @staticmethod
+    def job(name, outcome="success", started=True, end="2026-12-24T05:21:00Z"):
+        return {
+            "name": name, "conclusion": outcome, "created_at": "2026-12-24T05:01:00Z",
+            "started_at": "2026-12-24T05:02:00Z", "completed_at": end,
+            "steps": [{"name": "Build and test", "started_at": "2026-12-24T05:02:00Z",
+                       "completed_at": "2026-12-24T05:20:00Z", "conclusion": outcome}] if started else [],
+        }
+
+    def test_separates_queue_time_failures_and_retry_work(self):
+        seen = set()
+        linux = self.job("Build and test linux-x64 / linux-x64 (native)")
+        red = self.job("Build and test win-x64 / win-x64 (native)", "failure")
+        cancelled = self.job("Build and test osx-arm64 / osx-arm64 (native)", "cancelled", started=False)
+        first = observe(self.run_info, 1, [linux, red, cancelled, self.job("gate", "failure")], {}, seen)
+        self.assertEqual(60, first["native"]["linux-x64"]["queue_seconds"])
+        self.assertIsNone(first["native"]["osx-arm64"]["runner_seconds"])
+        self.assertEqual(2280, first["native_seconds"])
+        self.assertEqual(1260, first["gate_wall_seconds"])
+        self.assertEqual(red["name"], first["first_bad"]["job"])
+        retried = self.job(red["name"], end="2026-12-24T05:25:00Z")
+        replay = observe(self.run_info, 2, [linux, retried, self.job("gate")], {}, seen)
+        self.assertIsNone(replay["gate_wall_seconds"])
+        self.assertIsNone(replay["native"]["linux-x64"]["runner_seconds"])
+        self.assertEqual(1380, replay["retry_native_seconds"])
+        data = aggregate([first, replay], BUDGETS)
+        self.assertEqual(1, len(data["non_green_attempts"]))
+        self.assertEqual([], data["comparable_cohorts"])
+
+    def product_job(self, rid, plan, end="2026-12-24T05:21:00Z"):
+        job = self.job(f"Build and test {rid} / {rid} (native)", end=end)
+        job["steps"] += [
+            {"name": f"CI cohort ({plan}, 30 min) and advisory cutoffs", "conclusion": "success"},
+            {"name": "Upload published executables (Windows)" if rid.startswith("win-")
+             else "Upload published executables (Unix tar.gz preserving +x mode)", "conclusion": "success"},
+        ]
+        return job
+
+    def test_budget_counts_are_independent_of_artifact_identity(self):
+        rids = ("linux-x64", "linux-musl-arm64", "win-x64")
+        jobs = [self.product_job(rid, "pr-verified-reduced") for rid in rids] + [self.job("gate")]
+        reports = {(42, 1, rid): {**timing_report(), "rid": rid} for rid in rids}
+        row = observe(self.run_info, 1, jobs, reports, set())
+        self.assertTrue(row["comparable"])
+        sample = aggregate([row], BUDGETS)
+        self.assertEqual("insufficient-samples", sample["comparable_cohorts"][0]["advisory_budget"]["p90_gate"]["status"])
+        enough = aggregate([row] * 30, BUDGETS)
+        cohort = enough["comparable_cohorts"][0]
+        self.assertEqual({"n": 30, "p50": 3420, "p90": 3420, "p95": 3420}, cohort["native_seconds"])
+        self.assertEqual("within", cohort["advisory_budget"]["p50_native"]["status"])
+        self.assertEqual(700, enough["per_rid"][0]["phase_seconds"]["test"]["p95"])
+        reports[(42, 1, "linux-x64")]["head_sha"] = "stale"
+        stale = observe(self.run_info, 1, jobs, reports, set())
+        self.assertTrue(stale["comparable"])
+        self.assertEqual({}, stale["native"]["linux-x64"]["phases"])
+
+    def test_slow_rid_without_timing_artifact_is_included_in_full_budget(self):
+        jobs = [self.product_job(rid, "pr-verified-full") for rid in RIDS] + [self.job("gate")]
+        slow_jobs = [self.product_job(rid, "pr-verified-full", end="2026-12-24T05:30:00Z")
+                     if rid == "linux-x64" else job for rid, job in zip(RIDS, jobs)] + [self.job("gate")]
+        reports = {(42, 1, rid): {**timing_report(), "rid": rid} for rid in RIDS}
+        quick = observe(self.run_info, 1, jobs, reports, set())
+        slow = observe(self.run_info, 1, slow_jobs,
+                       {key: value for key, value in reports.items() if key[2] != "linux-x64"}, set())
+        data = aggregate([quick] * 26 + [slow] * 4, BUDGETS)
+        linux = next(row for row in data["per_rid"] if row["rid"] == "linux-x64")
+        self.assertEqual({"n": 30, "p50": 1140, "p90": 1680, "p95": 1680}, linux["runner_seconds"])
+        self.assertEqual({"target_seconds": 1440, "status": "over"}, linux["advisory_p90"])
+        self.assertEqual(26, linux["phase_seconds"]["test"]["n"])
+        self.assertEqual([], data["unclassifiable_attempts"])
+
+    def test_unknown_cohort_metadata_is_listed_without_discarding_elapsed_time(self):
+        jobs = [self.job("Build and test linux-x64 / linux-x64 (native)"), self.job("gate")]
+        row = observe(self.run_info, 1, jobs, {}, set())
+        data = aggregate([row], BUDGETS)
+        self.assertEqual({"publish": ["linux-x64"], "ceiling_seconds": ["linux-x64"]},
+                         data["unclassifiable_attempts"][0]["missing"])
+        self.assertIsNone(data["comparable_cohorts"][0]["published"])
+        self.assertEqual(1140, data["comparable_cohorts"][0]["native_seconds"]["p90"])
+
+    def test_missing_ceiling_keeps_elapsed_distributions_but_not_budget_samples(self):
+        for rids in (("linux-x64", "linux-musl-arm64", "win-x64"), RIDS):
+            with self.subTest(rids=rids):
+                jobs = [self.product_job(rid, "pr-legacy") for rid in rids] + [self.job("gate")]
+                jobs[1]["steps"].pop(1)
+                rows = [observe({**self.run_info, "id": run_id}, 1, jobs, {}, set())
+                        for run_id in range(BUDGETS["minimum_samples"])]
+                data = aggregate(rows, BUDGETS)
+                cohort = data["comparable_cohorts"][0]
+                self.assertEqual({"ceiling_seconds": [rids[1]]}, data["unclassifiable_attempts"][0]["missing"])
+                self.assertEqual(len(rows), cohort["gate_wall_seconds"]["n"])
+                self.assertEqual(len(rows), cohort["native_seconds"]["n"])
+                if len(rids) == 3:
+                    self.assertEqual(["insufficient-samples"] * 2,
+                                     [budget["status"] for budget in cohort["advisory_budget"].values()])
+                else:
+                    known = next(rid for rid in data["per_rid"] if rid["rid"] == rids[0])
+                    self.assertEqual(len(rows), known["runner_seconds"]["n"])
+                    self.assertEqual("insufficient-samples", known["advisory_p90"]["status"])
+
+    def test_retired_rid_splits_gate_wall_cohorts_without_charging_runner_time(self):
+        supported = [self.product_job(rid, "push") for rid in RIDS]
+        push = {**self.run_info, "event": "push"}
+        retired = self.product_job("osx-x64", "push", end="2026-12-24T05:43:00Z")
+        before = observe(push, 1, [*supported, retired, self.job("gate", end="2026-12-24T05:44:00Z")], {}, set())
+        after = observe(push, 1, [*supported, {**retired, "conclusion": "skipped"}, self.job("gate")], {}, set())
+        aggregate_data = aggregate([before, after], BUDGETS)
+        with_intel = next(row for row in aggregate_data["comparable_cohorts"] if "osx-x64" in row["executed_rids"])
+        without_intel = next(row for row in aggregate_data["comparable_cohorts"] if "osx-x64" not in row["executed_rids"])
+        self.assertEqual({"n": 1, "p50": 2640, "p90": 2640, "p95": 2640}, with_intel["gate_wall_seconds"])
+        self.assertEqual({"n": 1, "p50": 1260, "p90": 1260, "p95": 1260}, without_intel["gate_wall_seconds"])
+        self.assertEqual(with_intel["native_seconds"], without_intel["native_seconds"])
+        self.assertEqual(1140 * len(RIDS), with_intel["native_seconds"]["p90"])
+        self.assertEqual(set(RIDS), {row["rid"] for row in aggregate_data["per_rid"]})
+
+    def test_wire_selection_splits_gate_wall_but_not_per_rid_cohorts(self):
+        jobs = [self.product_job(rid, "pr-verified-reduced")
+                for rid in ("linux-x64", "linux-musl-arm64", "win-x64")]
+        skipped = observe(self.run_info, 1, [*jobs, self.job("Wire conformance", "skipped"),
+                                            self.job("gate")], {}, set())
+        selected = observe(self.run_info, 1, [*jobs, self.job("Wire conformance"),
+                                             self.job("gate", end="2026-12-24T05:25:00Z")], {}, set())
+        unknown = observe(self.run_info, 1, [*jobs, self.job("gate")], {}, set())
+        self.assertEqual([False, True, None], [row["wire_selected"] for row in (skipped, selected, unknown)])
+        data = aggregate([skipped, selected, unknown], BUDGETS)
+        self.assertEqual({False: 1260, True: 1500, None: 1260},
+                         {row["wire_selected"]: row["gate_wall_seconds"]["p90"]
+                          for row in data["comparable_cohorts"]})
+        self.assertEqual([3, 3, 3], [row["runner_seconds"]["n"] for row in data["per_rid"]])
+
+    def test_artifact_independent_publish_form_cohorts_do_not_pool_different_work(self):
+        baseline = self.product_job("linux-x64", "pr-verified-reduced")
+        subset = {**baseline, "steps": [
+            {**step, "name": step["name"].replace("30 min)", "30 min, aot=true, r2r=false)")}
+            for step in baseline["steps"]
+        ]}
+        rows = [observe(self.run_info, 1, [job, self.job("gate", end=end)], {}, set())
+                for job, end in ((baseline, "2026-12-24T05:30:00Z"), (subset, "2026-12-24T05:24:00Z"))]
+        data = aggregate(rows, BUDGETS)
+        self.assertEqual({("aot", "r2r"): 1800, ("aot",): 1440},
+                         {row["publish_forms"]["linux-x64"]: row["gate_wall_seconds"]["p90"]
+                          for row in data["comparable_cohorts"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

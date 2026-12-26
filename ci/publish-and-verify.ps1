@@ -1,12 +1,51 @@
 $ErrorActionPreference = 'Stop'
 
+function Write-CiPhase([string]$Name) {
+    if ($metricsPath) {
+        try {
+            $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Write-Host "ci-phase: $Name $timestamp"
+            Add-Content -LiteralPath $metricsPath -Encoding utf8 -Value "{`"phase`":`"$Name`",`"at`":$timestamp}"
+        } catch {
+            Write-Warning "Unable to record CI phase telemetry."
+        }
+    }
+}
+
+$metricsPath = $null
+if ($env:CI_METRICS -eq '1') {
+    try {
+        $null = New-Item -ItemType Directory -Force -Path 'artifacts/ci-metrics'
+        $metricsPath = 'artifacts/ci-metrics/phases.jsonl'
+        $packageCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+        $cache = if ((Test-Path -LiteralPath $packageCache) -and (Get-ChildItem -LiteralPath $packageCache | Select-Object -First 1)) { 'warm' } else { 'cold' }
+        Set-Content -LiteralPath $metricsPath -Encoding utf8 -Value "{`"cache`":`"$cache`"}"
+    } catch {
+        $metricsPath = $null
+        Write-Warning "Unable to initialize CI phase telemetry."
+    }
+}
+
+Write-CiPhase identity
 $TargetRid = $env:TARGET_RID
 if ([string]::IsNullOrWhiteSpace($TargetRid)) {
     throw "TARGET_RID environment variable is required."
 }
+if ($TargetRid -cnotmatch '^[a-z0-9]+(-[a-z0-9]+)+$') {
+    throw "Invalid TARGET_RID."
+}
+
+$PublishForms = @(foreach ($form in @("aot", "r2r")) {
+    $selection = [Environment]::GetEnvironmentVariable("RUN_PUBLISH_$($form.ToUpperInvariant())")
+    if ($null -eq $selection) { $selection = $env:RUN_PUBLISH }
+    if ($null -eq $selection) { $selection = "true" }
+    if ($selection -ceq "true") { $form }
+    elseif ($selection -cne "false") { throw "Publish selection for $form must be true or false." }
+})
+$BinRoot = Join-Path "artifacts/bin" $TargetRid
 
 $RunnerMode = if ([string]::IsNullOrWhiteSpace($env:RUNNER_MODE)) { "native" } else { $env:RUNNER_MODE }
-if ($env:RUN_PUBLISH -cne "false") {
+if ($PublishForms.Count -gt 0) {
     $HostRid = (dotnet msbuild src\galaxy-runtime\galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $TargetRid -ne $HostRid) {
         throw "Cannot publish for $TargetRid from ${HostRid}: the ECMAScript regex engine requires a native runner."
@@ -56,6 +95,7 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($EffectiveVersion)) {
 Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | VersionPrefix: $VersionPrefix | Version: $EffectiveVersion | Commit: $CommitSha | CI Run: $CiRunId"
 
 if ($RunnerMode -eq "native") {
+    Write-CiPhase build
     Write-Host "==> Building Galaxy.slnx (Release)"
     dotnet build Galaxy.slnx -c Release `
         @MsbuildVersionArgs `
@@ -64,10 +104,12 @@ if ($RunnerMode -eq "native") {
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
+    Write-CiPhase catalog
     Write-Host "==> Verifying the interface string catalog and compiled test map"
     dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
     if ($LASTEXITCODE -ne 0) { throw "String catalog verification failed with exit code $LASTEXITCODE" }
 
+    Write-CiPhase test
     Write-Host "==> Running dotnet test Galaxy.slnx (Release)"
     Get-ChildItem -Path "test" -Directory | ForEach-Object {
         $tr = Join-Path $_.FullName "TestResults"
@@ -89,6 +131,7 @@ if ($RunnerMode -eq "native") {
         $env:GALAXY_EXPECTED_VERSION = $prevExpectedVersion
     }
 
+    if ($testExitCode -eq 0) { Write-CiPhase test_evidence } else { Write-CiPhase failed:test }
     $TrxOutDir = Join-Path "artifacts" (Join-Path "trx" $TargetRid)
     New-Item -ItemType Directory -Force -Path $TrxOutDir | Out-Null
 
@@ -117,95 +160,81 @@ if ($RunnerMode -eq "native") {
     Write-Host "==> Collected $trxCount TRX file(s) into $TrxOutDir"
 }
 
-if ($env:RUN_PUBLISH -ceq 'false') {
+if (Test-Path -LiteralPath $BinRoot) { Remove-Item -LiteralPath $BinRoot -Recurse -Force }
+if ($PublishForms.Count -eq 0) {
     Write-Host "==> Skipping executable publish and verification for $TargetRid."
+    Write-CiPhase done
     return
 }
 
-$AotDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "aot"))
-$R2rDir = Join-Path "artifacts" (Join-Path "bin" (Join-Path $TargetRid "r2r"))
-New-Item -ItemType Directory -Force -Path $AotDir | Out-Null
-New-Item -ItemType Directory -Force -Path $R2rDir | Out-Null
+$PublishRoots = @{}
+$FormDirs = @{}
+foreach ($form in $PublishForms) {
+    $PublishRoots[$form] = Join-Path (Get-Location).Path "out/publish-$form-$TargetRid"
+    $FormDirs[$form] = Join-Path $BinRoot $form
+    if (Test-Path -LiteralPath $PublishRoots[$form]) {
+        Remove-Item -LiteralPath $PublishRoots[$form] -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $FormDirs[$form] | Out-Null
+}
+$BinaryNames = @("galaxy-runtime", "galaxy", "IdentityProbe")
 
 function Publish-Executable {
     param(
         [string]$ProjectPath,
-        [string]$ProjectDirName,
         [string]$AssemblyName
     )
 
-    $repoRoot = (Get-Location).Path
-    $aotRoot = Join-Path $repoRoot "out\publish-aot-$TargetRid"
-    $r2rRoot = Join-Path $repoRoot "out\publish-r2r-$TargetRid"
-    $aotOut = Join-Path $aotRoot "out\$AssemblyName"
-    $r2rOut = Join-Path $r2rRoot "out\$AssemblyName"
+    foreach ($form in $PublishForms) {
+        $publishRoot = $PublishRoots[$form]
+        $output = Join-Path $publishRoot "out/$AssemblyName"
+        $destination = $FormDirs[$form]
+        $formArgs = @(if ($form -eq "aot") {
+            "-p:PublishAot=true"
+        } else {
+            @("--self-contained", "true", "-p:PublishReadyToRun=true", "-p:PublishSingleFile=true",
+              "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:EnableCompressionInSingleFile=true")
+        })
+        Write-CiPhase "${form}:$AssemblyName"
+        Write-Host "==> Publishing $AssemblyName ($TargetRid, $form)"
+        dotnet publish $ProjectPath -c Release -r $TargetRid `
+            @MsbuildVersionArgs @formArgs `
+            "-p:GalaxyBuildRid=$TargetRid" "-p:GalaxyGitCommit=$CommitSha" "-p:GalaxyCiRunId=$CiRunId" `
+            -p:UseArtifactsOutput=true "-p:ArtifactsPath=$publishRoot" -o $output --nologo
+        if ($LASTEXITCODE -ne 0) { throw "$form publish failed for $AssemblyName ($TargetRid)" }
 
-    Write-Host "==> Publishing $AssemblyName ($TargetRid, aot)"
-    dotnet publish $ProjectPath -c Release -r $TargetRid `
-        @MsbuildVersionArgs `
-        -p:PublishAot=true `
-        "-p:GalaxyBuildRid=$TargetRid" `
-        "-p:GalaxyGitCommit=$CommitSha" `
-        "-p:GalaxyCiRunId=$CiRunId" `
-        -p:UseArtifactsOutput=true `
-        "-p:ArtifactsPath=$aotRoot" `
-        -o $aotOut `
-        --nologo
-    if ($LASTEXITCODE -ne 0) { throw "NativeAOT publish failed for $AssemblyName ($TargetRid)" }
-
-    $aotSrc = Join-Path $aotOut "$AssemblyName.exe"
-    $aotDst = Join-Path $AotDir "$AssemblyName-$TargetRid-aot.exe"
-    if (-not (Test-Path $aotSrc)) { throw "Expected NativeAOT executable at $aotSrc" }
-    Copy-Item -Path $aotSrc -Destination $aotDst -Force
-
-    Write-Host "==> Publishing $AssemblyName ($TargetRid, r2r)"
-    dotnet publish $ProjectPath -c Release -r $TargetRid `
-        @MsbuildVersionArgs `
-        --self-contained true `
-        -p:PublishReadyToRun=true `
-        -p:PublishSingleFile=true `
-        -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:EnableCompressionInSingleFile=true `
-        "-p:GalaxyBuildRid=$TargetRid" `
-        "-p:GalaxyGitCommit=$CommitSha" `
-        "-p:GalaxyCiRunId=$CiRunId" `
-        -p:UseArtifactsOutput=true `
-        "-p:ArtifactsPath=$r2rRoot" `
-        -o $r2rOut `
-        --nologo
-    if ($LASTEXITCODE -ne 0) { throw "ReadyToRun publish failed for $AssemblyName ($TargetRid)" }
-
-    $r2rSrc = Join-Path $r2rOut "$AssemblyName.exe"
-    $r2rDst = Join-Path $R2rDir "$AssemblyName-$TargetRid-r2r.exe"
-    if (-not (Test-Path $r2rSrc)) { throw "Expected ReadyToRun executable at $r2rSrc" }
-    Copy-Item -Path $r2rSrc -Destination $r2rDst -Force
-
-    if ($AssemblyName -eq "galaxy-runtime") {
-        foreach ($notice in @("QuickJS-LICENSE.txt", "UNICODE-LICENSE.txt")) {
-            Copy-Item -Path (Join-Path $aotOut $notice) -Destination $AotDir -Force
-            Copy-Item -Path (Join-Path $r2rOut $notice) -Destination $R2rDir -Force
+        $src = Join-Path $output "$AssemblyName.exe"
+        $dst = Join-Path $destination "$AssemblyName-$TargetRid-$form.exe"
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Expected $form executable at $src" }
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        if ($AssemblyName -eq "galaxy-runtime") {
+            foreach ($notice in @("QuickJS-LICENSE.txt", "UNICODE-LICENSE.txt")) {
+                Copy-Item -LiteralPath (Join-Path $output $notice) -Destination $destination -Force
+            }
+            if ($form -eq "r2r") {
+                Copy-Item -LiteralPath (Join-Path $output "galaxy_ecma_regex.dll") -Destination $destination -Force
+            }
         }
-        Copy-Item -Path (Join-Path $r2rOut "galaxy_ecma_regex.dll") -Destination $R2rDir -Force
     }
 }
 
-Publish-Executable -ProjectPath "src\galaxy-runtime\galaxy-runtime.gsproj" -ProjectDirName "galaxy-runtime" -AssemblyName "galaxy-runtime"
-Publish-Executable -ProjectPath "src\Galaxy.Cli\Galaxy.Cli.gsproj" -ProjectDirName "Galaxy.Cli" -AssemblyName "galaxy"
-Publish-Executable -ProjectPath "tools\IdentityProbe\IdentityProbe.gsproj" -ProjectDirName "IdentityProbe" -AssemblyName "IdentityProbe"
+Publish-Executable -ProjectPath "src\galaxy-runtime\galaxy-runtime.gsproj" -AssemblyName "galaxy-runtime"
+Publish-Executable -ProjectPath "src\Galaxy.Cli\Galaxy.Cli.gsproj" -AssemblyName "galaxy"
+Publish-Executable -ProjectPath "tools\IdentityProbe\IdentityProbe.gsproj" -AssemblyName "IdentityProbe"
 
-$outAot = Join-Path (Get-Location).Path "out\publish-aot-$TargetRid"
-$outR2r = Join-Path (Get-Location).Path "out\publish-r2r-$TargetRid"
-if (Test-Path $outAot) { Remove-Item -Recurse -Force $outAot }
-if (Test-Path $outR2r) { Remove-Item -Recurse -Force $outR2r }
+Write-CiPhase verify
+foreach ($root in $PublishRoots.Values) {
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+}
 
-Write-Host "==> Staging third-party notices for both published forms"
+Write-Host "==> Staging third-party notices for selected publish forms"
 $noticeFiles = @("NOTICE")
 if (Test-Path -LiteralPath "docs\licenses" -PathType Container) {
     foreach ($license in (Get-ChildItem -LiteralPath "docs\licenses" -File)) {
         $noticeFiles += Join-Path "docs\licenses" $license.Name
     }
 }
-foreach ($dir in @($AotDir, $R2rDir)) {
+foreach ($dir in $FormDirs.Values) {
     foreach ($notice in $noticeFiles) {
         $destination = Join-Path $dir $notice
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
@@ -213,8 +242,8 @@ foreach ($dir in @($AotDir, $R2rDir)) {
     }
 }
 
-Write-Host "==> Verifying third-party notices in both published forms"
-foreach ($dir in @($AotDir, $R2rDir)) {
+Write-Host "==> Verifying third-party notices in selected publish forms"
+foreach ($dir in $FormDirs.Values) {
     foreach ($notice in $noticeFiles) {
         $destination = Join-Path $dir $notice
         if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
@@ -224,20 +253,18 @@ foreach ($dir in @($AotDir, $R2rDir)) {
 }
 
 Write-Host "==> Verifying Authenticode status is NotSigned for all published executables"
-$publishedExes = @(
-    (Join-Path $AotDir "galaxy-runtime-$TargetRid-aot.exe"),
-    (Join-Path $AotDir "galaxy-$TargetRid-aot.exe"),
-    (Join-Path $AotDir "IdentityProbe-$TargetRid-aot.exe"),
-    (Join-Path $R2rDir "galaxy-runtime-$TargetRid-r2r.exe"),
-    (Join-Path $R2rDir "galaxy-$TargetRid-r2r.exe"),
-    (Join-Path $R2rDir "IdentityProbe-$TargetRid-r2r.exe")
-)
+function Published-ExecutablePath([string]$Form, [string]$BinaryName) {
+    Join-Path $FormDirs[$Form] "$BinaryName-$TargetRid-$Form.exe"
+}
 
-foreach ($exe in $publishedExes) {
-    $sig = Get-AuthenticodeSignature -FilePath $exe
-    Write-Host "  $exe -> $($sig.Status)"
-    if ($sig.Status -ne 'NotSigned') {
-        throw "Expected Authenticode status NotSigned for $exe, but got '$($sig.Status)'."
+foreach ($form in $PublishForms) {
+    foreach ($binary in $BinaryNames) {
+        $exe = Published-ExecutablePath $form $binary
+        $sig = Get-AuthenticodeSignature -FilePath $exe
+        Write-Host "  $exe -> $($sig.Status)"
+        if ($sig.Status -ne 'NotSigned') {
+            throw "Expected Authenticode status NotSigned for $exe, but got '$($sig.Status)'."
+        }
     }
 }
 
@@ -248,8 +275,7 @@ function Verify-BinaryIdentity {
         [string[]]$ExtraArgs = @()
     )
 
-    $dir = if ($Form -eq "aot") { $AotDir } else { $R2rDir }
-    $exe = Join-Path $dir "$BinaryName-$TargetRid-$Form.exe"
+    $exe = Published-ExecutablePath $Form $BinaryName
     $raw = (& $exe @ExtraArgs)
     if ($LASTEXITCODE -ne 0) { throw "$BinaryName ($Form) exited with $LASTEXITCODE" }
     $jsonText = ($raw -join "").Trim()
@@ -296,22 +322,21 @@ function Verify-WrapperDiagnostic {
 }
 
 if ($RunnerMode -eq "native") {
-    foreach ($form in @("aot", "r2r")) {
+    foreach ($form in $PublishForms) {
         Verify-BinaryIdentity -Form $form -BinaryName "IdentityProbe"
         Verify-BinaryIdentity -Form $form -BinaryName "galaxy" -ExtraArgs @("--build-identity")
         Verify-BinaryIdentity -Form $form -BinaryName "galaxy-runtime" -ExtraArgs @("--build-identity")
-        $dir = if ($form -eq "aot") { $AotDir } else { $R2rDir }
-        & (Join-Path $dir "IdentityProbe-$TargetRid-$form.exe") --ecma-regex-smoke
+        & (Published-ExecutablePath $form "IdentityProbe") --ecma-regex-smoke
         if ($LASTEXITCODE -ne 0) { throw "Staged ECMAScript regex smoke failed for $TargetRid ($form)." }
     }
 
     Write-Host "==> Smoke-running published galaxy-runtime and galaxy executables"
-    Verify-WrapperDiagnostic (Join-Path $AotDir "galaxy-runtime-$TargetRid-aot.exe")
-    & (Join-Path $AotDir "galaxy-$TargetRid-aot.exe")
-    if ($LASTEXITCODE -ne 0) { throw "galaxy aot failed with $LASTEXITCODE" }
-    Verify-WrapperDiagnostic (Join-Path $R2rDir "galaxy-runtime-$TargetRid-r2r.exe")
-    & (Join-Path $R2rDir "galaxy-$TargetRid-r2r.exe")
-    if ($LASTEXITCODE -ne 0) { throw "galaxy r2r failed with $LASTEXITCODE" }
+    foreach ($form in $PublishForms) {
+        Verify-WrapperDiagnostic (Published-ExecutablePath $form "galaxy-runtime")
+        & (Published-ExecutablePath $form "galaxy")
+        if ($LASTEXITCODE -ne 0) { throw "galaxy $form failed with $LASTEXITCODE" }
+    }
 }
 
 Write-Host "==> Completed $TargetRid ($RunnerMode) successfully."
+Write-CiPhase done

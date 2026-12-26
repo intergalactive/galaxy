@@ -146,7 +146,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let capabilities = if anthropic && !allowInlineSystem {
             Policy.Capabilities with { MidConversationSystemMessages = false }
         } else { Policy.Capabilities }
-        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens,
+        let outputLimit = if anthropic && !generation { nil } else { MaxOutputTokens }
+        let wire = Converter.ToWireRequest(request, ProviderWireOptions(outputLimit,
             if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, capabilities,
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
             if anthropic { reasoning.Anthropic } else { nil }, Route.ToolResultDocumentTypes,

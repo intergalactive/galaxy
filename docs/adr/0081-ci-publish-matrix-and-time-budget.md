@@ -200,10 +200,15 @@ an R2R archive is present in reduced PR artifacts.
 1. Pause merging and disable auto-merge for affected open PRs. Unset
    `CI_DEFER_MACOS_R2R` or set it to `false`. Changing the variable neither
    starts CI nor invalidates old successful checks.
-2. For each affected open PR, apply `ci:full` to trigger a fresh full run.
-   If the label is already present, trigger a new run by removing and
-   reapplying it. Do not rerun only `gate` or a subset of jobs.
-3. Before merging, verify the fresh run is for the current PR head, was
+2. Include PRs with prior deferred gates and PRs with queued or running
+   runs or retries that could have evaluated the old switch. Disable
+   auto-merge for any newly identified PRs and cancel those attempts;
+   treat any that finish during rollback as stale.
+3. For each affected open PR, apply `ci:full` to trigger a fresh full run.
+   If the label is already present, remove and reapply it. Do not reuse
+   or retry a pre-rollback run.
+4. Before resuming merges or auto-merge on affected PRs, verify each
+   fresh run is for the current PR head, was
    triggered after rollback, and has a green `gate`. Verify the Mac
    cohort shows both forms and its upload succeeded. A gate whose
    **macOS ReadyToRun was deferred** step ran is stale evidence, even if
@@ -212,7 +217,7 @@ an R2R archive is present in reduced PR artifacts.
 
 ## Update (2026-12-26): Test cost inventory
 
-Tag xUnit cases that took more than 30 seconds on at least one native
+Tag the 14 xUnit cases that took more than 30 seconds on at least one native
 leg in the [sample PR](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
 [second PR](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
 or [main sample](https://github.com/intergalactive/galaxy/actions/runs/51907762026).
@@ -252,7 +257,11 @@ only the two reviewed names when those cases carry `Cost=CleanBuild`.
 Native parity, all other tiers, untagged cases, and new tests stay in
 their existing leg. Before filtering, each pilot leg validates that the
 VSTest-discovered ID multisets are disjoint and their union equals full
-discovery. A mismatch fails the leg instead of allowing the filter.
+discovery. Linux x64 must report both proofs as passing in TRX. Each
+secondary leg must report the exact verified selection in its fresh TRX,
+including explicit skips with reasons. Execution-enumerated theories may
+report multiple results for their single discovered ID, but never zero.
+A discovery or execution mismatch fails the leg.
 Checkpoint evidence requirements and publish selection do not change.
 
 The required `gate` summary identifies Linux-once deferral and checks
@@ -263,14 +272,16 @@ checkpoint reports. Compare matched first attempts with full builds, and
 record net runner-minutes including discovery overhead. The 4–10 minute
 target is not an observed saving.
 
-For rollback, pause merges, turn the variable off, and identify open PRs
-with `Clean-build Linux-once deferral: true` on their last green gate.
-Variable changes do not invalidate existing green checks. Apply `ci:full`
-(remove and reapply it if already present) to trigger a fresh run for each
-affected PR. Before merging, require a green `gate` on the current head
-from a run triggered after rollback with deferral `false`. Do not reuse
-an old gate or rerun a subset of jobs. A new gate rejects a deferred plan
-when the switch is off, as well as missing or mismatched tier evidence.
+For rollback, pause merges, disable auto-merge on affected open PRs, and
+turn the variable off. Include PRs with a prior deferred gate and those
+with any queued or running run or retry that could have evaluated the old
+switch. Cancel those attempts and treat any that finish during rollback
+as stale. Variable changes do not invalidate existing green checks.
+Apply `ci:full` (remove and reapply it if already present) to trigger
+a fresh full run for each affected PR. Before resuming merges or
+auto-merge, require a green `gate` with deferral `false` on each current
+head from a run triggered after rollback. Do not reuse or retry a
+pre-rollback run.
 
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493

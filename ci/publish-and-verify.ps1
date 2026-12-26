@@ -115,7 +115,7 @@ if ($RunnerMode -eq "native") {
     switch -CaseSensitive ($env:CI_CLEAN_BUILD_TIER) {
         { [string]::IsNullOrEmpty($_) -or $_ -ceq "full" } { }
         "secondary" {
-            python ci/verify_test_tiers.py
+            python ci/verify_test_tiers.py --record secondary
             if ($LASTEXITCODE -ne 0) { throw "Clean-build tier discovery did not match." }
             $selection = python ci/verify_test_tiers.py --secondary-filter
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($selection)) {

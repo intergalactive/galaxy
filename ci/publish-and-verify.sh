@@ -102,7 +102,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   case "${CI_CLEAN_BUILD_TIER:-full}" in
     full) ;;
     linux-proof|secondary)
-      python3 ci/verify_test_tiers.py
+      python3 ci/verify_test_tiers.py --record "$CI_CLEAN_BUILD_TIER"
       if [ "$CI_CLEAN_BUILD_TIER" = secondary ]; then
         selection="$(python3 ci/verify_test_tiers.py --secondary-filter)"
         [[ -n "$selection" ]]

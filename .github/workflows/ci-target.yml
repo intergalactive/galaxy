@@ -162,7 +162,12 @@ jobs:
 
       - name: Clean-build tier (${{ env.CI_CLEAN_BUILD_TIER }})
         shell: bash
-        run: echo "Clean-build tier passed."
+        env:
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: |
+          if [[ "$CI_CLEAN_BUILD_TIER" != full ]]; then
+            "$PYTHON" ci/verify_test_tiers.py --verify-trx "$CI_CLEAN_BUILD_TIER"
+          fi
 
       - name: Upload P01 JUnit report
         if: ${{ env.GALAXY_P01_JUNIT_PATH != '' }}

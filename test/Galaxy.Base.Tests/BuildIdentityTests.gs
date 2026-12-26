@@ -127,6 +127,7 @@ public class BuildIdentityTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func IdentityProbe_EmbedsOverriddenVersionSuffixRidFormCommitAndRunId() Task {
         let root = RepoPaths.FindRepoRoot()
         let probeProject = Path.Combine(root, "tools", "IdentityProbe", "IdentityProbe.gsproj")

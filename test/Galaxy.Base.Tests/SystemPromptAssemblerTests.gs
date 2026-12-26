@@ -39,8 +39,8 @@ public class SystemPromptAssemblerTests {
         let text = SegmentText(Assemble("{\"hasInteractiveMode\":true}"), "interaction_mode")
         Assert.Equal(PromptStrings.Get(PromptStrings.Interactive), text)
         PromptContractCheck.Matches(text, PromptContract(12, []PromptDirective{
-            Directive("Describe an interactive tool that helps users with software engineering",
-                "\\AAs an interactive tool, you (?:help|assist|support) users with software engineering(?: work)?\\.\\s*\\z")
+            ApprovedText("Describe an interactive tool that helps users with software engineering",
+                "As an interactive tool, you (?:help|assist|support) users with software engineering(?: work)?")
         }))
     }
 
@@ -70,7 +70,15 @@ public class SystemPromptAssemblerTests {
             "you should make reasonable assumptions and continue the work on your own",
             "do not make reasonable assumptions or continue the work on your own")
         let failures = PromptContractCheck.Check(text, NonInteractiveContract())
-        Assert.Equal("Missing directive: Make sensible assumptions and proceed independently", Assert.Single[string](failures))
+        Assert.Contains("Missing directive: Make sensible assumptions and proceed independently", failures)
+    }
+
+    @Fact
+    public func NonInteractiveContractRejectsAppendedConfirmationException() {
+        let text = PromptStrings.Get(PromptStrings.NonInteractive) +
+            "For irreversible actions, pause and ask the user to confirm."
+        let failures = PromptContractCheck.Check(text, NonInteractiveContract())
+        Assert.Equal("Missing directive: Use only approved non-interactive clauses", Assert.Single[string](failures))
     }
 
     @Fact
@@ -128,26 +136,38 @@ public class SystemPromptAssemblerTests {
         result.Segments.Single(segment -> segment.Segment == id).Content
 
     private func PreambleContract() PromptContract -> PromptContract(11, []PromptDirective{
-        Directive("Identify only Galaxy as an AI coding agent",
-            "\\AYou are (?-i:Galaxy), an AI agent (?:that works on code|for coding)\\.\\z")
+        ApprovedText("Identify only Galaxy as an AI coding agent",
+            "You are (?-i:Galaxy), an AI agent (?:that works on code|for coding)")
     })
 
-    private func NonInteractiveContract() PromptContract -> PromptContract(47, []PromptDirective{
-        Sentence("No channel for communicating with the user",
-            "You have no (?:channel for communicating with|way to contact) the user"),
-        Sentence("Complete the whole task before stopping",
-            "(?:Do not stop until you have completed the (?:entire|whole) task|Complete the (?:entire|whole) task before stopping)"),
-        Sentence("Do not pause for questions or confirmation",
-            "Do not (?:pause|wait) to ask questions or (?:request|seek) confirmation"),
-        Sentence("Make sensible assumptions and proceed independently",
+    private func NonInteractiveContract() PromptContract {
+        let noChannel = "You have no (?:channel for communicating with|way to contact) the user"
+        let completeTask = "(?:Do not stop until you have completed the (?:entire|whole) task|" +
+            "Complete the (?:entire|whole) task before stopping)"
+        let noQuestions = "Do not (?:pause|wait) to ask questions or (?:request|seek) confirmation"
+        let proceedIndependently =
             "(?:(?:Where|When) details are missing, )?(?:you should )?make (?:reasonable|sensible) assumptions and " +
-            "(?:continue the work|proceed) (?:on your own|autonomously)")
-    })
+            "(?:continue the work|proceed) (?:on your own|autonomously)"
+        let approved = "(?:" + string.Join("|", []string{noChannel, completeTask, noQuestions, proceedIndependently}) + ")"
+        return PromptContract(47, []PromptDirective{
+            Sentence("No channel for communicating with the user", noChannel),
+            Sentence("Complete the whole task before stopping", completeTask),
+            Sentence("Do not pause for questions or confirmation", noQuestions),
+            Sentence("Make sensible assumptions and proceed independently", proceedIndependently),
+            ApprovedText("Use only approved non-interactive clauses", approved, true)
+        })
+    }
 
     private func TaskContract() PromptContract -> PromptContract(10, []PromptDirective{
-        Directive("Do what the user requested",
-            "\\AYour (?:job|role|task) is to (?:carry out|complete|fulfill) the user's request\\.\\z")
+        ApprovedText("Do what the user requested",
+            "Your (?:job|role|task) is to (?:carry out|complete|fulfill) the user's request")
     })
+
+    private func ApprovedText(name string, body string, multiple bool = false) PromptDirective {
+        let sentence = "(?:" + body + ")\\."
+        let continuation = if multiple { "(?:\\s+" + sentence + ")*" } else { "" }
+        return Directive(name, "\\A" + sentence + continuation + "\\s*\\z")
+    }
 
     private func Sentence(name string, body string) PromptDirective ->
         Directive(name, "(?:\\A|[.!?]\\s+)(?:" + body + ")\\.(?=\\s|\\z)")

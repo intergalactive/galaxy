@@ -235,9 +235,9 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let parent = Path.Combine(RepoPaths.FindRepoRoot(), "artifacts")
         let _ = Directory.CreateDirectory(parent)
         using let artifacts = TestTempDirectory("closure-suppression", parent)
-        let original = await CompileClosureFinding(artifacts.ChildPath("original"), false, 1)
-        let renumbered = await CompileClosureFinding(artifacts.ChildPath("renumbered"), true, 1)
-        let changed = await CompileClosureFinding(artifacts.ChildPath("changed"), true, 2)
+        let (original, originalIteratorTypes) = await CompileClosureFinding(artifacts.ChildPath("original"), false, 1)
+        let (renumbered, renumberedIteratorTypes) = await CompileClosureFinding(artifacts.ChildPath("renumbered"), true, 1)
+        let (changed, _) = await CompileClosureFinding(artifacts.ChildPath("changed"), true, 2)
 
         for member in []string{"Nested", "Parent", "Generic", "Literal", "Noncapturing", "UsesNoncapturing"} {
             let before = Assert.Single(ClosureFindings(original, member))
@@ -263,6 +263,29 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let survivor = Assert.Single(ClosureFindings(changed, "Siblings"))
         Assert.Contains("|lambda:body.1:", survivor.Key!!, StringComparison.Ordinal)
         AssertStaleClosureSuppression(first.Key!!, survivor)
+
+        let iterators = ClosureFindings(renumbered, "Create")
+        Assert.NotEqual(originalIteratorTypes, renumberedIteratorTypes)
+        Assert.Equal(2, iterators.Length)
+        let numeric = Assert.Single(iterators.Where(v -> v.Key!!.Contains("](Int32):", StringComparison.Ordinal)))
+        let text = Assert.Single(iterators.Where(v -> v.Key!!.Contains("](String):", StringComparison.Ordinal)))
+        for before in ClosureFindings(original, "Create") {
+            Assert.Contains("|lambda:iterator.", before.Key!!, StringComparison.Ordinal)
+            let after = Assert.Single(iterators.Where(v -> v.Key == before.Key))
+            Assert.NotEqual(before.Text, after.Text)
+        }
+        Assert.Equal(2, ClosureFindings(original, "Create").Length)
+        let remaining = Assert.Single(ClosureFindings(changed, "Create"))
+        Assert.Equal(text.Key, remaining.Key)
+        AssertStaleClosureSuppression(numeric.Key!!, remaining)
+    }
+
+    @Fact
+    public func UnresolvedGeneratedOwnersDoNotReceiveSuppressionKeys() {
+        using let assembly = fixture.Open("RethrowFixture")
+        let findings = AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
+        let local = Assert.Single(findings.Where(v -> v.Text.Contains("<CallGeneratedLocal>g__", StringComparison.Ordinal)))
+        Assert.Null(local.Key)
     }
 
     private func ClosureFindings(findings []AsyncDiagnostic, member string) []AsyncDiagnostic {
@@ -275,7 +298,9 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         Assert.Contains(changed.Report(), stale)
     }
 
-    private async func CompileClosureFinding(directory string, insertUnrelated bool, adjustment int32) Task[[]AsyncDiagnostic] {
+    private async func CompileClosureFinding(
+        directory string, insertUnrelated bool, adjustment int32
+    ) Task[([]AsyncDiagnostic, string)] {
         let _ = Directory.CreateDirectory(directory)
         let project = Path.Combine(directory, "ClosureProbe.gsproj")
         File.WriteAllText(project, "<Project Sdk=\"Gsharp.NET.Sdk\"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>")
@@ -283,6 +308,9 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let unrelatedHost = if insertUnrelated { "    public func EarlierHost() Action -> () -> GC.KeepAlive(0)" } else { "" }
         let first = if adjustment == 1 { "() -> { let _ = Task.Delay(value) }, " } else { "" }
         let literal = if adjustment == 1 { "\\uD800" } else { "\\uFFFD" }
+        let removedIterator = if adjustment == 1 {
+            "    public func Create(value int32) sequence[Action] { yield () -> { let _ = Task.Delay(1) } }"
+        } else { "" }
         File.WriteAllLines(Path.Combine(directory, "ClosureProbe.gs"), []string{
             "package Fixture",
             "import System",
@@ -307,6 +335,8 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             "        return () -> GC.KeepAlive(42)",
             "    }",
             "    public func Siblings(value int32) []Action -> []Action{$first() -> { let _ = Task.Delay(value) }}",
+            removedIterator,
+            "    public func Create(value string) sequence[Action] { yield () -> { let _ = Task.Delay(1) } }",
             "}",
             "public class GenericClosure[T] {",
             unrelated,
@@ -327,7 +357,11 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             assembly.Metadata.GetString(assembly.Metadata.GetMethodDefinition(handle).Name) == "Generic"))
         let instructions = ILDecoder.Decode(assembly, assembly.Metadata.GetMethodDefinition(generic))!!.Instructions
         Assert.Contains(instructions, inst -> inst.OpCode == ILOpCode.Ldftn && inst.Token.Kind == HandleKind.MemberReference)
-        return AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
+        let iteratorTypes = assembly.Metadata.TypeDefinitions.Select(handle ->
+            assembly.Metadata.GetString(assembly.Metadata.GetTypeDefinition(handle).Name))
+            .Where(name -> name.StartsWith("<Create>d__", StringComparison.Ordinal))
+        return (AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty()),
+                string.Join(",", iteratorTypes))
     }
 
     private func InsertionFixtureDiagnostics(assembly ManagedAssembly) []AsyncDiagnostic {

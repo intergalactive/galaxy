@@ -18,8 +18,12 @@ Anchor a G# lambda suppression to the declaring type and full signature
 of the named member that creates its delegate. Treat both capturing
 closures and generated noncapturing lambda hosts as lambdas. Identify the
 lambda by its function-pointer instruction's ordinal among lambda creation
-instructions in that member's IL body. Map async state-machine bodies
-back to their named members and keep body and async ordinals separate.
+instructions in that member's IL body. Map async and iterator state-machine
+bodies back to their unique named members, retaining the full source
+signature and keeping ordinary, async, and iterator ordinals separate.
+For an iterator without a state-machine attribute, identify the factory
+by the generated enumerator it constructs, not by the generated type's
+ordinal or by the member name alone.
 For a nested closure, keep the path of ordinals from the named member.
 Resolve delegate targets on constructed local generic types back to the
 matching open method definition; do not match by method name alone.
@@ -40,9 +44,16 @@ inherits the original ordinal.
 
 Unrelated closure renumbering and token movement no longer require
 re-keying the existing `SessionQueue` suppression. If the scanner cannot
-identify a unique creation site or resolve the body, the finding is not
-suppressible by a generated name. Moving or adding lambda creation
-sites in the same member can still invalidate a key. The fingerprint
+identify a unique creation site or resolve the generated owner to a
+unique source member, it emits no suppression key. This applies to
+unresolved state machines, local functions, display classes, and other
+generated owners. Fix these findings in code rather than adding a key.
+Moving or adding lambda creation sites in the same member can still
+invalidate a key. The fingerprint
 tracks emitted IL, not source text or the contents of called methods.
+Top-level source members in the compiler's stable `<Program>` container
+keep their existing identity. Its `<Main>$` adapter is eligible only
+when it is the assembly entry point and calls a unique source `Main`
+or starts that member's state machine.
 Named-method keys and the separate blocking/polling allowlist are
 unchanged.

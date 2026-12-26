@@ -9,6 +9,12 @@ public static class RethrowFixture
     public static int Unrelated() => 23;
 #endif
 
+    public static void CallGeneratedLocal()
+    {
+        static void Drop() => Task.Delay(1);
+        Drop();
+    }
+
     private sealed class Gate<T>
     {
         internal static readonly object Sync = new();

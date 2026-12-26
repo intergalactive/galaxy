@@ -24,15 +24,22 @@ internal class ClosureSuppressionKeys {
     private let assembly ManagedAssembly
     private let reader MetadataReader
     private let signatures SignatureNames
+    private let typeNames UninstantiatedTypeNames
     private let stateMachines Dictionary[string, MethodOrigin]
     private let creations Lazy[ClosureCreationIndex]
+    private let unnamedOwners Lazy[HashSet[string]]
 
-    internal init(assembly ManagedAssembly, signatures SignatureNames, stateMachines Dictionary[string, MethodOrigin]) {
+    internal init(
+        assembly ManagedAssembly, signatures SignatureNames, typeNames UninstantiatedTypeNames,
+        stateMachines Dictionary[string, MethodOrigin]
+    ) {
         this.assembly = assembly
         reader = assembly.Metadata
         this.signatures = signatures
+        this.typeNames = typeNames
         this.stateMachines = stateMachines
         creations = Lazy[ClosureCreationIndex](BuildCreations)
+        unnamedOwners = Lazy[HashSet[string]](GeneratedMembers)
     }
 
     shared {
@@ -47,6 +54,9 @@ internal class ClosureSuppressionKeys {
         }
 
         private func Identity(site MethodOrigin) string -> "${site.TypeName}|${site.MethodName}${site.FullSignature}"
+
+        private func IsTopLevelContainer(name string) bool ->
+            !name.Contains('+') && (name == "<Program>" || name.EndsWith(".<Program>", StringComparison.Ordinal))
     }
 
     internal func TryCreate(site MethodOrigin, method MethodDefinition, body DecodedMethodBody) string? {
@@ -57,6 +67,9 @@ internal class ClosureSuppressionKeys {
         while IsLambda(cursor) {
             let id = Identity(cursor)
             if !visited.Add(id) || !creations.Value.Lambdas.TryGetValue(id, out let sites) || sites.Count != 1 {
+                return nil
+            }
+            if IsGenerated(cursor) {
                 return nil
             }
             let creation = sites[0]
@@ -84,6 +97,66 @@ internal class ClosureSuppressionKeys {
         let combined = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(string.Concat(digests))))
         return "${Identity(cursor)}|lambda:${string.Join("/", path)}:$combined"
     }
+
+    internal func IsGenerated(site MethodOrigin) bool {
+        return site.MethodName.StartsWith("<", StringComparison.Ordinal) ||
+               (!IsTopLevelContainer(site.TypeName) &&
+                site.TypeName.Split('.', '+').Any(part -> part.StartsWith("<", StringComparison.Ordinal))) ||
+               unnamedOwners.Value.Contains(Identity(site))
+    }
+
+    internal func IsResolvedEntryAdapter(site MethodOrigin, handle MethodDefinitionHandle, body DecodedMethodBody) bool {
+        if site.MethodName != "<Main>$" || !IsTopLevelContainer(site.TypeName) ||
+           assembly.Image.PEHeaders.CorHeader?.EntryPointTokenOrRelativeVirtualAddress != MetadataTokens.GetToken(EntityHandle(handle)) {
+            return false
+        }
+        // Async entry adapters start Main's state machine directly instead of calling Main.
+        let sources = HashSet[string](StringComparer.Ordinal)
+        for inst in body.Instructions {
+            if !inst.IsCall { continue }
+            let target = LocalMethod(inst.Token)
+            if !target.IsNil {
+                let origin = Origin(reader.GetMethodDefinition(target))
+                if origin.TypeName == site.TypeName && origin.MethodName == "Main" && !IsGenerated(origin) {
+                    let _ = sources.Add(Identity(origin))
+                }
+            }
+            let call = typeNames.ResolveCallInfo(inst.OpCode, inst.Token)
+            if call != nil && call.Target.MethodName == "Start" &&
+               call.Target.DeclaringType is "System.Runtime.CompilerServices.AsyncTaskMethodBuilder" or
+                                            "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1" {
+                if let machine = call.ByRefParameterFromTop(0)?.Name {
+                    if stateMachines.TryGetValue(machine, out let origin) && origin.TypeName == site.TypeName &&
+                       origin.MethodName == "Main" && !IsGenerated(origin) {
+                        let _ = sources.Add(Identity(origin))
+                    }
+                }
+            }
+        }
+        return sources.Count == 1
+    }
+
+    private func GeneratedMembers() HashSet[string] {
+        let generated = HashSet[string](StringComparer.Ordinal)
+        for handle in reader.MethodDefinitions {
+            let method = reader.GetMethodDefinition(handle)
+            var owner = method.GetDeclaringType()
+            var marked = method.GetCustomAttributes().Any(IsCompilerGenerated)
+            while !marked && !owner.IsNil {
+                let definition = reader.GetTypeDefinition(owner)
+                marked = !IsTopLevelContainer(assembly.TypeName(definition)) &&
+                         definition.GetCustomAttributes().Any(IsCompilerGenerated)
+                owner = definition.GetDeclaringType()
+            }
+            if marked {
+                let _ = generated.Add(Identity(Origin(method)))
+            }
+        }
+        return generated
+    }
+
+    private func IsCompilerGenerated(handle CustomAttributeHandle) bool ->
+        assembly.AttributeName(reader.GetCustomAttribute(handle)) == "System.Runtime.CompilerServices.CompilerGeneratedAttribute"
 
     private func AddAliases(
         site MethodOrigin, path string, aliases Dictionary[string, string], visited HashSet[string]
@@ -124,16 +197,22 @@ internal class ClosureSuppressionKeys {
         let children = Dictionary[string, List[(MethodOrigin, ClosureCreation)]](StringComparer.Ordinal)
         let boxes = Dictionary[string, List[(string, string)]](StringComparer.Ordinal)
         let machines = Dictionary[string, string](StringComparer.Ordinal)
+        let iterators = IteratorOwners()
         for handle in reader.MethodDefinitions {
             let method = reader.GetMethodDefinition(handle)
             if let body = ILDecoder.Decode(assembly, method) {
                 var owner = Origin(method)
                 var originBody = "body"
-                if (owner.MethodName == "MoveNext" || owner.MethodName.EndsWith(".MoveNext", StringComparison.Ordinal)) &&
-                   stateMachines.TryGetValue(owner.TypeName, out let original) {
-                    machines[Identity(original)] = owner.TypeName
-                    owner = original
-                    originBody = "async"
+                if owner.MethodName == "MoveNext" || owner.MethodName.EndsWith(".MoveNext", StringComparison.Ordinal) {
+                    if stateMachines.TryGetValue(owner.TypeName, out let original) {
+                        machines[Identity(original)] = owner.TypeName
+                        owner = original
+                        originBody = "async"
+                    } else if iterators.TryGetValue(owner.TypeName, out let source) {
+                        machines[Identity(source)] = owner.TypeName
+                        owner = source
+                        originBody = "iterator"
+                    }
                 }
                 var ordinal = 0
                 let seenBoxes = HashSet[string](StringComparer.Ordinal)
@@ -179,6 +258,53 @@ internal class ClosureSuppressionKeys {
             }
         }
         return ClosureCreationIndex(lambdas, children, boxes, machines)
+    }
+
+    private func IteratorOwners() Dictionary[string, MethodOrigin] {
+        // G# iterator factories construct their generated enumerator but need not carry an attribute.
+        let candidates = Dictionary[TypeDefinitionHandle, string]()
+        for handle in reader.TypeDefinitions {
+            let type = reader.GetTypeDefinition(handle)
+            let name = reader.GetString(type.Name)
+            if name.StartsWith("<", StringComparison.Ordinal) && name.Contains(">d__", StringComparison.Ordinal) &&
+               (typeNames.ImplementsInterface(type, "System.Collections.IEnumerator") ||
+                typeNames.ImplementsInterface(type, "System.Threading.Tasks.Sources.IValueTaskSource`1")) {
+                candidates.Add(handle, name)
+            }
+        }
+        let origins = Dictionary[string, MethodOrigin](StringComparer.Ordinal)
+        let ambiguous = HashSet[string](StringComparer.Ordinal)
+        if candidates.Count == 0 { return origins }
+        for handle in reader.MethodDefinitions {
+            let factory = reader.GetMethodDefinition(handle)
+            let name = reader.GetString(factory.Name)
+            if let body = ILDecoder.Decode(assembly, factory) {
+                let constructed = HashSet[TypeDefinitionHandle]()
+                for inst in body.Instructions {
+                    if inst.OpCode != ILOpCode.Newobj { continue }
+                    let target = LocalMethod(inst.Token)
+                    if target.IsNil { continue }
+                    let owner = reader.GetMethodDefinition(target).GetDeclaringType()
+                    if candidates.ContainsKey(owner) {
+                        let _ = constructed.Add(owner)
+                    }
+                }
+                for owner in constructed {
+                    let type = reader.GetTypeDefinition(owner)
+                    let key = assembly.TypeName(type)
+                    if type.GetDeclaringType() != factory.GetDeclaringType() ||
+                       !candidates[owner].StartsWith("<$name>d__", StringComparison.Ordinal) ||
+                       constructed.Count != 1 || ambiguous.Contains(key) {
+                        continue
+                    }
+                    if !origins.TryAdd(key, Origin(factory)) {
+                        let _ = origins.Remove(key)
+                        let _ = ambiguous.Add(key)
+                    }
+                }
+            }
+        }
+        return origins
     }
 
     private func LocalMethod(token EntityHandle) MethodDefinitionHandle {

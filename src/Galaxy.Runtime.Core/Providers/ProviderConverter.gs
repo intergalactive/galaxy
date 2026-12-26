@@ -15,7 +15,9 @@ internal data class ProviderWireOptions(MaxOutputTokens float64?, AnthropicThink
                                        Summary ReasoningSummary = ReasoningSummary.Detailed,
                                        AnthropicThinking AnthropicThinkingPolicy? = nil,
                                        ToolResultDocumentTypes IReadOnlySet[string]? = nil,
-                                       AnthropicCacheControl bool? = nil, AnthropicThinkingDisabled bool = false)
+                                       AnthropicCacheControl bool? = nil, AnthropicThinkingDisabled bool = false,
+                                       AnthropicGeneration bool = true, AnthropicBindingRejected bool = false,
+                                       AnthropicBetas List[string]? = nil)
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)
 

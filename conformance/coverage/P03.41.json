@@ -1,0 +1,19 @@
+{
+  "06-1-U048": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.LastAssistantToolUseWithoutThinkingDropsManualThinking",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicBetasFollowOnlyTheSentThinkingFields"
+  ],
+  "06-1-U050": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.FirstMatchingThinkingRowSetsShapeAndMergesStructuredOutput",
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ManualEffortUsesItsBudgetAndExplicitMaxTokensWins",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicExplicitGenerationLimitTakesPrecedenceWithoutChangingCacheKeepAlive"
+  ],
+  "06-1-U051": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicBetasFollowOnlyTheSentThinkingFields",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
+  ],
+  "06-2-U044": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ClaudeBudgetAndCapUseTheModelIdAndPositiveServerLimit",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NamedAnthropicTurnUsesCatalogOutputLimitThenPolicyCap"
+  ]
+}

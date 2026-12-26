@@ -126,6 +126,10 @@ internal sealed class ProviderConfiguration : IDisposable {
             toolConfigOverrides: toolConfigOverrides, declaredCapabilities: row?.Capabilities ?? modelCapabilities,
             localOrigin: Origin.Class == ProviderOriginClass.Local)
 
+    internal func ConfiguredOutputLimit(row NamedModelRow?) int64? ->
+        if row != nil { row.Limits.MaxOutputTokens }
+        else { catalogLimits.MaxOutputTokens ?? ModelCatalogEntryReader.ReadConfiguredLimits(modelCapabilities).MaxOutputTokens }
+
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
                                  sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {
         let declaration = ReasoningPolicy.Capability(row?.Capabilities ?? modelCapabilities, "vision")
@@ -177,7 +181,8 @@ internal sealed class ProviderConfiguration : IDisposable {
     }
 
     internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader], defaults IEnumerable[FetchHeader]? = nil,
-                               wire IEnumerable[FetchHeader]? = nil, requestId string? = nil) []FetchHeader {
+                               wire IEnumerable[FetchHeader]? = nil, requestId string? = nil,
+                               messagesWire bool = false) []FetchHeader {
         RequireRequestOrigin(target)
         let headers = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         if defaults != nil { ProviderHeaders.Apply(headers, defaults) }
@@ -189,9 +194,12 @@ internal sealed class ProviderConfiguration : IDisposable {
         if requestId != nil { headers["X-Request-Id"] = FetchHeader("X-Request-Id", requestId) }
         for configured in configuredHeaders {
             let header = configured.ForRequest()
-            if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }
+            if !(messagesWire && ProviderHeaders.MessagesOwned(header.Name)) && !ProviderHeaders.IsForbidden(header.Name) {
+                headers[header.Name] = header
+            }
         }
         for header in extras {
+            if messagesWire && ProviderHeaders.MessagesOwned(header.Name) { continue }
             if let name = ProviderHeaders.RuntimeOwnedName(header.Name, credentialHeader) {
                 warnRequest("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.")
             } else if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }

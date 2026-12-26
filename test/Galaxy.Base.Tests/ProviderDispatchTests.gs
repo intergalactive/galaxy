@@ -16,6 +16,7 @@ import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Net
@@ -259,7 +260,10 @@ public class ProviderDispatchTests {
             ["x-ReQuEsT-Id"] = "configured-id", [credentialHeader.ToUpperInvariant()] = "configured-credential",
             ["x-stainless-lang"] = "forbidden", ["TRACEPARENT"] = "forbidden"
         }
-        if type == "anthropic" { configured.Add("Anthropic-Version", "configured-version") }
+        if type == "anthropic" {
+            configured.Add("Anthropic-Version", "2026-10-21")
+            configured.Add("Anthropic-Beta", "mid-conversation-tool-changes-2026-07-01")
+        }
         let config = ProviderConfig{
             Type: ProviderConfigType(type), BaseUrl: "https://provider.invalid/prefix/?deployment=fixture",
             ApiKey: "fixture-key", BearerToken: if type == "openai" { "fixture-token" } else { nil },
@@ -283,10 +287,10 @@ public class ProviderDispatchTests {
             FetchHeader("Accept", "application/fixture"), FetchHeader("content-length", "bogus"),
             FetchHeader("content-TYPE", "application/fixture"),
             FetchHeader(credentialHeader.ToUpperInvariant(), "per-call")}
-        let betas = if type == "anthropic" { []string{"fixture-beta-one", "fixture-beta-two"} } else { Array.Empty[string]() }
         let attempt = turn.PrepareAttempt(JsonElement.Parse("{\"stream\":true}"),
-            if type == "anthropic" { extras.Append(FetchHeader("authorization", "per-call")) } else { extras.AsEnumerable() },
-            messagesBetas: betas)
+            if type == "anthropic" { extras.Append(FetchHeader("authorization", "per-call"))
+                .Append(FetchHeader("anthropic-version", "2026-10-21"))
+                .Append(FetchHeader("anthropic-beta", "mid-conversation-tool-changes-2026-07-01")) } else { extras.AsEnumerable() })
         Assert.Equal(owned.Length, warnings.Count)
         for name in owned {
             Assert.Contains("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.", warnings)
@@ -713,8 +717,7 @@ public class ProviderDispatchTests {
             "{\"provider\":\"anthropic-messages\",\"blocks\":[],\"orderedBlocks\":[" + block + "]}}]," +
             "\"tools\":[{\"function\":{\"name\":\"keep\"}},{\"function\":{\"name\":\"drop\"}}]}")
         let allowed = HashSet[string](StringComparer.Ordinal){"keep"}
-        let attempt = turn.PrepareAttempt(request, nil, allowed, nil, ProviderAttemptMode.Generation,
-            nil, false, CatalogEffort.None, nil)
+        let attempt = turn.PrepareAttempt(request, allowedTools: allowed, reasoning: ProviderReasoningOptions(CatalogEffort.None))
         using let response = await attempt.OpenAsync(CancellationToken.None)
         let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
         Assert.Equal("disabled", sent.GetProperty("thinking").GetProperty("type").GetString())
@@ -844,6 +847,43 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("claude-fable-5", true, false, "updates", false)
+    @InlineData("claude-fable-5.1", true, false, "updates", true)
+    @InlineData("claude-sonnet-5-5", false, false, "summarized", true)
+    @InlineData("claude-fable-5.1", true, true, "updates", false)
+    @InlineData("claude-haiku-5.5", true, false, nil, false)
+    public async func AnthropicBetasFollowOnlyTheSentThinkingFields(id string, updates bool, rejected bool,
+                                                                   display string?, binding bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let flags = SessionFeatureFlags(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", updates))
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"}, flags: flags)
+        let openTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/$id", id, id, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if rejected {
+            using let first = openTurn()
+            first.RecordThinkingBindingRejection()
+        }
+        using let turn = openTurn()
+        let request = JsonElement.Parse("{}")
+        using let response = await turn.PrepareAttempt(request,
+            reasoning: ProviderReasoningOptions(DisableThinking: display == nil)).OpenAsync(CancellationToken.None)
+        let observed = Assert.Single(handler.Requests)
+        let wire = JsonElement.Parse(observed.BodyBytes)
+        let thinking = wire.GetProperty("thinking")
+        Assert.Equal(display, ProjectionField.Text(thinking, "display"))
+        let block = ProjectionField.Member(thinking, "block_binding")
+        Assert.Equal(if binding { "drop_block" } else { nil }, ProjectionField.Text(block, "prefix_mismatch_behavior"))
+        let expected = List[string]()
+        if binding { expected.Add("thinking-binding-controls-2026-08-01") }
+        if display == "updates" { expected.Add("thinking-display-updates-2026-08-18") }
+        Assert.Equal("2023-06-01", observed.Headers["anthropic-version"])
+        Assert.Equal(expected.Count != 0, observed.Headers.TryGetValue("anthropic-beta", out let beta))
+        if expected.Count != 0 { Assert.Equal(string.Join(",", expected), beta) }
+    }
+
+    @Theory
     @InlineData("", 4096, 4096)
     @InlineData("\"maxOutputTokens\":100000,", 100000, 64000)
     public async func NamedAnthropicTurnUsesCatalogOutputLimitThenPolicyCap(direct string, catalogLimit int32, wireLimit int32) Task {
@@ -866,11 +906,10 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData(4096, 100000, true, 4096)
-    @InlineData(100000, 100000, true, 64000)
+    @InlineData(4096, 100000, true, 100000)
     @InlineData(4096, 1024, true, 1024)
     @InlineData(4096, 0, false, 0)
-    public async func AnthropicExplicitGenerationLimitIsCappedWithoutChangingCacheKeepAlive(catalogLimit int32,
+    public async func AnthropicExplicitGenerationLimitTakesPrecedenceWithoutChangingCacheKeepAlive(catalogLimit int32,
                                                       requested int32, generation bool, wireLimit int32) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
@@ -983,10 +1022,14 @@ public class ProviderDispatchTests {
             ServerKind: if server == nil { nil } else { ProviderConfigServerKind(server) },
             ModelCapabilities: JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[\"none\",\"low\"]}}")
         })
-        using let turn = Turn(fetch, registry, key, fixtureAgent, if server == nil { "gpt-5.2" } else { "fixture" })
+        using let turn = if provider == "anthropic" {
+            fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2", "gpt-5.2", 42.0,
+                _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        } else { Turn(fetch, registry, key, fixtureAgent, if server == nil { "gpt-5.2" } else { "fixture" }) }
         Assert.True(turn.Policy.Reasoning.AllowedEfforts.Contains(CatalogEffort.None))
         let input = if provider == "anthropic" {
-            "{\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"none\",\"other\":true},\"reasoning_effort\":\"none\"}"
+            "{\"thinking\":{\"type\":\"adaptive\"},\"response_format\":{\"type\":\"json_schema\"," +
+                "\"json_schema\":{\"schema\":{\"type\":\"object\"}}},\"reasoning_effort\":\"none\"}"
         } else if server == "llama-server" {
             "{\"reasoning_effort\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":true,\"other\":true}}"
         } else { "{\"reasoning_effort\":\"none\"}" }
@@ -995,7 +1038,9 @@ public class ProviderDispatchTests {
         switch field {
             case "thinking": {
                 Assert.Equal("{\"type\":\"disabled\"}", body.GetProperty("thinking").GetRawText())
-                Assert.Equal("{\"other\":true}", body.GetProperty("output_config").GetRawText())
+                let output = body.GetProperty("output_config")
+                Assert.False(output.TryGetProperty("effort", out _))
+                Assert.Equal("object", output.GetProperty("format").GetProperty("schema").GetProperty("type").GetString())
             }
             case "think": Assert.False(body.GetProperty("think").GetBoolean())
             case "chat_template_kwargs": {
@@ -1114,8 +1159,8 @@ public class ProviderDispatchTests {
         using let turn = fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2", "gpt-5.2", 42.0,
             _ -> converter, userAgent: fixtureAgent)
         let summary ReasoningSummary? = if concise { ReasoningSummary.Concise } else { nil }
-        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"), nil, nil, nil, ProviderAttemptMode.Generation,
-            nil, false, ReasoningPolicy.ParseEffort(effort), summary)
+        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"), reasoning: ProviderReasoningOptions(
+            ReasoningPolicy.ParseEffort(effort), summary))
 
         let options = Assert.Single(converter.RequestOptions)
         Assert.Equal(ReasoningPolicy.ParseEffort(expectedEffort), options.ReasoningEffort)
@@ -1983,10 +2028,11 @@ public class ProviderDispatchTests {
     private func Key(type string) ProviderKey ->
         ProviderKey("fixture", if type == "openai" { ProviderKind.OpenAi } else { ProviderKind.Anthropic })
 
-    private func Registry(key ProviderKey, config ProviderConfig, warn Action[string]? = nil) ProviderRegistry {
+    private func Registry(key ProviderKey, config ProviderConfig, warn Action[string]? = nil,
+                          flags SessionFeatureFlags? = nil) ProviderRegistry {
         config.BaseUrl ??= if key.Kind == ProviderKind.OpenAi { "https://api.openai.com/v1" } else { "https://api.anthropic.com" }
         return ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id,
-            ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), warn ?? ((_ string) -> {})))})
+            ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), warn ?? ((_ string) -> {}), flags: flags))})
     }
 
     private func Turn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey, agent ProviderUserAgent,
@@ -2006,7 +2052,8 @@ public class ProviderDispatchTests {
         return ProviderTurn(route, model, 42.0, converter, fetch.CreateProviderClient(), provider,
             DispatchEndpoint(HttpMethod.Post, ProviderEndpoint.Responses), fixtureAgent, policy,
             ModelTokenEstimator(registry.TokenCounts, key, model.WireModel, ModelTokenPolicy.Resolve(model.BehaviorId, config.Type)),
-            replay: false, historyOptions: config.HistoryOptions(client, model, policy, registry.FindProviderType))
+            replay: false, historyOptions: config.HistoryOptions(client, model, policy, registry.FindProviderType),
+            anthropicBudget: nil, rejectedThinkingBindings: registry.RejectedThinkingBindings)
     }
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->

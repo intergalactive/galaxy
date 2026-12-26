@@ -130,12 +130,15 @@ and generation rules.
 ## SDK conformance
 
 From the repository root, validate the suite and check the committed coverage
-map, or explicitly regenerate it after changing scenarios:
+fragments, or explicitly regenerate them after changing scenarios:
 
 ```bash
 dotnet run --project conformance/runner -- validate --root conformance
 dotnet run --project conformance/runner -- validate --write-coverage
 ```
+
+See [SDK conformance manifests](conformance/README.md) for adding entries to
+new slice fragments.
 
 `--strict-coverage` makes missing required sections fatal. Without it, missing
 sections are reported; schema errors and byte drift always fail validation.

@@ -585,18 +585,6 @@
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
-  "07a-U006": [
-    "xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests.AssemblerAndSharedTrimHaveNoAmbientAccess",
-    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.SegmentsReconstructPromptWithNullDefaultsAndNoVersionSeparator"
-  ],
-  "07a-U008": [
-    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
-    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.TrimsPromptWhitespaceAtBothEnds"
-  ],
-  "07a-U009": [
-    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
-    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.ModelDisplayCopyIsOneLineOfEightyCharactersBeforeEscaping"
-  ],
   "08a-U002": [
     "xunit:Galaxy.Base.Tests.ToolVocabularyTests.EditClassExcludesNonRuntimeEffects"
   ],

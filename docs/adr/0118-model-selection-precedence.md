@@ -12,7 +12,7 @@ ID that the provider expects on the wire.
 ## Decision
 
 - Resolve the first applicable input: no provider, client or persisted model,
-  single-provider model, saved model from named settings, supplied default,
+  single-provider model, saved model from named settings, [automatic default](0128-default-model-and-provider-resolution.md),
   the first provider's configured and then discovered models, or no model.
   Never read model settings from the runtime environment.
 - Match the single provider's model or wire ID exactly or through the full
@@ -24,10 +24,9 @@ ID that the provider expects on the wire.
   row. Skip routers by selection or wire ID when using a default or a provider
   list. OpenRouter's `auto`, `auto-code`, and `auto-beta` remain selectable by
   name. Explicit Copilot `auto` stays unsupported.
-- Keep the single-provider session admission rule requiring a session
-  `model`. The resolver accepts precomputed defaults and discovered models;
-  it does not compute defaults, query providers, or classify missing
-  credentials.
+- Keep the single-provider session admission rule requiring an explicit,
+  nonempty session `model` on create and resume, even when `provider.modelId`
+  is set. The internal resolver can still use `provider.modelId`.
 
 ## Consequences
 

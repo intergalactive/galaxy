@@ -145,7 +145,7 @@ class ClassifyChangesTests(unittest.TestCase):
                 self.assertEqual((True, False, False), classify([path]))
 
     def test_wire_paths_select_wire_and_its_product_build(self):
-        for path in ("conformance/coverage/wire.json", "conformance/spec-tables/wire.json",
+        for path in ("conformance/coverage/P03.40.json", "conformance/spec-tables/P03.40.json",
                      "schema/protocol-version.json", "src/Galaxy.Sdk/Rpc/Transport.gs",
                      "src/Galaxy.Sdk.Other/Connection.gs"):
             with self.subTest(path=path):

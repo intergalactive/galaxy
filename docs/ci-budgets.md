@@ -85,3 +85,79 @@ aggregates, not raw test logs or case arguments.
 | --- | --- | --- |
 | 2026-12-24, 05:49–18:37 | Historical CI research, 100 runs; timing excludes Intel Mac | [Research and methodology](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8043188721). 41 confirmed ceiling hits across 33 runs; do not combine cancellations or retries with successful baseline samples. |
 | 2026-12-24 | One main run, seven supported legs | [Run 51620675936](https://github.com/intergalactive/galaxy/actions/runs/51620675936): 170.5 native runner-minutes; tests 85.0, build/catalog 35.4 after initial restore, ReadyToRun 27.6, NativeAOT 13.7, other 8.8. This single historical run does not establish a percentile or a budget outcome. |
+
+## Post-stack sample (2026-12-26)
+
+Snapshot: 05:41:24–07:04 UTC, starting at `986da0e7`. The matched PR
+sample is four first-attempt green runs with seven legs and four
+publishing RIDs:
+[51908952608](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
+[51908735101](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
+[51906938694](https://github.com/intergalactive/galaxy/actions/runs/51906938694),
+and [51906871964](https://github.com/intergalactive/galaxy/actions/runs/51906871964).
+The main columns are from the first runs at
+[`986da0e7`](https://github.com/intergalactive/galaxy/actions/runs/51904381907)
+and [`ec3b5f11` (#526)](https://github.com/intergalactive/galaxy/actions/runs/51907762026).
+Use job start-to-end for wall time, job creation-to-start for queue, and
+matched `ci-timing-*-attempt-1` reports for phases. Build includes catalog
+and may include restore; publish is the sum of per-form build phases
+before verification. Dashes mean the form did not run or telemetry was
+missing, not zero duration. Durations below are seconds.
+
+| RID | Baseline PR wall | Post-stack PR wall / max | Queue median | Baseline test / build / AOT / R2R | Post-stack test / build / AOT / R2R |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| linux-x64 | 1,256 | 1,690 / 1,845 | 2 | 609 / 229 / 95 / 189 | 766 / 410 / 119 / 220 |
+| linux-arm64 | 1,063 | 1,139 / 1,415 | 4 | 722 / 306 / — / — | 695 / 411 / — / — |
+| linux-musl-x64 | 1,065 | 1,492 / 1,942 | 2 | 694 / 315 / — / — | 958 / 470 / — / — |
+| linux-musl-arm64 | 1,749 | 1,980 / 2,082 | 4 | 824 / 399 / 156 / 307 | 941 / 520 / 166 / 307 |
+| osx-arm64 | 1,273 | 1,904 / 2,059 | 3 | 693 / 300 / 106 / 199 | 910 / 486 / 138 / 249 |
+| win-x64 | 1,552 | 1,875 / 2,068 | 2 | 806 / 323 / 116 / 239 | 931 / 490 / 140 / 262 |
+| win-arm64 | 1,208 | 1,582 / 1,684 | 2 | 806 / 348 / — / — | 986 / 527 / — / — |
+
+PR native runner time was 195.8 minutes median (baseline 154.7),
+while native wall was 34.5 minutes median (baseline 41.8) and the gate
+tail was 33–45 seconds. The longest PR legs were musl ARM64 (34:42),
+Windows x64 (34:28) and Mac ARM64 (34:19). Mac queue was 3 seconds
+median versus 17.7 minutes in the original sample; no matched job waited
+more than 7 seconds. This is a queue-load difference, not proof of a
+code-speed improvement. Tests were the largest phase throughout. The
+older build timings exclude an approximate initial restore, so the
+build columns are directional comparisons only.
+
+| RID | Stack: wall / queue | Stack: test / build / AOT / R2R | #526: wall / queue | #526: test / build / AOT / R2R |
+| --- | ---: | ---: | ---: | ---: |
+| linux-x64 | 1,752 / 1 | 810 / 409 / 125 / 243 | 1,590 / 2 | 729 / 361 / 112 / 214 |
+| linux-arm64 | 1,735 / 4 | 857 / 447 / 142 / 251 | 1,764 / 4 | 868 / 455 / 144 / 260 |
+| linux-musl-x64 | 1,323 / 1 | 647 / 303 / 98 / 220 | 1,549 / 1 | 740 / 395 / 122 / 232 |
+| linux-musl-arm64 | 1,925 / 4 | 892 / 542 / 157 / 290 | 1,985 / 4 | 967 / 519 / 156 / 298 |
+| osx-arm64 | 1,940 / 2 | 976 / 506 / 141 / 252 | 2,107 / 4 | 1,058 / 525 / 154 / 294 |
+| win-x64 | 1,381 / 1 | 704 / 340 / 101 / 201 | 2,489 / 2 | 1,204 / 722 / 179 / 338 |
+| win-arm64 | 1,808 timeout / 1 | — | 1,808 timeout / 2 | — |
+
+Linux ARM64 main timings come from the same phase markers in job logs
+because timing artifacts were absent. Main consumed 197.7 and 221.5
+native runner-minutes respectively,
+including two annotation-confirmed Windows ARM64 timeouts, versus the
+historical single green run's 170.5. At #526, Windows x64 was longest
+(41:29); Linux x64 went from 29:12 to 26:30, with test time falling
+81 seconds, but other legs rose. The [#526 PR run](https://github.com/intergalactive/galaxy/actions/runs/51904433700)
+used no product publishing and consumed 161.8 native runner-minutes;
+its longest leg was Windows x64 (30:57). Do not infer a causal #526
+speedup from these unmatched executions. The PR queue, running-only
+durations, and successful timing artifacts all exclude unrelated
+superseded attempts. These small cohorts are not budget verdicts.
+
+The existing Linux x64 hook-enabled startup fixture spent 89–107 seconds
+(103 median) between its start log and its negative-control success in
+the six publishing runs above. Moving it to the existing parallel
+compile job removes that serial work from the product leg while keeping
+the shipped-binary check immediately before upload. In a replay of
+those timestamps, the compile job took 108–168 seconds before the move,
+had at least 29:33 of slack to the last native job, and Linux x64 was
+never last. Charging the full observed fixture span to the compile job
+puts its modeled wall time at no more than 275 seconds, below its
+600-second ceiling. Expect roughly 1.7 minutes earlier Linux evidence,
+not a faster overall gate for this sample or a reduction in total
+compute. The replay is not a post-change CI measurement. Alpine
+provisioning took only 12–22 seconds in three sampled musl ARM64 logs,
+making a cache trial less compelling than this measured serial tail.

@@ -386,6 +386,12 @@ def trx_failures(archive, entries):
             yield identity, description, alias
 
 
+def console_failed_tests(log):
+    console = {test_display(match[1]) for line in ANSI.sub("", log).splitlines()
+               if (match := LOG_TEST.fullmatch(LOG_PREFIX.sub("", line)))}
+    return {name for name in console if LOG_METHOD.fullmatch(name.partition("(")[0])}
+
+
 def job_failures(job, log, tests):
     if failed_step(job).get("name") == SPIKE_STEP and not job.get("queue_timeout"):
         return [("step", SPIKE_STEP, SPIKE_STEP, "")]
@@ -396,10 +402,7 @@ def job_failures(job, log, tests):
         return [("timeout", step, step, "")]
     if tests:
         return [("test", identity, display, alias) for identity, display, alias in sorted(tests)]
-    console = {test_display(match[1]) for line in ANSI.sub("", log).splitlines()
-               if (match := LOG_TEST.fullmatch(LOG_PREFIX.sub("", line)))}
-    console = {name for name in console if LOG_METHOD.fullmatch(name.partition("(")[0])}
-    if console:
+    if console := console_failed_tests(log):
         return [("console", name, name, name) for name in sorted(console)]
     step = failed_step(job).get("name", "Job setup")
     return [("step", step, step, "")]
@@ -550,16 +553,18 @@ def clean_comment(run, leg, job):
                      f"in the [completed job]({job['html_url']}).")}
 
 
-def nightly_issue_history(repo, issue, identity=None):
-    number = issue["number"]
-    bodies = [issue["body"]]
+def reporter_bodies(repo, issue):
+    yield issue["body"]
     author = (issue.get("user") or {}).get("id")
-    for comment in pages(repo, f"issues/{number}/comments?per_page=100"):
+    for comment in pages(repo, f"issues/{issue['number']}/comments?per_page=100"):
         if author is not None and (comment.get("user") or {}).get("id") == author:
-            bodies.append(comment["body"])
+            yield comment["body"]
+
+
+def nightly_issue_history(repo, issue, identity=None):
     events, scoped, matching = set(), set(), set()
     encoded, overflow, comments, chunks = None, None, set(), {}
-    for body in bodies:
+    for body in reporter_bodies(repo, issue):
         event, receipt = None, None
         for line in body.splitlines()[:5]:
             if match := NIGHTLY_EVENT.fullmatch(line):
@@ -611,7 +616,7 @@ def plan_comments(identity, encoded):
             for i, part in enumerate(parts, 1)]
 
 
-def nightly_trx_evidence(repo, run, leg, job):
+def product_trx_evidence(repo, run, leg, job):
     path = f"actions/runs/{run['id']}/artifacts?name=trx-{leg}&per_page=100"
     try:
         artifacts = list(pages(repo, path, "artifacts"))
@@ -716,7 +721,7 @@ def nightly_plan(repo, run, ref, product_result=None, product_attempt=None):
         log = "" if persisted else read_log(leg, job)
         tests = set()
         if job["conclusion"] != "timed_out" and RID_JOB.fullmatch(job["name"].removeprefix(PRODUCT_PREFIX)):
-            has_trx, tests = nightly_trx_evidence(repo, run, leg, job)
+            has_trx, tests = product_trx_evidence(repo, run, leg, job)
             missing_trx |= has_trx is False
         sources[leg] = (job, log, tests, persisted)
 

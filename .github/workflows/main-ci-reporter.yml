@@ -1,0 +1,41 @@
+name: Main CI reporter
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  report:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' &&
+      contains(fromJSON('["failure","success"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: main-ci-reporter
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The workflow_run SHA is the default branch, not the source run's checkout.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Report main CI failure or recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 ci/report_main_failure.py --run "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT"

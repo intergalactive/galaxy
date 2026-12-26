@@ -192,6 +192,31 @@ def nightly_key(workflow, leg, kind, identifier):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+SPIKE_JOB = "Spike compile"
+SPIKE_STEP = "Compile spike projects (compile only)"
+
+
+def spike_issue_key(workflow):
+    return (nightly_key(workflow, "linux-x64", "leg", ""),
+            nightly_key(workflow, "linux-x64", "step", SPIKE_STEP))
+
+
+def spike_compile_failed(leg, job):
+    return leg in {SPIKE_JOB, "linux-x64"} and failed_step(job).get("name") == SPIKE_STEP
+
+
+def matches_spike_identity(workflow, key, compile_failed):
+    return (key == spike_issue_key(workflow)) == compile_failed
+
+
+def spike_recovery_jobs(jobs):
+    if SPIKE_JOB not in jobs and (linux := jobs.get("linux-x64")):
+        for step in linux.get("steps", ()):
+            if step["name"] == SPIKE_STEP and step["conclusion"] in RED | {"success"}:
+                return {**jobs, SPIKE_JOB: {**linux, "conclusion": step["conclusion"]}}
+    return jobs
+
+
 def test_display(display, method="", test_id=""):
     display = ANSI.sub("", display).strip()
     if not display:
@@ -229,6 +254,8 @@ def trx_failures(archive, entries):
 
 
 def job_failures(job, log, tests):
+    if failed_step(job).get("name") == SPIKE_STEP:
+        return [("step", SPIKE_STEP, SPIKE_STEP, "")]
     if tests:
         return [("test", identity, display, alias) for identity, display, alias in sorted(tests)]
     console = {test_display(match[1]) for line in ANSI.sub("", log).splitlines()
@@ -305,7 +332,7 @@ def last_executions(repo, run, jobs, legs, conclusions=None):
         missing = legs - executions.keys()
         if not missing:
             break
-        executions.update({leg: job for leg, job in attempt_jobs(repo, run, attempt).items()
+        executions.update({leg: job for leg, job in spike_recovery_jobs(attempt_jobs(repo, run, attempt)).items()
                            if leg in missing and eligible(job)})
     return executions
 
@@ -318,7 +345,7 @@ def nightly_evidence(repo, run, need_green, flaky_legs):
                 complete = candidate["status"] == "completed"
                 clean_candidate = complete and candidate["conclusion"] != "cancelled"
                 missing = need_green - last_green.keys()
-                jobs = (attempt_jobs(repo, candidate, candidate["run_attempt"])
+                jobs = (spike_recovery_jobs(attempt_jobs(repo, candidate, candidate["run_attempt"]))
                         if complete and (missing or (previous is None and clean_candidate)) else {})
                 if previous is None:
                     # The consecutive-clean rule uses only the actual latest attempt.
@@ -345,7 +372,7 @@ def newer_evidence(repo, run, source_jobs, legs, flaky_legs, closing):
     eligible = set(closing)
     try:
         for candidate in nightly_history(repo, run, newer=True):
-            jobs = (attempt_jobs(repo, candidate, candidate["run_attempt"])
+            jobs = (spike_recovery_jobs(attempt_jobs(repo, candidate, candidate["run_attempt"]))
                     if candidate["status"] in {"completed", "in_progress"} else {})
             # A red attempt rules out recovery in that run or any older run.
             observed_red = last_executions(repo, candidate, jobs, pending | eligible, conclusions=RED)
@@ -457,7 +484,8 @@ def nightly_plan(repo, run, ref):
         leg_key = nightly_key(workflow, leg, "leg", "")
         for kind, identifier, display, alias in job_failures(job, log, tests):
             alias_key = nightly_key(workflow, leg, "console", alias) if alias else ""
-            matches = aliases.get((leg_key, alias_key), ()) if kind == "console" else ()
+            matches = ([key for key in aliases.get((leg_key, alias_key), ())
+                        if matches_spike_identity(workflow, key, False)] if kind == "console" else ())
             key = (leg_key, nightly_key(workflow, leg, kind, identifier))
             if len(matches) == 1:
                 key = next(iter(matches))
@@ -465,21 +493,27 @@ def nightly_plan(repo, run, ref):
                 kind = "step"
                 display = failed_step(job).get("name", "Job setup")
                 key = (leg_key, nightly_key(workflow, leg, kind, display))
-            failures.setdefault(key, (leg, job, kind, display, alias_key, job_error(job, log)[0]))
+            moved = spike_compile_failed(leg, job)
+            if moved:
+                key = spike_issue_key(workflow)
+            failures.setdefault(key, (SPIKE_JOB if moved else leg, job, kind, display, alias_key,
+                                      job_error(job, log)[0]))
 
+    jobs = spike_recovery_jobs(jobs)
     need_green = {failure[0] for key, failure in failures.items() if key not in issues}
     green_legs = {nightly_key(workflow, leg, "leg", ""): leg for leg, job in jobs.items()
                   if completed_green(job)}
     recovery = []
-    for (leg_key, _), issue in issues.items():
-        if issue["state"] != "open" or leg_key not in green_legs:
+    for key, issue in issues.items():
+        leg = SPIKE_JOB if key == spike_issue_key(workflow) else green_legs.get(key[0])
+        if issue["state"] != "open" or not completed_green(jobs.get(leg)):
             continue
         events = nightly_events(repo, issue)
         recorded = ("clean", run_number, attempt) in events
         last_bad = max((n for kind, n, _ in events if kind == "bad"), default=run_number)
         # A reporter-only replay can finish a write, not contribute fresh recovery.
         if last_bad < run_number and (recorded or not replay):
-            recovery.append((issue, green_legs[leg_key], last_bad, recorded))
+            recovery.append((issue, leg, last_bad, recorded))
     flaky_legs = {leg for issue, leg, _, recorded in recovery if not recorded and issue_is_flaky(issue)}
     previous, previous_jobs, last_green, history_unavailable = nightly_evidence(
         repo, run, need_green, flaky_legs)

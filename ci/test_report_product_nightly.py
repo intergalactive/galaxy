@@ -47,6 +47,29 @@ def trx_archive(xml):
 
 
 class ProductNightlyTests(unittest.TestCase):
+    def test_saved_spike_failure_does_not_hide_linux_failure_on_reporter_retry(self):
+        self.jobs[(50, 1)] = [job("linux-x64 (native)", "failure"),
+                             job("Spike compile", "failure", job_id=2,
+                                 step="Compile spike projects (compile only)")]
+        spike = next(payload for _, payload in self.plan() if "Leg: Spike compile" in payload["body"])
+        self.issues = [{"number": 12, "state": "open", "body": spike["body"], "user": BOT, "labels": []}]
+        self.move(50, [], attempt=2)
+        [(path, alert)] = self.plan()
+        self.assertEqual("issues", path)
+        self.assertIn("Leg: linux-x64", alert["body"])
+
+    def test_moved_compile_reuses_legacy_issue_and_requires_spike_green(self):
+        step = "Compile spike projects (compile only)"
+        self.jobs[(50, 1)] = [job("linux-x64 (native)", "failure", step=step)]
+        self.open_issue()
+        linux = job("linux-x64 (native)", "success")
+        self.move(51, [linux])
+        self.assertEqual([], self.plan())
+        self.jobs[(51, 1)].append(job("Spike compile", "failure", job_id=2, step=step))
+        self.assertEqual(["issues/12/comments"], [path for path, _ in self.plan()])
+        self.jobs[(51, 1)][1] = job("Spike compile", "success", job_id=2, step=step)
+        self.assertEqual(("issues/12", {"state": "closed", "state_reason": "completed"}), self.plan()[-1])
+
     def setUp(self):
         self.current = run(50, status="in_progress", conclusion=None)
         self.history = []

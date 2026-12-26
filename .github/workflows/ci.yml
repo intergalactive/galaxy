@@ -262,6 +262,37 @@ jobs:
           python3 -m unittest discover -s ci -p test_checkpoint_p02.py
           python3 -m unittest discover -s ci -p test_schema_gates.py
 
+  spike-compile:
+    name: Spike compile
+    needs: changes
+    if: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+      - name: Install Linux native prerequisites
+        shell: bash
+        run: |
+          if command -v clang >/dev/null && dpkg-query -W -f='${db:Status-Status}' zlib1g-dev | grep -qx installed; then
+            exit 0
+          fi
+          # Only Ubuntu packages are needed; the runner's Microsoft feed can return 403.
+          for source in /etc/apt/sources.list.d/*.{list,sources}; do
+            if [[ -f "$source" ]] && grep -Eq '^[^#]*https?://packages\.microsoft\.com([/:[:space:]]|$)' "$source"; then
+              sudo rm -f -- "$source"
+            fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+      - name: Compile spike projects (compile only)
+        shell: bash
+        run: bash ci/build-spikes.sh
+
   wire:
     name: Wire conformance
     needs: [changes, build-and-test]
@@ -310,7 +341,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [changes, build-and-test, os-coverage, spikecheck, wire, schema-gates]
+    needs: [changes, build-and-test, os-coverage, spikecheck, spike-compile, wire, schema-gates]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -332,6 +363,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build-and-test.result }}
           OS_RESULT: ${{ needs.os-coverage.result }}
           VERDICTS_RESULT: ${{ needs.spikecheck.result }}
+          SPIKE_COMPILE_RESULT: ${{ needs.spike-compile.result }}
           WIRE_RESULT: ${{ needs.wire.result }}
           SCHEMA_RESULT: ${{ needs.schema-gates.result }}
           SCHEMA_CHECKPOINT_VERIFIED: ${{ needs.schema-gates.outputs.checkpoint_verified }}
@@ -348,6 +380,7 @@ jobs:
             echo "- Build and test: $BUILD_RESULT"
             echo "- OS coverage: $OS_RESULT"
             echo "- Runner and verdict checks: $VERDICTS_RESULT"
+            echo "- Spike compile: $SPIKE_COMPILE_RESULT"
             echo "- Wire conformance: $WIRE_RESULT"
             echo "- Schema: $SCHEMA_RESULT"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
@@ -383,11 +416,13 @@ jobs:
           fi
           if [ "$RUN_PRODUCT_MATRIX" = true ] && [ "$RELEASE_TAG" = false ]; then
             require 'Build and test' "$BUILD_RESULT" success
+            require 'Spike compile' "$SPIKE_COMPILE_RESULT" success
             require 'OS coverage' "$OS_RESULT" success
             require 'Schema' "$SCHEMA_RESULT" success
             require 'Schema evidence' "$SCHEMA_CHECKPOINT_VERIFIED" true
           else
             require 'Build and test' "$BUILD_RESULT" skipped
+            require 'Spike compile' "$SPIKE_COMPILE_RESULT" skipped
             require 'OS coverage' "$OS_RESULT" skipped
             if [ "$RELEASE_TAG" = true ]; then
               require 'Schema' "$SCHEMA_RESULT" success

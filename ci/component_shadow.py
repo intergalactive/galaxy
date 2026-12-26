@@ -31,12 +31,13 @@ EXTRA_PLATFORM = (
     r"(^|[^[:alnum:]_])(windows|linux|macos|osx|win32|darwin|freebsd|android|"
     r"x64|x86|arm64|musl|glibc|libc)([^[:alnum:]_]|$)"
 )
+# This lexical guard is a heuristic. Shadow mode does not skip jobs; full runs reveal missed failures.
 PROMPT_HOST_API = (
     r"(^|[^[:alnum:]_])(RuntimeInformation|OperatingSystem|OSPlatform|OSVersion|OSDescription|"
     r"OSArchitecture|ProcessArchitecture|RuntimeIdentifier|FrameworkDescription|"
     r"Is64BitOperatingSystem|Is64BitProcess|ProcessorCount|MachineName|SystemDirectory|"
     r"GetEnvironmentVariable|GetEnvironmentVariables|GetFolderPath|UserName|UserDomainName|"
-    r"CurrentDirectory|NewLine|IsLittleEndian|"
+    r"CurrentDirectory|NewLine|AppendLine|IsLittleEndian|"
     r"DirectorySeparatorChar|AltDirectorySeparatorChar|PathSeparator|VolumeSeparatorChar)"
     r"([^[:alnum:]_]|$)"
 )

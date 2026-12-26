@@ -337,6 +337,7 @@ class PromptRidShadowTests(unittest.TestCase):
                 (PROMPT_ASSEMBLER, "RuntimeInformation.OSDescription"),
                 (PROMPT_ASSEMBLER, "RuntimeInformation.ProcessArchitecture"),
                 (PROMPT_ASSEMBLER, "OperatingSystem . IsBrowser()"),
+                (PROMPT_ASSEMBLER, "StringBuilder().AppendLine()"),
                 (PROMPT_TEST, "Environment.OSVersion"),
                 (PROMPT_TEST, "Environment.\n    NewLine"),
                 (PROMPT_TEST, "Path.DirectorySeparatorChar"),

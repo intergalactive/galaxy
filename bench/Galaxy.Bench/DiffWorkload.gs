@@ -13,25 +13,25 @@ internal class DiffWorkload {
         internal const ColdId string = "diff.cold_start"
         internal const WorkerCommand string = "diff-worker"
 
-        internal func MeasureCold(options RunOptions) []float64 {
+        internal func MeasureCold(options RunOptions, command string = WorkerCommand) []float64 {
             let executable = Environment.ProcessPath ?? throw InvalidOperationException("No benchmark host executable.")
             let info = ProcessStartInfo(executable)
             info.UseShellExecute = false
             if Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase) {
                 info.ArgumentList.Add(Environment.GetCommandLineArgs()[0])
             }
-            info.ArgumentList.Add(WorkerCommand)
+            info.ArgumentList.Add(command)
             let samples = [options.N]float64
             for i in 0 ... (options.Warmup + options.N) {
                 let start = Stopwatch.GetTimestamp()
-                using let child = Process.Start(info) ?? throw InvalidOperationException("Could not start diff worker.")
+                using let child = Process.Start(info) ?? throw InvalidOperationException("Could not start $command.")
                 if !child.WaitForExit(15000) {
                     child.Kill(true)
-                    throw TimeoutException("Diff worker timed out.")
+                    throw TimeoutException("$command timed out.")
                 }
                 let elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds
                 if child.ExitCode != 0 {
-                    throw InvalidOperationException("Diff worker failed with exit code ${child.ExitCode}.")
+                    throw InvalidOperationException("$command failed with exit code ${child.ExitCode}.")
                 }
                 if i >= options.Warmup {
                     samples[i - options.Warmup] = elapsed

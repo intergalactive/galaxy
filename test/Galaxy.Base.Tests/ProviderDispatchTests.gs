@@ -2049,6 +2049,168 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("valid")
+    @InlineData("invalid")
+    @InlineData("mixed")
+    public async func LiveAnthropicPipelinePersistsArgumentsBeforeToolDispatch(mode string) Task {
+        let invalid = mode == "invalid"
+        let mixed = mode == "mixed"
+        var response = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "thinking-tool.sse"))
+        if invalid {
+            response = response.Replace("{\\\"path\\\":", "[", StringComparison.Ordinal)
+                .Replace("\\\"test\\\"}", "]", StringComparison.Ordinal)
+        } else if mixed {
+            let marker = "event: content_block_start\ndata: {\"index\":2"
+            response = response.Replace(marker,
+                "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"bad\",\"name\":\"read\",\"input\":{}}}\n\n" +
+                "event: content_block_delta\ndata: {\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"[]\"}}\n\n" +
+                "event: content_block_stop\ndata: {\"index\":1}\n\n" + marker, StringComparison.Ordinal)
+        }
+        let followUp = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        let handler = CaptureHandler(script: (index int32) -> {
+            let reply = HttpResponseMessage(HttpStatusCode.OK)
+            reply.Content = StringContent(if index == 1 { response } else { followUp }, Encoding.UTF8, "text/event-stream")
+            return reply
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let stages = List[ModelRequestStep]()
+        let turns = List[ProviderTurn]()
+        let chunks = List[StreamingChunk]()
+        let openTurn = (_ TurnAttemptContext) -> {
+            let turn = fetch.CreateProviderTurn(registry, key, "fixture/claude-opus-5-5", "claude-opus-5-5",
+                "claude-opus-5-5", nil, _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+            turns.Add(turn)
+            return turn
+        }
+        let hooks = ModelRequestHooks(Observe: stages.Add, Guard: (body JsonElement, size int32) -> {
+            Assert.True(size > 0)
+            Assert.Equal("claude-opus-5-5", body.GetProperty("model").GetString())
+            Assert.Equal("user", body.GetProperty("messages")[0].GetProperty("role").GetString())
+            Assert.Equal(turns.Count - 1, handler.Attempts)
+        })
+        let client = ProviderModelClient(openTurn, (context TurnAttemptContext) -> if context.Phase == "turnStart" {
+            JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Inspect test\"}]}")
+        } else { JsonElement.Parse("{}") }, nil, hooks)
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("live-anthropic"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let user = UserMessageEventBuilder("Inspect test")
+        let _ = await events.EmitAsync("live-anthropic", EventEmission(user.EventType, user.BuildRawData()), CancellationToken.None)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(), OnChunk: (chunk StreamingChunk) -> {
+            chunks.Add(chunk)
+            return ValueTask.CompletedTask
+        }, FinishAttempt: (context TurnAttemptContext, result ModelAttemptResult) -> {
+            Assert.NotNull(turns[turns.Count - 1].Client)
+            if context.Phase != "turnStart" { return Task.FromResult(result) }
+            let final = result.Response!!
+            let completion = final.Completion
+            let assistant = Assert.Single(completion.Choices).Message
+            Assert.Equal("Next", Assert.IsType[TextContent](assistant.Content).Value)
+            Assert.Equal("Check it.", assistant.ReasoningText)
+            Assert.Equal(6L, result.Usage?.ReasoningTokens ?? -1L)
+            let calls = assistant.ToolCalls!!
+            Assert.Equal(if mixed { 2 } else { 1 }, calls.Count)
+            let call = calls[calls.Count - 1]
+            Assert.Equal("call_read", call.Id)
+            let published = Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "assistant.message")).Snapshot().Data
+            let requests = published.GetProperty("toolRequests")
+            Assert.Equal(call.Id, requests[requests.GetArrayLength() - 1].GetProperty("toolCallId").GetString())
+            if invalid || mixed {
+                let metadata = published.GetProperty("toolRequestMetadata")
+                Assert.Equal(calls.Count, metadata.GetArrayLength())
+                Assert.Equal("[]", metadata[0].GetProperty("rawArguments").GetString())
+                Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete"))
+            }
+            if invalid {
+                Assert.IsType[AttemptOutcome.ContinuationAdded](result.Outcome)
+                Assert.Empty(final.RunnableTools)
+                return Task.FromResult(result)
+            }
+            Assert.Equal(call.Id, Assert.Single(Assert.IsType[AttemptOutcome.ToolCallsReady](result.Outcome).CallIds))
+            return Task.FromResult(result with { Outcome = AttemptOutcome.ResponseEmitted(nil) })
+        })
+        let outcome = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
+        Assert.IsType[RunResult.Completed](outcome)
+        Assert.Contains(chunks, chunk -> chunk.ReasoningContent == "Check it.")
+        Assert.Contains(chunks, chunk -> chunk.ToolCallDeltas.Count != 0)
+        let order = []ModelRequestStep{ModelRequestStep.ResolveModel, ModelRequestStep.PlanRoute,
+            ModelRequestStep.PrepareHistory, ModelRequestStep.BuildTools, ModelRequestStep.CompletionOptions,
+            ModelRequestStep.Headers, ModelRequestStep.Convert, ModelRequestStep.Dispatch,
+            ModelRequestStep.ReduceAndNormalize, ModelRequestStep.PostProcess}
+        Assert.Equal[ModelRequestStep](if invalid { order.Concat(order) } else { order }, stages)
+        Assert.All(turns, turn -> Assert.Null(turn.Client))
+        if invalid {
+            Assert.Equal(2, handler.Attempts)
+            Assert.Contains("tool_result", handler.Requests[1].Body)
+        } else { Assert.Equal(1, handler.Attempts) }
+    }
+
+    @Fact
+    public async func CancellationAtPreSendGuardSkipsProviderFailure() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        var aborted Task? = nil
+        let hooks = ModelRequestHooks(Guard: (_ JsonElement, _ int32) -> { aborted = cancellation.AbortAsync() })
+        let client = ProviderModelClient((_ TurnAttemptContext) -> Turn(fetch, registry, key, fixtureAgent),
+            (_ TurnAttemptContext) -> JsonElement.Parse("{}"), nil, hooks)
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("guard-abort"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let delivery = events.SubscribeBroadcast()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
+        await aborted!!
+        Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
+        Assert.Equal(0, handler.Attempts)
+        let reported = List[string]()
+        while delivery.TryRead(out let record) { reported.Add(record.Type) }
+        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+    }
+
+    @Fact
+    public async func DispatchInterceptorReadsCanonicalAndWireBodiesWithoutOpeningLiveHttp() Task {
+        let launch = LaunchConfiguration(replayRecordingPath: "recording.json", replayMode: ReplayMode.Replay)
+        using let fetch = EngineFetch(launch, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Replay opened a live HTTP transport."))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        let fixture = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        let hooks = ModelRequestHooks(Dispatch: (context TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) -> {
+            Assert.Equal("turnStart", context.Phase)
+            Assert.Equal("user", attempt.CanonicalBody.GetProperty("messages")[0].GetProperty("role").GetString())
+            let wire = JsonElement.Parse(attempt.WireBody.Span)
+            Assert.Equal("text", wire.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("type").GetString())
+            return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode.OK,
+                []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, MemoryStream(fixture)))
+        })
+        let client = ProviderModelClient((_ TurnAttemptContext) -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", nil, _ -> AnthropicConverter(_ -> throw NotSupportedException())),
+            (_ TurnAttemptContext) -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"), nil, hooks)
+        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+        let content = Assert.Single(result.Response!!.Completion.Choices).Message.Content
+        Assert.Equal("Hello world!", Assert.IsType[TextContent](content).Value)
+    }
+
+    @Fact
+    public func CompletionJoinsChoicesAndPromotesReasoningAliases() {
+        let left = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"assistant\",\"content\":\"one\",\"reasoning_content\":\"first \"}"))
+        let right = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"assistant\",\"content\":\" two\",\"reasoning\":\"second\"}"))
+        let completion = CanonicalCompletion("id", "fixture", 0L,
+            []CompletionChoice{CompletionChoice(0, left, "stop"), CompletionChoice(1, right, "length")}, nil, ProviderReportedUsage())
+        let choice = Assert.Single(CompletionPostProcessing.MergeChoices(completion).Choices)
+        Assert.Equal("one two", Assert.IsType[TextContent](choice.Message.Content).Value)
+        Assert.Equal("first second", choice.Message.ReasoningText)
+        Assert.Equal("length", choice.FinishReason)
+    }
+
+    @Theory
     @InlineData("\"id\":\"\",", true)
     @InlineData("", false)
     public async func FinalizedMissingToolIdFailsBeforeAppendOrDispatch(idField string, closeBlock bool) Task {
@@ -2064,8 +2226,7 @@ public class ProviderDispatchTests {
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
-        let reader = AnthropicAssemblyReader()
-        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), reader)
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
         let clock = ManualTimeProvider()
         using let events = SessionEventCore(RegistryKey.Issue("tool-ids"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         using let delivery = events.SubscribeBroadcast()
@@ -2078,29 +2239,10 @@ public class ProviderDispatchTests {
         Assert.Equal("The model returned a tool call without an id.", result.Message)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S05_034), result.Message)
         Assert.Equal(1, handler.Attempts)
-        Assert.Empty(reader.Dispatched)
         Assert.Empty(events.ReadConversation().ChatMessages)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
         Assert.Equal[string]([]string{"assistant.turn_start", "model.call_failure", "assistant.turn_end"}, reported)
-    }
-
-    private sealed class AnthropicAssemblyReader : IProviderStreamReader {
-        internal let Dispatched List[string] = List[string]()
-
-        public async func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
-                                   onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
-            using let parser = SseParser()
-            let reducer = AnthropicStreamReducer(attempt.CallId)
-            let _ = await response.ReadWireAsync(parser, frame -> {
-                let _ = reducer.Push(frame)
-                return ValueTask.CompletedTask
-            }, httpToken)
-            let assembly = reducer.Finish()
-            context.Conversation!!.AddRetained(assembly.Completion.Choices[0].Message)
-            for call in assembly.RunnableTools { Dispatched.Add(call.Id) }
-            return ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation)
-        }
     }
 
     @Theory

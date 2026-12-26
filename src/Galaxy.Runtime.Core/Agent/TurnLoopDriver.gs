@@ -129,6 +129,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     conversation SessionEventCore.RunConversation?) Task[RunResult] {
         var number = work.Config.FirstTurn
         var state = work.Continuation
+        let origin = ModelCallOrigin(events.SessionId, work.AgentId, work.InteractionId)
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
         let captured = promptInputs?.Invoke(work)
         var prompt PreparedPromptContext? = nil
@@ -142,7 +143,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
             let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
-                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model)
+                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
+                Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
+                Origin: origin)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
@@ -169,11 +172,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func DriveTurnAsync(work TurnRunWork, context TurnAttemptContext,
                                      cancellation RunCancellation, writer SessionEventCore.RunWriter) Task[RetryResult] {
+        using let modelTurn = ModelTurnScope()
         let start = AssistantTurnStartEventBuilder(context.TurnId).WithModel(work.Config.Model).WithInteractionId(work.InteractionId)
             .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
         await EmitAsync(writer, start, work.AgentId).ConfigureAwait(false)
         try {
-            let pending = RetryLoopAsync(work, context, cancellation, writer)
+            let pending = RetryLoopAsync(work, context with { ModelTurn = modelTurn }, cancellation, writer)
             return await pending.ConfigureAwait(false)
         } finally {
             let end = AssistantTurnEndEventBuilder(context.TurnId).WithModel(work.Config.Model)
@@ -317,10 +321,25 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if attempt.Skipped { return attempt }
         let failure = FailureEvent(work, attempt.Result.Outcome, attempt.TransportSource)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
+        if let response = attempt.Result.Response {
+            let pending = PersistCompletionAsync(response, context, work, writer)
+            await pending.ConfigureAwait(false)
+        }
         let result = if let finish = work.FinishAttempt {
             await finish(context, attempt.Result).ConfigureAwait(false)
         } else { attempt.Result }
         return attempt with { Result = result, FailureReported = failure != nil }
+    }
+
+    private async func PersistCompletionAsync(response ModelCompletionResult, context TurnAttemptContext,
+                                              work TurnRunWork, writer SessionEventCore.RunWriter) Task {
+        await writer.EmitAsync(response.Assistant with { AgentId = work.AgentId }).ConfigureAwait(false)
+        for failure in response.ToolFailures {
+            let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value)
+            let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
+                .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
+            await EmitAsync(writer, result, work.AgentId).ConfigureAwait(false)
+        }
     }
 
     private async func DispatchAsync(work TurnRunWork, context TurnAttemptContext,
@@ -328,17 +347,19 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         using let attempt = cancellation.BeginAttempt()
         if cancellation.MainToken.IsCancellationRequested { return AttemptResult(Abort(context), Skipped: true) }
         let started = clock.GetTimestamp()
+        let dispatch = ModelDispatchState(cancellation.MainToken, attempt.InterruptToken)
         try {
-            let pending = work.Model.AttemptAsync(context, work.OnChunk ?? IgnoreChunk, attempt.HttpToken)
+            let pending = work.Model.AttemptAsync(context with { DispatchState = dispatch }, work.OnChunk ?? IgnoreChunk, attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
             return AttemptResult(result, Elapsed: clock.GetElapsedTime(started))
         } catch (OperationCanceledException) {
-            if !attempt.HttpToken.IsCancellationRequested { rethrow }
-            let origin = attempt.FiredSource
+            let pendingSource = if dispatch.PreparingToDispatch { dispatch.Source } else { TurnCancellationSource.None }
+            if pendingSource == TurnCancellationSource.None && !attempt.HttpToken.IsCancellationRequested { rethrow }
+            let origin = if pendingSource == TurnCancellationSource.None { attempt.FiredSource } else { pendingSource }
             let result = if origin == TurnCancellationSource.Main {
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
-            return AttemptResult(result, origin, Elapsed: clock.GetElapsedTime(started))
+            return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started))
         }
     }
 

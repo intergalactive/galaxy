@@ -163,6 +163,25 @@ internal sealed class ProviderHttpClient {
 }
 
 internal sealed class ProviderHttpResponse : IDisposable {
+    shared {
+        internal func FromWire(url Uri, status System.Net.HttpStatusCode, headers IEnumerable[FetchHeader],
+                               body Stream) ProviderHttpResponse {
+            let message = HttpResponseMessage(status)
+            message.Content = StreamContent(body)
+            try {
+                for field in headers {
+                    if !message.Headers.TryAddWithoutValidation(field.Name, field.Value) {
+                        let _ = message.Content.Headers.TryAddWithoutValidation(field.Name, field.Value)
+                    }
+                }
+                return ProviderHttpResponse(FetchStream(url, message, body, nil))
+            } catch (Exception) {
+                message.Dispose()
+                rethrow
+            }
+        }
+    }
+
     private let stream FetchStream
     private var credentials IDisposable? = nil
     internal let Status int32

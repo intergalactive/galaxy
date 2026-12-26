@@ -45,7 +45,9 @@ internal class CanonicalMessageJson {
             let tokens = if value.TryGetProperty("outputTokens", out let count) && count.ValueKind == JsonValueKind.Number &&
                 count.TryGetInt32(out let parsed) { parsed } else { nil }
             return CanonicalMessage(role, content, ReadString(value, "name"), ReadToolCalls(value),
-                toolCallId, ReadString(value, "reasoning_text"), ReadString(value, "reasoning_opaque"),
+                toolCallId, ReadString(value, "reasoning_text") ?? (if role == MessageRole.Assistant {
+                    ProjectionField.Text(value, "reasoning_content") ?? ProjectionField.Text(value, "reasoning")
+                } else { nil }), ReadString(value, "reasoning_opaque"),
                 reasoning, serverTools, ReadString(value, "apiCallId"), ReadString(value, "providerId"),
                 ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"),
                 EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),

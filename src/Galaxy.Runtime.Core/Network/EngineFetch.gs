@@ -232,7 +232,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
-            anthropicBudget, providers.RejectedThinkingBindings)
+            anthropicBudget, providers.RejectedThinkingBindings, redaction)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

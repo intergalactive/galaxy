@@ -6,7 +6,7 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.Text
 
-public class HotPathSuite {
+public class HotPathSuite : IDisposable {
     shared {
         internal const RedactionId string = "redaction_1mib_100"
         internal const SharedPrefixId string = "redaction_1mib_shared_prefix_1024"
@@ -20,6 +20,7 @@ public class HotPathSuite {
 
     private let cases Dictionary[string, Action] = Dictionary[string, Action](StringComparer.Ordinal)
     private var measureDiffDetails bool
+    private var requestBuild RequestBuildWorkload?
 
     public func Register(id string, benchmark Action) {
         if !HotPathSuite.Allowed.Contains(id) {
@@ -59,6 +60,14 @@ public class HotPathSuite {
         measureDiffDetails = true
     }
 
+    internal func RegisterRequestBuild() {
+        let workload = RequestBuildWorkload()
+        Register(RequestBuildWorkload.Id, workload.Run)
+        requestBuild = workload
+    }
+
+    public func Dispose() { requestBuild?.Dispose() }
+
     private func RegisterSharedPrefix() {
         let filter = RedactionFilter(TimeProvider.System)
         let prefix = String('x', 200)
@@ -88,7 +97,10 @@ public class HotPathSuite {
                 benchmark()
             }
             let samples = [options.N]float64
-            let allocated = measureDiffDetails && item.Key == DiffWorkload.Id ? [options.N]float64 : nil
+            let allocationId = if measureDiffDetails && item.Key == DiffWorkload.Id { DiffWorkload.AllocatedId }
+                else if requestBuild != nil && item.Key == RequestBuildWorkload.Id { RequestBuildWorkload.AllocatedId }
+                else { nil }
+            let allocated = allocationId != nil ? [options.N]float64 : nil
             for i in 0 ... options.N {
                 let bytes = allocated != nil ? GC.GetAllocatedBytesForCurrentThread() : 0L
                 let start = Stopwatch.GetTimestamp()
@@ -100,11 +112,14 @@ public class HotPathSuite {
             }
             results.Add(item.Key, samples)
             if let memory = allocated {
-                results.Add(DiffWorkload.AllocatedId, memory)
+                results.Add(allocationId!!, memory)
             }
         }
         if measureDiffDetails {
             results.Add(DiffWorkload.ColdId, DiffWorkload.MeasureCold(options))
+        }
+        if requestBuild != nil {
+            results.Add(RequestBuildWorkload.ColdId, DiffWorkload.MeasureCold(options, RequestBuildWorkload.WorkerCommand))
         }
         return results
     }

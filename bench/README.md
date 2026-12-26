@@ -3,14 +3,14 @@
 `galaxy-bench` measures both the real runtime through the .NET stdio SDK and
 the JIT echo fixture. Pull requests that already run the
 [product matrix](../.github/workflows/ci.yml) publish advisory
-`startup-probe-<rid>` startup and diff reports from its existing Release outputs. There is no
+`startup-probe-<rid>` startup, diff and request-build reports from its existing Release outputs. There is no
 separate PR benchmark matrix. Probes run after required uploads, have a
 90-second process deadline, and skip when the product job is near its deadline.
 Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
 reports and validated `startup-baseline/<rid>.json` snapshots for all seven
 native [targets](../ci/runners.md).
 The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
-pinned Linux and Windows x64 hosts and enforces startup and diff tolerances
+pinned Linux and Windows x64 hosts and enforces startup, diff and request-build tolerances
 when a matching baseline exists. Hosted Apple Silicon results are advisory.
 
 ## Run and compare
@@ -22,12 +22,12 @@ dotnet build Galaxy.slnx -c Release
 bench=bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll
 runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime # add .exe on Windows
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
-  run bench/echo.json report.json --runtime "$runtime" --diff true --n 30 --commit "$(git rev-parse HEAD)"
+  run bench/echo.json report.json --runtime "$runtime" --diff true --request-build true --n 30 --commit "$(git rev-parse HEAD)"
 dotnet "$bench" compare-startup report.json bench/baselines bench/tolerances.json --mode report
 
 # Lightweight PR-style measurement (no echo fixture)
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
-  startup "$runtime" startup.json --diff true --n 3 --commit "$(git rev-parse HEAD)"
+  startup "$runtime" startup.json --diff true --request-build true --n 3 --commit "$(git rev-parse HEAD)"
 
 # Standalone fixture comparison (unchanged, never gates)
 dotnet "$bench" run bench/echo.json baseline.json --commit "$(git rev-parse HEAD)"
@@ -90,9 +90,9 @@ schema and reject deliberately corrupted examples.
 
 ## Record baselines and compare
 
-[Baseline inventory](baselines/README.md) lists the expected RIDs. Baselines
-are reviewed snapshots of CI `report.json` artifacts, not automatically
-refreshed. Download from the run you intend to use (for example
+[Baseline inventory](baselines/README.md) lists the expected RIDs. Enforced
+baselines are reviewed snapshots of pinned CI `report.json` artifacts, not
+automatically refreshed. Download from the run you intend to use (for example
 `gh run download RUN_ID -n bench-pinned-linux-x64 -D downloaded`), then run:
 
 ```bash
@@ -112,7 +112,7 @@ The comparison reports p50 (the report's `median`) and p95 in each metric's unit
 [Both startup metrics](report.schema.json) must have exactly `n` finite,
 nonnegative samples and summaries that agree with the recomputed percentiles.
 [Tolerances](tolerances.json) allow up to +10% p50 and +15% p95 on each OS
-for cold SDK startup and all three diff measurements.
+for cold SDK startup and all three measurements of each hot path.
 Exceeding either is a regression. The default `--mode report` prints findings
 and exits successfully; `--mode enforce` exits `1` for regressions and `2` for
 invalid comparison inputs. A missing baseline is report-only for a valid
@@ -136,6 +136,13 @@ construction, first diff, and exit, without clearing the OS cache. The CI
 reports and baseline snapshots carry all three. A startup-only baseline
 continues to compare startup while reporting diff without enforcement until
 a pinned diff snapshot is recorded.
+
+The `--request-build true` flag builds an Anthropic request with 32 prior
+exchanges and one tool. `request_build` times route and client setup, history,
+tools, options, headers, conversion and serialization, without sending the
+request. `request_build.allocated_bytes` measures managed allocation on the
+same thread. `request_build.cold_start` includes fresh process launch,
+fixture setup, the first build and exit. PR reports include all three.
 
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 

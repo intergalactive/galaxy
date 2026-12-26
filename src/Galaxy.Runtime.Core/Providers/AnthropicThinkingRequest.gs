@@ -14,15 +14,22 @@ internal data class AnthropicThinkingRequest(Type string? = nil, Effort string? 
         writer.WriteString("type", kind)
         if let display = Display { writer.WriteString("display", display) }
         if let budget = Budget { writer.WriteNumber("budget_tokens", budget) }
-        if policy?.UseBlockBinding(kind, rejectedBinding) == true {
+        if HasBinding(policy, rejectedBinding) {
             writer.WriteStartObject("block_binding")
             writer.WriteString("prefix_mismatch_behavior", "drop_block")
             writer.WriteEndObject()
-            betas?.Add("thinking-binding-controls-2026-08-01")
         }
-        if Display == "updates" { betas?.Add("thinking-display-updates-2026-08-18") }
+        if betas != nil { AddBetas(betas, policy, rejectedBinding) }
         writer.WriteEndObject()
     }
+
+    internal func AddBetas(betas List[string], policy AnthropicThinkingPolicy?, rejectedBinding bool) {
+        if HasBinding(policy, rejectedBinding) { betas.Add("thinking-binding-controls-2026-08-01") }
+        if Display == "updates" { betas.Add("thinking-display-updates-2026-08-18") }
+    }
+
+    private func HasBinding(policy AnthropicThinkingPolicy?, rejectedBinding bool) bool ->
+        Type != nil && policy?.UseBlockBinding(Type, rejectedBinding) == true
 
     shared {
         internal func Resolve(request JsonElement, options ProviderWireOptions, maxTokens float64) AnthropicThinkingRequest {

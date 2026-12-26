@@ -17,6 +17,7 @@ import System.Threading
 import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("galaxy-bench")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("galaxy-conformance-dotnet")
 

@@ -68,7 +68,7 @@ internal sealed class ProviderHttpClient {
             updated[acquired.Header.Name] = acquired.Header
             updated.Values.ToArray()
         }
-        let registration = config.RegisterRequestCredentials(requestHeaders)
+        let registration = config.RegisterRequestCredentials(requestHeaders, url)
         try {
             let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState)
             let response = await pending.ConfigureAwait(false)

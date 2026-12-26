@@ -156,8 +156,8 @@ internal sealed class ProviderConfiguration : IDisposable {
         }
     }
 
-    internal func RegisterRequestCredentials(headers IEnumerable[FetchHeader]) IDisposable ->
-        registration.RegisterRequest(headers)
+    internal func RegisterRequestCredentials(headers IEnumerable[FetchHeader], target Uri) IDisposable ->
+        registration.RegisterRequest(headers, target)
 
     internal func AcceptCommandKey(target Uri, value string, secrets RuntimeSecrets) AcquiredProviderCredential {
         RequireRequestOrigin(target)
@@ -248,10 +248,29 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
         }
 
-        internal func RegisterRequest(headers IEnumerable[FetchHeader]) IDisposable {
+        private func RegisterUrlPart(value string, formEncoded bool = false) {
+            Register(value)
+            let decoded = Uri.UnescapeDataString(value)
+            if decoded != value { Register(decoded) }
+            if formEncoded && value.Contains('+') {
+                Register(Uri.UnescapeDataString(value.Replace('+', ' ')))
+            }
+        }
+
+        internal func RegisterRequest(headers IEnumerable[FetchHeader], target Uri) IDisposable {
             let request = CredentialRegistration(redaction)
             try {
                 for header in headers { request.RegisterHeader(header.Name, header.Value) }
+                let userInfo = target.UserInfo
+                let colon = userInfo.IndexOf(':')
+                request.RegisterUrlPart(if colon < 0 { userInfo } else { userInfo.Substring(0, colon) })
+                if colon >= 0 { request.RegisterUrlPart(userInfo.Substring(colon + 1)) }
+                if target.Query.Length != 0 {
+                    for field in target.Query.Substring(1).Split('&') {
+                        let separator = field.IndexOf('=')
+                        request.RegisterUrlPart(field.Substring(separator + 1), formEncoded: true)
+                    }
+                }
                 return request
             } catch (Exception) {
                 request.Dispose()

@@ -1621,6 +1621,32 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("HTTP 502: {\"error\":{\"message\":\"Upstream unavailable\",\"metadata\":\"opaque-body-fixture\"}}", "502 Upstream unavailable")
+    @InlineData("{\"error\":{\"message\":\"HTTP 502: {\\\"message\\\":\\\"Upstream unavailable\\\",\\\"body\\\":\\\"opaque-body-fixture\\\"}\"}}", "502 Upstream unavailable")
+    @InlineData("{\"error\":{\"message\":\"Gateway: {\\\"metadata\\\":\\\"opaque-body-fixture\\\"}\"}}", "502 status code (no body)")
+    @InlineData("{\"error\":{\"message\":\"Gateway: [\\\"opaque-body-fixture\\\"]\"}}", "502 status code (no body)")
+    @InlineData("{\"error\":{\"message\":\"Gateway: {opaque-body-fixture\"}}", "502 status code (no body)")
+    @InlineData("{\"message\":\"See https://[2001:db8::1]/status\"}", "502 See https://[2001:db8::1]/status")
+    public func GatewayWrappedErrorsDisplayOnlyAnExtractedMessage(body string, expected string) {
+        Assert.Equal(expected, WireError(502, nil, body).Message)
+    }
+
+    @Fact
+    public func UndecodableWireFieldsDoNotHideUsableFields() {
+        let body = "{\"message\":\"Valid fallback\",\"error\":{\"type\":\"invalid_request_error\"," +
+            "\"message\":\"\\uD800\",\"code\":\"\\uDC00\",\"error\":{\"code\":\"insufficient_quota\",\"param\":\"\\uD800\"}}}"
+        let wire = WireError(429, nil, body)
+        Assert.Equal(429, wire.Status)
+        Assert.Equal("429 Valid fallback", wire.Message)
+        Assert.Equal("insufficient_quota", wire.Code)
+        Assert.Null(wire.Param)
+        Assert.False(AnthropicRequest.RejectsInlineSystem(WireError(400, nil, body), []int32{0}))
+        let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid/v1", "wire", TimeProvider.System)
+        Assert.Equal("out_of_credits", failure.Class)
+        Assert.Equal("Valid fallback", failure.Message)
+    }
+
+    @Theory
     @InlineData(402, false, "{}", "You've run out of credits with your model provider.")
     @InlineData(402, false, "{\"message\":\"Top-level message\"}", "Top-level message")
     @InlineData(429, false, "{\"message\":\"Top-level\",\"error\":{\"code\":\"insufficient_quota\",\"message\":\"Contact billing\"}}", "Contact billing")
@@ -1812,6 +1838,7 @@ public class ProviderDispatchTests {
     @InlineData(418, "{\"error\":{\"metadata\":{\"token\":\"opaque-body-fixture\"}}}", "Provider error: 418 status code (no body)")
     @InlineData(418, "opaque-body-fixture", "Provider error: 418 status code (no body)")
     @InlineData(418, "{\"message\":\"418 {\\\"token\\\":\\\"opaque-body-fixture\\\"}\"}", "Provider error: 418 status code (no body)")
+    @InlineData(418, "{\"error\":{\"message\":\"\\uD800\",\"code\":\"\\uDC00\"}}", "Provider error: 418 status code (no body)")
     @InlineData(418, "{\"error\":{\"message\":\"Rejected header-fixture-secret\",\"code\":\"fixture\"}}", "Provider error: 418 Rejected ******")
     @InlineData(402, "{\"error\":{\"message\":\"Billing rejected header-fixture-secret\"}}", "Billing rejected ******")
     public async func FailurePublicationOmitsQueryAndOpaqueBodySecrets(status int32, body string, expected string) Task {
@@ -1852,6 +1879,39 @@ public class ProviderDispatchTests {
         Assert.DoesNotContain("header-fixture-secret", diagnostic)
         Assert.DoesNotContain("opaque-body-fixture", diagnostic)
         Assert.Equal(api.Message, failures[0].GetProperty("errorMessage").GetString())
+    }
+
+    @Fact
+    public async func EchoedRequestUrlCannotPublishQueryCredentials() Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let handler = CaptureHandler(echoRequest: (url Uri) -> {
+            let response = HttpResponseMessage(HttpStatusCode.PaymentRequired)
+            let message = "Billing: " + url.AbsoluteUri + " (decoded: decoded/fixture+token and form fixture secret)"
+            response.Content = StringContent("{\"error\":{\"message\":" + JsonSerializer.Serialize(message) + "}}")
+            return response
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, redaction: filter,
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("openai")
+        let config = ProviderConfiguration.Validate(ProviderConfig{
+            BaseUrl: "https://provider.invalid/v1?key=decoded%2Ffixture%2Btoken&secret=form+fixture+secret"
+        }, filter, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let events = SessionEventCore(RegistryKey.Issue("echo-error"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        let api = Assert.IsType[AttemptOutcome.ApiError](result.Failure.LastAttempt)
+        let url = "https://provider.invalid/v1/chat/completions?key=******&secret=******"
+        Assert.Equal("Billing: " + url + " (decoded: ****** and ******)", result.Message)
+        Assert.Equal(url, api.ProviderFailure?.Url)
+        Assert.Equal("?key=decoded%2Ffixture%2Btoken&secret=form+fixture+secret", Assert.Single(handler.Requests).Url.Query)
+        let diagnostic = Assert.Single(events.TailEphemeral().Where(item -> item.Type == "model.call_failure")).Snapshot().Data
+        Assert.Equal(result.Message, diagnostic.GetProperty("errorMessage").GetString())
+        Assert.Equal("decoded/fixture+token", filter.RedactLogText("decoded/fixture+token"))
     }
 
     @Fact
@@ -2828,7 +2888,8 @@ public class ProviderDispatchTests {
 
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
                                         responseContent Func[HttpContent]? = nil, responseRequestId string? = nil,
-                                        script Func[int32, HttpResponseMessage]? = nil) : HttpMessageHandler {
+                                        script Func[int32, HttpResponseMessage]? = nil,
+                                        echoRequest Func[Uri, HttpResponseMessage]? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
         private var attempts int32
         internal prop Attempts int32 -> Volatile.Read(in attempts)
@@ -2842,6 +2903,7 @@ public class ProviderDispatchTests {
             let body = await content.ReadAsByteArrayAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
+            if let echo = echoRequest { return echo(message.RequestUri!!) }
             if let send = script { return send(attempt) }
             let response = HttpResponseMessage(status)
             if responseRequestId != nil { response.Headers.Add("x-request-id", responseRequestId) }

@@ -64,6 +64,7 @@ public sealed class WireError {
     public let TopLevelMessage string?
     public let DetailsCode string?
     internal let UnstructuredBody string?
+    internal prop EnvelopeMessage string? -> if let envelope = Error { Field(envelope, "message") } else { nil }
 
     public init(status int32?, headers IReadOnlyDictionary[string, []string]?, body string?, cause WireCause? = nil,
                 midStream bool = false, transport TransportFailure? = nil, githubCopilot bool = false) {
@@ -95,7 +96,9 @@ public sealed class WireError {
         TopLevelMessage = ExtractMessage(top) ?? ExtractMessage(Field(embedded.Body, "message"))
         let detail = StructuredMessage ?? TopLevelMessage
         let prefix = Status?.ToString(CultureInfo.InvariantCulture)
-        UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Status == nil { body } else { nil }
+        UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Body.ValueKind == JsonValueKind.Undefined {
+            body
+        } else { nil }
         let message = if Category == "user_abort" { InterfaceStrings.Format(StringKeys.S05_006) }
             else if string.IsNullOrWhiteSpace(detail) {
                 if prefix == nil { InterfaceStrings.Format(StringKeys.S06_087, 1) }
@@ -147,34 +150,57 @@ public sealed class WireError {
         for depth in 0 ... 5 {
             if current.ValueKind != JsonValueKind.Object { break }
             let parsed = Embedded(Field(current, "message"))
-            if parsed.Status != nil { return parsed }
+            if parsed.Body.ValueKind == JsonValueKind.Object { return parsed }
             current = Member(current, "error")
         }
-        return Embedded(body)
+        return if root.ValueKind == JsonValueKind.Undefined { Embedded(body) } else { default(EmbeddedError) }
     }
 
     private func Embedded(message string?) EmbeddedError {
-        if message == nil || message.Length < 5 || message.Length > 16 * 1024 || !char.IsWhiteSpace(message[3]) ||
-            !int32.TryParse(message.AsSpan(0, 3), NumberStyles.None, CultureInfo.InvariantCulture, out let status) ||
-            status < 100 || status > 599 { return default(EmbeddedError) }
-        let json = Parse(message.Substring(4), 16)
-        return if json.ValueKind == JsonValueKind.Object { EmbeddedError(status, json) } else { default(EmbeddedError) }
+        if message == nil || message.Length > 16 * 1024 { return default(EmbeddedError) }
+        let start = ContainerStart(message)
+        if start < 0 || message[start] != '{' { return default(EmbeddedError) }
+        let json = Parse(message.Substring(start), 16)
+        if json.ValueKind != JsonValueKind.Object { return default(EmbeddedError) }
+        let prefix = message.Substring(0, start).Trim().TrimEnd(':').TrimEnd()
+        let code = if prefix.StartsWith("HTTP ", StringComparison.OrdinalIgnoreCase) { prefix.Substring(5).TrimStart() } else { prefix }
+        let status = if code.Length == 3 && int32.TryParse(code, NumberStyles.None, CultureInfo.InvariantCulture, out let value) &&
+            value >= 100 && value <= 599 { value } else { nil }
+        return EmbeddedError(status, json)
     }
 
     private func ExtractMessage(message string?) string? {
-        if message == nil { return nil }
-        let text = message.TrimStart()
-        // A serialized envelope is not a display message, even if it was malformed or too large to reconstruct.
-        if IsJsonContainer(text) ||
-            (text.Length > 4 && char.IsAsciiDigit(text[0]) && char.IsAsciiDigit(text[1]) && char.IsAsciiDigit(text[2]) &&
-                char.IsWhiteSpace(text[3]) && IsJsonContainer(text.Substring(4).TrimStart())) {
-            return nil
-        }
-        return message
+        // Never display a serialized container, even if its wrapper could not be reconstructed.
+        return if message == nil || ContainerStart(message) >= 0 { nil } else { message }
     }
 
-    private func IsJsonContainer(text string) bool ->
-        text.StartsWith("{", StringComparison.Ordinal) || text.StartsWith("[", StringComparison.Ordinal)
+    private func ContainerStart(text string) int32 {
+        var offset = 0
+        while offset < text.Length {
+            let match = text.AsSpan(offset).IndexOfAny('{', '[')
+            if match < 0 { break }
+            let start = offset + match
+            if text[start] == '{' { return start }
+            let end = text.IndexOf(']', start + 1)
+            // Field paths such as messages[1].role and IPv6 URL hosts are not JSON arrays.
+            if end <= start + 1 || !(IsIndexedField(text, start, end) ||
+                (start >= 3 && text.AsSpan(start - 3, 3).SequenceEqual("://".AsSpan()) &&
+                 Uri.CheckHostName(text.Substring(start, end - start + 1)) == UriHostNameType.IPv6)) {
+                return start
+            }
+            offset = end + 1
+        }
+        return -1
+    }
+
+    private func IsIndexedField(text string, start int32, end int32) bool {
+        if start == 0 || end + 2 >= text.Length || !char.IsAsciiLetterOrDigit(text[start - 1]) ||
+            text[end + 1] != '.' || !char.IsAsciiLetter(text[end + 2]) { return false }
+        for i in start + 1 ... end {
+            if !char.IsAsciiDigit(text[i]) { return false }
+        }
+        return true
+    }
 
     private func Parse(text string?, maxDepth int32 = 0) JsonElement {
         if string.IsNullOrWhiteSpace(text) || !text.TrimStart().StartsWith("{", StringComparison.Ordinal) {
@@ -197,8 +223,11 @@ public sealed class WireError {
 
     private func Field(json JsonElement, name string) string? {
         let value = Member(json, name)
-        let text = if value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
-        return if string.IsNullOrWhiteSpace(text) { nil } else { text }
+        if value.ValueKind != JsonValueKind.String { return nil }
+        try {
+            let text = value.GetString()
+            return if string.IsNullOrWhiteSpace(text) { nil } else { text }
+        } catch (InvalidOperationException) { return nil }
     }
 
     private data struct EmbeddedError(Status int32?, Body JsonElement)

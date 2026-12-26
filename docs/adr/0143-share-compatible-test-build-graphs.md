@@ -1,4 +1,4 @@
-# ADR-0143: Share compatible test build graphs
+# ADR-0143: Keep catalog parity builds isolated
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
@@ -12,18 +12,24 @@ the portable Release test graph.
 
 ## Decision
 
-Stage the portable Release JIT SeamHost from the Architecture test build
-graph. Do not link it into the test assembly. Other test configurations
-still build the JIT host in test-local artifacts. Independently publish
-SeamHost with full-trim NativeAOT to fresh artifacts in the test, and retain
-all output comparisons and native diagnostic checks.
+Build the JIT SeamHost in fresh, test-local artifacts on every parity run,
+including when the test assembly itself was not rebuilt. Independently
+publish SeamHost with full-trim NativeAOT into a different fresh artifact
+root and retain all comparisons and native diagnostic checks.
+
+Do not stage the JIT host from the enclosing test build. A staged DLL can
+survive a no-build test run or a build that skips project references. File
+existence does not establish that its source and transitive inputs match the
+fresh native publish. Inherited MSBuild properties can also change the
+managed baseline, and a recursive stage copy can copy its previous output
+when projects share an output directory.
 
 ## Consequences
 
-This avoids rebuilding the portable dependency graph during test execution.
-The enclosing build still builds SeamHost, even when a later test filter
-excludes parity. Native images, mutable test state, and clean-pair artifacts
-are not shared.
+The test pays for both builds. The staged-host trial was faster locally
+(191–236 s vs. 338 s), but the saving did not justify weakening the proof.
+Reconsider reuse only when the current inputs and isolated build profile
+can be verified.
 
 Leave the clean pairs and clock fixture builds unchanged. Trials grouping the
 runtime and CLI for each Base clean build (288 s vs. 239 s) and the two hooked

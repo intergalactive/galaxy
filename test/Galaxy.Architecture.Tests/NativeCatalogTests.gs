@@ -53,11 +53,8 @@ public class NativeCatalogTests {
     public async func FullyTrimmedNativeHostEnumeratesSameRegistrationsAsJit() Task {
         using let directory = TestTempDirectory("seam-host")
         let sdk = RepoPaths.ResolveDotnetPath()
-        var image = Path.Combine(AppContext.BaseDirectory, "jit-fixture", "SeamHost.dll")
-        if !File.Exists(image) {
-            let managed = await FixtureTools.Build("SeamHost", directory.ChildPath("jit"))
-            image = Path.Combine(managed, "SeamHost.dll")
-        }
+        let managed = await FixtureTools.Build("SeamHost", directory.ChildPath("jit"))
+        let image = Path.Combine(managed, "SeamHost.dll")
         let jit = await FixtureTools.Run(sdk, []string{image})
         let registrations = FeatureRegistrationCatalog.CreateRegistry().Registrations()
         Assert.NotEmpty(registrations)

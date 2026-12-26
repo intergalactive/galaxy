@@ -1,7 +1,6 @@
 <Project Sdk="Gsharp.NET.Sdk">
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
-    <PortableJitFixtureProject>../Fixtures/Architecture/SeamHost/SeamHost.gsproj</PortableJitFixtureProject>
   </PropertyGroup>
 
   <ItemGroup>
@@ -37,5 +36,4 @@
       <FileWrites Include="$(TargetDir)registration-guard-products.txt" />
     </ItemGroup>
   </Target>
-  <Import Project="../Fixtures/PortableJitFixture.targets" />
 </Project>

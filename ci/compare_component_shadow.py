@@ -2,13 +2,17 @@
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import date
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import urlencode
+from zipfile import BadZipFile, ZipFile
 
 from checkpoint_p02 import RIDS
-from ci_history import BAD, PRODUCT_JOB, REPO, api, cohort_metadata, load_reports
+from ci_history import BAD, PRODUCT_JOB, REPO, api, cohort_metadata, load_reports, report_key
 from component_shadow import SHA, expected_reports
 
 
@@ -17,6 +21,10 @@ REPORT_STEPS = {"trx": "Upload TRX and test hang diagnostics",
                 "checkpoint-p02": "Upload P02 JUnit report"}
 SELECTION_FIELDS = {"reason", "rids", "wire", "publish", "suites", "catalog_suites",
                     "components", "compile", "reports"}
+PLAN_ARTIFACT = "component-shadow-attempt-1"
+TIMING_ARTIFACTS = {f"ci-timing-{rid}-attempt-1": rid for rid in RIDS}
+MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
+EVIDENCE_ERRORS = (BadZipFile, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
 
 def unique_strings(values):
@@ -179,22 +187,113 @@ def summarize(plans, rows):
         "per_policy": {
             digest: {"qualifying_full_prs": len(cohort["qualifying"]), "missed_failures": cohort["missed"],
                      "component_hits": {name: {"selected": cohort["selected"][name],
-                                               "full_samples": cohort["hits"][name]}
+                                               "full_samples": cohort["hits"][name],
+                                               "selection_rate": round(cohort["selected"][name] / cohort["hits"][name], 4)}
                                         for name in sorted(cohort["hits"])}}
             for digest, cohort in sorted(cohorts.items())
         },
     }
 
 
+def download_json(repo, artifact, filename):
+    if type(artifact["id"]) is not int or artifact["id"] < 1:
+        raise ValueError("invalid artifact ID")
+    if not 0 < artifact["size_in_bytes"] <= MAX_ARTIFACT_BYTES:
+        raise ValueError("artifact exceeds download bound")
+    archive = subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences",
+         f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"], timeout=25,
+    )
+    if len(archive) > MAX_ARTIFACT_BYTES:
+        raise ValueError("artifact exceeds download bound")
+    with ZipFile(BytesIO(archive)) as bundle:
+        entries = bundle.infolist()
+        if (len(entries) != 1 or entries[0].filename != filename
+                or entries[0].file_size > MAX_ARTIFACT_BYTES):
+            raise ValueError(f"expected one bounded {filename} member")
+        result = json.loads(bundle.read(entries[0]))
+    if not isinstance(result, dict):
+        raise ValueError(f"expected an object in {filename}")
+    return result
+
+
+def attempt_jobs(repo, run_id, attempt):
+    page = api(repo, f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    if page["total_count"] > len(page["jobs"]):
+        raise ValueError("job count exceeds evidence collection bound")
+    return page["jobs"]
+
+
+def recent_evidence(repo, since, limit):
+    query = urlencode({"event": "pull_request", "status": "completed",
+                       "created": f">={since}", "per_page": limit})
+    page = api(repo, f"actions/workflows/ci.yml/runs?{query}")
+    runs = page["workflow_runs"][:limit]
+    plans, rows, issues = [], [], []
+    for run in runs:
+        run_id = run["id"]
+        source = {"run": run_id, "attempt": 1}
+        try:
+            artifacts = api(repo, f"actions/runs/{run_id}/artifacts?per_page=100")
+            if artifacts["total_count"] > len(artifacts["artifacts"]):
+                raise ValueError("artifact count exceeds evidence collection bound")
+            named = defaultdict(list)
+            for artifact in artifacts["artifacts"]:
+                if not artifact["expired"]:
+                    named[artifact["name"]].append(artifact)
+            if len(named[PLAN_ARTIFACT]) != 1:
+                raise ValueError("missing or duplicate first-attempt plan")
+            plan = download_json(repo, named[PLAN_ARTIFACT][0], "component-shadow.json")
+            reports = {}
+            for name, rid in TIMING_ARTIFACTS.items():
+                if not named[name]:
+                    continue
+                try:
+                    if len(named[name]) != 1:
+                        raise ValueError("duplicate timing artifact")
+                    report = download_json(repo, named[name][0], "report.json")
+                    key = report_key(report, {str(run_id)})
+                    if key != (run_id, 1, rid):
+                        raise ValueError("timing identity does not match artifact")
+                    reports[key] = report
+                except EVIDENCE_ERRORS as error:
+                    issues.append({**source, "artifact": name, "reason": str(error)})
+            rows.append(compare(run, 1, plan, attempt_jobs(repo, run_id, 1), reports))
+            plans.append(plan)
+        except EVIDENCE_ERRORS as error:
+            issues.append({**source, "reason": str(error)})
+    return {"sample": {"since_utc": str(since), "limit": limit, "runs": len(runs),
+                       "matching_runs": page["total_count"], "attempt": 1},
+            "attempts": rows, "unclassifiable": issues, **summarize(plans, rows)}
+
+
+def utc_date(value):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, help="GitHub owner/repository")
-    parser.add_argument("--reports", required=True, type=Path)
-    parser.add_argument("run", nargs="+", help="Up to 30 explicit RUN or RUN:ATTEMPT identifiers")
+    parser.add_argument("--reports", type=Path, help="Directory of saved artifacts for explicit run IDs")
+    parser.add_argument("--recent", type=int, metavar="LIMIT", help="Collect first attempts from up to 100 completed PR runs")
+    parser.add_argument("--since", type=utc_date, help="UTC creation date (inclusive), required with --recent")
+    parser.add_argument("run", nargs="*", help="Up to 30 explicit RUN or RUN:ATTEMPT identifiers")
     args = parser.parse_args()
-    if (not REPO.fullmatch(args.repo) or not 1 <= len(args.run) <= 30
+    if not REPO.fullmatch(args.repo):
+        parser.error("Expected an owner/repository")
+    if args.recent is not None:
+        if not 1 <= args.recent <= 100 or not args.since or args.reports is not None or args.run:
+            parser.error("--recent needs a limit of 1–100 and --since, without --reports or run IDs")
+        print(json.dumps(recent_evidence(args.repo, args.since, args.recent), indent=2))
+        return
+    if (args.since or args.reports is None or not 1 <= len(args.run) <= 30
             or any(not re.fullmatch(r"[1-9]\d*(?::[1-9]\d*)?", item) for item in args.run)):
-        parser.error("Expected an owner/repository and 1–30 positive run or run:attempt IDs")
+        parser.error("Explicit comparison requires --reports and 1–30 positive run or run:attempt IDs")
     attempts = {(int(run), int(attempt or 1)) for run, _, attempt in (item.partition(":") for item in args.run)}
     stored = {}
     issues = []
@@ -218,11 +317,8 @@ def main():
             if (run["path"].split("@")[0] != ".github/workflows/ci.yml"
                     or run["status"] != "completed" or attempt > run["run_attempt"]):
                 raise ValueError("not a completed CI attempt")
-            page = api(args.repo, f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-            if page["total_count"] > len(page["jobs"]):
-                raise ValueError("job count exceeds evidence collection bound")
             plan = stored[(run_id, attempt)][0]
-            rows.append(compare(run, attempt, plan, page["jobs"], reports))
+            rows.append(compare(run, attempt, plan, attempt_jobs(args.repo, run_id, attempt), reports))
             plans.append(plan)
         except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             issues.append({"run": run_id, "attempt": attempt, "reason": str(error)})

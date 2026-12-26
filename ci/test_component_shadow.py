@@ -1,4 +1,5 @@
 import copy
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from checkpoint_p02 import RIDS
-from compare_component_shadow import REPORT_STEPS, SELECTION_FIELDS, compare, summarize
+from compare_component_shadow import PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, compare, recent_evidence, summarize
 from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, RID_DEFINITION, ROOT, candidate,
                               existing_coverage, expected_reports, fingerprint, full, graph_changed, plan, platform_risk)
 
@@ -183,6 +184,45 @@ class ComparisonTests(unittest.TestCase):
                     for suite in plan["catalog_suites"]]}}
         jobs.append({"name": "gate", "conclusion": "success"})
         return run, plan, jobs, reports
+
+    def test_automatic_sampling_reads_original_failed_attempt_and_preserves_gaps(self):
+        run, plan, jobs, reports = self.fixture()
+        run.update(run_attempt=2, conclusion="success")
+        jobs[-2]["conclusion"] = "failure"
+        jobs[-1]["conclusion"] = "failure"
+        rid = RIDS[0]
+        report = {**reports[(55, 1, rid)], "version": 1, "run": 55, "attempt": 2, "rid": rid,
+                  "cache": "warm", "complete": True, "unfinished_phase": None, "phases": []}
+        report["tests"].update(cases=2, skipped=0)
+        artifacts = [
+            {"name": PLAN_ARTIFACT, "id": 1, "expired": False},
+            {"name": f"ci-timing-{rid}-attempt-1", "id": 2, "expired": False},
+            {"name": f"ci-timing-{rid}-attempt-2", "id": 3, "expired": False},
+        ]
+
+        def fixture_api(repo, url):
+            if url.startswith("actions/workflows/ci.yml/runs?"):
+                self.assertIn("status=completed", url)
+                self.assertIn("event=pull_request", url)
+                self.assertNotIn("conclusion", url)
+                return {"total_count": 9, "workflow_runs": [run, {**run, "id": 66}]}
+            if url == "actions/runs/55/artifacts?per_page=100":
+                return {"total_count": len(artifacts), "artifacts": artifacts}
+            if url == "actions/runs/55/attempts/1/jobs?per_page=100":
+                return {"total_count": len(jobs), "jobs": jobs}
+            self.fail(f"Unexpected request {url}")
+
+        with patch("compare_component_shadow.api", side_effect=fixture_api), \
+                patch("compare_component_shadow.download_json", side_effect=[plan, report]) as download:
+            evidence = recent_evidence("example/repo", date(2026, 12, 26), 1)
+        self.assertEqual([1, 2], [call.args[1]["id"] for call in download.call_args_list])
+        self.assertEqual(9, evidence["sample"]["matching_runs"])
+        self.assertIn("timing identity", evidence["unclassifiable"][0]["reason"])
+        self.assertIn(f"{RIDS[-1]}: failure", evidence["attempts"][0]["missed"])
+        policy = evidence["per_policy"][plan["policy"]]
+        self.assertEqual(0, policy["qualifying_full_prs"])
+        self.assertEqual({"selected": 0, "full_samples": 1, "selection_rate": 0.0},
+                         policy["component_hits"]["two"])
 
     def test_reports_missed_failure_on_cut_suite_even_when_selected_rid_runs(self):
         run, plan, jobs, reports = self.fixture()

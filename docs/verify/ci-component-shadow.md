@@ -33,10 +33,28 @@ there is no trait or shard filtering in this step.
 
 ## Compare with product runs
 
-For already completed PR CI runs, collect the existing timing artifacts
-and the shadow plan, keeping runs and attempts separate. Use authenticated
-`gh` with `actions:read` access. Do not dispatch extra jobs just to fill the
-sample. For example, with `run` set to a completed full CI run ID:
+Use authenticated `gh` with `actions:read` access. Collect a bounded sample
+without starting CI or staging artifacts on disk:
+
+```bash
+python3 ci/compare_component_shadow.py --repo intergalactive/galaxy \
+  --since 2026-12-26 --recent 60
+```
+
+The date is inclusive in UTC. The collector takes the newest completed
+PR CI runs within the bound (maximum 100), including red and cancelled runs.
+It compares their **first attempts**, so a successful retry does not erase
+a missed failure. Runs missing their first-attempt plan are reported as
+unclassifiable; expired or unusable timing artifacts cannot qualify.
+Check `sample.matching_runs` versus `sample.runs` for window truncation.
+The report uses existing job metadata and small JSON artifacts only.
+It neither starts CI nor changes selection. Component hit rates divide
+selection counts by full attempts whose plans name that component; the
+separate qualifying count counts distinct PRs within each policy digest.
+
+To inspect a specific run or retry, collect the existing timing artifacts
+and shadow plan, keeping runs and attempts separate. For example, with
+`run` set to a completed full CI run ID:
 
 ```bash
 gh run download "$run" -R intergalactive/galaxy \

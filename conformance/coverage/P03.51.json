@@ -1,0 +1,12 @@
+{
+  "03-U018": [
+    "xunit:Galaxy.Architecture.Tests.EventSubscriptionTests.RecordedSessionMatchesEventOrderGolden",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.ReusesPreparedPromptAndToolsAcrossRunsAtDifferentTimes"
+  ],
+  "07a-U005": [
+    "xunit:Galaxy.Base.Tests.PreparedPromptContextTests.CanonicalJsonIgnoresObjectOrderEscapesAndDecimalSpelling",
+    "xunit:Galaxy.Base.Tests.PreparedPromptContextTests.EachPreparedInputInvalidatesTheCache",
+    "xunit:Galaxy.Base.Tests.PreparedPromptContextTests.EachRegisteredEnvironmentInputInvalidatesTheCache",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.ReusesPreparedPromptAndToolsAcrossRunsAtDifferentTimes"
+  ]
+}

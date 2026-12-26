@@ -46,6 +46,29 @@ native sources, publish inputs outside the reviewed pilot, and unfamiliar
 paths remain full. The ten named test suites are whole-suite candidates;
 there is no trait or shard filtering in this step.
 
+## Managed prompt RID pilot
+
+The separate `prompt-rid-pilot` list in `ci/component-map.json` proposes
+`linux-x64`, `linux-musl-arm64`, and `win-x64`, plus requested RIDs. It
+requires a change to one of the named Runtime.Core prompt files. Its
+companions are exact test, golden, whitespace helper, and conformance
+metadata paths. The planner checks regular, bounded files on both sides
+of the diff. It rejects platform markers and host API references (such as
+OS, architecture and path-separator APIs), except for the exact existing
+test-fixture lines, and rejects prompt metadata not confined to the
+original spec IDs and the two named test classes.
+
+The plan keeps full compilation, every suite on each proposed RID, both
+publish forms wherever the deployed PR policy would publish on a
+retained RID, and the same Wire trigger. The artifact's `would_skip`
+records the proposed omitted legs and their publish forms relative to
+the deployed path plan; explicit full overrides record
+`would_skip_without_full_label` against the no-override baseline. The report separately
+compares the candidate to the jobs and artifacts that actually ran. No
+workflow consumes the candidate or these fields to skip work.
+Use `per_policy.<digest>.by_candidate.reviewed-prompt-rids` for the
+pilot's rollout counts; do not pool the older suite candidates with it.
+
 ## Compare with product runs
 
 Use authenticated `gh` with `actions:read` access. Collect a bounded sample
@@ -73,7 +96,9 @@ plans name that component; the separate qualifying count counts distinct
 PRs within each policy digest. Cancelled attempts and explicit retries are
 diagnostic only for sample counts. Confirmed first-attempt misses (even
 when the job is later cancelled) remain in `missed_failures`; retry misses
-are reported separately under `retry_missed_failures`.
+are reported separately under `retry_missed_failures`. Each omitted RID
+counts at most once per attempt; its failed suites are listed separately
+in the row's `missed_details`.
 
 To inspect a specific run or retry, collect the existing timing artifacts
 and shadow plan, keeping runs and attempts separate. For example, with

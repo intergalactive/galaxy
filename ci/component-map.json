@@ -9,6 +9,20 @@
     "test/Galaxy.Base.Tests/IdTableTests.gs",
     "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs"
   ],
+  "prompt-rid-pilot": [
+    "src/Galaxy.Base.Strings/PromptWhitespace.gs",
+    "src/Galaxy.Runtime.Core/Prompts/SystemPromptAssembler.gs",
+    "src/Galaxy.Runtime.Core/Prompts/SystemPromptInput.gs",
+    "test/Galaxy.Architecture.Tests/SystemPromptPurityTests.gs",
+    "test/Galaxy.Base.Tests/SystemPromptAssemblerTests.gs",
+    "test/Galaxy.Base.Tests/Goldens/system-prompt-environment-default.request.golden.json",
+    "test/Galaxy.Base.Tests/Goldens/system-prompt-environment-enabled.request.golden.json",
+    "test/Galaxy.Base.Tests/Goldens/system-prompt-interactive.request.golden.json",
+    "test/Galaxy.Base.Tests/Goldens/system-prompt-non-interactive.request.golden.json",
+    "test/Galaxy.Base.Tests/Goldens/system-prompt-version-and-model.request.golden.json",
+    "conformance/coverage/P03.49.json",
+    "conformance/spec-tables/P03.49.json"
+  ],
   "mandatory": [
     "test/Galaxy.Architecture.Tests",
     "test/Galaxy.Base.Tests",

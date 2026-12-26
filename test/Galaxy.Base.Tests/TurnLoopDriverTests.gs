@@ -3,10 +3,12 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Base.Redaction
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -14,11 +16,177 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO.Pipelines
 import System.Linq
+import System.Text
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Fact
+    public async func ReusesPreparedPromptAndToolsAcrossRunsAtDifferentTimes() Task {
+        let clock = ManualTimeProvider()
+        let environment = Dictionary[string, string?]()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock,
+            knobs: EnvironmentKnobRegistry(LogEnvironment(environment), clock))
+        let options = JsonElement.Parse("{\"clientName\":\"test\",\"model\":\"x/sonnet\",\"systemMessage\":{\"content\":\"host content\"}," +
+            "\"providers\":[{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"systemMessage\":{\"content\":" +
+            "[{\"content\":\"model first\",\"isStatic\":true},{\"content\":\"model second\"}]}}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        let driver = route.TurnDriver
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil)),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let work = Work(model)
+        Assert.True(driver.TryEnqueue(work with { InteractionId = "first" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        clock.Advance(TimeSpan.FromDays(1))
+        Assert.True(driver.TryEnqueue(work with { InteractionId = "second" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+
+        let first = model.Calls[0].PreparedPrompt!!
+        let second = model.Calls[1].PreparedPrompt!!
+        Assert.Same(first, second)
+        Assert.EndsWith("model first\n\nmodel second", first.SystemMessage)
+        Assert.DoesNotContain("host content", first.SystemMessage)
+        Assert.Empty(first.Tools.EnumerateArray())
+        Assert.Equal(Encoding.UTF8.GetBytes(first.Tools.GetRawText()), Encoding.UTF8.GetBytes(second.Tools.GetRawText()))
+        let prompts = route.Events.Read(nil, 100).Where(record -> record.Type == "system.message").ToArray()
+        Assert.Equal(2, prompts.Length)
+        let left = prompts[0].Snapshot()
+        let right = prompts[1].Snapshot()
+        Assert.NotEqual(left.Timestamp, right.Timestamp)
+        Assert.Equal(Encoding.UTF8.GetBytes(left.Data.GetProperty("content").GetString()!!),
+            Encoding.UTF8.GetBytes(right.Data.GetProperty("content").GetString()!!))
+        Assert.Equal("first", left.Data.GetProperty("interactionId").GetString())
+        Assert.Equal("second", right.Data.GetProperty("interactionId").GetString())
+        let projection = route.Events.ReadConversation()
+        Assert.Empty(projection.ChatMessages)
+        let projected = Assert.Single(projection.SystemContextMessages).Value
+        Assert.Equal("second", projected.InteractionId)
+        Assert.Equal("test", projected.Metadata.GetValueOrDefault().GetProperty("variables").GetProperty("gitCommitTrailer")
+            .GetProperty("clientName").GetString())
+
+        environment["GH_HOST"] = "github.fixture.test"
+        Assert.True(driver.TryEnqueue(work with { InteractionId = "different-host" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let third = model.Calls[2].PreparedPrompt!!
+        Assert.NotEqual(second.Fingerprint, third.Fingerprint)
+        Assert.Equal(second.SystemMessage, third.SystemMessage)
+    }
+
+    @Fact
+    public async func PreparedPromptRedactsBeforeEscapingAndRespondsToNewRegistrations() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
+        let options = JsonElement.Parse("{\"model\":\"x/model<&fixture\",\"coauthor\":{\"login\":\"invalid login\",\"email\":\"bad\"}," +
+            "\"systemMessage\":{\"content\":[{\"content\":\"host first\"},{\"content\":\"host second\"}]}," +
+            "\"providers\":[{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture-key\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"model<&fixture\",\"name\":\"Display name<&fixture\"}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        let driver = route.TurnDriver
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+
+        using let id = process.Redaction.Register("model<&fixture")
+        Assert.True(driver.TryEnqueue(Work(model)))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let first = model.Calls[0].PreparedPrompt!!
+        Assert.Contains("id=\"x/******\"", first.SystemMessage)
+        Assert.Contains("Display name&lt;&amp;fixture", first.SystemMessage)
+        Assert.EndsWith("host first\n\nhost second", first.SystemMessage)
+
+        Assert.True(process.Redaction.AddClientValues([]string{"name<&fixture"}))
+        Assert.True(driver.TryEnqueue(Work(model)))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let second = model.Calls[1].PreparedPrompt!!
+        Assert.NotEqual(first.Fingerprint, second.Fingerprint)
+        Assert.Contains("name=\"Display ******\"", second.SystemMessage)
+        Assert.DoesNotContain("name&lt;&amp;fixture", second.SystemMessage)
+        let records = route.Events.Read(nil, 100).Where(record -> record.Type == "system.message").ToArray()
+        Assert.Equal(2, records.Length)
+        Assert.Equal(first.SystemMessage, records[0].Snapshot().Data.GetProperty("content").GetString())
+        let published = records[1].Snapshot().Data
+        Assert.Equal(second.SystemMessage, published.GetProperty("content").GetString())
+        Assert.False(published.GetProperty("metadata").GetProperty("variables").GetProperty("gitCommitTrailer")
+            .TryGetProperty("coauthor", out _))
+    }
+
+    @Theory
+    @InlineData("system")
+    @InlineData("developer")
+    public async func PreparedPromptUsesPublicationMatcherWithoutRedactingTheFixedRole(role string) Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let roleLease = filter.Register(role)
+        var captured = false
+        var registered = false
+        let inputs = PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"," +
+            "\"modelId\":\"fixture\",\"modelDisplayName\":\"late<&secret\",\"systemMessageContent\":\"host $role\"}," +
+            "\"variables\":{\"gitCommitTrailer\":{\"sessionId\":\"session\",\"clientName\":\"client $role\"}}}"))
+        using let events = SessionEventCore(RegistryKey("fixture", 1), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter, stamp: emission -> {
+                if emission.Type == "system.message" {
+                    Assert.True(captured)
+                    registered = filter.AddClientValues([]string{"late<&secret"})
+                }
+                return emission.Data
+            })
+        using let cancellation = SessionTurnCancellation()
+        let driver = TurnLoopDriver(events, cancellation, clock, _ -> {
+            captured = true
+            return inputs
+        })
+        let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(driver.TryEnqueue(Work(model)))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.True(registered)
+        let content = model.Calls[0].PreparedPrompt!!.SystemMessage
+        Assert.Contains("name=\"******\"", content)
+        Assert.DoesNotContain("late&lt;&amp;secret", content)
+        Assert.EndsWith("host ******", content)
+        let data = Assert.Single(events.Read(nil, 100).Where(record -> record.Type == "system.message")).Snapshot().Data
+        Assert.Equal("system", data.GetProperty("role").GetString())
+        Assert.Equal(content, data.GetProperty("content").GetString())
+        Assert.Equal("client ******", data.GetProperty("metadata").GetProperty("variables")
+            .GetProperty("gitCommitTrailer").GetProperty("clientName").GetString())
+    }
+
+    @Fact
+    public async func PreparedPromptUsesTheSameAvailableDefaultOfferingAsInference() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(offline: true, offlineAllowedHosts: []string{"second.invalid"}),
+            clock: clock, knobs: EmptyKnobs(clock))
+        let options = JsonElement.Parse("{\"providers\":[" +
+            "{\"name\":\"first\",\"type\":\"anthropic\",\"baseUrl\":\"https://first.invalid\",\"apiKey\":\"first-fixture-key\"}," +
+            "{\"name\":\"second\",\"type\":\"anthropic\",\"baseUrl\":\"https://second.invalid\",\"apiKey\":\"second-fixture-key\"}]," +
+            "\"models\":[{\"provider\":\"first\",\"id\":\"claude-sonnet-5.5\",\"name\":\"Unavailable default\"," +
+            "\"systemMessage\":{\"content\":\"wrong offering\"}},{\"provider\":\"second\",\"id\":\"claude-sonnet-5.5\"," +
+            "\"name\":\"Available default\",\"systemMessage\":{\"content\":\"right offering\"}}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        Assert.Equal("default", session.ModelSelection.Source)
+        Assert.Null(session.Providers.ResolveModel("claude-sonnet-5.5"))
+        using let turn = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        Assert.Equal("second", turn.Model.Provider!!.Id)
+        let driver = session.Route!!.TurnDriver
+        let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(driver.TryEnqueue(Work(model)))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let prompt = model.Calls[0].PreparedPrompt!!.SystemMessage
+        Assert.Contains("name=\"Available default\"", prompt)
+        Assert.EndsWith("right offering", prompt)
+    }
+
     @Fact
     public async func CancelledBeforeAttemptDoesNotDispatch() Task {
         using let rig = Rig()
@@ -147,7 +315,7 @@ public class TurnLoopDriverTests {
     public async func ClosingSessionKeepsTheAdmittedTurnWriterUntilTurnEnd(disconnectOwner bool, retain bool) Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let clock = ManualTimeProvider()
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
         using let connection = engine.OpenConnection(authenticated: true)
         if !disconnectOwner {
             let _ = connection.StartWriter(FramingSelector.Create(FramingKind.Ndjson, Pipe().Reader),
@@ -194,14 +362,14 @@ public class TurnLoopDriverTests {
         admission.Dispose()
         await session.CloseCompletion.WaitAsync(TimeSpan.FromSeconds(15))
         Assert.False(engine.Routes.IsRegistered(route.Key))
-        AssertPairs(route.Events, []string{"0"})
+        AssertPairs(route.Events, []string{"0"}, prepared: true)
     }
 
     @Fact
     public async func AwaitedCloseFromTurnCallbacksIsRejectedWithoutClosingTheSession() Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let clock = ManualTimeProvider()
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
         using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
         let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
@@ -227,7 +395,7 @@ public class TurnLoopDriverTests {
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await route.TurnDriver.DrainQueueAsync())
         Assert.IsType[RunResult.Completed](Assert.Single(aborted.Runs))
         await session.CloseCompletion
-        AssertPairs(route.Events, []string{"0"})
+        AssertPairs(route.Events, []string{"0"}, prepared: true)
     }
 
     @Fact
@@ -443,12 +611,14 @@ public class TurnLoopDriverTests {
 
     private func AssertPairs(rig Rig, ids []string) -> AssertPairs(rig.Events, ids)
 
-    private func AssertPairs(events SessionEventCore, ids []string) {
+    private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false) {
         let records = events.Read(nil, 1000)
-        Assert.Equal(ids.Length * 2, records.Length)
+        let offset = if prepared { 1 } else { 0 }
+        Assert.Equal(ids.Length * 2 + offset, records.Length)
+        if prepared { Assert.Equal("system.message", records[0].Type) }
         for i in Enumerable.Range(0, ids.Length) {
-            let start = records[2 * i]
-            let end = records[2 * i + 1]
+            let start = records[2 * i + offset]
+            let end = records[2 * i + offset + 1]
             Assert.Equal("assistant.turn_start", start.Type)
             Assert.Equal("assistant.turn_end", end.Type)
             Assert.Equal(ids[i], start.Snapshot().Data.GetProperty("turnId").GetString())
@@ -458,6 +628,9 @@ public class TurnLoopDriverTests {
 
     private func Work(model ScriptedModelClient) TurnRunWork ->
         TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+
+    private func EmptyKnobs(clock TimeProvider) EnvironmentKnobRegistry ->
+        EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
 
     private sealed class Rig : IDisposable {
         internal let Clock ManualTimeProvider = ManualTimeProvider()

@@ -142,13 +142,37 @@ internal sealed class ProviderRegistry : IDisposable {
     internal func FindModel(models ImmutableArray[CataloguedProviderModel], id string) CataloguedProviderModel? ->
         ModelCatalogSynthesis.Select(models, id, namedProviders, catalog ?? ModelCatalog.BuiltIn)
 
+    internal func BindModel(selected ModelIdentity) ModelIdentity {
+        let matched = if selected.Provider == nil { ResolveModel(selected.SelectionId) } else { nil }
+        return if matched == nil { selected } else {
+            matched.Identity with { SelectionId = selected.SelectionId, CatalogSelectionId = matched.Entry.Id }
+        }
+    }
+
+    internal func BindRunModel(selected ModelIdentity?, requested string?) ModelIdentity? {
+        if requested == nil || requested == selected?.SelectionId {
+            return if selected != nil { BindModel(selected) } else { nil }
+        }
+        return BindModel(ModelIdentity(requested, requested, requested))
+    }
+
+    internal func BoundCatalogModel(selection ModelIdentity) CataloguedProviderModel? {
+        guard let key = selection.Provider else { return nil }
+        let provider = Resolve(key)
+        return CatalogModel(provider, provider.FindRow(selection))
+    }
+
     internal func CatalogOutputLimit(provider ProviderInstance, selection ModelIdentity, row NamedModelRow?) int64? {
-        let actualCatalog = catalog ?? ModelCatalog.BuiltIn
-        let entry = if row != nil { provider.CatalogRow(row, 0, actualCatalog, admission).Entry }
-                    else if provider.Rows.IsDefaultOrEmpty { provider.CatalogModel(0, actualCatalog, admission)?.Entry }
-                    else { nil }
+        let entry = CatalogModel(provider, row)?.Entry
         if entry == nil || entry.Id != (selection.CatalogSelectionId ?? selection.SelectionId) { return nil }
         return entry.Capabilities?.Limits?.MaxOutputTokens
+    }
+
+    private func CatalogModel(provider ProviderInstance, row NamedModelRow?) CataloguedProviderModel? {
+        let actualCatalog = catalog ?? ModelCatalog.BuiltIn
+        return if row != nil { provider.CatalogRow(row, 0, actualCatalog, admission) }
+               else if provider.Rows.IsDefaultOrEmpty { provider.CatalogModel(0, actualCatalog, admission) }
+               else { nil }
     }
 
     private func Visible(model CataloguedProviderModel, picker bool, includeHidden bool) bool ->

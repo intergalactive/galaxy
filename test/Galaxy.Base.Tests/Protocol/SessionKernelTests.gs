@@ -733,6 +733,39 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func CreatedNonStreamingSessionPublishesPromptBeforeFirstTurn() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let creator = engine.OpenConnection(authenticated: true)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = creator.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies, lifecycle: true), UnexpectedWriterFailure)
+        let name = "create-and-prompt"
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name, streaming: false)))
+        await engine.Requests.Start(creator, request, output).Completion.WaitAsync(watchdog)
+        Assert.Equal(name, AssertCreateReply(await ReadCreateFrameAsync(replies)).GetProperty("sessionId").GetString())
+        AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.created")
+        AssertSessionEvent(await ReadCreateFrameAsync(replies), name, "session.start")
+        AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
+
+        let route = engine.FindSession(name)!!.Route!!
+        let primary = EventEmission("user.message", JsonElement.Parse("{\"content\":\"example\",\"interactionId\":\"run\"}"))
+        let _ = await route.Events.EmitAsync(name, primary, CancellationToken.None)
+        let model = ScriptedModelClient(engine.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), InteractionId: "run")
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let _ = await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog)
+
+        AssertSessionEvent(await ReadCreateFrameAsync(replies), name, "user.message")
+        AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
+        let prompt = await ReadCreateFrameAsync(replies)
+        AssertSessionEvent(prompt, name, "system.message")
+        let recorded = prompt.GetProperty("params").GetProperty("event")
+        Assert.False(string.IsNullOrWhiteSpace(recorded.GetProperty("data").GetProperty("content").GetString()))
+        let updated = AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
+        Assert.Equal(recorded.GetProperty("timestamp").GetString(), updated.GetProperty("modifiedTime").GetString())
+        AssertSessionEvent(await ReadCreateFrameAsync(replies), name, "assistant.turn_start")
+    }
+
+    @Fact
     public async func CancelledAdoptionReceivesCommittedLifecycleAsAnObserver() Task {
         let firstReady = CreateSignal()
         let secondReady = CreateSignal()

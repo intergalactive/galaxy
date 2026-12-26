@@ -27,6 +27,8 @@ internal sealed class FeatureFlagSnapshot {
         let flag = FeatureFlagCatalog.Find(nameOrAlias)
         return flag != nil && values.TryGetValue(flag.Name, out let enabled) && enabled
     }
+
+    internal prop Values ImmutableDictionary[string, bool] -> values
 }
 
 internal sealed class SessionFeatureFlags {

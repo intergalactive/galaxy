@@ -44,6 +44,11 @@ close transition marks an unaccepted generation for destruction under the
 routing lock, regardless of who started teardown. A creation with no wire
 dispatch has no reply to await and announces successful activation directly.
 
+The create gate does not prepare a prompt. Each run records its durable
+`system.message` after its primary `user.message` and before its first
+`assistant.turn_start` (spec 03 §6.3). The prompt record still reaches the
+forwarder with streaming disabled and produces a `session.updated`.
+
 ## Consequences
 
 The create reply does not wait for unrelated recipients to acquire

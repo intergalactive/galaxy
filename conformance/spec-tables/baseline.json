@@ -486,22 +486,6 @@
       "xunit:Galaxy.Base.Tests.ToolResultTests.ResolvesSearchAliasOnlyForBuiltin",
       "xunit:Galaxy.Base.Tests.ToolResultTests.ValidatesModelNamesAndExternalDefinitions"
     ],
-    "08a-U014": [
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.PlatformAndRequestedToolsNarrowEachImplementedRow",
-      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateReportsOfflineToolRemovalWithoutAdmittingTools"
-    ],
-    "08a-U016": [
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.WildcardsNeverRequestSubagentOnlyTools"
-    ],
-    "08a-U018": [
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.FreeformFallbackHasExactRequiredInputSchemaAndNoGrammar",
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.LocalOverlayPreservesExplicitProviderOverrides",
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.SelectedModelUsesSplitOnClaudeAndLocalEndpoints"
-    ],
-    "08a-U019": [
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.CompositionKeepsBlocksAndStableTies",
-      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.SerializedToolArrayMatchesGoldenInSeparateProcesses"
-    ],
     "08b-U001": [
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
@@ -517,10 +501,6 @@
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsMyersSearchWithinWorkBudgetEvenWhenPatchWouldFit",
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsTokenizingTooManySmallLines",
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.UnterminatedFinalLineCountsOncePerSide"
-    ],
-    "08c-U042": [
-      "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
-      "xunit:Galaxy.Base.Tests.SettingsLayerTests.LargeToolOutputMergesNamedSettingsAndKeepsSiblingDefaults"
     ],
     "13-U023": [
       "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",

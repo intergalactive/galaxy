@@ -1007,6 +1007,55 @@ public class QueueDrainerTests {
     }
 
     @Fact
+    public async func PartialClearReplaysSurvivorScanAfterSecondAbort() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let stopping = await fixture.Queue.EnqueueResumePendingAsync()
+        let cleared = await fixture.Queue.EnqueueResumePendingAsync()
+        let survivor = await fixture.Queue.EnqueueResumePendingAsync()
+        let first = DrainAbortRequest()
+        let second = DrainAbortRequest()
+        let scanningSurvivors = Gate()
+        let secondRequested = Gate()
+        let attempted = List[DrainAbortRequest]()
+        let processed = List[int64]()
+        var pending = DrainStop.None
+        var scans = 0
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            AwaitAbortCleanup: (token CancellationToken) -> {
+                scans++
+                if scans != 2 { return Task.CompletedTask }
+                scanningSurvivors.SetResult()
+                return secondRequested.Task.WaitAsync(token)
+            },
+            PendingStop: () -> pending,
+            AbortAftermath: (request DrainAbortRequest, _ CancellationToken) -> {
+                attempted.Add(request)
+                Assert.Equal(stopping.Order, Assert.Single(processed))
+                pending = DrainStop.None
+                return Task.CompletedTask
+            }))
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            processed.Add(work.Item.Order)
+            if work.Item.Order == stopping.Order {
+                pending = DrainStop(first)
+                return Task.FromResult[DrainStep](DrainStep.StopAndClearThrough(cleared.Order))
+            }
+            return Task.FromResult[DrainStep](DrainStep.Continue())
+        }))
+
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        await scanningSurvivors.Task.WaitAsync(timeout)
+        pending = DrainStop(second)
+        secondRequested.SetResult()
+        let _ = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal([]DrainAbortRequest{first, second}, attempted)
+        Assert.Equal([]int64{stopping.Order, survivor.Order}, processed)
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
     public async func ClearingParkedQueueRunsAbortAftermathBeforeIdle() Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()

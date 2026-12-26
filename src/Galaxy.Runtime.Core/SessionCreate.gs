@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
@@ -90,23 +91,20 @@ internal sealed class SessionCreatePlan(
         route.Settings.SkipEmbeddingRetrieval = SkipEmbeddings
         route.Settings.InfiniteSessions = InfiniteSessions
         route.Tools.Policy = Tools
-        let catalog = session.Engine.Process.FeatureHooks.BuiltinToolCatalog.Lookup()
-        if !catalog.IsCompiledOut {
-            let model = session.ModelSelection.Identity
-            let providers = route.Model.Providers
-            let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
-                        else { model }
-            let policies = ModelPolicyCatalog.BuiltIn
-            let policy = if bound != nil && bound.Provider != nil {
-                providers.Resolve(bound.Provider).Configuration.ResolvePolicy(bound.BehaviorId, nil).Policy
-            } else { policies.ResolveProfile("default") }
-            let variant = policies.ToolVariantFor(policy)
-            let (definitions, offlineRemoved) = catalog.Provider.Initialize(OperatingSystem.IsWindows(),
-                session.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
-                policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
-                requestedTools)
-            route.Tools.Builtins = SessionBuiltinTools(definitions, offlineRemoved)
-        }
+        let model = session.ModelSelection.Identity
+        let providers = route.Model.Providers
+        let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
+                    else { model }
+        let policies = ModelPolicyCatalog.BuiltIn
+        let policy = if bound != nil && bound.Provider != nil {
+            providers.Resolve(bound.Provider).Configuration.ResolvePolicy(bound.BehaviorId, nil).Policy
+        } else { policies.ResolveProfile("default") }
+        let variant = policies.ToolVariantFor(policy)
+        let builtins = BuiltinToolPlan.Assemble(BuiltinToolFacts(OperatingSystem.IsWindows(),
+            session.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
+            policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
+            requestedTools))
+        route.Tools.Builtins = SessionBuiltinTools(BuiltinToolPlan.Serialize(builtins.Tools), builtins.OfflineRemoved)
         if let handlers = toolHandlers {
             route.Tools.Active = ImmutableArray.CreateRange(
                 handlers.BuildSessionToolSurface(Id, Tools.Available, Tools.Excluded, ExternalTools))

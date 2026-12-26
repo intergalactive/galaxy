@@ -26,4 +26,3 @@ Galaxy.Base "Parse error"
 # Settings and provider tool schemas use a structural key, not interface prose.
 Galaxy.Base "required"
 Galaxy.Runtime.Core "required"
-Galaxy.Runtime.Tools "required"

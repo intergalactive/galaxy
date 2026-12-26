@@ -1,10 +1,10 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Redaction
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
-import Galaxy.Runtime.Tools
 import Galaxy.Testing.Common
 import System
 import System.Collections.Immutable
@@ -66,12 +66,11 @@ public class BuiltinToolPlanTests {
 
     @Fact
     public func FreeformFallbackHasExactRequiredInputSchemaAndNoGrammar() {
-        let patch = BuiltinToolDescriptor("apply_patch", "Apply an edit.", false, false, IsCustom: true,
-            Grammar: ToolGrammar("start: /.+/"))
+        let patch = BuiltinToolDefinition("apply_patch", "Apply an edit.", IsCustom: true, Grammar: "start: /.+/")
         let facts = Facts("apply_patch", "view") with { EditingStyle = "apply-patch", SearchName = "rg" }
         Assert.Equal([]string{"view"}, Names(BuiltinToolPlan.Assemble(facts)))
         let fallback = BuiltinToolPlan.Assemble(facts, patch).Tools[0]
-        let wire = BuiltinToolPlan.Serialize([]BuiltinToolDescriptor{fallback})[0]
+        let wire = BuiltinToolPlan.Serialize([]BuiltinToolDefinition{fallback})[0]
         Assert.Equal("function", wire.GetProperty("type").GetString())
         let parameters = wire.GetProperty("function").GetProperty("parameters")
         Assert.Equal("input", parameters.GetProperty("required")[0].GetString())
@@ -116,7 +115,7 @@ public class BuiltinToolPlanTests {
     }
 
     private func Names(result BuiltinToolPlanResult) []string ->
-        result.Tools.Select((tool BuiltinToolDescriptor) -> tool.Name).ToArray()
+        result.Tools.Select((tool BuiltinToolDefinition) -> tool.Name).ToArray()
 
     private func Facts(requested ...string) BuiltinToolFacts ->
         BuiltinToolFacts(false, false, "split", "grep", false,

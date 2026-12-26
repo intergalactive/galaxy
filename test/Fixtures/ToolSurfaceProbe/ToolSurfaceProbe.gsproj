@@ -3,6 +3,6 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\..\src\Galaxy.Runtime.Tools\Galaxy.Runtime.Tools.gsproj" />
+    <ProjectReference Include="..\..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
   </ItemGroup>
 </Project>

@@ -21,7 +21,6 @@ public class SeamRegistry {
     public let PermissionRouting SingleOptional[IPermissionRouting]
     public let NotificationPayloads SingleOptional[INotificationPayloads]
     public let Lsp SingleOptional[ILsp]
-    public let BuiltinToolCatalog SingleOptional[IBuiltinToolCatalog]
     public let ToolHandlers SingleOptional[IToolHandlers]
     public let Vcs SingleOptional[IVcs]
     public let Prompts SingleOptional[IPrompts]
@@ -55,7 +54,6 @@ public class SeamRegistry {
         PermissionRouting = SingleOptional[IPermissionRouting](state, "PermissionRouting")
         NotificationPayloads = SingleOptional[INotificationPayloads](state, "NotificationPayloads")
         Lsp = SingleOptional[ILsp](state, "Lsp")
-        BuiltinToolCatalog = SingleOptional[IBuiltinToolCatalog](state, "BuiltinToolCatalog")
         ToolHandlers = SingleOptional[IToolHandlers](state, "ToolHandlers")
         Vcs = SingleOptional[IVcs](state, "Vcs")
         Prompts = SingleOptional[IPrompts](state, "Prompts")

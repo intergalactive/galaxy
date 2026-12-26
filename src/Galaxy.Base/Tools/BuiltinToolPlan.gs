@@ -1,4 +1,4 @@
-package Galaxy.Runtime.Tools
+package Galaxy.Base.Tools
 
 import Galaxy.Base.Strings
 import System
@@ -8,10 +8,13 @@ import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 
-public data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle string, SearchName string,
+internal data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle string, SearchName string,
                                    CustomTools bool, RequestedTools ImmutableArray[string])
 
-public data class BuiltinToolPlanResult(Tools ImmutableArray[BuiltinToolDescriptor], OfflineRemoved ImmutableArray[string])
+internal data class BuiltinToolDefinition(Name string, Description string, IsCustom bool = false,
+                                          Grammar string? = nil, InputSchema JsonElement? = nil)
+
+internal data class BuiltinToolPlanResult(Tools ImmutableArray[BuiltinToolDefinition], OfflineRemoved ImmutableArray[string])
 
 internal enum BuiltinToolRow {
     Shell, OtherShells, Memory, Search, Editing, WebFetch, ImageGeneration, Scenario,
@@ -19,27 +22,27 @@ internal enum BuiltinToolRow {
     LiteralRequests, Schedule, Advisor, ShellInput, WebSearch, Notebook, CodeIndex
 }
 
-public shared class BuiltinToolPlan {
+internal shared class BuiltinToolPlan {
     public const DefaultShellWaitSeconds int32 = 30
     private let rows []BuiltinToolRow = Enum.GetValues[BuiltinToolRow]()
-    private let runBash BuiltinToolDescriptor = Descriptor("bash", "Run a Bash command.")
-    private let runPowerShell BuiltinToolDescriptor = Descriptor("powershell", "Run a PowerShell command.")
-    private let bashLifecycle []BuiltinToolDescriptor = ShellLifecycle("bash")
-    private let powerShellLifecycle []BuiltinToolDescriptor = ShellLifecycle("powershell")
-    private let grep BuiltinToolDescriptor = Descriptor("grep", "Search file contents.")
-    private let rg BuiltinToolDescriptor = grep with { Name = "rg" }
-    private let glob BuiltinToolDescriptor = Descriptor("glob", "Find files by glob pattern.")
-    private let view BuiltinToolDescriptor = Descriptor("view", "Read files or list directories.")
-    private let create BuiltinToolDescriptor = Descriptor("create", "Create a file.")
-    private let edit BuiltinToolDescriptor = Descriptor("edit", "Edit a file using search and replacement.")
-    private let readMemories BuiltinToolDescriptor = Descriptor("read_memories", "Read available memories.")
+    private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.")
+    private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.")
+    private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle("bash")
+    private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle("powershell")
+    private let grep BuiltinToolDefinition = BuiltinToolDefinition("grep", "Search file contents.")
+    private let rg BuiltinToolDefinition = grep with { Name = "rg" }
+    private let glob BuiltinToolDefinition = BuiltinToolDefinition("glob", "Find files by glob pattern.")
+    private let view BuiltinToolDefinition = BuiltinToolDefinition("view", "Read files or list directories.")
+    private let create BuiltinToolDefinition = BuiltinToolDefinition("create", "Create a file.")
+    private let edit BuiltinToolDefinition = BuiltinToolDefinition("edit", "Edit a file using search and replacement.")
+    private let readMemories BuiltinToolDefinition = BuiltinToolDefinition("read_memories", "Read available memories.")
     private let emptySchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}")
 
-    public func Assemble(facts BuiltinToolFacts, applyPatch BuiltinToolDescriptor? = nil) BuiltinToolPlanResult {
+    public func Assemble(facts BuiltinToolFacts, applyPatch BuiltinToolDefinition? = nil) BuiltinToolPlanResult {
         let requested = HashSet[string](StringComparer.Ordinal)
         if facts.RequestedTools.IsDefault { let _ = requested.Add("*") }
         else { requested.UnionWith(facts.RequestedTools) }
-        let tools = ImmutableArray.CreateBuilder[BuiltinToolDescriptor]()
+        let tools = ImmutableArray.CreateBuilder[BuiltinToolDefinition]()
         for row in rows {
             for tool in Materialize(row, facts, applyPatch) {
                 if Requested(tool.Name, requested) { tools.Add(tool) }
@@ -50,31 +53,31 @@ public shared class BuiltinToolPlan {
         let removed = ImmutableArray.CreateBuilder[string]()
         // Fetch is normally eligible; its execution row has not landed yet.
         if facts.Offline && Requested("web_fetch", requested) { removed.Add("web_fetch") }
-        return BuiltinToolPlanResult(ToolOrder.Builtins[BuiltinToolDescriptor](tools,
-            (tool BuiltinToolDescriptor) -> tool.Name), removed.ToImmutable())
+        return BuiltinToolPlanResult(ToolOrder.Builtins[BuiltinToolDefinition](tools,
+            (tool BuiltinToolDefinition) -> tool.Name), removed.ToImmutable())
     }
 
     internal func Materialize(row BuiltinToolRow, facts BuiltinToolFacts,
-                              applyPatch BuiltinToolDescriptor? = nil) IEnumerable[BuiltinToolDescriptor] -> switch row {
-        case BuiltinToolRow.Shell: []BuiltinToolDescriptor{if facts.IsWindows { runPowerShell } else { runBash }}
+                              applyPatch BuiltinToolDefinition? = nil) IEnumerable[BuiltinToolDefinition] -> switch row {
+        case BuiltinToolRow.Shell: []BuiltinToolDefinition{if facts.IsWindows { runPowerShell } else { runBash }}
         case BuiltinToolRow.OtherShells: if facts.IsWindows { powerShellLifecycle } else { bashLifecycle }
-        case BuiltinToolRow.Search: []BuiltinToolDescriptor{if facts.SearchName == "rg" { rg } else { grep }, glob}
+        case BuiltinToolRow.Search: []BuiltinToolDefinition{if facts.SearchName == "rg" { rg } else { grep }, glob}
         case BuiltinToolRow.Editing: if facts.EditingStyle == "apply-patch" && applyPatch != nil {
-            []BuiltinToolDescriptor{ResolveFreeform(applyPatch, facts.CustomTools), view}
-        } else { []BuiltinToolDescriptor{view, create, edit} }
-        default: Array.Empty[BuiltinToolDescriptor]()
+            []BuiltinToolDefinition{ResolveFreeform(applyPatch, facts.CustomTools), view}
+        } else { []BuiltinToolDefinition{view, create, edit} }
+        default: Array.Empty[BuiltinToolDefinition]()
     }
 
     private func Requested(name string, requested HashSet[string]) bool {
-        if requested.Contains(name) || requested.Contains(ToolFilterPrefixes.Builtin + name) { return true }
+        if requested.Contains(name) || requested.Contains("builtin:" + name) { return true }
         if name is "read_memories" or "send_inbox" or "curate_memories" or "read_file" or
             "grep_search" or "file_search" or "semantic_search" { return false }
         let alias = if name == "rg" { "grep" } else if name == "grep" { "rg" } else { nil }
         return requested.Contains("*") || requested.Contains("builtin:*") ||
-            (alias != nil && (requested.Contains(alias) || requested.Contains(ToolFilterPrefixes.Builtin + alias)))
+            (alias != nil && (requested.Contains(alias) || requested.Contains("builtin:" + alias)))
     }
 
-    public func ResolveFreeform(tool BuiltinToolDescriptor, customTools bool) BuiltinToolDescriptor {
+    public func ResolveFreeform(tool BuiltinToolDefinition, customTools bool) BuiltinToolDefinition {
         if !tool.IsCustom || customTools { return tool }
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
@@ -95,16 +98,13 @@ public shared class BuiltinToolPlan {
         return tool with { IsCustom = false, Grammar = nil, InputSchema = schema.RootElement.Clone() }
     }
 
-    private func Descriptor(name string, description string) BuiltinToolDescriptor ->
-        BuiltinToolDescriptor(name, description, false, false)
-
-    private func ShellLifecycle(shell string) []BuiltinToolDescriptor -> []BuiltinToolDescriptor{
-        Descriptor("read_" + shell, "Read output from a shell session."),
-        Descriptor("stop_" + shell, "Stop a shell session."),
-        Descriptor("list_" + shell, "List shell sessions.")
+    private func ShellLifecycle(shell string) []BuiltinToolDefinition -> []BuiltinToolDefinition{
+        BuiltinToolDefinition("read_" + shell, "Read output from a shell session."),
+        BuiltinToolDefinition("stop_" + shell, "Stop a shell session."),
+        BuiltinToolDefinition("list_" + shell, "List shell sessions.")
     }
 
-    public func Serialize(tools IEnumerable[BuiltinToolDescriptor]) JsonElement {
+    public func Serialize(tools IEnumerable[BuiltinToolDefinition]) JsonElement {
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartArray()
@@ -120,7 +120,7 @@ public shared class BuiltinToolPlan {
                     writer.WriteStartObject("format")
                     writer.WriteString("type", "grammar")
                     writer.WriteString("syntax", "lark")
-                    writer.WriteString("definition", metadata.Definition)
+                    writer.WriteString("definition", metadata)
                     writer.WriteEndObject()
                 }
             } else {
@@ -137,7 +137,7 @@ public shared class BuiltinToolPlan {
     }
 }
 
-public shared class ToolOrder {
+internal shared class ToolOrder {
     public func Rank(name string) int32 -> switch name {
         case "bash" or "powershell": 0
         case "read_bash" or "read_powershell": 1

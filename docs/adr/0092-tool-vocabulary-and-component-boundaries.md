@@ -12,8 +12,10 @@ be deterministic; access to files, the network, and clocks belongs to adapters.
 ## Decision
 
 Put tool planning and invocation coordination in the `Galaxy.Runtime.Tools`
-runtime leaf. Keep provider wire codecs in Core. Do not have Core depend on the
-leaf. The initial leaf depends only on the interface string catalog.
+runtime leaf, except for the pure built-in catalog shared through `Galaxy.Base`
+([ADR-0139](0139-builtin-tool-eligibility.md)). Keep provider wire codecs in Core.
+Do not have Core depend on the leaf. The leaf depends only on the interface
+string catalog.
 
 | Component | Boundary |
 | --- | --- |

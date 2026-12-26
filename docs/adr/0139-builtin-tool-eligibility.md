@@ -16,6 +16,11 @@ shell platform, offline mode, resolved model tool variants, and requested names.
 Do not infer a working directory or workspace root. Keep the result on the
 session so a later model choice does not rebuild the tools.
 
+The deterministic built-in catalog and its definition data live in the shared
+base layer. Core supplies session facts and stores the result. Tool invocation
+and effectful adapters stay in the tools leaf; neither Core nor the runtime
+composition project references that leaf.
+
 Use a fixed assembly plan with deferred rows left inert. Resolve model tool
 options through the model catalog. Overlay the local editing defaults on local
 server models, but honor explicit tool overrides. Keep the split editing set

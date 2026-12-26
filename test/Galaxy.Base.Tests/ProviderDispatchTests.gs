@@ -2015,6 +2015,61 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("\"id\":\"\",", true)
+    @InlineData("", false)
+    public async func FinalizedMissingToolIdFailsBeforeAppendOrDispatch(idField string, closeBlock bool) Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"valid\",\"name\":\"read\",\"input\":{}}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n" +
+            "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"tool_use\"," +
+                idField + "\"name\":\"write\",\"input\":{}}}\n\n" +
+            (if closeBlock { "event: content_block_stop\ndata: {\"index\":1}\n\n" } else { "" }) +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let reader = AnthropicAssemblyReader()
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), reader)
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("tool-ids"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let delivery = events.SubscribeBroadcast()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        let failure = Assert.IsType[AttemptOutcome.NonRetryableError](result.Failure.LastAttempt)
+        Assert.Equal("missing_tool_call_id", failure.ResultClass)
+        Assert.Equal("The model returned a tool call without an id.", result.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S05_034), result.Message)
+        Assert.Equal(1, handler.Attempts)
+        Assert.Empty(reader.Dispatched)
+        Assert.Empty(events.ReadConversation().ChatMessages)
+        let reported = List[string]()
+        while delivery.TryRead(out let record) { reported.Add(record.Type) }
+        Assert.Equal[string]([]string{"assistant.turn_start", "model.call_failure", "assistant.turn_end"}, reported)
+    }
+
+    private sealed class AnthropicAssemblyReader : IProviderStreamReader {
+        internal let Dispatched List[string] = List[string]()
+
+        public async func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                                   onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+            using let parser = SseParser()
+            let reducer = AnthropicStreamReducer(attempt.CallId)
+            let _ = await response.ReadWireAsync(parser, frame -> {
+                let _ = reducer.Push(frame)
+                return ValueTask.CompletedTask
+            }, httpToken)
+            let assembly = reducer.Finish()
+            context.Conversation!!.AddRetained(assembly.Completion.Choices[0].Message)
+            for call in assembly.RunnableTools { Dispatched.Add(call.Id) }
+            return ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation)
+        }
+    }
+
+    @Theory
     @InlineData(429, SocketError.ConnectionReset, false, "rate_limit")
     @InlineData(429, SocketError.TimedOut, false, "rate_limit")
     @InlineData(429, SocketError.ConnectionReset, true, "user_abort")

@@ -18,6 +18,7 @@ public shared class StringKeys {
     public let S05_008 string = "S05-008"
     public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
+    public let S05_034 string = "S05-034"
     public let S06_024 string = "S06-024"
     public let S06_062 string = "S06-062"
     public let S06_084 string = "S06-084"
@@ -194,6 +195,7 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
+        StringEntry.Literal(StringKeys.S05_034, "The model returned a tool call without an id."),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",

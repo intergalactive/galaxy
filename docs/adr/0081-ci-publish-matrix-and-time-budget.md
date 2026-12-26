@@ -212,7 +212,7 @@ an R2R archive is present in reduced PR artifacts.
 
 ## Update (2026-12-26): Test cost inventory
 
-Tag xUnit cases that took more than 30 seconds on at least one native
+Tag the 14 xUnit cases that took more than 30 seconds on at least one native
 leg in the [sample PR](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
 [second PR](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
 or [main sample](https://github.com/intergalactive/galaxy/actions/runs/51907762026).

@@ -24,16 +24,20 @@ public class TurnLoopDriverTests {
     @Fact
     public async func ReusesPreparedPromptAndToolsAcrossRunsAtDifferentTimes() Task {
         let clock = ManualTimeProvider()
+        let environment = Dictionary[string, string?]()
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock,
+            knobs: EnvironmentKnobRegistry(LogEnvironment(environment), clock))
         let options = JsonElement.Parse("{\"clientName\":\"test\",\"model\":\"x/sonnet\",\"systemMessage\":{\"content\":\"host content\"}," +
             "\"providers\":[{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
-            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"systemMessage\":{\"content\":\"model content\"}}]}")
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"systemMessage\":{\"content\":" +
+            "[{\"content\":\"model first\",\"isStatic\":true},{\"content\":\"model second\"}]}}]}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
         let route = session.Route!!
         let driver = route.TurnDriver
         let model = ScriptedModelClient(clock, []ModelScript{
-            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil)),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
         })
         let work = Work(model)
         Assert.True(driver.TryEnqueue(work with { InteractionId = "first" }))
@@ -45,7 +49,7 @@ public class TurnLoopDriverTests {
         let first = model.Calls[0].PreparedPrompt!!
         let second = model.Calls[1].PreparedPrompt!!
         Assert.Same(first, second)
-        Assert.EndsWith("model content", first.SystemMessage)
+        Assert.EndsWith("model first\n\nmodel second", first.SystemMessage)
         Assert.DoesNotContain("host content", first.SystemMessage)
         Assert.Empty(first.Tools.EnumerateArray())
         Assert.Equal(Encoding.UTF8.GetBytes(first.Tools.GetRawText()), Encoding.UTF8.GetBytes(second.Tools.GetRawText()))
@@ -64,6 +68,80 @@ public class TurnLoopDriverTests {
         Assert.Equal("second", projected.InteractionId)
         Assert.Equal("test", projected.Metadata.GetValueOrDefault().GetProperty("variables").GetProperty("gitCommitTrailer")
             .GetProperty("clientName").GetString())
+
+        environment["GH_HOST"] = "github.fixture.test"
+        Assert.True(driver.TryEnqueue(work with { InteractionId = "different-host" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let third = model.Calls[2].PreparedPrompt!!
+        Assert.NotEqual(second.Fingerprint, third.Fingerprint)
+        Assert.Equal(second.SystemMessage, third.SystemMessage)
+    }
+
+    @Fact
+    public async func PreparedPromptRedactsBeforeEscapingAndRespondsToNewRegistrations() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
+        let options = JsonElement.Parse("{\"model\":\"x/model<&fixture\",\"coauthor\":{\"login\":\"invalid login\",\"email\":\"bad\"}," +
+            "\"systemMessage\":{\"content\":[{\"content\":\"host first\"},{\"content\":\"host second\"}]}," +
+            "\"providers\":[{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture-key\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"model<&fixture\",\"name\":\"Display name<&fixture\"}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        let driver = route.TurnDriver
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+
+        using let id = process.Redaction.Register("model<&fixture")
+        Assert.True(driver.TryEnqueue(Work(model)))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let first = model.Calls[0].PreparedPrompt!!
+        Assert.Contains("id=\"x/******\"", first.SystemMessage)
+        Assert.Contains("Display name&lt;&amp;fixture", first.SystemMessage)
+        Assert.EndsWith("host first\n\nhost second", first.SystemMessage)
+
+        Assert.True(process.Redaction.AddClientValues([]string{"name<&fixture"}))
+        Assert.True(driver.TryEnqueue(Work(model)))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let second = model.Calls[1].PreparedPrompt!!
+        Assert.NotEqual(first.Fingerprint, second.Fingerprint)
+        Assert.Contains("name=\"Display ******\"", second.SystemMessage)
+        Assert.DoesNotContain("name&lt;&amp;fixture", second.SystemMessage)
+        let records = route.Events.Read(nil, 100).Where(record -> record.Type == "system.message").ToArray()
+        Assert.Equal(2, records.Length)
+        Assert.Equal(first.SystemMessage, records[0].Snapshot().Data.GetProperty("content").GetString())
+        let published = records[1].Snapshot().Data
+        Assert.Equal(second.SystemMessage, published.GetProperty("content").GetString())
+        Assert.False(published.GetProperty("metadata").GetProperty("variables").GetProperty("gitCommitTrailer")
+            .TryGetProperty("coauthor", out _))
+    }
+
+    @Fact
+    public async func PreparedPromptUsesTheSameAvailableDefaultOfferingAsInference() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(offline: true, offlineAllowedHosts: []string{"second.invalid"}),
+            clock: clock, knobs: EmptyKnobs(clock))
+        let options = JsonElement.Parse("{\"providers\":[" +
+            "{\"name\":\"first\",\"type\":\"anthropic\",\"baseUrl\":\"https://first.invalid\",\"apiKey\":\"first-fixture-key\"}," +
+            "{\"name\":\"second\",\"type\":\"anthropic\",\"baseUrl\":\"https://second.invalid\",\"apiKey\":\"second-fixture-key\"}]," +
+            "\"models\":[{\"provider\":\"first\",\"id\":\"claude-sonnet-5.5\",\"name\":\"Unavailable default\"," +
+            "\"systemMessage\":{\"content\":\"wrong offering\"}},{\"provider\":\"second\",\"id\":\"claude-sonnet-5.5\"," +
+            "\"name\":\"Available default\",\"systemMessage\":{\"content\":\"right offering\"}}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        Assert.Equal("default", session.ModelSelection.Source)
+        Assert.Null(session.Providers.ResolveModel("claude-sonnet-5.5"))
+        using let turn = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        Assert.Equal("second", turn.Model.Provider!!.Id)
+        let driver = session.Route!!.TurnDriver
+        let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(driver.TryEnqueue(Work(model)))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let prompt = model.Calls[0].PreparedPrompt!!.SystemMessage
+        Assert.Contains("name=\"Available default\"", prompt)
+        Assert.EndsWith("right offering", prompt)
     }
 
     @Fact

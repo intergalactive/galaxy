@@ -6,6 +6,7 @@ import Galaxy.Conformance.Patterns
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -247,7 +248,7 @@ public class EventSubscriptionTests {
             let inputs = JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"}," +
                 "\"variables\":{\"gitCommitTrailer\":" +
                 "{\"sessionId\":\"subscriptions\",\"clientName\":\"test\"}}}")
-            let driver = TurnLoopDriver(core, cancellation, clock, _ -> inputs)
+            let driver = TurnLoopDriver(core, cancellation, clock, _ -> PromptCapture(inputs))
             let model = ScriptedModelClient(clock, []ModelScript{
                 ModelScript(AttemptOutcome.ContinuationAdded(nil)),
                 ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))

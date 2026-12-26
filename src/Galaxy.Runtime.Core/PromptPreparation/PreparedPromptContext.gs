@@ -1,5 +1,7 @@
 package Galaxy.Runtime.Core.PromptPreparation
 
+import Galaxy.Base.Protocol
+import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Prompts
 import System
@@ -18,18 +20,24 @@ internal data class PreparedPromptContext(Fingerprint string, SystemMessage stri
             .WithInteractionId(interactionId).WithMetadata(SystemMessageMetadataBuilder().WithVariables(Variables))
 }
 
+internal data class PromptCapture(Document JsonElement, Redaction MatcherSnapshot? = nil)
+
 internal sealed class PreparedPromptCache {
     private let gate object = Object()
     private var prepared PreparedPromptContext? = nil
 
-    internal func Prepare(inputs JsonElement) PreparedPromptContext {
-        let fingerprint = Fingerprint(inputs)
+    internal func Prepare(capture PromptCapture) PreparedPromptContext {
+        let inputs = capture.Document
+        let redaction = capture.Redaction
+        let fingerprint = Fingerprint(inputs, redaction)
         lock gate {
             if let previous = prepared {
                 if previous.Fingerprint == fingerprint { return previous }
             }
-            let prompt = SystemPromptAssembler.Assemble(SystemPromptInput.Parse(inputs.GetProperty("assembler")))
-            let next = PreparedPromptContext(fingerprint, prompt.SystemMessage, JsonElement.Parse("[]"),
+            let assembler = SafeAssembler(inputs.GetProperty("assembler"), redaction)
+            let prompt = SystemPromptAssembler.Assemble(SystemPromptInput.Parse(assembler))
+            let safe = redaction?.RedactText(prompt.SystemMessage, true) ?? prompt.SystemMessage
+            let next = PreparedPromptContext(fingerprint, safe, JsonElement.Parse("[]"),
                 inputs.GetProperty("variables").Clone())
             prepared = next
             return next
@@ -37,12 +45,41 @@ internal sealed class PreparedPromptCache {
     }
 
     shared {
-        internal func Fingerprint(value JsonElement) string {
+        // The input values keep the wire limit; wrapping them in a fingerprint document adds levels.
+        internal const MaxDocumentDepth int32 = Limits.MaxJsonNestingDepth + 4
+
+        internal func Fingerprint(value JsonElement, redaction MatcherSnapshot? = nil) string {
             let buffer = ArrayBufferWriter[uint8]()
-            using let writer = Utf8JsonWriter(buffer)
-            WriteCanonical(writer, value)
+            using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: MaxDocumentDepth})
+            if redaction != nil {
+                writer.WriteStartObject()
+                writer.WriteNumber("clientCount", redaction.Client.Count)
+                writer.WritePropertyName("inputs")
+                WriteCanonical(writer, value)
+                writer.WriteNumber("rotationVersion", redaction.RotationVersion)
+                writer.WriteEndObject()
+            } else {
+                WriteCanonical(writer, value)
+            }
             writer.Flush()
             return "sha256:" + Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan))
+        }
+
+        private func SafeAssembler(value JsonElement, redaction MatcherSnapshot?) JsonElement {
+            if redaction == nil { return value }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: MaxDocumentDepth})
+            writer.WriteStartObject()
+            for field in value.EnumerateObject() {
+                writer.WritePropertyName(field.Name)
+                // Match decoded dynamic input before normalization or XML escaping can split a secret.
+                if field.Value.ValueKind == JsonValueKind.String {
+                    writer.WriteStringValue(redaction.RedactText(field.Value.GetString()!!, true))
+                } else { field.Value.WriteTo(writer) }
+            }
+            writer.WriteEndObject()
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: MaxDocumentDepth})
         }
 
         private func WriteCanonical(writer Utf8JsonWriter, value JsonElement) {

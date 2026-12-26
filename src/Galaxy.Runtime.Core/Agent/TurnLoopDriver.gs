@@ -45,7 +45,7 @@ internal abstract class QueueDrainResult {
 }
 
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
-                                    promptInputs Func[TurnRunWork, JsonElement]? = nil) {
+                                    promptInputs Func[TurnRunWork, PromptCapture]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -130,8 +130,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var number = work.Config.FirstTurn
         var state = work.Continuation
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
-        let prompt = if let capture = promptInputs { promptCache.Prepare(capture(work)) } else { nil }
-        if prompt != nil { await EmitAsync(writer, prompt.Event(work.InteractionId), work.AgentId).ConfigureAwait(false) }
+        var prompt = if let capture = promptInputs { promptCache.Prepare(capture(work)) } else { nil }
+        if prompt != nil {
+            let recorded = await EmitAsync(writer, prompt.Event(work.InteractionId), work.AgentId).ConfigureAwait(false)
+            let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
+            // Event filtering may have observed a newer registration than preparation did.
+            if published != prompt.SystemMessage { prompt = prompt with { SystemMessage = published } }
+        }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
             let context = TurnAttemptContext(id, work.Config, state, phase, conversation,

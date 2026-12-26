@@ -153,11 +153,7 @@ public class RedactionFilter {
 
     private func RedactText(text string, scanTokens bool) string {
         ArgumentNullException.ThrowIfNull(text)
-        try {
-            return Snapshot().Redact(text, MatchBudget(), scanTokens)
-        } catch (RedactionLimitException) {
-            return RedactionFilter.Marker
-        }
+        return Snapshot().RedactText(text, scanTokens)
     }
 
     public func RedactJson(json string, trustedBase64Paths IEnumerable[string]? = nil) string {
@@ -274,7 +270,7 @@ public class RedactionFilter {
         lock gate {
             Prune(clock.GetUtcNow())
             if clientIndex.Count == clients.Count && rotatingIndex != nil {
-                return MatcherSnapshot(clientIndex, rotatingIndex!!)
+                return MatcherSnapshot(clientIndex, rotatingIndex!!, rotationVersion)
             }
             return nil
         }
@@ -364,7 +360,7 @@ public class RedactionFilter {
                     rotatingIndex = rotating
                 }
             }
-            return MatcherSnapshot(client, rotating)
+            return MatcherSnapshot(client, rotating, version)
         }
     }
 }

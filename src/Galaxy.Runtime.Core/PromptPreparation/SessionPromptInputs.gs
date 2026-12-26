@@ -1,10 +1,11 @@
 package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base
-import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Linq
 import System.Text.Json
@@ -12,20 +13,19 @@ import System.Text.Json.Nodes
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
                                         readKnob Func[string, string?]) {
-    private let promptOptions JsonElement = SelectOptions(options)
+    private let config JsonElement = CopyOption(options, "systemMessage")
+    private let requestedTools JsonElement = CopyOption(options, "requestedTools")
     private let externalToolsDigest string? = Digest(Member(options, "tools"))
     private let features SessionCreateFeatures = SessionCreate.ReadFeatures(if options.ValueKind == JsonValueKind.Object {
         options
     } else { JsonElement.Parse("{}") })
 
-    internal func Capture(work TurnRunWork) JsonElement {
+    internal func Capture(work TurnRunWork) PromptCapture {
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
-        let effectiveId = work.Config.Model ?? selected?.SelectionId
-        let model = if let id = effectiveId { owner.Providers.ResolveModel(id) } else { nil }
-        let effective = model?.Identity ?? (if selected?.SelectionId == effectiveId { selected } else { nil })
+        let effective = if selected != nil { owner.Providers.BindModel(selected) } else { nil }
+        let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
         let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
-        let config = Member(promptOptions, "systemMessage")
         let providerConfig = model?.SystemMessage ?? default(JsonElement)
         let windows = OperatingSystem.IsWindows()
         let assembler = JsonObject()
@@ -34,7 +34,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         assembler["osType"] = JsonValue.Create(if windows { "windows" } else if OperatingSystem.IsMacOS() { "macos" } else { "linux" })
         assembler["isWindows"] = JsonValue.Create(windows)
         assembler["additionalDirectories"] = Strings(owner.Engine.PromptAdditionalDirectories)
-        assembler["modelId"] = JsonValue.Create(effectiveId)
+        assembler["modelId"] = JsonValue.Create(effective?.SelectionId)
         assembler["modelPolicyId"] = JsonValue.Create(effective?.BehaviorId)
         assembler["modelDisplayName"] = JsonValue.Create(model?.Entry.Name)
         assembler["hasInteractiveMode"] = JsonValue.Create(features.Capabilities.Contains("interactive-mode"))
@@ -43,22 +43,14 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let effectiveConfig = if providerConfig.ValueKind == JsonValueKind.Object { providerConfig } else { config }
         let appendMode = EventEmissionFields.Text(effectiveConfig, "mode")
         if appendMode == nil || appendMode == "append" {
-            let content = Member(effectiveConfig, "content")
-            if content.ValueKind == JsonValueKind.String { assembler["systemMessageContent"] = Node(content) }
+            if let content = AppendText(Member(effectiveConfig, "content")) {
+                assembler["systemMessageContent"] = JsonValue.Create(content)
+            }
         }
 
         let trailer = JsonObject()
         trailer["sessionId"] = JsonValue.Create(session.Key.Id)
         if let name = session.Identity.CreatingClientName { trailer["clientName"] = JsonValue.Create(name) }
-        let identity = Member(promptOptions, "coauthor")
-        if let login = EventEmissionFields.Text(identity, "login") {
-            if let email = EventEmissionFields.Text(identity, "email") {
-                let coauthor = JsonObject()
-                coauthor["login"] = JsonValue.Create(login)
-                coauthor["email"] = JsonValue.Create(email)
-                trailer["coauthor"] = coauthor
-            }
-        }
         let settings = JsonObject()
         for field in owner.Settings.Values { settings[field.Key] = Node(field.Value) }
         let flags = JsonObject()
@@ -88,19 +80,25 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["effectiveModel"] = Model(effective)
         document["models"] = models
         document["settings"] = settings
+        document["modelFamily"] = JsonValue.Create(owner.Settings.ModelFamily)
         document["featureFlags"] = flags
         document["capabilities"] = Strings(features.Capabilities.Distinct(StringComparer.Ordinal).OrderBy(name -> name, StringComparer.Ordinal))
         document["ambient"] = Node(features.Ambient)
         document["allowTools"] = Strings(tools.Available)
         document["denyTools"] = Strings(tools.Excluded)
-        document["requestedTools"] = Node(Member(promptOptions, "requestedTools"))
+        document["requestedTools"] = Node(requestedTools)
         document["externalToolsDigest"] = JsonValue.Create(externalToolsDigest)
         document["systemMessageConfig"] = Node(config)
         document["providerSystemMessageConfig"] = Node(providerConfig)
         document["skipCustomInstructions"] = JsonValue.Create(session.Settings.SkipCustomInstructions)
         document["configSources"] = configSources
         document["environment"] = EnvironmentInputs(windows, readKnob)
-        return JsonElement.Parse(document.ToJsonString())
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth})
+        document.WriteTo(writer)
+        writer.Flush()
+        return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), owner.Engine.Process.Redaction.Snapshot())
     }
 
     shared {
@@ -116,13 +114,20 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         private func Digest(value JsonElement) string? ->
             if value.ValueKind == JsonValueKind.Undefined { nil } else { PreparedPromptCache.Fingerprint(value) }
 
-        private func SelectOptions(options JsonElement) JsonElement {
-            let result = JsonObject()
-            for name in []string{"systemMessage", "coauthor", "requestedTools"} {
-                let field = Member(options, name)
-                if field.ValueKind != JsonValueKind.Undefined { result[name] = Node(field) }
+        private func AppendText(value JsonElement) string? {
+            if value.ValueKind == JsonValueKind.String { return value.GetString() }
+            if value.ValueKind != JsonValueKind.Array { return nil }
+            let blocks = List[string]()
+            for block in value.EnumerateArray() {
+                let text = Member(block, "content")
+                if text.ValueKind == JsonValueKind.String { blocks.Add(text.GetString()!!) }
             }
-            return JsonElement.Parse(result.ToJsonString())
+            return string.Join("\n\n", blocks)
+        }
+
+        private func CopyOption(options JsonElement, name string) JsonElement {
+            let value = Member(options, name)
+            return if value.ValueKind == JsonValueKind.Undefined { value } else { value.Clone() }
         }
 
         private func Member(value JsonElement, name string) JsonElement ->
@@ -130,7 +135,9 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             else { default(JsonElement) }
 
         private func Node(value JsonElement) JsonNode? ->
-            if value.ValueKind == JsonValueKind.Undefined { nil } else { JsonNode.Parse(value.GetRawText()) }
+            if value.ValueKind == JsonValueKind.Undefined { nil } else {
+                JsonNode.Parse(value.GetRawText(), documentOptions: JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            }
 
         private func Strings(values IEnumerable[string]) JsonArray {
             let result = JsonArray()
@@ -142,6 +149,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             if value == nil { return nil }
             let result = JsonObject()
             result["selectionId"] = JsonValue.Create(value.SelectionId)
+            result["catalogSelectionId"] = JsonValue.Create(value.CatalogSelectionId)
             result["behaviorId"] = JsonValue.Create(value.BehaviorId)
             result["wireModel"] = JsonValue.Create(value.WireModel)
             result["providerId"] = JsonValue.Create(value.Provider?.Id)

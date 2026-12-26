@@ -16,15 +16,20 @@ context once per run, not once per model attempt or turn.
   Neither clock nor interaction ID participates in prompt preparation. Input
   capture stays outside the pure assembler boundary.
 - SHA-256 hashes UTF-8 canonical JSON: object keys sort ordinally, array order is
-  retained, and number spellings are normalized without rounding. The cache is
-  owned by the session's turn driver, not keyed by connection or directory.
-- Fingerprint both session and effective per-model prompt configuration. The
-  selected model's configuration takes precedence for supported append text
-  (spec 07 §4.8.2).
+  retained, number spellings are normalized without rounding, and values retain
+  the runtime JSON depth limit. The cache belongs to the session's turn driver.
+- Fingerprint the effective model family and both session and per-model prompt
+  configuration. Resolve the same provider offering as inference. Its config
+  takes precedence for append text (spec 07 §4.8.2). Ordered append blocks are
+  joined with blank lines; cache layout and replace mode remain deferred.
+- Fingerprint the registered redaction set's revision. Redact dynamic values
+  before rendering and use the same safe content for the model and event.
 - Cache the assembled message, empty tool list and recorded variables together.
   Emit a fresh `system.message` after the primary message and before the first
   assistant turn, even on a cache hit. The existing generated event contract
-  and system-context reducer are used without widening the wire shape.
+  and system-context reducer are used without widening the wire shape. Omit
+  `gitCommitTrailer.coauthor` until a validated session option supplies it
+  (spec 18 §10.1).
 
 ## Limits
 

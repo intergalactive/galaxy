@@ -229,7 +229,7 @@ internal sealed class LiveSession : IDisposable {
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture), queue, drainer, admission)
+                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

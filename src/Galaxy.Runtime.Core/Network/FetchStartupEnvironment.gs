@@ -20,8 +20,7 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
         private let names []string = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
             EnvironmentKnobRegistry.SystemProxyName,
             "SSL_CERT_DIR", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE",
-            EnvironmentKnobRegistry.NativeHttpTimeoutName, EnvironmentKnobRegistry.LlmResponseMaxBytesName, "TERM_PROGRAM",
-            EnvironmentKnobRegistry.ThinkingDisplayUpdatesName}
+            EnvironmentKnobRegistry.NativeHttpTimeoutName, EnvironmentKnobRegistry.LlmResponseMaxBytesName, "TERM_PROGRAM"}
 
         internal func Capture(registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string],
                               windows bool, startup IReadOnlyDictionary[string, string?]? = nil)
@@ -65,7 +64,6 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
             if key == EnvironmentKnobRegistry.NativeHttpTimeoutName { return registry.ReadNativeHttpTimeout() }
             if key == EnvironmentKnobRegistry.LlmResponseMaxBytesName { return registry.ReadLlmResponseMaxBytes() }
             if key == "TERM_PROGRAM" { return registry.ReadTermProgram() }
-            if key == EnvironmentKnobRegistry.ThinkingDisplayUpdatesName { return registry.ReadThinkingDisplayUpdates() }
             return registry.ReadFetchEnvironment(key)
         }
     }

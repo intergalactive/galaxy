@@ -78,7 +78,6 @@ public class EnvironmentKnobRegistry {
     internal const SystemProxyName string = "GALAXY_SYSTEM_PROXY"
     internal const NativeHttpTimeoutName string = "GALAXY_NATIVE_HTTP_TIMEOUT_MS"
     internal const LlmResponseMaxBytesName string = "GALAXY_LLM_RESPONSE_MAX_BYTES"
-    internal const ThinkingDisplayUpdatesName string = "THINKING_DISPLAY_UPDATES"
 
     shared {
         internal func IsEnabledValue(value string?) bool -> value == "1" || value == "true"
@@ -152,9 +151,6 @@ public class EnvironmentKnobRegistry {
         private let termProgram EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "TERM_PROGRAM", "unset", "Optional terminal identification for provider User-Agent metadata."
         )
-        private let thinkingDisplayUpdates EnvironmentKnobDefinition = EnvironmentKnobDefinition(
-            ThinkingDisplayUpdatesName, "off", "The values '1' and 'true' enable Anthropic progress-update display."
-        )
         private let localServerPath EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "LLAMACPP_SERVER_PATH", "unset", "Path to the managed llama-server binary."
         )
@@ -199,7 +195,7 @@ public class EnvironmentKnobRegistry {
                 httpsProxy, httpProxy, noProxy, systemProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
                 tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
                 backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
-                disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, thinkingDisplayUpdates, testClock}
+                disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, testClock}
         ).AddRange(toolKnobs)
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
@@ -288,8 +284,6 @@ public class EnvironmentKnobRegistry {
     internal func ReadLlmResponseMaxBytes() string? -> ReadExact(llmResponseMaxBytes.Name, "ReadLlmResponseMaxBytes")
 
     internal func ReadTermProgram() string? -> ReadExact(termProgram.Name, "ReadTermProgram")
-
-    internal func ReadThinkingDisplayUpdates() string? -> ReadExact(thinkingDisplayUpdates.Name, "ReadThinkingDisplayUpdates")
 
     internal func ReadFetchEnvironment(name string) string? {
         if GetDefinition(name).Qualifier != EnvironmentKnobQualifier.StandardNetwork {

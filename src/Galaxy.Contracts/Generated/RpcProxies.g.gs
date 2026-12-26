@@ -68,6 +68,24 @@ internal class InternalServerRpcProxy {
     internal init(transport IContractRpcTransport) {
         this.transport = transport
     }
+
+    @Experimental("GALAXY0001")
+    internal func FeatureFlagsListMetadataAsync(parameters FeatureFlagsListMetadataParams, token CancellationToken) Task[FeatureFlagsListMetadataResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.FeatureFlagsListMetadataParams)
+        return ContractWire.RequestAsync(transport, "featureFlags.listMetadata", payload, RpcJsonContext.Default.FeatureFlagsListMetadataResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    internal func FeatureFlagsResolveAsync(parameters FeatureFlagsResolveParams, token CancellationToken) Task[FeatureFlagsResolveResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.FeatureFlagsResolveParams)
+        return ContractWire.RequestAsync(transport, "featureFlags.resolve", payload, RpcJsonContext.Default.FeatureFlagsResolveResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    internal func FeatureFlagsResolveStartupGatesAsync(parameters FeatureFlagsResolveStartupGatesParams, token CancellationToken) Task[FeatureFlagsResolveStartupGatesResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.FeatureFlagsResolveStartupGatesParams)
+        return ContractWire.RequestAsync(transport, "featureFlags.resolveStartupGates", payload, RpcJsonContext.Default.FeatureFlagsResolveStartupGatesResult, token)
+    }
 }
 
 public class SessionRpcProxy {
@@ -76,6 +94,27 @@ public class SessionRpcProxy {
     public init(transport IContractRpcTransport, sessionId string) {
         this.transport = transport
         this.sessionId = sessionId
+    }
+
+    @Experimental("GALAXY0001")
+    public func FeatureFlagsConfigureAsync(parameters SessionFeatureFlagsConfigureParams, token CancellationToken) Task[SessionFeatureFlagsConfigureResult] {
+        let bound = SessionFeatureFlagsConfigureParams{SessionId: sessionId, Overrides: parameters.Overrides}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionFeatureFlagsConfigureParams)
+        return ContractWire.RequestAsync(transport, "session.featureFlags.configure", payload, RpcJsonContext.Default.SessionFeatureFlagsConfigureResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func FeatureFlagsReadAsync(parameters SessionFeatureFlagsReadParams, token CancellationToken) Task[SessionFeatureFlagsReadResult] {
+        let bound = SessionFeatureFlagsReadParams{SessionId: sessionId, Revision: parameters.Revision}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionFeatureFlagsReadParams)
+        return ContractWire.RequestAsync(transport, "session.featureFlags.read", payload, RpcJsonContext.Default.SessionFeatureFlagsReadResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func FeatureFlagsUpdateAsync(parameters SessionFeatureFlagsUpdateParams, token CancellationToken) Task[SessionFeatureFlagsUpdateResult] {
+        let bound = SessionFeatureFlagsUpdateParams{SessionId: sessionId, Overrides: parameters.Overrides}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionFeatureFlagsUpdateParams)
+        return ContractWire.RequestAsync(transport, "session.featureFlags.update", payload, RpcJsonContext.Default.SessionFeatureFlagsUpdateResult, token)
     }
 
     @Experimental("GALAXY0001")

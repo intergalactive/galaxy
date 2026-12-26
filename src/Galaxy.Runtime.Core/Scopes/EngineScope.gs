@@ -33,7 +33,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
-    private let thinkingDisplayUpdates bool?
     internal let RuntimeSettings SettingsSnapshot
     internal let ManagedPolicySources ImmutableArray[(string?, string)]
     private let settingsResolution SettingsResolution
@@ -60,6 +59,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal var IsPublished bool = false
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
+    internal let SessionFlags SessionFeatureFlagRegistry = SessionFeatureFlagRegistry()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
     internal let Routes SessionRoutingRegistry
     internal let Connections WeakConnectionIndex = WeakConnectionIndex()
@@ -136,7 +136,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  thinkingDisplayUpdates bool?, secrets RuntimeSecrets, execution ExecutionRouter, knobs EnvironmentKnobRegistry) {
+                  secrets RuntimeSecrets, execution ExecutionRouter, knobs EnvironmentKnobRegistry) {
         Process = process
         Knobs = knobs
         Fetch = fetch
@@ -156,7 +156,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
         if environment != nil { Environment.SetOrThrow(environment) }
         ProviderGates = providerGates
-        this.thinkingDisplayUpdates = thinkingDisplayUpdates
         this.settingsResolution = settingsResolution
         providerConfigSources = launch.ConfigSources.Select(path -> Path.GetFullPath(path)).ToImmutableArray()
         PromptAdditionalDirectories = launch.AdditionalDirectories
@@ -301,7 +300,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         })
     }
 
-    internal func OpenSession(caller CancellationToken, isExperimentalMode bool = false,
+    internal func ResolveFeatureFlags(isExperimentalMode bool?, hostBase IReadOnlyDictionary[string, bool]?,
+                                      settings SettingsSnapshot, overlay IReadOnlyDictionary[string, bool]?,
+                                      overrides IReadOnlyDictionary[string, bool]?) SessionFeatureFlags ->
+        FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode ?? settingsResolution.NamedExperimental, hostBase,
+            FeatureFlagResolver.CombineSettings(settings, overlay), overrides)
+
+    internal func OpenSession(caller CancellationToken, isExperimentalMode bool? = nil,
                               hostBase IReadOnlyDictionary[string, bool]? = nil,
                               settings IReadOnlyDictionary[string, bool]? = nil,
                               overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
@@ -333,8 +338,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let safeOptions = if let options = settingsOptions { WithoutProviderOptions(options) } else { nil }
             settingsResolution.Resolve(repo, safeOptions, clientManagedSettings, enforceManagedModelDefaults)
         }
-        let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
-            FeatureFlagResolver.CombineSettings(resolved, settings), overrides, thinkingDisplayUpdates)
+        let flags = ResolveFeatureFlags(isExperimentalMode, hostBase, resolved, settings, overrides)
         var plan ProviderConfiguration? = nil
         var registry ProviderRegistry? = nil
         let warnings = List[string]()

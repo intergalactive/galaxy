@@ -71,6 +71,97 @@ public class ProviderDispatchTests {
         Assert.DoesNotContain("fixture-private-fragment", sent.Body)
     }
 
+    @Fact
+    public async func DispatchedRequestUsesRedactedPreparedPromptAndFrozenFlags() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let secret = process.Redaction.Register("dispatch-fixture-secret")
+        let options = JsonElement.Parse(
+            "{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}," +
+            "\"model\":\"claude-fable-5.1\",\"systemMessage\":{\"content\":\"dispatch prompt dispatch-fixture-secret\"}}")
+        let initial = Dictionary[string, bool]{["THINKING_DISPLAY_UPDATES"] = true}
+        await using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, overrides: initial)
+        let route = session.Route!!
+        using let listener = route.Events.Listen(record -> {
+            if record.Type == "system.message" {
+                let _ = session.FeatureFlags.ApplyOverrides(Dictionary[string, bool]{["THINKING_DISPLAY_UPDATES"] = false})
+            }
+        })
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let converter = AnthropicConverter(_ -> throw NotSupportedException())
+        let stages = List[ModelRequestStep]()
+        let hooks = ModelRequestHooks(Observe: stages.Add)
+        let client = ProviderModelClient(fetch, session.Providers, _ -> converter,
+            _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader(), hooks)
+        Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())))
+        let result = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(result.Runs))
+        Assert.Contains(ModelRequestStep.Dispatch, stages)
+        Assert.False(session.FeatureFlags.IsEnabled("THINKING_DISPLAY_UPDATES"))
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        let prompt = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "system.message"))
+            .Snapshot().Data.GetProperty("content").GetString()!!
+        Assert.EndsWith("dispatch prompt ******", prompt)
+        Assert.Contains(wire.GetProperty("system").EnumerateArray(), block -> block.GetProperty("text").GetString() == prompt)
+        Assert.DoesNotContain("dispatch-fixture-secret", wire.GetRawText())
+        Assert.Equal("updates", wire.GetProperty("thinking").GetProperty("display").GetString())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func InFlightModelRunKeepsItsFlagSnapshotAfterUpdate(named bool) Task {
+        let clock = ManualTimeProvider()
+        await using let engine = ProcessScope(FeatureRegistrationCatalog.CreateRegistry()).OpenEngine(LaunchConfiguration(), clock: clock)
+        using let connection = engine.OpenDirectConnection()
+        let options = JsonElement.Parse(if named {
+            "{\"model\":\"custom/opus\",\"providers\":[{\"name\":\"custom\",\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"custom\",\"id\":\"opus\",\"modelId\":\"claude-opus-5.5\"," +
+            "\"capabilities\":{\"supports\":{\"adaptive_thinking\":false}}}]}"
+        } else {
+            "{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}"
+        })
+        let initial = Dictionary[string, bool]{["THINKING_DISPLAY_UPDATES"] = true}
+        await using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, overrides: initial)
+        let delay = ModelStep.Delay(TimeSpan.FromSeconds(1))
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ContinuationAdded(nil), []ModelStep{delay}),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        using let runningCancellation = session.TurnCancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        let pending = session.Route!!.TurnDriver.RunAsync(work, runningCancellation)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
+        let first = model.Calls[0]
+        let snapshot = first.FlagSnapshot!!
+        let prompt = first.PreparedPrompt!!
+        using let running = engine.Fetch.CreateProviderTurn(session.Providers, first.BoundModel!!, _ -> RecordingConverter(), snapshot)
+        Assert.True(running.Policy.Reasoning.Anthropic.DisplayUpdates)
+        if named { Assert.Equal(AdaptiveThinking.Unsupported, running.Policy.Reasoning.Anthropic.Adaptive) }
+
+        let update = JsonElement.Parse("{\"overrides\":{\"THINKING_DISPLAY_UPDATES\":false}}")
+        let dispatched = Assert.IsType[NativeResult](connection.Dispatch("session.featureFlags.update", update, session, CancellationToken.None))
+        let _ = await dispatched.Response.WaitAsync(TestLiveness.Watchdog)
+        clock.Advance(TimeSpan.FromSeconds(1))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.Equal(2, model.Calls.Length)
+        let second = model.Calls[1]
+        Assert.Same(snapshot, second.FlagSnapshot)
+        Assert.Same(prompt, second.PreparedPrompt)
+        Assert.Equal(first.BoundModel, second.BoundModel)
+        using let followUp = engine.Fetch.CreateProviderTurn(session.Providers, second.BoundModel!!,
+            _ -> RecordingConverter(), second.FlagSnapshot)
+        Assert.True(followUp.Policy.Reasoning.Anthropic.DisplayUpdates)
+
+        let provider = session.Providers.Resolve(session.ModelSelection.RequireIdentity().Provider!!)
+        Assert.False(provider.Configuration.ResolvePolicy("claude-opus-5.5", nil).Reasoning.Anthropic.DisplayUpdates)
+        using let next = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection, _ -> RecordingConverter())
+        Assert.False(next.Policy.Reasoning.Anthropic.DisplayUpdates)
+        Assert.True(running.Policy.Reasoning.Anthropic.DisplayUpdates)
+    }
+
     @Theory
     @InlineData(false, nil)
     @InlineData(true, nil)
@@ -934,7 +1025,7 @@ public class ProviderDispatchTests {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
-        let flags = SessionFeatureFlags(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", updates))
+        let flags = SessionFeatureFlags(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", updates), nil)
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"}, flags: flags)
         let openTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/$id", id, id, nil,
             _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)

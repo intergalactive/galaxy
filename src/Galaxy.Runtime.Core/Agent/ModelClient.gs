@@ -20,7 +20,7 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        CallId string? = nil, PreparedPrompt PreparedPromptContext? = nil,
                                        BoundModel ModelIdentity? = nil, ModelTurn ModelTurnScope? = nil,
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
-                                       Origin ModelCallOrigin? = nil) {
+                                       Origin ModelCallOrigin? = nil, FlagSnapshot FeatureFlagSnapshot? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -49,7 +49,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                               request Func[TurnAttemptContext, JsonElement], reader IProviderStreamReader? = nil,
                               hooks ModelRequestHooks? = nil) {
         init((context TurnAttemptContext) -> fetch.CreateProviderTurn(providers, context.BoundModel ??
-            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter), request, reader, hooks, true)
+            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter,
+            context.FlagSnapshot), request, reader, hooks, true)
     }
 
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],

@@ -10,6 +10,8 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
                                         normalizeFlags Func[JsonElement, JsonElement]) {
     private let baseline SettingsSnapshot = ReadPolicy(machine, "machine")
 
+    internal prop NamedExperimental bool -> user.Get("experimental")?.ValueKind == JsonValueKind.True
+
     internal prop NamedModel string? {
         get {
             guard let model = user.Get("model") else { return nil }

@@ -303,7 +303,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     cancellation RunCancellation, writer SessionEventCore.RunWriter) Task[AttemptResult] {
         let attempt = await DispatchAsync(work, context, cancellation).ConfigureAwait(false)
         if attempt.Skipped { return attempt }
-        let failure = FailureEvent(work, attempt.Result.Outcome, attempt)
+        let outcome = if attempt.ProviderDispatched { attempt.Result.Outcome }
+            else { ApplyAbort(context, cancellation, attempt.Result.Outcome) }
+        let failure = FailureEvent(work, outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
         let reported = attempt with { FailureReported = failure != nil }
         if let finish = work.FinishAttempt {

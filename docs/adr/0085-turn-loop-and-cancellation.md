@@ -42,8 +42,10 @@ finish before the attempt finished recording its effects.
   visible when cancellation is observed counts even if the response
   consumer has not resumed.
   Without dispatch evidence, cancellation does not emit
-  `model.call_failure`. Connection and configuration failures still
-  emit the event even when no request bytes were written.
+  `model.call_failure`. If a main abort is already requested, it takes
+  precedence over failure reporting for an undispatched attempt. Otherwise
+  connection and configuration failures still emit the event even when no
+  request bytes were written.
 - A run starts at turn zero, or at the supplied previous turn count plus
   one. Emit a durable start and exactly one durable end per started turn;
   report failure before the end and settle after it. An abort during

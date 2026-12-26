@@ -1606,6 +1606,49 @@ public class ProviderDispatchTests {
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func InvalidAnthropicForcedToolChoiceReportsFailureOnlyWithoutRunAbort(abort bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("forced-tool-choice"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let records = events.SubscribeRecorded()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> {
+            if abort { run.RequestCancellation() }
+            return JsonElement.Parse("{\"tool_choice\":\"required\"}")
+        }, FailingReader())
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let limit = TimeSpan.FromSeconds(10)
+        let result = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run).WaitAsync(limit))
+        Assert.Equal(0, handler.Attempts)
+        await events.DrainAsync().WaitAsync(limit)
+        let failures = List[RecordedSessionEvent]()
+        while records.Reader.TryRead(out let record) {
+            if record.Type == "model.call_failure" { failures.Add(record) }
+        }
+        if abort {
+            let failed = Assert.IsType[FailedRun.AbortedRun](result.Failure)
+            let outcome = Assert.IsType[AttemptOutcome.UserAbort](failed.LastAttempt)
+            Assert.Equal(TurnCancellationSource.Main, outcome.Source)
+            Assert.Empty(failures)
+        } else {
+            let failed = Assert.IsType[FailedRun.InternalRunError](result.Failure)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](failed.LastAttempt)
+            let expected = InterfaceStrings.Format(StringKeys.S06_093)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal(expected, outcome.Message)
+            Assert.Equal(expected, Assert.Single(failures).Snapshot().Data.GetProperty("errorMessage").GetString())
+        }
+    }
+
     @Fact
     public async func RunAbortDuringCredentialAcquisitionDoesNotReportProviderFailure() Task {
         let fixture = CommandFixture("cancelled")

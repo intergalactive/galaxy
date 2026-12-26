@@ -1,6 +1,7 @@
 package Galaxy.Architecture.Metadata
 
 import System
+import System.Collections.Frozen
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Reflection.Metadata
@@ -100,9 +101,26 @@ public class CallInfo {
 // with concrete generic argument substitution and without assembly-name prefixes.
 public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, GenericTypeContext] {
     private let assembly ManagedAssembly
+    private let readonlyFields Lazy[FrozenDictionary[(string, string), bool]]
 
     public init(assembly ManagedAssembly) {
         this.assembly = assembly
+        readonlyFields = Lazy[FrozenDictionary[(string, string), bool]](IndexFieldMutability)
+    }
+
+    private func IndexFieldMutability() FrozenDictionary[(string, string), bool] {
+        let reader = assembly.Metadata
+        let fields = Dictionary[(string, string), bool]()
+        for typeHandle in reader.TypeDefinitions {
+            let typeDef = reader.GetTypeDefinition(typeHandle)
+            let owner = assembly.TypeName(typeDef)
+            for fieldHandle in typeDef.GetFields() {
+                let field = reader.GetFieldDefinition(fieldHandle)
+                let _ = fields.TryAdd((owner, reader.GetString(field.Name)),
+                    (field.Attributes & System.Reflection.FieldAttributes.InitOnly) != 0)
+            }
+        }
+        return FrozenDictionary.ToFrozenDictionary[(string, string), bool](fields)
     }
 
     public func ResolveType(handle EntityHandle) ResolvedType {
@@ -218,20 +236,7 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
            !field.OwnerIdentity.StartsWith("${field.OwnerType}<", StringComparison.Ordinal) {
             return false
         }
-        let reader = assembly.Metadata
-        for typeHandle in reader.TypeDefinitions {
-            let typeDef = reader.GetTypeDefinition(typeHandle)
-            if assembly.TypeName(typeDef) != field.OwnerType {
-                continue
-            }
-            for fieldHandle in typeDef.GetFields() {
-                let def = reader.GetFieldDefinition(fieldHandle)
-                if reader.GetString(def.Name) == field.FieldName {
-                    return (def.Attributes & System.Reflection.FieldAttributes.InitOnly) != 0
-                }
-            }
-        }
-        return false
+        return readonlyFields.Value.TryGetValue((field.OwnerType, field.FieldName), out let isReadOnly) && isReadOnly
     }
 
     public func MapAsyncStateMachines(signatures SignatureNames) Dictionary[string, MethodOrigin] {

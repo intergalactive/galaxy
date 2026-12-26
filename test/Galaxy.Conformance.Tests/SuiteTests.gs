@@ -16,10 +16,10 @@ internal class SuiteFixture : IDisposable {
 
     internal init() {
         let source = Path.Combine(RepoPaths.FindRepoRoot(), "conformance")
-        for dir in []string{"schema", "manifests", "recordings", "scenarios/options"} {
+        for dir in []string{"schema", "manifests", "recordings", "scenarios/options", "coverage", "spec-tables"} {
             let _ = Directory.CreateDirectory(directory.ChildPath(dir))
         }
-        for file in []string{"spec-tables.json", "schema/scenario.schema.json", "schema/manifest.schema.json"} {
+        for file in []string{"spec-tables/baseline.json", "schema/scenario.schema.json", "schema/manifest.schema.json"} {
             File.Copy(Path.Combine(source, file), directory.ChildPath(file))
         }
         for sdk in []string{"dotnet", "python", "typescript"} {
@@ -62,13 +62,69 @@ public class SuiteTests {
     @Fact
     public func CoverageRegenerationPreservesUnitReferencesButNotStaleScenarios() {
         using let fixture = SuiteFixture()
-        let path = Path.Combine(fixture.Root, "coverage.json")
         let reference = "\"01-2-U999\":[\"xunit:Example.ProviderTests.ValidatesConfig\"]"
-        File.WriteAllText(path, "{$reference,\"SDK options validation\":[\"stale-999\"]}")
-        ConformanceSuite(fixture.Root).CheckCoverage(true, false)
+        fixture.Write("coverage/existing.json", "{$reference,\"SDK options validation\":[\"stale-999\"]}")
+        ConformanceSuite(fixture.Root).CheckCoverage(true, false, "new.json")
+        let path = Path.Combine(fixture.Root, "coverage", "existing.json")
         let result = SuiteJson.Read(path)
         Assert.Equal("xunit:Example.ProviderTests.ValidatesConfig", result.GetProperty("01-2-U999")[0].GetString())
         Assert.DoesNotContain("stale-999", result.GetRawText())
+        let added = SuiteJson.Read(Path.Combine(fixture.Root, "coverage", "new.json"))
+        Assert.False(added.TryGetProperty("01-2-U999", out _))
+        Assert.Equal("options-002", added.GetProperty("16 §4.2")[0].GetString())
+    }
+
+    @Fact
+    public func CoverageAndSpecTablesMergeAcrossFragments() {
+        using let fixture = SuiteFixture()
+        fixture.Write("spec-tables/P03.40.json", "{\"testCoverage\":{\"01-U999@P03\":[\"slice-test\"]}}")
+        fixture.Write("coverage/P03.40.json", "{\"01-U999@P03\":[\"slice-test\"]}")
+        fixture.Write("coverage/P03.41.json", "{\"01-2-U999\":[\"xunit:Example.ProviderTests.ValidatesConfig\"]}")
+        let suite = ConformanceSuite(fixture.Root)
+        suite.CheckCoverage(true, false, "fixture.json")
+        suite.CheckCoverage(false, false)
+        let result = SuiteJson.Read(Path.Combine(fixture.Root, "coverage", "P03.40.json"))
+        Assert.Equal("slice-test", result.GetProperty("01-U999@P03")[0].GetString())
+        let unit = SuiteJson.Read(Path.Combine(fixture.Root, "coverage", "P03.41.json"))
+        Assert.Equal("xunit:Example.ProviderTests.ValidatesConfig", unit.GetProperty("01-2-U999")[0].GetString())
+    }
+
+    @Theory
+    @InlineData("coverage", "{\"01-U999\":[]}", "01-U999")
+    @InlineData("spec-tables", "{\"testCoverage\":{\"01-U999@P03\":[]}}", "01-U999@P03")
+    @InlineData("spec-tables", "{\"requiredSections\":[\"section-999\"]}", "section-999")
+    public func DuplicateFragmentKeysNameBothFiles(dir string, fragment string, key string) {
+        using let fixture = SuiteFixture()
+        fixture.Write("$dir/Z.json", fragment)
+        fixture.Write("$dir/A.json", fragment)
+        let ex = Assert.Throws[InvalidDataException](() -> ConformanceSuite(fixture.Root))
+        Assert.Contains("duplicate key '$key'", ex.Message, StringComparison.Ordinal)
+        Assert.StartsWith(Path.Combine(fixture.Root, dir, "Z.json"), ex.Message, StringComparison.Ordinal)
+        Assert.Contains(Path.Combine(fixture.Root, dir, "A.json"), ex.Message, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func RequiredSectionsFollowOrdinalFragmentOrder() {
+        using let fixture = SuiteFixture()
+        fixture.Write("spec-tables/a.json", "{\"requiredSections\":[\"a-section\"]}")
+        fixture.Write("spec-tables/Z.json", "{\"requiredSections\":[\"z-section-2\",\"z-section-1\"]}")
+        let suite = ConformanceSuite(fixture.Root)
+        Assert.Equal("z-section-2", suite.Missing[0])
+        Assert.Equal("z-section-1", suite.Missing[1])
+        Assert.Equal("a-section", suite.Missing[2])
+    }
+
+    @Theory
+    @InlineData("coverage", "{", "invalid JSON")
+    @InlineData("coverage", "[]", "expected JSON Object")
+    @InlineData("coverage", "{\"01-U999\":[false]}", "expected JSON String")
+    @InlineData("spec-tables", "{\"testCoverage\":[]}", "expected JSON Object")
+    public func MalformedFragmentsNameTheSource(dir string, fragment string, diagnostic string) {
+        using let fixture = SuiteFixture()
+        fixture.Write("$dir/invalid.json", fragment)
+        let ex = Assert.Throws[InvalidDataException](() -> ConformanceSuite(fixture.Root))
+        Assert.Contains(Path.Combine(fixture.Root, dir, "invalid.json"), ex.Message, StringComparison.Ordinal)
+        Assert.Contains(diagnostic, ex.Message, StringComparison.Ordinal)
     }
 
     @Theory
@@ -178,8 +234,8 @@ public class SuiteTests {
 
     @Theory
     @InlineData("missing.yaml", "recording")
-    @InlineData("../spec-tables.json", "schema validation")
-    @InlineData("..\\\\spec-tables.json", "schema validation")
+    @InlineData("../retired-ids.json", "schema validation")
+    @InlineData("..\\\\retired-ids.json", "schema validation")
     @InlineData("C:outside", "schema validation")
     @InlineData("/absolute", "schema validation")
     public func RecordingMustExistAndStayUnderRecordings(file string, diagnostic string) {
@@ -199,7 +255,7 @@ public class SuiteTests {
         if !OperatingSystem.IsWindows() {
             let path = Path.Combine(fixture.Root, "recordings", "fixture.yaml")
             File.Delete(path)
-            let _ = File.CreateSymbolicLink(path, "../spec-tables.json")
+            let _ = File.CreateSymbolicLink(path, "../retired-ids.json")
             fixture.Reject("recording")
         }
     }
@@ -216,8 +272,8 @@ public class SuiteTests {
         fixture.Write("manifests/dotnet.json", skip.Replace("inprocess (§5.5)", "Constructor validation (§4.2)"))
         fixture.Reject("cannot justify")
         // No v1 cell currently says "not planned"; exercise that status on a private copy.
-        let path = Path.Combine(fixture.Root, "spec-tables.json")
-        fixture.Write("spec-tables.json", File.ReadAllText(path).Replace("\"later\"", "\"not planned\""))
+        let path = Path.Combine(fixture.Root, "spec-tables", "baseline.json")
+        fixture.Write("spec-tables/baseline.json", File.ReadAllText(path).Replace("\"later\"", "\"not planned\""))
         fixture.Write("manifests/dotnet.json", skip.Replace("inprocess (§5.5)", "MessagePack (§5.7)"))
         let _ = ConformanceSuite(fixture.Root)
     }
@@ -239,19 +295,19 @@ public class SuiteTests {
     public func DriftFailsEvenWhenStrictCoverageIsOff() {
         using let fixture = SuiteFixture()
         let suite = ConformanceSuite(fixture.Root)
-        suite.CheckCoverage(true, false)
+        suite.CheckCoverage(true, false, "fixture.json")
         suite.CheckCoverage(false, false)
-        File.AppendAllText(Path.Combine(fixture.Root, "coverage.json"), "\n")
+        File.AppendAllText(Path.Combine(fixture.Root, "coverage", "fixture.json"), "\n")
         let ex = Assert.Throws[InvalidDataException](() -> suite.CheckCoverage(false, false))
-        Assert.Contains("coverage.json differs", ex.Message, StringComparison.Ordinal)
+        Assert.Contains("fixture.json differs", ex.Message, StringComparison.Ordinal)
     }
 
     @Fact
     public func StrictGateFailsWhenOnlyCoveringScenarioRemoved() {
         using let fixture = SuiteFixture()
-        let required = SuiteJson.Read(Path.Combine(fixture.Root, "spec-tables.json")).GetProperty("requiredSections")
+        let required = SuiteJson.Read(Path.Combine(fixture.Root, "spec-tables", "baseline.json")).GetProperty("requiredSections")
         fixture.Replace("[\"16 §4.2\"]", required.GetRawText())
-        ConformanceSuite(fixture.Root).CheckCoverage(true, true)
+        ConformanceSuite(fixture.Root).CheckCoverage(true, true, "fixture.json")
         fixture.Replace("\"16 §5.1\",", "")
         let suite = ConformanceSuite(fixture.Root)
         suite.CheckCoverage(true, false)
@@ -270,7 +326,7 @@ public class SuiteTests {
             let file = "Galaxy.Conformance.Runner.$extension"
             File.Copy(Path.Combine(AppContext.BaseDirectory, file), runner.ChildPath(file))
         }
-        ConformanceSuite(fixture.Root).CheckCoverage(true, false)
+        ConformanceSuite(fixture.Root).CheckCoverage(true, false, "fixture.json")
         let driver = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
         let report = Path.Combine(fixture.Root, "report.xml")
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())

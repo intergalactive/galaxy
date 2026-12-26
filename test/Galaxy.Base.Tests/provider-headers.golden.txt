@@ -8,8 +8,7 @@ x-request-id: <request-id>
 
 anthropic
 accept: text/event-stream
-anthropic-beta: fixture-beta-one,fixture-beta-two
-anthropic-version: configured-version
+anthropic-version: 2023-06-01
 authorization: per-call
 content-type: application/json
 user-agent: galaxy-runtime/1.2.3 (test-platform 11.0) term/unknown

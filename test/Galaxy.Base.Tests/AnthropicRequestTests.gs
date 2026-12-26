@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Network
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
 import System.Text
@@ -9,6 +10,90 @@ import System.Text.Json
 import Xunit
 
 public class AnthropicRequestTests {
+    @Theory
+    @InlineData("adaptive_only", "max", false, "{\"thinkingBudget\":1200,\"max_tokens\":900}", "adaptive", "max", 900, 0, 1.0)
+    @InlineData("adaptive_only", "none", false, "{}", "adaptive", "low", 7000, 0, 1.0)
+    @InlineData("optional", "none", true, "{}", "disabled", nil, 7000, 0, 0.5)
+    @InlineData("optional", "xhigh", true, "{}", "disabled", "high", 7000, 0, 0.5)
+    @InlineData("optional", "minimal", false, "{}", "adaptive", "high", 7000, 0, 1.0)
+    @InlineData("required", "medium", false, "{\"thinkingMode\":false,\"thinkingBudget\":1200}", "adaptive", "medium", 7000, 0, 1.0)
+    @InlineData("required", nil, false, "{\"thinkingMode\":false}", "disabled", nil, 7000, 0, 0.5)
+    @InlineData("optional", "high", false, "{\"thinkingBudget\":9000,\"max_tokens\":1025}", "enabled", nil, 1025, 1024, 1.0)
+    @InlineData("unsupported", "high", false, "{\"max_tokens\":1024}", "enabled", nil, 1025, 1024, 1.0)
+    @InlineData("unsupported", nil, false, "{\"thinkingBudget\":0}", nil, nil, 7000, 0, 0.5)
+    public func FirstMatchingThinkingRowSetsShapeAndMergesStructuredOutput(adaptive string, effort string?, disabled bool,
+                            controls string, kind string?, sentEffort string?, maximum int32, budget int32, temperature float64) {
+        let input = JsonElement.Parse("{\"temperature\":0.5,\"response_format\":{\"type\":\"json_schema\"," +
+            "\"json_schema\":{\"schema\":{\"type\":\"object\"}}},\"requestOptions\":" + controls + "}")
+        let declared = JsonElement.Parse("\"$adaptive\"")
+        let policy = AnthropicThinkingPolicy.Resolve("fixture", declared, ModelUpdateEncoding.None, nil)
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let wire = AnthropicRequest.Convert(input, ProviderWireOptions(7000.0, nil, caps,
+            ReasoningPolicy.ParseEffort(effort), ReasoningSummary.None, policy, AnthropicThinkingDisabled: disabled))
+        Assert.Equal(maximum, wire.GetProperty("max_tokens").GetInt32())
+        Assert.Equal(temperature, wire.GetProperty("temperature").GetDouble())
+        let thinking = ProjectionField.Member(wire, "thinking")
+        Assert.Equal(kind, ProjectionField.Text(thinking, "type"))
+        Assert.Equal(if kind is ("enabled" or "adaptive") { "omitted" } else { nil }, ProjectionField.Text(thinking, "display"))
+        let tokens = ProjectionField.Member(thinking, "budget_tokens")
+        if budget == 0 { Assert.Equal(JsonValueKind.Undefined, tokens.ValueKind) }
+        else { Assert.Equal(budget, tokens.GetInt32()) }
+        let output = wire.GetProperty("output_config")
+        Assert.Equal(sentEffort, ProjectionField.Text(output, "effort"))
+        Assert.Equal("object", output.GetProperty("format").GetProperty("schema").GetProperty("type").GetString())
+    }
+
+    @Theory
+    @InlineData("low", 1024)
+    @InlineData("medium", 2048)
+    @InlineData("high", 4096)
+    @InlineData("minimal", 4096)
+    @InlineData("xhigh", 32000)
+    @InlineData("max", 32000)
+    public func ManualEffortUsesItsBudgetAndExplicitMaxTokensWins(effort string, budget int32) {
+        let input = JsonElement.Parse("{\"max_tokens\":48000,\"requestOptions\":{\"max_tokens\":2048}}")
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let wire = AnthropicRequest.Convert(input, ProviderWireOptions(8192.0, nil, caps, ReasoningPolicy.ParseEffort(effort)))
+        Assert.Equal(48000, wire.GetProperty("max_tokens").GetInt32())
+        let thinking = wire.GetProperty("thinking")
+        Assert.Equal("enabled", thinking.GetProperty("type").GetString())
+        Assert.Equal("summarized", thinking.GetProperty("display").GetString())
+        Assert.Equal(budget, thinking.GetProperty("budget_tokens").GetInt32())
+        Assert.False(wire.TryGetProperty("output_config", out _))
+    }
+
+    @Theory
+    @InlineData("fixture", nil, nil, nil, 8192)
+    @InlineData("claude-haiku-4-5", nil, 1024, nil, 8192)
+    @InlineData("claude-opus-4.6", nil, nil, 32000, 32000)
+    @InlineData("claude-sonnet-5.5", 50000, nil, 50000, 50000)
+    @InlineData("claude-haiku-5.5", 150000, nil, 128000, 128000)
+    @InlineData("claude-unknown", 0, nil, 48000, 48000)
+    public func ClaudeBudgetAndCapUseTheModelIdAndPositiveServerLimit(id string, server int32?, budget int32?,
+                                                                     cap int32?, maximum int32) {
+        let policies = ModelPolicyCatalog.BuiltIn
+        let resolved = policies.Resolve(id, ProviderType.Anthropic, CatalogVendor.Anthropic)
+        let (modelBudget, modelCap) = policies.AnthropicRequestLimits(id,
+            () -> if let limit = server { int64(limit) } else { throw InvalidOperationException("Unexpected cap lookup.") })
+        Assert.Equal(budget, modelBudget)
+        Assert.Equal(cap, modelCap)
+        let wire = AnthropicRequest.Convert(JsonElement.Parse("{}"), ProviderWireOptions(
+            if modelCap != nil { float64(modelCap) } else { nil }, modelBudget, resolved.Capabilities,
+            resolved.Reasoning.AgentDefault, AnthropicThinking: resolved.Reasoning.Anthropic))
+        Assert.Equal(maximum, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Fact
+    public func LastAssistantToolUseWithoutThinkingDropsManualThinking() {
+        let wire = Convert("{\"role\":\"user\",\"content\":\"read\"}," +
+            "{\"role\":\"assistant\",\"content\":\"reading\",\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}",
+            extra: ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}")
+        Assert.False(wire.TryGetProperty("thinking", out _))
+        Assert.Equal("tool_use", wire.GetProperty("messages")[1].GetProperty("content")[1].GetProperty("type").GetString())
+    }
+
     @Theory
     @InlineData("System messages are not allowed in the messages array.", true)
     @InlineData("MEsSages.1.ROLE and MESSAGES[4]: SYSTEM MESSAGES IN THE MESSAGES ARRAY ARE NOT SUPPORTED", true)

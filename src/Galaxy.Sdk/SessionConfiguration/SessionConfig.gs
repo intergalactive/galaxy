@@ -26,6 +26,42 @@ public sealed class SessionConfig {
     }
     public prop OnEvent Action[SessionEvent]?
     public prop Provider ProviderConfig?
+    public prop Providers IReadOnlyList[NamedProvider]?
+    public prop Models IReadOnlyList[ProviderModel]?
+    public prop EnableConfigDiscovery bool?
+    public prop EnableEnvironmentContext bool?
+}
+
+public sealed class ToolSet : List[string] {
+    public func AddBuiltIn(name string) ToolSet {
+        Add("builtin:" + name)
+        return this
+    }
+
+    public func AddMcp(name string) ToolSet {
+        Add("mcp:" + name)
+        return this
+    }
+
+    public func AddCustom(name string) ToolSet {
+        Add("custom:" + name)
+        return this
+    }
+
+    public func AddBuiltIn(names IEnumerable[string]) ToolSet {
+        for name in names { let _ = AddBuiltIn(name) }
+        return this
+    }
+
+    public func AddMcp(names IEnumerable[string]) ToolSet {
+        for name in names { let _ = AddMcp(name) }
+        return this
+    }
+
+    public func AddCustom(names IEnumerable[string]) ToolSet {
+        for name in names { let _ = AddCustom(name) }
+        return this
+    }
 }
 
 public enum SystemMessageMode { Append, Replace }

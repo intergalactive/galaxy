@@ -221,7 +221,13 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let converter = route.RequireConverter(createConverter)
         let requestedLimit = ProviderPlanning.OutputTokenLimit(maxOutputTokens)
         let policyLimit = if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil }
-        let limit = if !provider.Named { requestedLimit ?? policyLimit } else {
+        let messages = route.ClientKind == ClientKind.Anthropic
+        let (anthropicBudget, anthropicCap) = if messages {
+            ModelPolicyCatalog.BuiltIn.AnthropicRequestLimits(model.BehaviorId, () -> config.ConfiguredOutputLimit(row))
+        } else { (nil, nil) }
+        let limit = if messages {
+            requestedLimit ?? (if anthropicCap != nil { float64(anthropicCap) } else { nil })
+        } else if !provider.Named { requestedLimit ?? policyLimit } else {
             let catalogLimit = if let cap = providers.CatalogOutputLimit(provider, model, row) { float64(cap) } else { nil }
             TightenOutputLimit(TightenOutputLimit(requestedLimit, catalogLimit), policyLimit)
         }
@@ -230,7 +236,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         return ProviderTurn(route, model,
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
-            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row))
+            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
+            anthropicBudget, providers.RejectedThinkingBindings)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

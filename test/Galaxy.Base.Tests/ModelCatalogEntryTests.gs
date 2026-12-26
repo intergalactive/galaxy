@@ -174,6 +174,31 @@ public class ModelCatalogEntryTests {
         Assert.Equal(64000L, entry.Capabilities!!.Limits!!.MaxPromptTokens)
     }
 
+    @Theory
+    @InlineData("-1")
+    @InlineData("null")
+    public func InvalidConfiguredOutputLimitFailsValidationEvenForHaiku(value string) {
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let _ = ProviderConfiguration.Validate(ProviderConfig{
+                Type: ProviderConfigType("anthropic"), ModelId: "claude-haiku-4-5",
+                ModelCapabilities: JsonElement.Parse("{\"limits\":{\"max_output_tokens\":" + value + "}}")
+            }, RedactionFilter(TimeProvider.System), _ -> {})
+        })
+        Assert.Equal("capabilities.limits.max_output_tokens must be a whole number from 0 to 4294967295.", error.Message)
+    }
+
+    @Theory
+    @InlineData("-1")
+    @InlineData("0")
+    public func CatalogOutputLimitIgnoresNonpositiveValuesWithoutDroppingPromptLimit(value string) {
+        let entry = Assert.Single(ModelCatalogEntryReader.ReadList(JsonElement.Parse(
+            "[{\"id\":\"fixture\",\"name\":\"Fixture\",\"capabilities\":{\"limits\":{\"max_prompt_tokens\":64000," +
+            "\"max_output_tokens\":" + value + "}}}]")))
+        let limits = entry.Capabilities!!.Limits!!
+        Assert.Null(limits.MaxOutputTokens)
+        Assert.Equal(64000L, limits.MaxPromptTokens)
+    }
+
     @Fact
     public func SdkProviderConfigRejectsExplicitNullLongContextLimit() {
         let sdkConfig = JsonSerializer.Serialize(ProviderConfig{ModelCapabilities: LongContextCapabilities("null")},

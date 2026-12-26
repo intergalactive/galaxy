@@ -1430,6 +1430,58 @@ public class ProviderDispatchTests {
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
 
+    @Fact
+    public async func TlsVersionRejectionStopsTheRunWithATypedSessionError() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(() -> {
+            throw HttpRequestException(HttpRequestError.ConnectionError, "outer CONNECT wrapper",
+                HttpRequestException(HttpRequestError.SecureConnectionError, "inner TLS wrapper", TlsVersionUnsupportedException()))
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler),
+            resolve: (_, _) -> throw InvalidOperationException("Unexpected resolution during TLS rejection."),
+            dial: (_, _, _) -> throw InvalidOperationException("Unexpected additional connection during TLS rejection."))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let reader = FailingReader()
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), reader)
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("tls-version"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let records = events.SubscribeRecorded()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let config = ScriptedModelClient.Config()
+        let work = TurnRunWork(config, client, ContinuationState(RetryBudgetRemaining: true), OriginatingMessageId: "fixture-root")
+        using let run = cancellation.BeginRun()
+
+        let limit = TimeSpan.FromSeconds(15)
+        let result = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run).WaitAsync(limit))
+        let terminal = Assert.IsType[FailedRun.InternalRunError](result.Failure)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](terminal.LastAttempt)
+        let expected = "The endpoint and this macOS TLS client have no supported TLS version in common."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S13_005))
+        Assert.Equal(expected, result.Message)
+        Assert.Equal("tls_version_unsupported", outcome.ResultClass)
+        Assert.Equal(TransportFailureKind.TlsVersionUnsupported, outcome.Transport?.Kind)
+        Assert.Equal(1, handler.Attempts)
+        Assert.Single(handler.Requests)
+        Assert.False(reader.Entered)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+
+        await events.DrainAsync().WaitAsync(limit)
+        let seen = List[RecordedSessionEvent]()
+        while records.Reader.TryRead(out let record) { seen.Add(record) }
+        let error = Assert.Single(seen.Where(item -> item.Type == "session.error"))
+        Assert.False(error.Ephemeral)
+        let data = error.Snapshot().Data
+        Assert.Equal("query", data.GetProperty("errorType").GetString())
+        Assert.Equal("tls_version_unsupported", data.GetProperty("errorCode").GetString())
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+        Assert.Equal("fixture-root", data.GetProperty("originatingMessageId").GetString())
+        let call = Assert.Single(seen.Where(item -> item.Type == "model.call_failure")).Snapshot().Data
+        Assert.Equal("transport", call.GetProperty("failureKind").GetString())
+        Assert.DoesNotContain(seen, item -> item.Type is "assistant.turn_retry" or "session.model_change")
+    }
+
     @Theory
     @InlineData("openai", false, false, 2)
     @InlineData("openai", true, false, 0)

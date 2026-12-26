@@ -36,6 +36,7 @@ public shared class StringKeys {
     public let S11_029 string = "S11-029"
     public let S11_030 string = "S11-030"
     public let S13_001 string = "S13-001"
+    public let S13_005 string = "S13-005"
     public let S16_005 string = "S16-005"
     public let S16_006 string = "S16-006"
     public let S16_007 string = "S16-007"
@@ -241,6 +242,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S11_030, " Use read_agent with agent_id \"<agent id>\" to read the results. <S11-020> <S11-021>",
             "", []SlotBinding{SlotBinding("agent id", "agent id"), SlotBinding("S11-020", "S11-020"), SlotBinding("S11-021", "S11-021")}),
         StringEntry(StringKeys.S13_001, "Cannot save configuration: no config source is named.", "", []SlotBinding{}),
+        StringEntry(StringKeys.S13_005, "The endpoint and this macOS TLS client have no supported TLS version in common.", "", []SlotBinding{}),
         StringEntry("S14-018", "Opening your browser to sign in to GitHub Copilot. Enter this code at <verificationUri>:\n" +
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")

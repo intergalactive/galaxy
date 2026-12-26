@@ -629,6 +629,12 @@
     "testType": "Galaxy.Base.Tests.PersistenceTests",
     "testMethod": "NoNamedSourceUsesExactDiagnosticAndWritesNothing"
   },
+  "S13-005": {
+    "sliceId": "P03.20",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "TlsVersionRejectionStopsTheRunWithATypedSessionError"
+  },
   "S14-018": {
     "sliceId": "P24.25",
     "testAssembly": "Galaxy.StringCatalog.Tests",

@@ -515,6 +515,71 @@ public class FetchTests {
         await ProbeIssuerFetchAsync(true, bundleIntermediate: true)
     }
 
+    @Theory
+    @InlineData(70)
+    @InlineData(40)
+    @InlineData(0)
+    @InlineData(-1)
+    public async func FetchTlsRecognizesOnlyExplicitProtocolVersionAlert(alert int32) Task {
+        if !OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux() { return }
+        using let listener = Listen()
+        using let watch = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let clock = ManualTimeProvider()
+        let hello = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var dials = 0
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), clock, _ -> nil, _ -> {},
+            dial: (addresses, port, token) -> {
+                let _ = Interlocked.Increment(ref dials)
+                return DialLoopbackAsync(addresses, port, token)
+            })
+        let peer = ServeTlsAlertAsync(listener, alert, hello, watch.Token)
+        let request = FetchRequest(LocalUrl(listener, "https"))
+        request.TimeoutMs = 1000
+        let pending = fetch.SendAsync(request, watch.Token)
+        try {
+            let first = await Task.WhenAny(peer, hello.Task).WaitAsync(watch.Token)
+            await first
+            if alert < 0 {
+                clock.Advance(TimeSpan.FromSeconds(1))
+                let _ = await Assert.ThrowsAsync[TimeoutException](() -> pending)
+            } else {
+                let error = await Assert.ThrowsAsync[HttpRequestException](() -> pending)
+                Assert.Equal(HttpRequestError.SecureConnectionError, error.HttpRequestError)
+                let failure = ProviderHttpClient.ClassifyHttp(error, error.HttpRequestError, "generic TLS failure")
+                Assert.Equal(if alert == 70 { TransportFailureKind.TlsVersionUnsupported } else {
+                    TransportFailureKind.Configuration
+                }, failure.Kind)
+            }
+            Assert.Equal(1, Volatile.Read(in dials))
+        } finally {
+            await watch.CancelAsync()
+            await peer
+        }
+    }
+
+    private async func ServeTlsAlertAsync(listener TcpListener, alert int32, hello TaskCompletionSource,
+                                          token CancellationToken) Task {
+        try {
+            using let client = await listener.AcceptTcpClientAsync(token)
+            using let network = client.GetStream()
+            let header = [5]uint8
+            await network.ReadExactlyAsync(header.AsMemory(), token)
+            Assert.Equal(uint8(22), header[0])
+            let payload = [int32(header[3]) * 256 + int32(header[4])]uint8
+            await network.ReadExactlyAsync(payload.AsMemory(), token)
+            Assert.Equal(uint8(1), payload[0])
+            hello.SetResult()
+            if alert != 0 {
+                if alert > 0 {
+                    // Fatal TLS alert in the record layer version used by the ClientHello.
+                    let frame = []uint8{21, header[1], header[2], 0, 2, 2, uint8(alert)}
+                    await network.WriteAsync(frame.AsMemory(), token)
+                }
+                await Task.Delay(Timeout.InfiniteTimeSpan, token)
+            }
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {}
+    }
+
     private async func ProbeIssuerFetchAsync(offline bool, bundleIntermediate bool = false) Task {
         using let aia = Listen()
         using let listener = Listen()
@@ -773,7 +838,7 @@ public class FetchTests {
                 } else { Ok }
                 let peer = ServeAsync(listener, []string{reply}, token, certificate: cert, observe: lines -> {
                     if lines.Length != 0 { requestLine = lines[0] }
-                })
+                }, protocols: SslProtocols.Tls12)
                 let request = FetchRequest(target)
                 if matches && !viaProxy {
                     Assert.Equal(200, (await fetch.SendAsync(request, token)).Status)
@@ -789,6 +854,8 @@ public class FetchTests {
                         } else { error.InnerException }
                         let rejected = Assert.IsType[AuthenticationException](certificateError)
                         Assert.Equal("The macOS TLS peer certificate was rejected.", rejected.Message)
+                        Assert.Equal(TransportFailureKind.Configuration,
+                            ProviderHttpClient.ClassifyHttp(error, error.HttpRequestError, "certificate failure").Kind)
                     }
                 }
                 try { await peer }
@@ -1640,13 +1707,14 @@ public class FetchTests {
 
     private async func ServeAsync(listener TcpListener, replies []string, token CancellationToken, hold Task? = nil,
                                   certificate X509Certificate2? = nil, observe Action[[]string]? = nil,
-                                  expectedBody string? = nil) Task {
+                                  expectedBody string? = nil, protocols SslProtocols = SslProtocols.None) Task {
         for reply in replies {
             using let client = await listener.AcceptTcpClientAsync(token)
             using let network = client.GetStream()
             if certificate != nil {
                 using let tls = SslStream(network)
-                await tls.AuthenticateAsServerAsync(SslServerAuthenticationOptions{ServerCertificate: certificate}, token)
+                await tls.AuthenticateAsServerAsync(SslServerAuthenticationOptions{ServerCertificate: certificate,
+                    EnabledSslProtocols: protocols}, token)
                 await ReplyAsync(tls, reply, token, observe, expectedBody)
             } else {
                 await ReplyAsync(network, reply, token, observe, expectedBody)

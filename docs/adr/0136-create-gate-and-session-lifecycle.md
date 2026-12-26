@@ -40,7 +40,9 @@ discards uncommitted notices. A connection whose last claim fails still
 receives committed notices as an observer if it stays open; request-local
 events are discarded. After commit, forward updates through the final
 delivery drain, gated only by a recipient's own outstanding create. The
-close transition marks an unaccepted generation for destruction under the
+notification encoder reads the published metadata snapshot without taking
+the session state lock, so a concurrent event write cannot interrupt delivery.
+The close transition marks an unaccepted generation for destruction under the
 routing lock, regardless of who started teardown. A creation with no wire
 dispatch has no reply to await and announces successful activation directly.
 

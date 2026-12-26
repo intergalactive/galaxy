@@ -20,7 +20,8 @@ internal shared class SessionLifecycleNotification {
         writer.WriteStartObject("metadata")
         writer.WriteString("startTime", FormatTime(route.Identity.StartedAt))
         writer.WriteString("modifiedTime", modifiedTime)
-        if let summary = route.Metadata.Summary ?? route.Identity.Name { writer.WriteString("summary", summary) }
+        // Lifecycle delivery must not contend with the state writer that records events.
+        if let summary = route.Identity.Metadata.Summary ?? route.Identity.Name { writer.WriteString("summary", summary) }
         writer.WriteEndObject()
         writer.WriteEndObject()
         writer.WriteEndObject()

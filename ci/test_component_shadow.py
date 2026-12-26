@@ -12,7 +12,7 @@ from unittest.mock import patch
 from checkpoint_p02 import RIDS
 from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, collect_attempt,
                                       compare, recent_evidence, summarize)
-from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, RID_DEFINITION, ROOT,
+from component_shadow import (GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, RID_DEFINITION, ROOT,
                               candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
                               graph_changed, main, plan, platform_risk)
 
@@ -77,6 +77,7 @@ class SelectionTests(unittest.TestCase):
             rid = path / RID_DEFINITION
             rid.parent.mkdir()
             rid.write_text('RIDS = ("linux-x64",)\n')
+            (path / PROJECT_GRAPH).write_text('{"imports": []}\n')
             base = fixture_commit(path)
             snapshot = fingerprint(path)
             (path / "README.md").write_text("ordinary docs\n")
@@ -147,7 +148,7 @@ class GraphFreshnessTests(unittest.TestCase):
             fixture_commit(root)
             snapshot = root / PROJECT_GRAPH
             snapshot.parent.mkdir()
-            original = {"version": 1, "inputs": fingerprint(root),
+            original = {"version": GRAPH_VERSION, "inputs": fingerprint(root), "imports": [],
                         "projects": {"App.gsproj": [], "Lib.gsproj": []}, "suites": []}
             snapshot.write_text(json.dumps(original, indent=2, sort_keys=True) + "\n")
             base = fixture_commit(root)
@@ -170,8 +171,72 @@ class GraphFreshnessTests(unittest.TestCase):
                 snapshot.write_text(json.dumps(regenerated, indent=2, sort_keys=True) + "\n")
                 main()
 
+    def test_adding_and_removing_project_requires_fresh_snapshot(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            original = root / "App.gsproj"
+            original.write_text("<Project />")
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            snapshot.write_text(json.dumps({"version": GRAPH_VERSION, "imports": [], "inputs": fingerprint(root)}))
+            base = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            added = root / "Lib.gsproj"
+            added.write_text("<Project />")
+            addition = fixture_commit(root)
+            self.assertTrue(graph_changed(root, base, addition))
+            self.assertFalse(check_fingerprint(root))
+            added.unlink()
+            original.unlink()
+            removal = fixture_commit(root)
+            self.assertTrue(graph_changed(root, addition, removal))
+            self.assertFalse(check_fingerprint(root))
+
+    def test_tracked_import_and_new_optional_import_trigger_graph_check(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            imports = ["cfg/ProjectReferences.inc"]
+            optional = root / "cfg/OptionalReferences.inc"
+            imported = root / imports[0]
+            imported.parent.mkdir()
+            imported.write_text("<Project />")
+            (root / "App.gsproj").write_text('<Project><Import Project="cfg/*.inc" /></Project>')
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            snapshot.write_text(json.dumps({"version": GRAPH_VERSION, "imports": imports,
+                                            "inputs": fingerprint(root, imports)}))
+            base = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            optional.write_text('<?xml version="1.0"?>\n<Project />', encoding="utf-16")
+            addition = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            self.assertTrue(graph_changed(root, base, addition))
+            imported.write_text('<Project><ItemGroup><ProjectReference Include="Lib.gsproj" /></ItemGroup></Project>')
+            changed = fixture_commit(root)
+            self.assertTrue(graph_changed(root, addition, changed))
+            self.assertFalse(check_fingerprint(root))
+
 
 class WorkflowIsolationTests(unittest.TestCase):
+    def test_only_gate_requires_the_isolated_graph_job(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        classifier = workflow.split("\n  changes:\n", 1)[1].split("\n  project-graph:\n", 1)[0]
+        graph_job = workflow.split("\n  project-graph:\n", 1)[1].split("\n  component-shadow:\n", 1)[0]
+        gate, jobs = workflow.split("\n  gate:\n", 1)[1], workflow.split("\n  gate:\n", 1)[0]
+        self.assertNotIn("component_shadow.py", classifier)
+        self.assertNotIn("needs:", graph_job)
+        self.assertIn("component_shadow.py check-fingerprint", graph_job)
+        self.assertNotIn("needs.project-graph", jobs)
+        self.assertFalse(any("project-graph" in line for line in jobs.splitlines()
+                             if line.startswith("    needs:")))
+        self.assertIn("GRAPH_RESULT: ${{ needs.project-graph.result }}", gate)
+
     def test_shadow_is_not_required_and_only_runs_the_verified_base_worktree(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         shadow = workflow.split("\n  component-shadow:\n", 1)[1].split("\n  build-and-test:", 1)[0]
@@ -238,6 +303,7 @@ class ComparisonTests(unittest.TestCase):
         stale = {**plan, **full("stale-graph", projects=["one", "two"], suites=suites)}
         row = compare(run, 1, stale, jobs, reports)
         self.assertEqual("stale-graph", row["reason"])
+        self.assertEqual(stale["merge_base"], row["merge_base"])
         self.assertIn("shadow policy: stale-graph", row["gaps"])
         cohort = summarize([stale], [row])["per_policy"][plan["policy"]]
         self.assertEqual({}, cohort["component_hits"])

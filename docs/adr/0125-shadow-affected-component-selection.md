@@ -52,12 +52,15 @@ on a missed signal, revert the affected narrowing immediately.
 
 ## Update (2026-12-26)
 
-Require graph freshness through the existing `gate`. The required
-classification job checks the snapshot fingerprint on PR and merge-queue
-checkouts and evaluates the complete graph only when a graph input or the
-snapshot changed. This checks the merged tree, including interactions with
-newer base changes. The [runbook](../verify/ci-component-shadow.md) documents
-the regeneration command. Validation neither chooses jobs nor uses the PR
-graph to authorize reduced coverage; the shadow planner still reads only
-verified base policy. Stale fallback artifacts retain the PR's Git identity
-when available so the report can show why they did not qualify.
+Require graph freshness through the existing `gate`. A separate job
+checks the snapshot fingerprint on PR and merge-queue checkouts, and
+evaluates the complete graph only when a graph input or the snapshot
+changed. Fingerprint repo-local imports observed across evaluation
+contexts as well as project/build inputs. This checks the merged tree,
+including interactions with newer base changes. The
+[runbook](../verify/ci-component-shadow.md) documents regeneration.
+Only `gate` depends on validation; PR evaluation never runs on the
+classifier's runner or delays product job startup. The shadow planner
+still reads only verified base policy. Fallback artifacts retain the
+PR's Git identity when available so the report can show why they did not
+qualify.

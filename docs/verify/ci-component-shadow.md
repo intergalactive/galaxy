@@ -23,15 +23,21 @@ MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py check
 
 Stage new graph inputs before regenerating so Git lists them. Review
 reference changes and the non-reference map together. The checked-in
-graph fingerprints tracked project/build inputs; routine source changes
-do not force reevaluation. The RID definition is both a graph input and
-part of the policy digest. The required `gate` checks the result of the
-classification job. That job checks the fingerprint on every PR and
-merge-queue checkout without MSBuild. If the checkout differs from its
-base in a graph input or the snapshot itself, it also regenerates the
-graph in memory and compares the complete output, including project
-references. Commit `ci/project-graph.json` with the input change. The
-main-push drift check and PR shadow plan remain advisory.
+graph fingerprints tracked project/build inputs and all repo-local
+imports observed during graph evaluation. Put optional build inputs
+under `build/` or use conventional MSBuild filenames; a newly changed
+MSBuild XML document also triggers evaluation even at a nonstandard path.
+Routine source changes do not force reevaluation. The RID definition is
+both a graph input and part of the policy digest.
+
+Only `gate` requires the isolated project-graph job. It checks the
+fingerprint on PR and merge-queue checkouts without MSBuild. When a graph
+input or the snapshot changes, it regenerates the graph in memory and
+compares the complete output, including imports and project references.
+Commit `ci/project-graph.json` with the input change. The graph job runs
+in parallel with classification and product jobs; it cannot supply
+selection outputs. Main-push drift checking and PR shadow plans remain
+advisory.
 Platform conditions not faithfully represented by a Linux evaluation,
 native sources, publish inputs outside the reviewed pilot, and unfamiliar
 paths remain full. The ten named test suites are whole-suite candidates;

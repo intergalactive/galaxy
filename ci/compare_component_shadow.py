@@ -242,7 +242,8 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
         "publish": sorted(f"{rid}/{form}" for rid, form in baseline_forms - desired_forms),
         "wire": (existing is None or existing["wire"]) and "junit-conformance-wire" in seen_reports and not plan["wire"],
     }
-    return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "conclusion": conclusion,
+    return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "merge_base": plan["merge_base"],
+            "conclusion": conclusion,
             "policy": plan["policy"], "reason": plan["reason"],
             "counterfactual_full_label": under_override,
             "existing_without_full_label": existing,

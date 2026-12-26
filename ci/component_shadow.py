@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
 
 from classify_changes import PLATFORM_SOURCE, classify, decode_diff, lightweight, pr_labels, select_rids
 from checkpoint_p02 import RIDS
@@ -19,6 +20,7 @@ from checkpoint_p02 import RIDS
 ROOT = Path(__file__).resolve().parents[1]
 RID_DEFINITION = "ci/checkpoint_p02.py"
 PROJECT_GRAPH = "ci/project-graph.json"
+GRAPH_VERSION = 2
 GRAPH_FIX = "MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate"
 POLICY = ("ci/component-map.json", "ci/rid-change-map.json", PROJECT_GRAPH, RID_DEFINITION,
           "ci/classify_changes.py", "ci/component_shadow.py")
@@ -37,34 +39,66 @@ def git(root, *args):
 
 def is_graph_input(path):
     return bool(path) and (
-        Path(path).suffix in (".props", ".targets", ".csproj", ".gsproj", ".slnx")
+        Path(path).suffix in (".props", ".targets", ".csproj", ".gsproj", ".slnx", ".xml")
         or Path(path).name.startswith("Directory.Build.")
         or Path(path).name.lower() in ("global.json", "nuget.config")
-        or path.startswith("ci/Graph/") or path in (".gitattributes", RID_DEFINITION, "ci/component_shadow.py")
+        or path.startswith(("build/", "ci/Graph/"))
+        or path in (".gitattributes", RID_DEFINITION, "ci/component_shadow.py")
     )
 
 
-def graph_inputs(root):
-    return sorted(filter(is_graph_input, os.fsdecode(git(root, "ls-files", "-z")).split("\0")))
+def graph_inputs(root, imports=()):
+    tracked = set(os.fsdecode(git(root, "ls-files", "-z")).split("\0")) - {""}
+    if missing := set(imports) - tracked:
+        raise ValueError("Stage all repo-local MSBuild imports before regenerating: " + ", ".join(sorted(missing)))
+    inputs = sorted(set(filter(is_graph_input, tracked)) | set(imports))
+    if links := [path for path in inputs if (root / path).is_symlink()]:
+        raise ValueError("Repository graph inputs must not be symbolic links: " + ", ".join(links))
+    return inputs
+
+
+def msbuild_document(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as source:
+            _, element = next(ET.iterparse(source, events=("start",)))
+        return element.tag in ("Project", "{http://schemas.microsoft.com/developer/msbuild/2003}Project")
+    except (ET.ParseError, LookupError, StopIteration, ValueError):
+        return False
 
 
 def graph_changed(root, base, head):
     if not all(SHA.fullmatch(commit) for commit in (base, head)):
         raise ValueError("Invalid graph diff identity")
-    paths = os.fsdecode(git(root, "diff", "--name-only", "-z", "--no-renames", base, head, "--")).split("\0")
-    return any(path == PROJECT_GRAPH or is_graph_input(path) for path in paths)
+    paths = set(os.fsdecode(git(root, "diff", "--name-only", "-z", "--no-renames", base, head, "--")).split("\0")) - {""}
+    if any(path == PROJECT_GRAPH or is_graph_input(path) for path in paths):
+        return True
+    if not paths:
+        return False
+    imports = json.loads((root / PROJECT_GRAPH).read_text())["imports"]
+    # A new conditional or wildcard import need not have appeared in the previous evaluation.
+    return not paths.isdisjoint(imports) or any(
+        (root / path).is_symlink() or msbuild_document(root / path) for path in paths)
 
 
-def fingerprint(root):
+def fingerprint(root, imports=()):
     return sha256(json.dumps([(path, sha256((root / path).read_bytes()).hexdigest())
-                              for path in graph_inputs(root)]).encode()).hexdigest()
+                              for path in graph_inputs(root, imports)]).encode()).hexdigest()
+
+
+def graph_current(root, graph):
+    imports = graph.get("imports")
+    return (graph["version"] == GRAPH_VERSION and isinstance(imports, list)
+            and all(isinstance(path, str) for path in imports) and imports == sorted(set(imports))
+            and graph["inputs"] == fingerprint(root, imports))
 
 
 def check_fingerprint(root):
     try:
         graph = json.loads((root / PROJECT_GRAPH).read_text())
-        return graph["version"] == 1 and graph["inputs"] == fingerprint(root)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return graph_current(root, graph)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return False
 
 
@@ -82,9 +116,12 @@ def generate(root):
         subprocess.run(["dotnet", output / "Graph.dll", root, manifest, destination],
                        cwd=root, check=True, timeout=180)
         edges = {path: [] for path in projects}
-        tests = set()
+        tests, imports = set(), set()
         for line in destination.read_text().splitlines():
             action, project, *value = line.split("\t")
+            if action == "import":
+                imports.add(project)
+                continue
             if project not in edges or (value and value[0] not in edges):
                 raise ValueError(f"Untracked project in evaluated graph: {line}")
             if action == "test":
@@ -94,9 +131,8 @@ def generate(root):
 
     # Only solution test suites have product TRX; spike and fixture projects
     # still participate in the evaluated graph and its prerequisite closure.
-    from xml.etree import ElementTree as ET
     solution = {entry.get("Path") for entry in ET.parse(root / "Galaxy.slnx").iter("Project")}
-    return {"version": 1, "inputs": fingerprint(root), "projects": edges,
+    return {"version": GRAPH_VERSION, "inputs": fingerprint(root, imports), "imports": sorted(imports), "projects": edges,
             "suites": sorted(tests & solution)}
 
 
@@ -240,7 +276,7 @@ def plan(workspace, base, head, checkout, event, labels):
                 not isinstance(suite, str) for suite in graph["suites"]):
             raise ValueError("Invalid graph catalog")
         projects, suites = graph["projects"], graph["suites"]
-        if graph["version"] != 1 or graph["inputs"] != fingerprint(ROOT):
+        if not graph_current(ROOT, graph):
             return {**identity, **full("stale-graph", projects, suites, event=event)}
         mapping = json.loads((ROOT / "ci/component-map.json").read_text())
         if event != "pull_request":

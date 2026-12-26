@@ -56,36 +56,12 @@ jobs:
     steps:
       - name: Fetch history for change classification
         id: checkout
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Require a fresh project graph fingerprint
-        id: graph-freshness
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
-        env:
-          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.sha }}
-        run: |
-          test "$CHECKOUT_OUTCOME" = success
-          python3 -EsB ci/component_shadow.py check-fingerprint
-          changed=$(python3 -EsB ci/component_shadow.py drift)
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-
-      - name: Set up SDK for changed project graph
-        if: ${{ steps.graph-freshness.outputs.changed == 'true' }}
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "11.0.101"
-
-      - name: Require regenerated project graph
-        if: ${{ steps.graph-freshness.outputs.changed == 'true' }}
-        timeout-minutes: 3
-        run: python3 -EsB ci/component_shadow.py check
 
       - name: Classify PR paths with base policy
         id: pr_plan
@@ -182,6 +158,40 @@ jobs:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: python3 ci/classify_changes.py
+
+  project-graph:
+    name: Project graph freshness
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a fresh project graph fingerprint
+        id: graph-freshness
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 -EsB ci/component_shadow.py check-fingerprint
+          changed=$(python3 -EsB ci/component_shadow.py drift)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Set up SDK for changed project graph
+        if: ${{ steps.graph-freshness.outputs.changed == 'true' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Require regenerated project graph
+        if: ${{ steps.graph-freshness.outputs.changed == 'true' }}
+        timeout-minutes: 3
+        run: python3 -EsB ci/component_shadow.py check
 
   component-shadow:
     name: Advisory component shadow
@@ -392,6 +402,7 @@ jobs:
       - name: Test CI classification, checkpoint verification, and publish forms
         run: |
           python3 -m unittest discover -s ci -p test_classify_changes.py
+          python3 -m unittest discover -s ci -p test_component_shadow.py
           python3 -m unittest discover -s ci -p test_checkpoint_p02.py
           python3 -m unittest discover -s ci -p test_schema_gates.py
           python3 -m unittest discover -s ci -p test_publish_forms.py
@@ -490,7 +501,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [changes, build-and-test, os-coverage, spikecheck, spike-compile, wire, schema-gates]
+    needs: [changes, build-and-test, os-coverage, spikecheck, spike-compile, wire, schema-gates, project-graph]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -509,6 +520,7 @@ jobs:
       - name: Require CI results
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          GRAPH_RESULT: ${{ needs.project-graph.result }}
           BUILD_RESULT: ${{ needs.build-and-test.result }}
           OS_RESULT: ${{ needs.os-coverage.result }}
           VERDICTS_RESULT: ${{ needs.spikecheck.result }}
@@ -527,6 +539,7 @@ jobs:
           {
             echo '## CI results'
             echo "- Classification: $CHANGES_RESULT"
+            echo "- Project graph freshness: $GRAPH_RESULT"
             echo "- Build and test: $BUILD_RESULT"
             echo "- OS coverage: $OS_RESULT"
             echo "- Runner and verdict checks: $VERDICTS_RESULT"
@@ -542,6 +555,11 @@ jobs:
             fi
           }
           require 'Change classification' "$CHANGES_RESULT" success
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            require 'Project graph freshness' "$GRAPH_RESULT" success
+          else
+            require 'Project graph freshness' "$GRAPH_RESULT" skipped
+          fi
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$SELECTED_RIDS" ]; then
             [[ "$PLAN_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
             require 'PR plan base' "$PLAN_BASE_SHA" "$PR_BASE_SHA"

@@ -1,5 +1,16 @@
 {
-  "inputs": "be5d40759f5ba37d8b096b8debba960840c0779da4578a2bd00db1b029defebb",
+  "imports": [
+    "Directory.Build.props",
+    "Directory.Build.targets",
+    "Directory.Packages.props",
+    "spikes/S11-sqlite-yaml/Directory.Packages.props",
+    "spikes/S7-build-form/Directory.Packages.props",
+    "spikes/S8-tree-sitter/Spike.S8.TreeSitter/native/Native.targets",
+    "spikes/S9-quickjs/native/QuickJs.targets",
+    "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
+    "version.props"
+  ],
+  "inputs": "2e55d8fdfb6f5741cc002e5bf3740aa7e156c07add51255f497703a089f10a72",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -448,5 +459,5 @@
     "test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj",
     "test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj"
   ],
-  "version": 1
+  "version": 2
 }

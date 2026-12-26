@@ -60,7 +60,7 @@ def valid_selection(plan):
             and valid_coverage(plan))
 
 
-def timeout_log_phase(repo, job, rid, selected):
+def product_log_phase(repo, job, rid, selected):
     try:
         log = gh(repo, f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
     except (OSError, UnicodeError, subprocess.SubprocessError):
@@ -77,7 +77,7 @@ def timeout_log_phase(repo, job, rid, selected):
     return last
 
 
-def publish_failure(rid, job, report, candidate, read_timeout_phase):
+def publish_failure(rid, job, report, candidate, read_log_phase):
     def failed(step):
         return step["conclusion"] in {"failure", "timed_out"} or (
             job["conclusion"] == "timed_out" and not job.get("queue_timeout")
@@ -96,8 +96,8 @@ def publish_failure(rid, job, report, candidate, read_timeout_phase):
     phase = None
     if report is not None and report.get("invalid_markers") == 0 and report.get("missing_phases") == []:
         phase = report.get("unfinished_phase")
-    elif job["conclusion"] == "timed_out" and not job.get("queue_timeout") and read_timeout_phase is not None:
-        phase = read_timeout_phase(job, rid, selected)
+    if phase not in phase_sequence(rid, True, selected, True) and read_log_phase is not None:
+        phase = read_log_phase(job, rid, selected)
     if not phase:
         return None
     form, _, binary = phase.partition(":")
@@ -108,7 +108,7 @@ def publish_failure(rid, job, report, candidate, read_timeout_phase):
     return None
 
 
-def compare(run, attempt, plan, jobs, reports, read_timeout_phase=None):
+def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
     if not valid_selection(plan):
         raise ValueError("invalid or unclassifiable plan")
     if (run["event"] != "pull_request" or run.get("run_attempt", attempt) != attempt
@@ -176,7 +176,7 @@ def compare(run, attempt, plan, jobs, reports, read_timeout_phase=None):
         if report is not None and (report["head_sha"] != plan["head"] or report.get("sha") != plan["checkout"]):
             report = None
         if rid in chosen_rids and (phase := publish_failure(
-                rid, job, report, plan["publish"].get(rid, ()), read_timeout_phase)):
+                rid, job, report, plan["publish"].get(rid, ()), read_log_phase)):
             missed.add(f"{rid}: missed {phase} failure")
         if report is None:
             gaps.append(f"{rid}: missing or stale suite evidence")
@@ -324,7 +324,7 @@ def attempt_details(repo, run, attempt):
 def collect_attempt(repo, run, attempt, plan, reports):
     origin = attempt_details(repo, run, attempt)
     return compare(origin, attempt, plan, attempt_jobs(repo, run["id"], attempt), reports,
-                   lambda job, rid, forms: timeout_log_phase(repo, job, rid, forms))
+                   lambda job, rid, forms: product_log_phase(repo, job, rid, forms))
 
 
 def recent_evidence(repo, since, limit):

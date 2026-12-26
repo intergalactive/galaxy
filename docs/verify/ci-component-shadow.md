@@ -81,10 +81,10 @@ suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.
 Failed upload or verification steps can be missed even on a retained RID
 if the candidate skips the entire affected publish. Matching phase evidence
-can identify a specific failed or timed-out form. After a confirmed
-execution timeout, the collector falls back to job-log phase markers if
-the timing JSON was not uploaded. Ambiguous failures are gaps; cancellation
-alone is not a missed failure.
+can identify a specific failed or timed-out form. For a confirmed product-step
+failure, the collector falls back to job-log phase markers when timing JSON
+is missing or unusable. Ambiguous failures are gaps; cancellation alone is
+not a missed failure.
 
 The rollout threshold is **at least 30 distinct, gap-free full PRs for
 one reviewed policy where the candidate omits work the deployed policy

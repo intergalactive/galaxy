@@ -291,6 +291,36 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual([f"{rid}: missed r2r:galaxy-runtime failure"], row["missed"])
         self.assertIn(f"{rid}: missing or stale suite evidence", row["gaps"])
 
+    def test_failed_product_step_uses_log_when_timing_evidence_is_unusable(self):
+        run, plan, jobs, reports = self.fixture()
+        run.update(run_attempt=1, conclusion="failure")
+        rid = RIDS[0]
+        plan["publish"] = {rid: ["aot"]}
+        job = jobs[0]
+        job.update(id=30, conclusion="failure")
+        job["steps"].append({"name": "Build, test, and optionally publish and verify (Unix native host)",
+                             "conclusion": "failure"})
+        key = (55, 1, rid)
+        other_reports = {k: v for k, v in reports.items() if k != key}
+        markers = ("2026-12-26T00:01:00.1234567Z ci-phase: aot:galaxy-runtime 1798243260\n"
+                   "2026-12-26T00:02:00.1234567Z ci-phase: r2r:galaxy-runtime 1798243320\n")
+        valid = dict(reports[key], invalid_markers=0, missing_phases=[], unfinished_phase=None)
+        for artifact, lines, expected in [
+            (None, markers, [f"{rid}: missed r2r:galaxy-runtime failure"]),
+            (dict(valid, invalid_markers=1), markers, [f"{rid}: missed r2r:galaxy-runtime failure"]),
+            (valid, markers, [f"{rid}: missed r2r:galaxy-runtime failure"]),
+            (None, "", []),
+        ]:
+            with self.subTest(artifact=artifact, lines=lines), \
+                    patch("compare_component_shadow.api", return_value={"total_count": len(jobs), "jobs": jobs}), \
+                    patch("compare_component_shadow.gh", return_value=lines) as log:
+                evidence = other_reports if artifact is None else {**other_reports, key: artifact}
+                row = collect_attempt("example/repo", run, 1, plan, evidence)
+                log.assert_called_once_with("example/repo", "actions/jobs/30/logs", "--allow-escape-sequences")
+                self.assertEqual(expected, row["missed"])
+                if not lines:
+                    self.assertIn(f"{rid}: missing or stale suite evidence", row["gaps"])
+
     def test_cancelled_wire_job_does_not_hide_an_earlier_verification_failure(self):
         run, plan, jobs, reports = self.fixture()
         run["conclusion"] = "cancelled"

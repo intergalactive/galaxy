@@ -143,8 +143,9 @@ internal sealed class SessionCreatePlan(
             if route.Scope.Engine.Fetch.Admission.Offline {
                 let offline = JsonObject()
                 let removed = JsonArray()
+                let removedNodes IList[JsonNode?] = removed
                 for name in route.Tools.Builtins?.OfflineRemoved ?? ImmutableArray[string].Empty {
-                    if route.Tools.Policy.AllowsOfflineBuiltin(name) { removed.Add(name) }
+                    if route.Tools.Policy.AllowsOfflineBuiltin(name) { removedNodes.Add(JsonValue.Create(name)) }
                 }
                 offline["removedTools"] = removed
                 offline["unreachableProviders"] = Names(route.Model.Providers.UnreachableProviders())

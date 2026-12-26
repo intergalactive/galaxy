@@ -13,6 +13,7 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -94,7 +95,7 @@ public class ProviderDispatchTests {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
             using let _ = fetch.CreateProviderTurn(registry, selection, _ -> RecordingConverter())
         })
-        Assert.Equal(if apiKey == nil { noProvider } else { "Providers require an explicit model." }, error.Message)
+        Assert.Equal(if apiKey == nil { noProvider } else { InterfaceStrings.Format("SX-017") }, error.Message)
         Assert.Equal(0, handler.Attempts)
     }
 
@@ -1480,7 +1481,7 @@ public class ProviderDispatchTests {
             Assert.Equal(1U + uint32(extraRetries), failure.RetryCount)
             Assert.Equal(TimeSpan.FromSeconds(1 + extraRetries), failure.TotalWait)
             let elapsed = if extraRetries == 0 { "601" } else { "602" }
-            let last = "Provider HTTP request timed out. [ETIMEDOUT]"
+            let last = "Request to https://api.anthropic.com timed out."
             let summary = InterfaceStrings.Format(StringKeys.S05_005, 1, []StringSlot{
                 StringSlot("attempts", if extraRetries == 0 { "2" } else { "3" }), StringSlot("seconds", elapsed),
                 StringSlot("last error", last)
@@ -1494,7 +1495,7 @@ public class ProviderDispatchTests {
             Assert.Equal(5U, failure.RetryCount)
             Assert.Equal(TimeSpan.FromSeconds(5), failure.TotalWait)
             Assert.Equal("last-503", failure.LastRequestId)
-            let last = "503 Unavailable (Request ID: last-503)"
+            let last = "Provider error: 503 Unavailable (Request ID: last-503)"
             Assert.Equal(last, failure.LastMessage)
             let summary = InterfaceStrings.Format(StringKeys.S05_003, 1, []StringSlot{
                 StringSlot("retries", "5"), StringSlot("seconds", "5.00"), StringSlot("request id", "last-503"),
@@ -1559,10 +1560,308 @@ public class ProviderDispatchTests {
             default: "429 {" + limit + ",\"extra\":" + String('[', 17) + "0" + String(']', 17) + "}"
         }
         let wire = WireError(429, nil, "{\"error\":{\"message\":" + JsonSerializer.Serialize(embedded) + "}}")
-        let api = AttemptOutcome.ApiError(wire.Category, JsonElement.Parse("{\"status\":429}"), nil, nil, false, false, false,
-            nil, wire.Message, wire: wire)
+        let failure = ProviderErrors.Classify(wire, ProviderKind.Anthropic, "https://api.anthropic.com", "fixture", TimeProvider.System)
+        let api = AttemptOutcome.ApiError(failure.Class, JsonElement.Parse("{\"status\":429}"), nil, nil, false, false, false,
+            nil, failure.Message, wire: wire, providerFailure: failure)
         let plan = ApiRetryPolicy.Plan(ScriptedModelClient.Config(), TurnRetryBudget(), api, TimeProvider.System)
         Assert.Equal("rate_limit", plan?.Reason)
+    }
+
+    @Theory
+    @InlineData(402, true, "{\"error\":{\"type\":\"billing_error\"}}", "out_of_credits", "billing_error")
+    @InlineData(429, true, "{\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}", "out_of_credits", "enforced_spend_limit_reached")
+    @InlineData(400, true, "{\"error\":{\"message\":\"Your credit balance is too low.\"}}", "out_of_credits", "other")
+    @InlineData(400, true, "{\"message\":\"You have reached your specified spend limit.\"}", "out_of_credits", "other")
+    @InlineData(429, true, "{\"error\":{\"type\":\"ramp_limit_exceeded\"}}", "rate_limit", "ramp_limit_exceeded")
+    @InlineData(529, true, "{\"error\":{\"type\":\"overloaded_error\"}}", "rate_limit", "overloaded_error")
+    @InlineData(429, false, "{\"error\":{\"code\":\"credit_balance_exhausted\"}}", "out_of_credits", "credit_balance_exhausted")
+    @InlineData(429, false, "{\"error\":{\"code\":\"organization_spend_limit_exceeded\"}}", "out_of_credits", "organization_spend_limit_exceeded")
+    @InlineData(429, false, "{\"error\":{\"code\":\"project_spend_limit_exceeded\"}}", "out_of_credits", "project_spend_limit_exceeded")
+    @InlineData(429, false, "{\"error\":{\"code\":\"organization_usage_limit_exceeded\"}}", "out_of_credits", "organization_usage_limit_exceeded")
+    @InlineData(429, false, "{\"error\":{\"code\":\"insufficient_quota\"}}", "out_of_credits", "insufficient_quota")
+    @InlineData(429, false, "{\"error\":{\"code\":\"billing_hard_limit_reached\"}}", "out_of_credits", "billing_hard_limit_reached")
+    @InlineData(429, false, "{\"error\":{\"type\":\"insufficient_quota\"}}", "out_of_credits", "insufficient_quota")
+    @InlineData(429, false, "{\"error\":{\"code\":\"slow_down\"}}", "rate_limit", "slow_down")
+    @InlineData(503, false, "{\"error\":{\"code\":\"server_is_overloaded\"}}", "rate_limit", "server_is_overloaded")
+    @InlineData(429, false, "{\"error\":{\"code\":\"quota_exceeded\"}}", "rate_limit", "other")
+    @InlineData(429, true, "{\"error\":{\"code\":\"insufficient_quota\"}}", "rate_limit", "other")
+    @InlineData(429, false, "{\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}", "rate_limit", "other")
+    @InlineData(400, false, "{\"error\":{\"message\":\"Your credit balance is too low.\"}}", "bad_request", "other")
+    @InlineData(400, false, "{\"error\":{\"code\":\"content_policy_violation\"}}", "content_policy", "content_policy_violation")
+    public func ProviderErrorSignalsAreScoped(int32Status int32, anthropic bool, body string, expected string, diagnostic string) {
+        let kind = if anthropic { ProviderKind.Anthropic } else { ProviderKind.OpenAi }
+        let wire = WireError(int32Status, Dictionary[string, []string](), body)
+        let result = ProviderErrors.Classify(wire, kind, "https://provider.invalid/v1", "wire", TimeProvider.System)
+        Assert.Equal(expected, result.Class)
+        Assert.Equal(diagnostic, result.DiagnosticCode)
+        Assert.Equal(expected is ("out_of_credits" or "bad_request" or "content_policy"), result.NeverRetry)
+    }
+
+    @Fact
+    public func ReconstructsFourEnvelopesAndStatusPrefixedJson() {
+        let body = "{\"message\":\"Outer\",\"error\":{\"type\":\"wrapper\",\"error\":{\"error\":{\"error\":" +
+            "{\"code\":\"insufficient_quota\",\"param\":\"input\",\"message\":\"See https://example.test/a, then https://example.test/b.\"}}}}}"
+        let four = WireError(429, nil, body)
+        Assert.Equal("insufficient_quota", four.Code)
+        Assert.Equal("input", four.Param)
+        Assert.Equal("wrapper", four.Type)
+        Assert.Equal("See https://example.test/a, then https://example.test/b.", four.StructuredMessage)
+        let result = ProviderErrors.Classify(four, ProviderKind.OpenAi, "https://provider.invalid", "wire", TimeProvider.System)
+        Assert.Equal("out_of_credits", result.Class)
+        Assert.Equal("https://example.test/a", result.Url)
+        Assert.Equal(four.StructuredMessage, result.Message)
+        Assert.Null(WireError(429, nil, "{\"error\":" + body + "}").Code)
+        let wrapped = WireError(nil, nil, "{\"message\":\"402 {\\\"error\\\":{\\\"code\\\":\\\"billing_error\\\",\\\"message\\\":\\\"Buy credits\\\"}}\"}")
+        Assert.Equal(402, wrapped.Status)
+        Assert.Equal("billing_error", wrapped.Code)
+        Assert.Equal("402 Buy credits", wrapped.Message)
+        Assert.Equal("billing_error", wrapped.Error?.GetProperty("code").GetString())
+        let stream = WireError(200, nil, "402 {\"message\":\"Buy credits\"}", midStream: true)
+        Assert.Equal(402, stream.Status)
+    }
+
+    @Theory
+    @InlineData(402, false, "{}", "You've run out of credits with your model provider.")
+    @InlineData(402, false, "{\"message\":\"Top-level message\"}", "Top-level message")
+    @InlineData(429, false, "{\"message\":\"Top-level\",\"error\":{\"code\":\"insufficient_quota\",\"message\":\"Contact billing\"}}", "Contact billing")
+    @InlineData(400, true, "{\"error\":{\"message\":\"Your credit balance is too low.\"}}", "Your credit balance is too low.")
+    public async func ErrorSummaryOutOfCreditsIsNeverRetried(status int32, anthropic bool, body string, expected string) Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode(status))
+            response.Content = StringContent(body)
+            let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "true")
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let provider = if anthropic { "anthropic" } else { "openai" }
+        let key = Key(provider)
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("credits"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let run = cancellation.BeginRun()
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(15)))
+        let api = Assert.IsType[AttemptOutcome.ApiError](failed.Failure.LastAttempt)
+        Assert.Equal("out_of_credits", api.ResultClass)
+        Assert.Equal(expected, failed.Message)
+        if body == "{}" { Assert.Equal(InterfaceStrings.Format(StringKeys.SX_020), failed.Message) }
+        Assert.Equal(1, handler.Attempts)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData("Anthropic event order violation")
+    @InlineData("SSE line or event limit")
+    @InlineData("Anthropic tool input JSON unparseable")
+    @InlineData("Tool call truncated by output limit")
+    @InlineData("No provider configured or usable")
+    @InlineData("Provider model missing")
+    @InlineData("Out of credits")
+    @InlineData("Output reservation ≥ context window")
+    @InlineData("Model lacks vision")
+    @InlineData("Provider-signed reasoning from another family")
+    public async func ImplementedErrorSummaryRowsMatchSpec(row string) Task {
+        switch row {
+            case "Anthropic event order violation":
+                AnthropicStreamTests().RejectsOutOfOrderBlockStarts()
+            case "SSE line or event limit": {
+                await ModelAdapterReportsDistinctIncompleteStreamReasons("xxxxxxxx",
+                    InterfaceStrings.Format(StringKeys.S06_090), SseLimit.Line)
+                await ModelAdapterReportsDistinctIncompleteStreamReasons("data: é\ndata: é\n",
+                    InterfaceStrings.Format(StringKeys.S06_091), SseLimit.Event)
+            }
+            case "Anthropic tool input JSON unparseable": {
+                let stream = AnthropicStreamTests()
+                stream.OnlyRunnableCallsCanReachTheExecutor("{\"path\":\"test\",", true, "end_turn", false, true)
+                stream.OnlyRunnableCallsCanReachTheExecutor("x", true, "end_turn", false, false)
+            }
+            case "Tool call truncated by output limit":
+                AnthropicStreamTests().InterruptionBlocksOnlyAnIncompleteTerminalCall("max_tokens", "{\"path\":\"test\",}", true)
+            case "No provider configured or usable": {
+                NoModelFailsBeforeAnyHttp(false, nil)
+                NoModelFailsBeforeAnyHttp(true, nil)
+            }
+            case "Provider model missing":
+                NoModelFailsBeforeAnyHttp(true, "api-key-fixture")
+            case "Out of credits": {
+                await ErrorSummaryOutOfCreditsIsNeverRetried(402, false, "{}", InterfaceStrings.Format(StringKeys.SX_020))
+                await ErrorSummaryOutOfCreditsIsNeverRetried(429, false,
+                    "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"Contact billing\"}}", "Contact billing")
+                await ErrorSummaryOutOfCreditsIsNeverRetried(400, true,
+                    "{\"error\":{\"message\":\"Your credit balance is too low.\"}}", "Your credit balance is too low.")
+            }
+            case "Output reservation ≥ context window":
+                TokenBudgetTests().AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail()
+            case "Model lacks vision":
+                HistoryPreparationTests().NonVisionReplacesEveryUserImageAndAppendsOneToolNotice(false)
+            case "Provider-signed reasoning from another family":
+                HistoryPreparationTests().ProjectsCompatibleReasoningAndSanitizesOnlySchemaNodes()
+            default:
+                throw ArgumentOutOfRangeException(nameof(row), row, "Unknown error summary row.")
+        }
+    }
+
+    @Theory
+    @InlineData("openai", "{\"error\":{\"code\":\"quota_exceeded\",\"message\":\"busy\"}}", "quota_exceeded", "other", "Retry-After", "7", 7.0)
+    @InlineData("anthropic", "{\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"},\"message\":\"busy\"}}",
+        "enforced_spend_limit_reached", "enforced_spend_limit_reached", "Retry-After", "7", 7.0)
+    @InlineData("anthropic", "{\"error\":{\"details\":{\"error_code\":\"enforced_spend_limit_reached\"},\"message\":\"busy\"}}",
+        "enforced_spend_limit_reached", "enforced_spend_limit_reached", "retry-after-ms", "750", nil)
+    public async func GenericRateLimitCarriesRetryAfterAndOnlySafeDiagnosticCode(provider string, body string, code string,
+                                                                                 diagnostic string, header string, value string,
+                                                                                 seconds float64?) Task {
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            response.Content = StringContent(body)
+            let _ = response.Headers.TryAddWithoutValidation(header, value)
+            let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "false")
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key(provider)
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("rate-limit"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let delivery = events.SubscribeBroadcast()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run))
+        let api = Assert.IsType[AttemptOutcome.ApiError](result.Failure.LastAttempt)
+        Assert.Equal("rate_limit", api.ResultClass)
+        Assert.Equal(seconds, api.ProviderFailure?.RetryAfterSeconds)
+        Assert.Equal(code, api.ProviderFailure?.Code)
+        Assert.False(api.ProviderFailure!!.NeverRetry)
+        let failures = List[JsonElement]()
+        while delivery.TryRead(out let record) {
+            if record.Type == "model.call_failure" { failures.Add(record.Snapshot().Data) }
+        }
+        let data = Assert.Single(failures)
+        Assert.Equal(429, data.GetProperty("statusCode").GetInt32())
+        Assert.Equal("rate_limit", data.GetProperty("errorType").GetString())
+        Assert.Equal(diagnostic, data.GetProperty("errorCode").GetString())
+    }
+
+    @Theory
+    @InlineData(0, "http://127.0.0.1:11434/v1", "Cannot connect to Ollama at http://127.0.0.1:11434/v1. Is Ollama running?")
+    @InlineData(1, "http://localhost:8080/v1", "Cannot connect to the local model server at http://localhost:8080/v1. Is it running?")
+    @InlineData(2, "https://provider.invalid/v1", "Connection refused by https://provider.invalid/v1.")
+    @InlineData(3, "https://provider.invalid/v1", "Request to https://provider.invalid/v1 timed out.")
+    @InlineData(4, "https://provider.invalid/v1", "Model \"wire\" was not found at https://provider.invalid/v1.")
+    @InlineData(5, "https://provider.invalid/v1", "Resource not found at https://provider.invalid/v1 (HTTP 404).")
+    @InlineData(6, "https://provider.invalid/v1", "Provider error: 418 fixture")
+    public async func ProviderErrorRewritesUseExactCatalogText(variant int32, url string, expected string) Task {
+        let slots = switch variant {
+            case 4: []StringSlot{StringSlot("url", url), StringSlot("model", "wire")}
+            case 6: []StringSlot{StringSlot("message value", "418 fixture")}
+            default: []StringSlot{StringSlot("url", url)}
+        }
+        if variant == 5 {
+            let unknown = ProviderErrors.Classify(WireError(404, nil, "fixture"), ProviderKind.OpenAi, url, nil, TimeProvider.System)
+            Assert.Equal("not_found", unknown.Class)
+            Assert.Equal(expected, unknown.Message)
+        } else {
+            let handler = CaptureHandler(script: (_ int32) -> {
+                if variant < 3 {
+                    throw HttpRequestException(HttpRequestError.ConnectionError, "fixture",
+                        SocketException(int32(SocketError.ConnectionRefused)))
+                }
+                if variant == 3 { throw TimeoutException() }
+                let response = HttpResponseMessage(HttpStatusCode(if variant == 4 { 404 } else { 418 }))
+                response.Content = StringContent("{\"message\":\"fixture\"}")
+                return response
+            })
+            using let fetch = FixtureFetch(handler)
+            let key = Key("openai")
+            using let registry = Registry(key, ProviderConfig{BaseUrl: url})
+            let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent, model: "wire"), _ -> JsonElement.Parse("{}"))
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let message = if variant < 4 {
+                Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome).LastErrorMessage
+            } else {
+                let api = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
+                if variant == 4 { Assert.Equal("model_not_found", api.ResultClass) }
+                api.Message
+            }
+            Assert.Equal(expected, message)
+        }
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S06_088, variant, slots))
+    }
+
+    @Theory
+    @InlineData(401)
+    @InlineData(403)
+    public func AuthenticationUsesExactCatalogText(status int32) {
+        let url = "https://provider.invalid/v1"
+        let failure = ProviderErrors.Classify(WireError(status, nil, "credential rejected"), ProviderKind.OpenAi, url, "wire",
+            TimeProvider.System)
+        Assert.Equal("authentication", failure.Class)
+        Assert.Equal("Authentication failed with provider at $url (HTTP $status).\n" +
+            "  Check the provider's credential (apiKey, apiKeyCommand, bearerToken or the bearer-token callback).", failure.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.SX_014, []StringSlot{StringSlot("baseUrl", url),
+            StringSlot("status", status.ToString())}), failure.Message)
+    }
+
+    @Theory
+    @InlineData(401, "{\"message\":\"rejected\"}", "Authentication failed with provider at https://provider.invalid/v1 (HTTP 401).\n  Check the provider's credential (apiKey, apiKeyCommand, bearerToken or the bearer-token callback).")
+    @InlineData(404, "{\"message\":\"missing\"}", "Model \"fixture\" was not found at https://provider.invalid/v1.")
+    @InlineData(418, "{\"error\":{\"metadata\":{\"token\":\"opaque-body-fixture\"}}}", "Provider error: 418 status code (no body)")
+    @InlineData(418, "opaque-body-fixture", "Provider error: 418 status code (no body)")
+    @InlineData(418, "{\"message\":\"418 {\\\"token\\\":\\\"opaque-body-fixture\\\"}\"}", "Provider error: 418 status code (no body)")
+    @InlineData(418, "{\"error\":{\"message\":\"Rejected header-fixture-secret\",\"code\":\"fixture\"}}", "Provider error: 418 Rejected ******")
+    @InlineData(402, "{\"error\":{\"message\":\"Billing rejected header-fixture-secret\"}}", "Billing rejected ******")
+    public async func FailurePublicationOmitsQueryAndOpaqueBodySecrets(status int32, body string, expected string) Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode(status))
+            response.Content = StringContent(body)
+            let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "false")
+            return response
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, redaction: filter,
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("openai")
+        let config = ProviderConfiguration.Validate(ProviderConfig{
+            BaseUrl: "https://provider.invalid/v1?key=query-fixture-secret", ApiKey: "header-fixture-secret"
+        }, filter, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let events = SessionEventCore(RegistryKey.Issue("safe-error"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let delivery = events.SubscribeBroadcast()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        let api = Assert.IsType[AttemptOutcome.ApiError](result.Failure.LastAttempt)
+        Assert.Equal(expected, api.Message)
+        Assert.DoesNotContain("query-fixture-secret", result.Message)
+        Assert.DoesNotContain("header-fixture-secret", result.Message)
+        Assert.DoesNotContain("opaque-body-fixture", result.Message)
+        Assert.Equal("?key=query-fixture-secret", Assert.Single(handler.Requests).Url.Query)
+        let failures = List[JsonElement]()
+        while delivery.TryRead(out let record) {
+            if record.Type == "model.call_failure" { failures.Add(record.Snapshot().Data) }
+        }
+        let diagnostic = Assert.Single(failures).GetRawText()
+        Assert.DoesNotContain("query-fixture-secret", diagnostic)
+        Assert.DoesNotContain("header-fixture-secret", diagnostic)
+        Assert.DoesNotContain("opaque-body-fixture", diagnostic)
+        Assert.Equal(api.Message, failures[0].GetProperty("errorMessage").GetString())
+    }
+
+    @Fact
+    public func ConnectionRewritesRemoveUrlCredentials() {
+        let uri = "http://fixture-user:fixture-password@127.0.0.1:11434/v1?key=query-fixture-secret"
+        let refusal = TransportFailure.Classify("refused", socket: SocketError.ConnectionRefused)
+        let timeout = TransportFailure.Classify("timed out", timeout: true)
+        Assert.Equal("Cannot connect to Ollama at http://127.0.0.1:11434/v1. Is Ollama running?",
+            ProviderErrors.RewriteTransport(refusal, uri))
+        Assert.Equal("Request to http://127.0.0.1:11434/v1 timed out.", ProviderErrors.RewriteTransport(timeout, uri))
     }
 
     private sealed class PlacementRetryClock : TimeProvider {
@@ -1890,6 +2189,54 @@ public class ProviderDispatchTests {
         Assert.Empty(fixture.Target.Requests)
         Assert.Empty(handler.Requests)
         await fixture.Router.CloseAsync()
+    }
+
+    @Fact
+    public async func OfflineModelCallEndsTheTurnWithAnOfflineSessionError() Task {
+        using let directory = TestTempDirectory("provider-offline")
+        let data = WrapperArgumentTests.PrivateDataDirectory(directory)
+        let (_, diagnostic, launch) = WrapperArguments.ParseWithConfiguration(
+            []string{"--offline", "--stdio", "--data-dir", data, "--secret-store", "memory"})
+        Assert.Null(diagnostic)
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(launch!!, clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler))
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(launch!!, clock: clock)
+        let options = JsonElement.Parse("{\"model\":\"local/default\",\"providers\":[" +
+            "{\"name\":\"local\",\"type\":\"openai\",\"baseUrl\":\"http://127.0.0.1:11434/v1\"}," +
+            "{\"name\":\"remote\",\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid/v1\",\"apiKey\":\"disabled-provider-key\"}]," +
+            "\"models\":[{\"provider\":\"local\",\"id\":\"default\",\"name\":\"Local\"}," +
+            "{\"provider\":\"remote\",\"id\":\"requested\",\"name\":\"Remote\",\"wireModel\":\"wire\"}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        Assert.Equal("local/default", session.ModelSelection.Model)
+        Assert.Null(session.Providers.ResolveModel("remote/requested"))
+        Assert.Equal("offline", Assert.Single(session.Providers.ListModels().Where(
+            model -> model.Identity.SelectionId == "remote/requested")).UnavailableReason)
+        let config = TurnLoopConfig.ForTurn(session.TurnLoop, "remote/requested", "{}", ClientKind.Chat, []string{})
+        let client = ProviderModelClient(fetch, session.Providers, _ -> RecordingConverter(), _ -> JsonElement.Parse("{}"))
+        let work = TurnRunWork(config, client, ContinuationState(), OriginatingMessageId: "fixture-message")
+        using let delivery = route.Events.SubscribeBroadcast()
+        Assert.True(route.TurnDriver.TryEnqueue(work))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
+        let result = Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
+        Assert.Equal("offline", result.Failure.LastAttempt.ResultClass)
+        Assert.Equal("Offline mode does not reach provider.invalid, so remote/requested cannot be called.", result.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S01_073, []StringSlot{
+            StringSlot("host", "provider.invalid"), StringSlot("model", "remote/requested")
+        }), result.Message)
+        Assert.Empty(handler.Requests)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+        let errors = List[JsonElement]()
+        while delivery.TryRead(out let record) {
+            Assert.NotEqual("model.call_failure", record.Type)
+            if record.Type == "session.error" { errors.Add(record.Snapshot().Data) }
+        }
+        let error = Assert.Single(errors)
+        Assert.Equal("offline", error.GetProperty("errorType").GetString())
+        Assert.Equal(result.Message, error.GetProperty("message").GetString())
+        Assert.Equal("fixture-message", error.GetProperty("originatingMessageId").GetString())
     }
 
     @Fact
@@ -2380,12 +2727,13 @@ public class ProviderDispatchTests {
             Assert.Equal("Request was aborted.", Assert.IsType[AttemptOutcome.UserAbort](result.Outcome).ErrorText)
         } else if status == 429 {
             let error = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
-            Assert.Equal("429 status code (no body) (Request ID: provider-id)", error.Message)
+            Assert.Equal("Provider error: 429 status code (no body) (Request ID: provider-id)", error.Message)
             Assert.Equal("provider-id", error.LastRequestId)
         } else {
             let error = Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome)
-            let errno = if socket == SocketError.TimedOut { "ETIMEDOUT" } else { "ECONNRESET" }
-            Assert.Equal("Provider HTTP body read failed. [$errno]", error.LastErrorMessage)
+            let expected = if socket == SocketError.TimedOut { "Request to https://api.openai.com/v1 timed out." }
+                else { "Provider error: Provider HTTP body read failed. [ECONNRESET]" }
+            Assert.Equal(expected, error.LastErrorMessage)
         }
     }
 

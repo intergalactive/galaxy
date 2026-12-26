@@ -194,7 +194,7 @@ public class WireTransportTests {
         let cause = WireCause("reset", "ECONNRESET")
         let error = WireError(429, headers, "{\"error\":{\"message\":\"busy (Request ID: abc)\",\"code\":\"busy\",\"param\":\"input\",\"type\":\"limit\"}}", cause)
         Assert.Equal("429 busy (Request ID: abc)", error.Message)
-        Assert.Equal("429 busy (Request ID: abc)", WireError(429, headers, "busy").Message)
+        Assert.Equal("429 status code (no body) (Request ID: abc)", WireError(429, headers, "busy").Message)
         Assert.Equal("busy", error.Code)
         Assert.Equal("input", error.Param)
         Assert.Equal("limit", error.Type)

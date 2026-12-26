@@ -33,6 +33,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let credential ProviderCredential?
     private let credentialHeader string
     private let registration CredentialRegistration
+    internal prop Redaction RedactionFilter -> registration.Filter
     private let modelFamily string?
     private let modelCapabilities JsonElement
     private let catalogLimits ModelCatalogLimits
@@ -222,6 +223,7 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     private sealed class CredentialRegistration(redaction RedactionFilter) : IDisposable {
         private let leases List[IDisposable] = List[IDisposable]()
+        internal let Filter RedactionFilter = redaction
 
         internal func Register(value string?) {
             if !string.IsNullOrWhiteSpace(value) { leases.Add(redaction.Register(value)) }

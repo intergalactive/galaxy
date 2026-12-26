@@ -1,0 +1,17 @@
+{
+  "06-1-U094": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ReconstructsFourEnvelopesAndStatusPrefixedJson"
+  ],
+  "06-3-U008": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AuthenticationUsesExactCatalogText",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ProviderErrorRewritesUseExactCatalogText"
+  ],
+  "06-4-U017": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.GenericRateLimitCarriesRetryAfterAndOnlySafeDiagnosticCode",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineModelCallEndsTheTurnWithAnOfflineSessionError",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ProviderErrorSignalsAreScoped"
+  ],
+  "06-4-U026": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ImplementedErrorSummaryRowsMatchSpec"
+  ]
+}

@@ -8,10 +8,10 @@
     { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}" } },
     { "op": "wire.blocked" },
     { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"connect\",\"params\":{\"experimental\":true}}" } },
-    { "op": "wire.read", "expect": { "result": { "id": 2, "result": { "features": ["featureFlags", "host", "secrets", "session.featureFlags"] } } } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "result": { "features": ["featureFlags", "host", "secrets", "session.featureFlags", "session.model"] } } } },
     { "op": "wire.release" },
-    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "features": ["featureFlags", "host", "secrets", "session.featureFlags"] } } } },
+    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "features": ["featureFlags", "host", "secrets", "session.featureFlags", "session.model"] } } } },
     { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"connect\",\"params\":{\"experimental\":false}}" } },
-    { "op": "wire.read", "expect": { "result": { "id": 3, "result": { "features": ["featureFlags", "host", "secrets", "session.featureFlags"] } } } }
+    { "op": "wire.read", "expect": { "result": { "id": 3, "result": { "features": ["featureFlags", "host", "secrets", "session.featureFlags", "session.model"] } } } }
   ]
 }

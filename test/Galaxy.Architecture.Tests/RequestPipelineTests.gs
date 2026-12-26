@@ -153,7 +153,7 @@ public class RequestPipelineTests {
             "\"clientInfo\":{\"editorName\":\"ed\",\"editorVersion\":\"unreleased\",\"extensionVersion\":\"2.4.0-rc.1\"}," +
             "\"supportedTaskKinds\":[\"shell\",\"client\"],\"encodings\":[\"msgpack\"]}"))
         let upgraded = (await host.ReadAsync()).GetProperty("result")
-        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\"]", upgraded.GetProperty("features").GetRawText())
+        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\"]", upgraded.GetProperty("features").GetRawText())
         Assert.Equal("json", upgraded.GetProperty("encoding").GetString())
         Assert.Equal("[\"agent\",\"shell\"]", upgraded.GetProperty("taskKinds").GetRawText())
         let client = connection.Client!!
@@ -167,7 +167,7 @@ public class RequestPipelineTests {
         await host.SendAsync(RequestBody("7", "connect", "{\"purpose\":\"mcp-server\"}"))
         Error(await host.ReadAsync(), "7", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"connect\",\"field\":\"purpose\"}")
         await host.SendAsync(RequestBody("8", "connect", "{\"experimental\":false}"))
-        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
+        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
     }
 
     @Theory
@@ -231,13 +231,13 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("2", "connect", "{\"experimental\":true}"))
             let upgraded = await host.ReadAsync()
             Assert.Equal(2, upgraded.GetProperty("id").GetInt32())
-            Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\"]", upgraded.GetProperty("result").GetProperty("features").GetRawText())
+            Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\"]", upgraded.GetProperty("result").GetProperty("features").GetRawText())
         } finally {
             release.SetResult()
         }
         let older = await host.ReadAsync()
         Assert.Equal(1, older.GetProperty("id").GetInt32())
-        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\"]", older.GetProperty("result").GetProperty("features").GetRawText())
+        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\"]", older.GetProperty("result").GetProperty("features").GetRawText())
     }
 
     @Fact

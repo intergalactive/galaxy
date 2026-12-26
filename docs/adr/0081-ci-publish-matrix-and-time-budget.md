@@ -115,6 +115,40 @@ reaches the 30-minute ceiling during publish after its tests pass (for example
 [run 51658884329][linux-timeout]), so it joins the 45-minute group as a
 stopgap. Separating publish-form selection is tracked in #433.
 
+### Advisory timing and budgets
+
+Measure product phases and available test results on every running native
+leg before changing selection or setting enforcement thresholds. Publish
+attempt-specific timing artifacts, and keep reviewed aggregate history in
+the [CI budgets record](../ci-budgets.md). Group comparable first-attempt
+successes separately from cancellations, failures and retry work. Budgets
+are advisory; telemetry does not change `gate`, job ceilings, test selection
+or publish coverage.
+
+### Independent publish-form controls
+
+The Unix and Windows product helpers take independent `RUN_PUBLISH_AOT`
+and `RUN_PUBLISH_R2R` booleans. A missing form override falls back to the
+legacy `RUN_PUBLISH` setting (both by default). CI supplies both booleans
+from the existing policy, so this split does not yet defer any publish.
+The full-trim connection-token probe stays separately selected. If
+`RUN_CONNECTION_TOKEN_PROBE` is unset, it retains the legacy `RUN_PUBLISH`
+default, independent of the two product form overrides.
+
+`bin-<rid>` keeps its name and layout for consumers. Unix uploads
+`galaxy-<rid>-<form>.tar.gz`; Windows uploads the `<form>/` trees. Only
+selected forms appear. Each selected form still requires all three
+executables, identity and smoke checks, native signing-status checks where
+applicable, and notices. ReadyToRun still requires its regex sidecar.
+Selecting neither form produces no binary artifact. Timing and cohort
+evidence record the selected forms separately.
+
+Before any PR deferral, verify both forms on all seven real native RIDs
+and review the negative verification fixtures. Only a separate, reviewed
+policy change may defer redundant ReadyToRun on low-risk PRs; risky
+changes, main, and nightly retain their full coverage. Roll back form
+deferral by selecting both forms wherever publish applies.
+
 ### macOS ARM64 publish headroom
 
 Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
@@ -122,6 +156,59 @@ Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
 minutes. In #504, 16 successful Mac PR legs took 20–29 minutes and six
 legs hit the 30-minute ceiling during ReadyToRun publishing. This is a
 stopgap to avoid reruns, not a budget target or a publish policy change.
+
+### Linux musl x64 headroom
+
+Raise `linux-musl-x64` to 45 minutes for product CI after repeated 30-minute
+timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/actions/runs/51892389837).
+The longer ceiling avoids reruns without changing test or publish selection.
+`linux-arm64` and `win-arm64` retain their 30-minute ceilings.
+
+## Update (2026-12-26): ARM64 job headroom
+
+Raise `win-arm64` to 45 minutes and `linux-arm64` to 35 minutes. In a
+sample of 30 completed main-push and nightly runs, Windows ARM64 had eight
+annotation-confirmed 30-minute timeouts (including
+[a nightly](https://github.com/intergalactive/galaxy/actions/runs/51739647396/job/159947364942));
+seven successful legs took a median of 28:00 and a maximum of 29:53.
+Linux ARM64 had [one confirmed timeout](https://github.com/intergalactive/galaxy/actions/runs/51880793787/job/160413450460);
+14 successful legs took a median of 27:04 and a maximum of 29:42. Give Linux
+five more minutes rather than matching the Windows ceiling. These limits
+avoid reruns; neither changes the selected checks or publish forms.
+
+## Update (2026-12-26): macOS ReadyToRun deferral
+
+For #504, opt in by setting the repository Actions variable
+`CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
+and reviewing the negative verification fixtures. With the variable set,
+when the trusted base policy classifies a pull request as reduced and its
+selected RIDs include `osx-arm64`, a publish on that leg produces only the
+NativeAOT archive. The connection-token full-trim probe still runs when
+publishing is selected. The deferral itself does not change tests or
+publish selection on any other RID.
+
+Full and unclassified PRs, main, scheduled runs, manual runs, and merge
+groups keep their existing publish coverage. Use `ci:full` on a PR to
+request the existing full plan. The upload step requires exactly the
+selected archives or Windows form directories (including the expected
+executables). One form cannot mask the other being missing.
+The `bin-osx-arm64` artifact keeps its name; consumers must not assume
+an R2R archive is present in reduced PR artifacts.
+
+### Rollback
+
+1. Pause merging and disable auto-merge for affected open PRs. Unset
+   `CI_DEFER_MACOS_R2R` or set it to `false`. Changing the variable neither
+   starts CI nor invalidates old successful checks.
+2. For each affected open PR, apply `ci:full` to trigger a fresh full run.
+   If the label is already present, trigger a new run by removing and
+   reapplying it. Do not rerun only `gate` or a subset of jobs.
+3. Before merging, verify the fresh run is for the current PR head, was
+   triggered after rollback, and has a green `gate`. Verify the Mac
+   cohort shows both forms and its upload succeeded. A gate whose
+   **macOS ReadyToRun was deferred** step ran is stale evidence, even if
+   GitHub still accepts it for branch protection. The gate also rejects
+   reused AOT-only Mac evidence when deferral is no longer permitted.
 
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493

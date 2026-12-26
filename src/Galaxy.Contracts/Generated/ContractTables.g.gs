@@ -18,6 +18,7 @@ public shared class ContractRouterTable {
         result.Add(("featureFlags.listMetadata", true), ContractRoute("server", "featureFlags.listMetadata", 1, "internal", ContractAccess(false, false, false)))
         result.Add(("featureFlags.resolve", true), ContractRoute("server", "featureFlags.resolve", 1, "internal", ContractAccess(false, false, false)))
         result.Add(("featureFlags.resolveStartupGates", true), ContractRoute("server", "featureFlags.resolveStartupGates", 1, "internal", ContractAccess(false, false, false)))
+        result.Add(("models.list", true), ContractRoute("server", "models.list", 1, "public", ContractAccess(false, false, false)))
         result.Add(("ping", true), ContractRoute("server", "ping", 1, "public", ContractAccess(false, false, false)))
         result.Add(("runtime.getSchema", true), ContractRoute("server", "runtime.getSchema", 1, "public", ContractAccess(false, false, false)))
         result.Add(("runtime.shutdown", true), ContractRoute("server", "runtime.shutdown", 1, "public", ContractAccess(false, true, false)))
@@ -25,6 +26,8 @@ public shared class ContractRouterTable {
         result.Add(("session.featureFlags.configure", true), ContractRoute("session", "featureFlags.configure", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.featureFlags.read", true), ContractRoute("session", "featureFlags.read", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.featureFlags.update", true), ContractRoute("session", "featureFlags.update", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.model.getCurrent", true), ContractRoute("session", "model.getCurrent", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.model.list", true), ContractRoute("session", "model.list", 1, "public", ContractAccess(false, false, false)))
         return result
     }
 }
@@ -45,6 +48,7 @@ public shared class ContractMetadataTable {
         result.Add(("featureFlags.resolve", true), ContractMetadata("experimental", "featureFlags", "internal", ContractAccess(false, false, false), "router"))
         result.Add(("featureFlags.resolveStartupGates", true), ContractMetadata("experimental", "featureFlags", "internal", ContractAccess(false, false, false), "router"))
         result.Add(("host.event", false), ContractMetadata("experimental", "host", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("models.list", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("ping", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.shutdown", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "router"))
@@ -54,6 +58,9 @@ public shared class ContractMetadataTable {
         result.Add(("session.featureFlags.configure", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.featureFlags.read", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.featureFlags.update", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.resume", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         return result
     }
@@ -71,7 +78,8 @@ public shared class ContractExperimentalFieldsTable {
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
-        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "featureFlags", "includedBuiltinAgents", "infiniteSessions", "isExperimentalMode", "mcpOAuthTokenStorage", "memory", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "sessionCapabilities", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
+        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "edit", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "featureFlags", "includedBuiltinAgents", "infiniteSessions", "interactiveShellInput", "isExperimentalMode", "largeOutput", "logInteractiveShells", "mcpOAuthTokenStorage", "memory", "models", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "requestedTools", "secretEnvVarNames", "sessionCapabilities", "shellInitProfile", "shellProcessFlags", "shellToolProcessFlags", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
+        result.Add(("session.resume", true), Array.AsReadOnly([]string{"models"}))
         return result
     }
 }

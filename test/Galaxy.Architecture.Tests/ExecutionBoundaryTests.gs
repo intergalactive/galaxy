@@ -171,6 +171,10 @@ public class ExecutionBoundaryTests {
             if call.DeclaringType == "Galaxy.Base.IO.ProcessLogFiles" {
                 return owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink"
             }
+            if owner == "Galaxy.Runtime.Core.Providers.NamedProviderRows" && method == "ReadFile" {
+                return (call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||
+                    (call.DeclaringType == "Galaxy.Base.IO.AdvisoryFileLock" && call.MethodName == "Resolve")
+            }
             if owner == "Galaxy.Runtime.Core.ContainmentHelper" {
                 return method == "Resolve" &&
                     ((call.DeclaringType == "Galaxy.Base.Processes.ExecutableImage" && call.MethodName == "OpenHelper") ||

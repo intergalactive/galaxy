@@ -19,7 +19,8 @@ internal data class TurnRunWork(Config TurnLoopConfig, Model IModelClient, Conti
                                 FinishAttempt Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]]? = nil,
                                 Settle Func[RunResult, Task]? = nil,
                                 InteractionId string? = nil, AgentMode string? = nil, Effort string? = nil,
-                                AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false)
+                                AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false,
+                                OriginatingMessageId string? = nil)
 
 internal abstract class RunResult(continuation ContinuationState) {
     internal let Continuation ContinuationState = continuation
@@ -135,6 +136,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
+                if failed.Failure.LastAttempt is AttemptOutcome.NonRetryableError terminal &&
+                    terminal.Transport?.Kind == TransportFailureKind.TlsVersionUnsupported {
+                    let builder = SessionErrorEventBuilder(SessionErrorType(SessionErrorType.Query), terminal.Message)
+                        .WithErrorCode(TlsVersionUnsupportedException.ErrorCode).WithOriginatingMessageId(work.OriginatingMessageId)
+                    await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
+                }
                 return RunResult.Failed(failed.Failure, failed.Message, failed.Continuation)
             }
             let succeeded = (result as RetryResult.Succeeded)!!
@@ -346,7 +353,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             case retry is AttemptOutcome.NonApiRetry: (retry.LastErrorMessage, "transport")
             case abort is AttemptOutcome.UserAbort: (AbortMessage(abort),
                 if transportSource == TurnCancellationSource.Main { "transport" } else { nil })
-            case error is AttemptOutcome.NonRetryableError: (error.Message, nil)
+            case error is AttemptOutcome.NonRetryableError:
+                (error.Message, if error.Transport != nil { "transport" } else { nil })
             default: (nil, nil)
         }
         if message == nil { return nil }

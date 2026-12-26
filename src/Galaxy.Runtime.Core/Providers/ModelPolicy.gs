@@ -88,13 +88,15 @@ internal sealed class ModelPolicyCatalog(
         let options = policy.ToolConfigOverrides
         let style = if options.TryGetValue("editingToolsStyle", out let editing) { editing.GetString() } else { nil }
         let grep = if options.TryGetValue("grepToolName", out let search) { search.GetString() } else { nil }
-        return ModelToolVariant(style ?? toolDefaults.EditingToolsStyle, grep ?? toolDefaults.GrepToolName)
+        return ModelToolVariant(style ?? toolDefaults.EditingToolsStyle,
+            grep ?? (if style == "apply-patch" { "rg" } else { toolDefaults.GrepToolName }))
     }
 
     internal func Resolve(behaviorId string, providerType string, hostedVendor CatalogVendor, modelFamily string? = nil,
                           reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
                           toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil,
-                          declaredCapabilities JsonElement = default(JsonElement)) ResolvedModelPolicy {
+                          declaredCapabilities JsonElement = default(JsonElement),
+                          localOrigin bool = false) ResolvedModelPolicy {
         let (found, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
         let slot = ResolveSlot(behaviorId, found, providerType, hostedVendor, modelFamily, reportedVendor)
         let policy = if found != nil { BuildPolicy(behaviorId, found, match, flags, hostedVendor, false) }
@@ -109,6 +111,8 @@ internal sealed class ModelPolicyCatalog(
                          }
                      }
         let effective = if let overrides = toolConfigOverrides { policy with { ToolConfigOverrides = overrides } }
+                        else if localOrigin { policy with { ToolConfigOverrides =
+                            policy.ToolConfigOverrides.SetItems(profiles["local"].ToolConfigOverrides) } }
                         else { policy }
         let slotRow = if let key = slot.Key { ExactRow(key) } else { nil }
         let slotPolicy = if let key = slot.Key {

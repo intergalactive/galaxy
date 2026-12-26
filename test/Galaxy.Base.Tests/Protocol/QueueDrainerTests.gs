@@ -1006,6 +1006,129 @@ public class QueueDrainerTests {
         Assert.Equal(aborts, abortCleared.Task.IsCompleted)
     }
 
+    @Theory
+    @InlineData("none")
+    @InlineData("driver")
+    @InlineData("retirement")
+    public async func PartialClearReplaysSurvivorScanAfterBlockingAborts(thirdAbortAt string) Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let stopping = await fixture.Queue.EnqueueResumePendingAsync()
+        let cleared = await fixture.Queue.EnqueueResumePendingAsync()
+        let survivor = await fixture.Queue.EnqueueResumePendingAsync()
+        let first = DrainAbortRequest()
+        let second = DrainAbortRequest()
+        let third = DrainAbortRequest()
+        let scanningSurvivors = Gate()
+        let secondRequested = Gate()
+        let readyForThirdAbort = Gate()
+        let thirdRequested = Gate()
+        let attempted = List[DrainAbortRequest]()
+        let processed = List[int64]()
+        var pending = DrainStop.None
+        var scans = 0
+        var survivorAttempts = 0
+        let thirdAbort = thirdAbortAt != "none"
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            AwaitAbortCleanup: (token CancellationToken) -> {
+                scans++
+                if scans != 2 { return Task.CompletedTask }
+                scanningSurvivors.SetResult()
+                return secondRequested.Task.WaitAsync(token)
+            },
+            Retire: async (_ int64?, token CancellationToken) -> {
+                if thirdAbortAt == "retirement" && survivorAttempts == 1 {
+                    Assert.True(await fixture.Queue.HasQueuedFifoAsync(token))
+                    readyForThirdAbort.SetResult()
+                    await thirdRequested.Task.WaitAsync(token)
+                }
+                return false
+            },
+            PendingStop: () -> pending,
+            AbortAftermath: (request DrainAbortRequest, _ CancellationToken) -> {
+                attempted.Add(request)
+                Assert.Equal(stopping.Order, Assert.Single(processed))
+                pending = DrainStop.None
+                return Task.CompletedTask
+            }))
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (work FifoWork, token CancellationToken) -> {
+            if work.Item.Order == stopping.Order {
+                processed.Add(work.Item.Order)
+                pending = DrainStop(first)
+                return DrainStep.StopAndClearThrough(cleared.Order)
+            }
+            survivorAttempts++
+            if thirdAbort && survivorAttempts == 1 {
+                if thirdAbortAt == "driver" {
+                    readyForThirdAbort.SetResult()
+                    await thirdRequested.Task.WaitAsync(token)
+                    Assert.Same(third, pending.AbortRequest)
+                }
+                return DrainStep.NotProcessed()
+            }
+            processed.Add(work.Item.Order)
+            return DrainStep.Continue()
+        }))
+
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        await scanningSurvivors.Task.WaitAsync(timeout)
+        pending = DrainStop(second)
+        secondRequested.SetResult()
+        if thirdAbort {
+            await readyForThirdAbort.Task.WaitAsync(timeout)
+            pending = DrainStop(third)
+            thirdRequested.SetResult()
+        }
+        let _ = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        let expectedAborts = if thirdAbort { []DrainAbortRequest{first, second, third} } else { []DrainAbortRequest{first, second} }
+        Assert.Equal(expectedAborts, attempted)
+        Assert.Equal([]int64{stopping.Order, survivor.Order}, processed)
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
+    public async func CompetingReservationConsumesSurvivorRestartWithoutExtraIdle() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let stopping = await fixture.Queue.EnqueueResumePendingAsync()
+        let survivor = await fixture.Queue.EnqueueResumePendingAsync()
+        let waking = Gate()
+        let releaseWake = Gate()
+        let processed = List[int64]()
+        var holdWake = 0
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(CheckManualCompactionAndRequestResume: () -> {
+            if Interlocked.Exchange(ref holdWake, 0) == 1 {
+                waking.SetResult()
+                releaseWake.Task.WaitAsync(timeout).GetAwaiter().GetResult()
+            }
+            return false
+        }))
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            processed.Add(work.Item.Order)
+            if work.Item.Order == stopping.Order {
+                // Park the survivor wake at its start check, before it tries to reserve the scan.
+                let _ = Interlocked.Exchange(ref holdWake, 1)
+                return Task.FromResult[DrainStep](DrainStep.StopAndClearThrough(stopping.Order))
+            }
+            return Task.FromResult[DrainStep](DrainStep.Continue())
+        }))
+
+        let initial = fixture.Drainer.TryDrainAsync()
+        await waking.Task.WaitAsync(timeout)
+        var competing Task[bool]
+        try {
+            competing = fixture.Drainer.TryDrainAsync()
+            Assert.False(competing.IsCompleted)
+        } finally { releaseWake.SetResult() }
+        Assert.True(await initial.WaitAsync(timeout))
+        Assert.True(await competing.WaitAsync(timeout))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal([]int64{stopping.Order, survivor.Order}, processed)
+        Assert.Equal(2, TakeEvents(feed).Count(item -> item.Type == "assistant.idle"))
+        Assert.Empty(fixture.Faults)
+    }
+
     @Fact
     public async func ClearingParkedQueueRunsAbortAftermathBeforeIdle() Task {
         await using let fixture = Fixture()

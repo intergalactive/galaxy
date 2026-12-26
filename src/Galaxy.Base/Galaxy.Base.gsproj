@@ -66,6 +66,7 @@
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
     <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
     <InternalsVisibleTo Include="ConnectionTokenProbe" />
+    <InternalsVisibleTo Include="ToolSurfaceProbe" Condition="'$(TargetFramework)' == 'net11.0'" />
     <InternalsVisibleTo Include="ContainmentFixture" />
     <InternalsVisibleTo Include="Spike.S11.SqliteYaml" />
     <InternalsVisibleTo Include="Spike.S7.Combined" />

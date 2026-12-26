@@ -31,12 +31,20 @@ import Xunit
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
-    @Fact
-    public async func InFlightModelRunKeepsItsFlagSnapshotAfterUpdate() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func InFlightModelRunKeepsItsFlagSnapshotAfterUpdate(named bool) Task {
         let clock = ManualTimeProvider()
         await using let engine = ProcessScope(FeatureRegistrationCatalog.CreateRegistry()).OpenEngine(LaunchConfiguration(), clock: clock)
         using let connection = engine.OpenDirectConnection()
-        let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
+        let options = JsonElement.Parse(if named {
+            "{\"model\":\"custom/opus\",\"providers\":[{\"name\":\"custom\",\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"custom\",\"id\":\"opus\",\"modelId\":\"claude-opus-5.5\"," +
+            "\"capabilities\":{\"supports\":{\"adaptive_thinking\":false}}}]}"
+        } else {
+            "{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}"
+        })
         let initial = Dictionary[string, bool]{["THINKING_DISPLAY_UPDATES"] = true}
         await using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, overrides: initial)
         let delay = ModelStep.Delay(TimeSpan.FromSeconds(1))
@@ -51,6 +59,7 @@ public class ProviderDispatchTests {
         let snapshot = model.Calls[0].FlagSnapshot!!
         using let running = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection, _ -> RecordingConverter(), snapshot)
         Assert.True(running.Policy.Reasoning.Anthropic.DisplayUpdates)
+        if named { Assert.Equal(AdaptiveThinking.Unsupported, running.Policy.Reasoning.Anthropic.Adaptive) }
 
         let update = JsonElement.Parse("{\"overrides\":{\"THINKING_DISPLAY_UPDATES\":false}}")
         let dispatched = Assert.IsType[NativeResult](connection.Dispatch("session.featureFlags.update", update, session, CancellationToken.None))
@@ -63,7 +72,7 @@ public class ProviderDispatchTests {
             _ -> RecordingConverter(), model.Calls[1].FlagSnapshot)
         Assert.True(followUp.Policy.Reasoning.Anthropic.DisplayUpdates)
 
-        let provider = session.Providers.Resolve(ProviderKey("anthropic", ProviderKind.Anthropic))
+        let provider = session.Providers.Resolve(session.ModelSelection.RequireIdentity().Provider!!)
         Assert.False(provider.Configuration.ResolvePolicy("claude-opus-5.5", nil).Reasoning.Anthropic.DisplayUpdates)
         using let next = engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection, _ -> RecordingConverter())
         Assert.False(next.Policy.Reasoning.Anthropic.DisplayUpdates)
@@ -808,6 +817,73 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("", 4096, 4096)
+    @InlineData("\"maxOutputTokens\":100000,", 100000, 64000)
+    public async func NamedAnthropicTurnUsesCatalogOutputLimitThenPolicyCap(direct string, catalogLimit int32, wireLimit int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",$direct" +
+            "\"capabilities\":{\"limits\":{\"max_output_tokens\":4096}}}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let model = Assert.Single(session.Providers.ListModels())
+        Assert.Equal(int64(catalogLimit), model.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Theory
+    @InlineData(4096, 100000, true, 4096)
+    @InlineData(100000, 100000, true, 64000)
+    @InlineData(4096, 1024, true, 1024)
+    @InlineData(4096, 0, false, 0)
+    public async func AnthropicExplicitGenerationLimitIsCappedWithoutChangingCacheKeepAlive(catalogLimit int32,
+                                                      requested int32, generation bool, wireLimit int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",\"maxOutputTokens\":$catalogLimit}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        let mode = if generation { ProviderAttemptMode.Generation } else { ProviderAttemptMode.MessagesCacheKeepAlive }
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[],\"max_tokens\":$requested}"), mode: mode)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(generation, wire.GetProperty("stream").GetBoolean())
+        Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Fact
+    public async func AnthropicTurnUsesTheCatalogLimitSynthesizedFromTheNamedProvider() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"claude-sonnet-5.5\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"," +
+            "\"modelId\":\"claude-sonnet-5.5\",\"maxOutputTokens\":4096}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let model = Assert.Single(session.Providers.ListModels())
+        Assert.Equal("x/claude-sonnet-5.5", model.Entry.Id)
+        Assert.Equal(4096L, model.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(4096, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Theory
     @InlineData("openai")
     @InlineData("anthropic")
     public async func FilteredProviderAttemptSendsDeepHistoryUnchanged(provider string) Task {
@@ -1401,6 +1477,58 @@ public class ProviderDispatchTests {
 
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
+
+    @Fact
+    public async func TlsVersionRejectionStopsTheRunWithATypedSessionError() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(() -> {
+            throw HttpRequestException(HttpRequestError.ConnectionError, "outer CONNECT wrapper",
+                HttpRequestException(HttpRequestError.SecureConnectionError, "inner TLS wrapper", TlsVersionUnsupportedException()))
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler),
+            resolve: (_, _) -> throw InvalidOperationException("Unexpected resolution during TLS rejection."),
+            dial: (_, _, _) -> throw InvalidOperationException("Unexpected additional connection during TLS rejection."))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let reader = FailingReader()
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), reader)
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("tls-version"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let records = events.SubscribeRecorded()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let config = ScriptedModelClient.Config()
+        let work = TurnRunWork(config, client, ContinuationState(RetryBudgetRemaining: true), OriginatingMessageId: "fixture-root")
+        using let run = cancellation.BeginRun()
+
+        let limit = TimeSpan.FromSeconds(15)
+        let result = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run).WaitAsync(limit))
+        let terminal = Assert.IsType[FailedRun.InternalRunError](result.Failure)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](terminal.LastAttempt)
+        let expected = "The endpoint and this macOS TLS client have no supported TLS version in common."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S13_005))
+        Assert.Equal(expected, result.Message)
+        Assert.Equal("tls_version_unsupported", outcome.ResultClass)
+        Assert.Equal(TransportFailureKind.TlsVersionUnsupported, outcome.Transport?.Kind)
+        Assert.Equal(1, handler.Attempts)
+        Assert.Single(handler.Requests)
+        Assert.False(reader.Entered)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+
+        await events.DrainAsync().WaitAsync(limit)
+        let seen = List[RecordedSessionEvent]()
+        while records.Reader.TryRead(out let record) { seen.Add(record) }
+        let error = Assert.Single(seen.Where(item -> item.Type == "session.error"))
+        Assert.False(error.Ephemeral)
+        let data = error.Snapshot().Data
+        Assert.Equal("query", data.GetProperty("errorType").GetString())
+        Assert.Equal("tls_version_unsupported", data.GetProperty("errorCode").GetString())
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+        Assert.Equal("fixture-root", data.GetProperty("originatingMessageId").GetString())
+        let call = Assert.Single(seen.Where(item -> item.Type == "model.call_failure")).Snapshot().Data
+        Assert.Equal("transport", call.GetProperty("failureKind").GetString())
+        Assert.DoesNotContain(seen, item -> item.Type is "assistant.turn_retry" or "session.model_change")
+    }
 
     @Theory
     @InlineData("openai", false, false, 2)

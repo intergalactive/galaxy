@@ -62,3 +62,8 @@ The full matrix, including the fallback and `ci:full`, covers the seven RIDs
 in [ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24).
 `ci:osx-x64` no longer selects a target. The three default PR RIDs, the
 base-policy safety checks, and the required `gate` check are unchanged.
+
+[ADR-0125](0125-shadow-affected-component-selection.md) adds advisory
+component-graph reporting to PR classification. Its plan is not a CI
+output used to choose RIDs or jobs. The verified base RID policy, labels,
+and full-mode fallback remain authoritative.

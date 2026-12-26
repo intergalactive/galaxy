@@ -12,6 +12,7 @@ on:
       - 'tools/Galaxy.SpikeCheck/**'
       - ci/runners.md
       - ci/classify_changes.py
+      - ci/install-musl-sdk.sh
       - ci/report_scheduled_failure.py
       - .github/workflows/toolchain-checks.yml
       - .github/workflows/spike.yml
@@ -104,9 +105,11 @@ jobs:
     concurrency:
       group: scheduled-failure-toolchain-checks
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     steps:
       - uses: actions/checkout@v4

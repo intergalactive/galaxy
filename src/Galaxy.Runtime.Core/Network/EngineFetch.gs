@@ -199,7 +199,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                     createConverter Func[string, IProviderConverter?], runFlags FeatureFlagSnapshot? = nil) ProviderTurn {
         let selected = selection.RequireIdentity()
         let matched = if selected.Provider == nil { providers.ResolveModel(selected.SelectionId) } else { nil }
-        let model = if matched == nil { selected } else { matched.Identity with { SelectionId = selected.SelectionId } }
+        let model = if matched == nil { selected } else {
+            matched.Identity with { SelectionId = selected.SelectionId, CatalogSelectionId = matched.Entry.Id }
+        }
         let key = model.Provider ?? throw ProviderHttpConfigurationException("The selected model has no bound provider.")
         return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil, runFlags)
     }
@@ -209,20 +211,27 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                    clientName string?, userAgent ProviderUserAgent?,
                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]?, runFlags FeatureFlagSnapshot?) ProviderTurn {
         let config = provider.Configuration
-        let flags = runFlags ?? config.SnapshotFlags()
-        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, flags)
+        let row = provider.FindRow(model)
+        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row, runFlags)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)
-        let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
-            (if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil })
+        let requestedLimit = ProviderPlanning.OutputTokenLimit(maxOutputTokens)
+        let policyLimit = if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil }
+        let limit = if !provider.Named { requestedLimit ?? policyLimit } else {
+            let catalogLimit = if let cap = providers.CatalogOutputLimit(provider, model, row) { float64(cap) } else { nil }
+            TightenOutputLimit(TightenOutputLimit(requestedLimit, catalogLimit), policyLimit)
+        }
         let estimator = ModelTokenEstimator(providers.TokenCounts, provider.Key, model.WireModel,
             ModelTokenPolicy.Resolve(model.BehaviorId, config.Type))
         return ProviderTurn(route, model,
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
-            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType))
+            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row))
     }
+
+    private func TightenOutputLimit(limit float64?, cap float64?) float64? ->
+        if let value = limit { if let ceiling = cap { Math.Min(value, ceiling) } else { value } } else { cap }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {
         using let response = await OpenAsync(request, cancellation).ConfigureAwait(false)
@@ -290,6 +299,11 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 response.Dispose()
                 rethrow
             }
+        } catch (error HttpRequestException) {
+            if let version = TlsVersionUnsupportedException.FromHandshake(error) {
+                throw HttpRequestException(HttpRequestError.SecureConnectionError, version.Message, version)
+            }
+            rethrow
         } catch (error Exception) {
             if error is OperationCanceledException && !cancellation.IsCancellationRequested &&
                 !shutdown.IsCancellationRequested &&

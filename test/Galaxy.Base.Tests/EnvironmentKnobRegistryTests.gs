@@ -60,7 +60,11 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_DISABLE_WEBSOCKET_HTTP_FALLBACK", EnvironmentKnobQualifier.None, "false", nil),
             ("GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", EnvironmentKnobQualifier.None, "false", nil),
             ("TERM_PROGRAM", EnvironmentKnobQualifier.None, "unset", nil),
-            ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
+            ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil),
+            ("GALAXY_BASH_PATH", EnvironmentKnobQualifier.None, "unset", nil),
+            ("USE_BUILTIN_RIPGREP", EnvironmentKnobQualifier.None, "true", nil),
+            ("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", EnvironmentKnobQualifier.None, "20480", nil),
+            ("GALAXY_KEEP_TEMP_FILES", EnvironmentKnobQualifier.None, "off", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)
         for (name, qualifier, defaultDescription, fallback) in expected {

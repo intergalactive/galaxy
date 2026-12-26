@@ -16,6 +16,17 @@ import Xunit
 
 public class SettingsLayerTests {
     @Fact
+    public func LargeToolOutputMergesNamedSettingsAndKeepsSiblingDefaults() {
+        let projection = SettingsProjection("", SettingsRegistry.Product, "user")
+        let named = projection.ReadObject(JsonElement.Parse("{\"tools\":{\"largeOutput\":{\"maxSizeBytes\":4096}}}"))
+        let resolution = SettingsResolution(named, nil, LaunchConfiguration(), value -> value)
+        let output = resolution.Resolve().Get("tools")!!.GetProperty("largeOutput")
+        Assert.Equal(4096, output.GetProperty("maxSizeBytes").GetInt32())
+        Assert.True(output.GetProperty("enabled").GetBoolean())
+        Assert.False(output.TryGetProperty("outputDir", out _))
+    }
+
+    @Fact
     public func RememberedModelComesFromTheFirstNamedSourceThatSetsIt() {
         using let dir = TestTempDirectory()
         let earlier = Directory.CreateDirectory(dir.ChildPath("earlier")).FullName

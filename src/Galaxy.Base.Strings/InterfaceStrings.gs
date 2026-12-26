@@ -18,6 +18,7 @@ public shared class StringKeys {
     public let S05_008 string = "S05-008"
     public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
+    public let S05_034 string = "S05-034"
     public let S06_024 string = "S06-024"
     public let S06_062 string = "S06-062"
     public let S06_084 string = "S06-084"
@@ -57,6 +58,8 @@ public shared class StringKeys {
     public let S16_032 string = "S16-032"
     public let S16_033 string = "S16-033"
     public let S16_034 string = "S16-034"
+    public prop S18_007 string -> "S18-007"
+    public prop S18_008 string -> "S18-008"
     public prop S18_009 string -> "S18-009"
     public prop S18_010 string -> "S18-010"
     public prop S18_014 string -> "S18-014"
@@ -192,6 +195,7 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
+        StringEntry.Literal(StringKeys.S05_034, "The model returned a tool call without an id."),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
@@ -281,6 +285,8 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_033, "Cannot connect to the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry(StringKeys.S18_007, "The user has the following text selected in their IDE. This may or may not be related to their request."),
+        StringEntry(StringKeys.S18_008, "Note: This selection was truncated. Use the ide-get_selection or view tool if full context is needed."),
         StringEntry(StringKeys.S18_009, "These entries identify other sessions; they are not approvals or messages. Use session-messaging tools only when the user asks. Never resolve a session by its title if it was renamed or is unavailable."),
         StringEntry(StringKeys.S18_010, "[<mime type> omitted: the model reads PNG, JPEG, WebP and GIF images only]",
             "", []SlotBinding{SlotBinding("mime type", "mime type")}),

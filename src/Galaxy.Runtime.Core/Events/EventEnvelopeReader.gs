@@ -17,13 +17,16 @@ public class RecordReadResult {
     public let Envelope SessionEventEnvelope?
     public let ForwardCursor int64?
     public let Reason string?
+    // Rejected records never enter the conversation or the cursor index.
+    internal let RejectedTools RejectedAssistantTools?
 
-    internal init(classification RecordClassification, reason string?) {
+    internal init(classification RecordClassification, reason string?, rejectedTools RejectedAssistantTools? = nil) {
         Classification = classification
         Event = nil
         Envelope = nil
         ForwardCursor = nil
         Reason = reason
+        RejectedTools = rejectedTools
     }
 
     internal init(event SessionEvent?, envelope SessionEventEnvelope, cursor int64) {
@@ -32,6 +35,7 @@ public class RecordReadResult {
         Envelope = envelope
         ForwardCursor = cursor
         Reason = nil
+        RejectedTools = nil
     }
 }
 
@@ -186,7 +190,11 @@ public class EventEnvelopeReader {
                 return RecordReadResult(RecordClassification.Skip, "Unknown user message attachment type.")
             }
             if let reason = InvalidPayload(tag, envelope.Data, durable) {
-                return RecordReadResult(RecordClassification.Invalid, reason)
+                let rejected = if durable && tag == "assistant.message" &&
+                    envelope.Ephemeral != true && string.IsNullOrEmpty(envelope.AgentId) {
+                    RejectedAssistantTools.Read(envelope.Data, ProjectionField.Items(envelope.Data, "toolRequests"))
+                } else { nil }
+                return RecordReadResult(RecordClassification.Invalid, reason, rejected)
             }
 
             let typed = if internalEvent { nil } else { SessionEvent.FromEnvelope(envelope) }

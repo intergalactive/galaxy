@@ -1,0 +1,15 @@
+{
+  "07a-U034": [
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.PreambleIdentifiesOnlyGalaxy"
+  ],
+  "07a-U035": [
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.InteractiveModeDescribesTheTool",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.NonInteractiveModeExplainsHowToProceed"
+  ],
+  "07a-U041": [
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.TaskInstructionsDescribeTheJob"
+  ]
+}

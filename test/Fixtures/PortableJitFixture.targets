@@ -1,0 +1,38 @@
+<Project>
+  <!-- Use the enclosing Release build's portable graph; other test builds retain
+       the isolated Release build in the test. Native publish never uses this output. -->
+  <PropertyGroup>
+    <_BuildPortableJitFixture Condition="'$(Configuration)' == 'Release'
+        and '$(_GalaxyPartitionRid)' == 'portable' and '$(_GalaxyPartitionForm)' == 'jit'
+        and '$(RuntimeIdentifier)' == '' and '$(PublishAot)' != 'true'
+        and '$(PublishReadyToRun)' != 'true' and '$(PublishTrimmed)' != 'true'
+        and '$(PublishSingleFile)' != 'true' and '$(SelfContained)' != 'true'">true</_BuildPortableJitFixture>
+    <!-- A solution build otherwise defaults references outside the solution to Debug. -->
+    <ShouldUnsetParentConfigurationAndPlatform Condition="'$(_BuildPortableJitFixture)' == 'true'">false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_BuildPortableJitFixture)' == 'true'">
+    <ProjectReference Include="$(PortableJitFixtureProject)"
+                      ReferenceOutputAssembly="false" OutputItemType="_PortableJitFixtureOutput" />
+  </ItemGroup>
+
+  <Target Name="RemoveUnmatchedPortableJitFixture" AfterTargets="CopyFilesToOutputDirectory"
+          Condition="'$(_BuildPortableJitFixture)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <RemoveDir Directories="$(TargetDir)jit-fixture" />
+  </Target>
+
+  <Target Name="StagePortableJitFixture" AfterTargets="CopyFilesToOutputDirectory"
+          Condition="'$(_BuildPortableJitFixture)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'@(_PortableJitFixtureOutput->Count())' != '1'"
+           Text="Expected exactly one build output for $(PortableJitFixtureProject)." />
+    <Error Condition="!Exists('@(_PortableJitFixtureOutput)')"
+           Text="Missing portable JIT fixture output: @(_PortableJitFixtureOutput)." />
+    <ItemGroup>
+      <_PortableJitFixtureFile Include="%(_PortableJitFixtureOutput.RootDir)%(_PortableJitFixtureOutput.Directory)**/*" />
+      <_PortableJitFixtureCopy Include="@(_PortableJitFixtureFile->'$(TargetDir)jit-fixture/%(RecursiveDir)%(Filename)%(Extension)')" />
+      <FileWrites Include="@(_PortableJitFixtureCopy)" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PortableJitFixtureFile)" DestinationFiles="@(_PortableJitFixtureCopy)"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

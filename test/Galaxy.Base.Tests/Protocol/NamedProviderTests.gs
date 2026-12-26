@@ -74,19 +74,23 @@ public class NamedProviderTests {
         Assert.Equal("wire", session.ModelSelection.RequireIdentity().WireModel)
     }
 
-    @Fact
-    public async func ExactNamedSelectionWinsOverAnEarlierAlias() Task {
+    @Theory
+    @InlineData("x/gpt-oss-20b", true, "exact-wire")
+    @InlineData("gpt-oss-20b", true, "exact-wire")
+    @InlineData("gpt-oss-20b", false, "alias-wire")
+    public async func ExactSelectionWinsWithinTheChosenProvider(id string, includeExact bool, expectedWire string) Task {
         using let source = TestTempDirectory("provider-exact-selection")
         await using let engine = OpenEngine(source)
-        let options = JsonElement.Parse("{\"model\":\"x/gpt-oss-20b\",\"providers\":[" +
-            "{\"name\":\"x\",\"baseUrl\":\"https://model.invalid\"}],\"models\":[" +
+        let exact = if includeExact { "{\"provider\":\"x\",\"id\":\"gpt-oss-20b\",\"wireModel\":\"exact-wire\"}," } else { "" }
+        let options = JsonElement.Parse("{\"model\":\"$id\",\"providers\":[" +
+            "{\"name\":\"x\",\"baseUrl\":\"https://first.invalid\"},{\"name\":\"y\",\"baseUrl\":\"https://second.invalid\"}],\"models\":[" +
             "{\"provider\":\"x\",\"id\":\"openai/gpt-oss-20b\",\"wireModel\":\"alias-wire\"}," +
-            "{\"provider\":\"x\",\"id\":\"gpt-oss-20b\",\"wireModel\":\"exact-wire\"}]}")
+            exact + "{\"provider\":\"y\",\"id\":\"gpt-oss-20b\",\"wireModel\":\"second-wire\"}]}")
         let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let selected = session.ModelSelection.RequireIdentity()
-        Assert.Equal("x/gpt-oss-20b", selected.SelectionId)
-        Assert.Equal("exact-wire", selected.WireModel)
-        Assert.Equal("alias-wire", session.Providers.ResolveModel("x/openai/gpt-oss-20b")?.Identity.WireModel)
+        Assert.Equal(id, selected.SelectionId)
+        Assert.Equal("x", selected.Provider?.Id)
+        Assert.Equal(expectedWire, selected.WireModel)
     }
 
     @Theory

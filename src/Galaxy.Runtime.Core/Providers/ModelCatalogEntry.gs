@@ -62,8 +62,11 @@ internal shared class ModelCatalogSynthesis {
                 if best == nil { best = model }
                 continue
             }
-            if best == nil || (model.Entry.ModelProviderOrdering ?? int32.MaxValue) <
-                (best.Entry.ModelProviderOrdering ?? int32.MaxValue) {
+            let ordering = model.Entry.ModelProviderOrdering ?? int32.MaxValue
+            let bestOrdering = best?.Entry.ModelProviderOrdering ?? int32.MaxValue
+            if best == nil || ordering < bestOrdering ||
+                (ordering == bestOrdering && model.Entry.ModelProviderId != nil &&
+                 model.Entry.ModelProviderId == best.Entry.ModelProviderId && model.NativeId == nativeId && best.NativeId != nativeId) {
                 best = model
             }
         }

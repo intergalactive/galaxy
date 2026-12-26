@@ -217,8 +217,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let converter = route.RequireConverter(createConverter)
         let requestedLimit = ProviderPlanning.OutputTokenLimit(maxOutputTokens)
         let policyLimit = if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil }
-        let limit = if row == nil { requestedLimit ?? policyLimit } else {
-            let catalogLimit = if let cap = providers.CatalogOutputLimit(provider, row) { float64(cap) } else { nil }
+        let limit = if !provider.Named { requestedLimit ?? policyLimit } else {
+            let catalogLimit = if let cap = providers.CatalogOutputLimit(provider, model, row) { float64(cap) } else { nil }
             TightenOutputLimit(TightenOutputLimit(requestedLimit, catalogLimit), policyLimit)
         }
         let estimator = ModelTokenEstimator(providers.TokenCounts, provider.Key, model.WireModel,

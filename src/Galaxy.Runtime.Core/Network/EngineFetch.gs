@@ -43,6 +43,7 @@ internal sealed class FetchRequest(url Uri) {
     internal var PinnedAddresses []IPAddress = Array.Empty[IPAddress]()
     internal prop AllowLocalhost bool
     internal prop Registration FetchCancellation.Registration?
+    internal prop Dispatch RequestWriteMarker?
     internal prop DispatchState ModelDispatchState?
     internal var Owner FetchOwner = FetchOwner(FetchOwnerKind.None)
 }
@@ -61,6 +62,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let trust FetchTrustRoots
     private let proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]?
     private let dialer FetchDialer
+    private let customClient bool
+    internal var BeforeCustomResponseAwaitForTest Action? = nil
     private let pool FetchClientPool
     private let pending FetchCancellation = FetchCancellation()
     private let gate object = Object()
@@ -99,6 +102,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         this.signalShutdown = signalShutdown ?? (source -> source.CancelAsync())
         trust = FetchTrustRoots(read, warn)
         dialer = FetchDialer(Admission, trust, resolve, dial, shutdown)
+        customClient = buildClient != nil
         pool = FetchClientPool(buildClient ?? dialer.Build)
         this.redaction = redaction
         ProxyCredentials.FromUrl(proxyEnvironment.HttpProxy)?.Register(RegisterProxySecret)
@@ -374,7 +378,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             // dial callback only authenticates the first CONNECT on that socket.
             let exclusive = request.DisableConnectionReuse || (authorization != nil && target.Scheme == "https")
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
-                exclusive, cancellation, if hop == 0 { request.DispatchState } else { nil })
+                exclusive, cancellation, request.Dispatch ?? request.DispatchState?.Written,
+                if hop == 0 { request.DispatchState } else { nil })
             let response = await pending.ConfigureAwait(false)
             var transferred = false
             try {
@@ -417,7 +422,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     private async func SendHopAsync(key FetchClientKey, target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?,
                                     headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool,
-                                    cancellation CancellationToken, dispatchState ModelDispatchState?) Task[FetchStream] {
+                                    cancellation CancellationToken, dispatch RequestWriteMarker?,
+                                    dispatchState ModelDispatchState?) Task[FetchStream] {
         let (lease, send) = Rent(key, pins.Length != 0 || exclusive, cancellation)
         var response HttpResponseMessage? = nil
         var transferred = false
@@ -429,7 +435,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             }
             if pins.Length != 0 { dialer.AttachPins(message, pins) }
             dispatchState?.BeginDispatch(transport.Token)
-            let sending = lease.Client.SendAsync(message, transport.Token)
+            let sending = SendRequest(lease.Client, message, transport.Token, dispatch)
+            if customClient { BeforeCustomResponseAwaitForTest?.Invoke() }
             let headersReady = await sending.ConfigureAwait(false)
             response = headersReady
             let reading = headersReady.Content.ReadAsStreamAsync(transport.Token)
@@ -447,6 +454,41 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 }
             }
         }
+    }
+
+    private func SendRequest(client HttpMessageInvoker, message HttpRequestMessage, token CancellationToken,
+                             dispatch RequestWriteMarker?) Task[HttpResponseMessage] {
+        if dispatch != nil { token.ThrowIfCancellationRequested() }
+        using let tracking = dialer.TrackDispatch(if customClient { nil } else { dispatch }, token)
+        if customClient {
+            if let marker = dispatch { return ConfirmCustomDispatchAsync(client, message, token, marker) }
+        }
+        return client.SendAsync(message, token)
+    }
+
+    private async func ConfirmCustomDispatchAsync(client HttpMessageInvoker, message HttpRequestMessage, token CancellationToken,
+                                                  dispatch RequestWriteMarker) Task[HttpResponseMessage] {
+        let gate = Object()
+        var sending Task[HttpResponseMessage]? = nil
+        var cancelledBeforeResponse = false
+        using let registration = token.UnsafeRegister(_ -> {
+            // Until the handler supplies a task, cancellation wins. After that, inspect the task, not its await.
+            lock gate {
+                if sending?.IsCompletedSuccessfully != true { cancelledBeforeResponse = true }
+            }
+        }, nil)
+        token.ThrowIfCancellationRequested()
+        let pending = client.SendAsync(message, token)
+        lock gate {
+            sending = pending
+            // A handler callback can delay this observer even after the token is cancelled.
+            if token.IsCancellationRequested { cancelledBeforeResponse = true }
+        }
+        let response = await pending.ConfigureAwait(false)
+        lock gate {
+            if !cancelledBeforeResponse { dispatch.MarkDispatched() }
+        }
+        return response
     }
 
     private func Rent(key FetchClientKey, exclusive bool, cancellation CancellationToken)

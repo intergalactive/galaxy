@@ -94,8 +94,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         } catch (TimeoutException) {
             return Failure(context, TransportFailure.Classify("Provider HTTP request timed out.", timeout: true))
         } catch (OperationCanceledException) {
-            if httpToken.IsCancellationRequested || (context.DispatchState?.PreparingToDispatch == true &&
-                context.DispatchState?.Source != TurnCancellationSource.None) { rethrow }
+            if httpToken.IsCancellationRequested { rethrow }
+            if let state = context.DispatchState {
+                if state.Source != TurnCancellationSource.None { rethrow }
+            }
             let abort = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
             return ModelAttemptResult(AttemptOutcome.UserAbort(abort.Category, abort.Message), context.Continuation)
         }

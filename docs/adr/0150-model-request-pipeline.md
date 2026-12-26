@@ -19,7 +19,8 @@ Tool execution must not race durable assistant-message metadata.
   count to a pre-send guard. A dispatch interceptor can return the same wire
   response abstraction as live HTTP; reduction does not know its source.
   Live dispatch starts at the first HTTP send, after credential and transport
-  setup.
+  setup. Starting a send does not by itself prove that request bytes reached
+  the transport; cancellation failure reporting uses confirmed request writes.
 - Feed live Messages SSE through the Anthropic reducer. Pass canonical completion,
   provider-reported usage, runnable tools and live chunks to the turn loop.
   Stop reading once the reducer accepts `message_stop`; HTTP EOF is not required.

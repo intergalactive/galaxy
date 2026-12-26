@@ -20,6 +20,8 @@ internal data class ModelCallOrigin(SessionId string, AgentId string?, Interacti
 
 internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
     internal var PreparingToDispatch bool
+    // Entering SendAsync can still leave an attempt waiting for DNS, TLS, or a write.
+    internal let Written RequestWriteMarker = RequestWriteMarker()
 
     // The transport token is notified asynchronously; check the sources before opening HTTP.
     internal prop Source TurnCancellationSource ->

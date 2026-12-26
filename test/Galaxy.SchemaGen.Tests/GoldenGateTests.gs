@@ -32,7 +32,7 @@ public class GoldenGateTests {
     @Fact
     public func TamperingMissingOrExtraGoldenFileCausesCheckToFail() {
         using let temp = TestTempDirectory("golden-tamper")
-        let schemaDir = Path.Combine(RepoPaths.FindRepoRoot(), "schema")
+        let schemaDir = GoldenFixtureSchema()
         let goldenDir = temp.ChildPath("golden")
 
         Assert.Empty(GoldenGate.Update(schemaDir, goldenDir))
@@ -77,7 +77,7 @@ public class GoldenGateTests {
 
     @Fact
     public func SchemaChangeWithoutGoldenUpdateFailsUntilUpdated() {
-        using let fixture = SchemaFixture()
+        using let fixture = SchemaFixture(sourceDirectory: GoldenFixtureSchema())
         using let temp = TestTempDirectory("golden-drift")
         let goldenDir = temp.ChildPath("golden")
 
@@ -97,7 +97,7 @@ public class GoldenGateTests {
 
     @Fact
     public func DeprecationMetadataLeavesBothWireFieldsGenerated() {
-        using let fixture = SchemaFixture()
+        using let fixture = SchemaFixture(sourceDirectory: GoldenFixtureSchema())
         using let temp = TestTempDirectory("golden-deprecation")
         let leaf = fixture.Leaf("server", "ping", "ping", "stable", "core")
         leaf["result"] = JsonNode.Parse(
@@ -160,4 +160,8 @@ public class GoldenGateTests {
         options.Timeout = TimeSpan.FromMinutes(2)
         return await ChildProcessRunner.RunAsync(options)
     }
+
+    // The repository and CLI checks above still generate and compare the full production corpus.
+    private func GoldenFixtureSchema() string ->
+        Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts", "schema")
 }

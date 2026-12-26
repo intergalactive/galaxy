@@ -164,6 +164,52 @@ timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/a
 The longer ceiling avoids reruns without changing test or publish selection.
 `linux-arm64` and `win-arm64` retain their 30-minute ceilings.
 
+## Update (2026-12-26): ARM64 job headroom
+
+Raise `win-arm64` to 45 minutes and `linux-arm64` to 35 minutes. In a
+sample of 30 completed main-push and nightly runs, Windows ARM64 had eight
+annotation-confirmed 30-minute timeouts (including
+[a nightly](https://github.com/intergalactive/galaxy/actions/runs/51739647396/job/159947364942));
+seven successful legs took a median of 28:00 and a maximum of 29:53.
+Linux ARM64 had [one confirmed timeout](https://github.com/intergalactive/galaxy/actions/runs/51880793787/job/160413450460);
+14 successful legs took a median of 27:04 and a maximum of 29:42. Give Linux
+five more minutes rather than matching the Windows ceiling. These limits
+avoid reruns; neither changes the selected checks or publish forms.
+
+## Update (2026-12-26): macOS ReadyToRun deferral
+
+For #504, opt in by setting the repository Actions variable
+`CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
+and reviewing the negative verification fixtures. With the variable set,
+when the trusted base policy classifies a pull request as reduced and its
+selected RIDs include `osx-arm64`, a publish on that leg produces only the
+NativeAOT archive. The connection-token full-trim probe still runs when
+publishing is selected. The deferral itself does not change tests or
+publish selection on any other RID.
+
+Full and unclassified PRs, main, scheduled runs, manual runs, and merge
+groups keep their existing publish coverage. Use `ci:full` on a PR to
+request the existing full plan. The upload step requires exactly the
+selected archives or Windows form directories (including the expected
+executables). One form cannot mask the other being missing.
+The `bin-osx-arm64` artifact keeps its name; consumers must not assume
+an R2R archive is present in reduced PR artifacts.
+
+### Rollback
+
+1. Pause merging and disable auto-merge for affected open PRs. Unset
+   `CI_DEFER_MACOS_R2R` or set it to `false`. Changing the variable neither
+   starts CI nor invalidates old successful checks.
+2. For each affected open PR, apply `ci:full` to trigger a fresh full run.
+   If the label is already present, trigger a new run by removing and
+   reapplying it. Do not rerun only `gate` or a subset of jobs.
+3. Before merging, verify the fresh run is for the current PR head, was
+   triggered after rollback, and has a green `gate`. Verify the Mac
+   cohort shows both forms and its upload succeeded. A gate whose
+   **macOS ReadyToRun was deferred** step ran is stale evidence, even if
+   GitHub still accepts it for branch protection. The gate also rejects
+   reused AOT-only Mac evidence when deferral is no longer permitted.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

@@ -1,0 +1,1 @@
+{"messages":[{"role":"user","content":"<ide_selection>\nThe user has the following text selected in their IDE. This may or may not be related to their request.\nFile: src/test.cs (lines 9-11)\n```\n…\n```\n</ide_selection>\n\n<current_datetime>2026-11-18T09:41:07.123+01:00</current_datetime>\n\n[[PLAN]] fix the failing test"}]}

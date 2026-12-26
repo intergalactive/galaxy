@@ -1,0 +1,114 @@
+package Galaxy.Runtime.Core.Agent
+
+import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.IO
+import System.Text
+import System.Text.Json
+
+internal data class UserMessageChangeNotices(WorkingDirectory string? = nil, AdditionalDirectories string? = nil,
+    Model string? = nil, Mode string? = nil, GitHub string? = nil)
+
+internal data class UserMessageReminders(Image string? = nil, NativeDocument string? = nil, Plan string? = nil,
+    Todo string? = nil, Lsp string? = nil, DynamicInstructions string? = nil, CodeContext string? = nil,
+    HookContext string? = nil)
+
+internal shared class UserMessageTemplate {
+    private const SelectionLimit int32 = 500
+
+    internal func Primary(finalPrompt string, attachments JsonElement?, cwd string?, clock TimeProvider,
+                          notices UserMessageChangeNotices? = nil, reminders UserMessageReminders? = nil) string {
+        let timestamp = clock.GetLocalNow().ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture)
+        return JoinSlots(Selection(attachments, cwd), "<current_datetime>$timestamp</current_datetime>",
+            RenderNotices(notices), finalPrompt, RenderReminders(reminders))
+    }
+
+    // Storage decides whether to persist this text; a notification bypasses the template entirely.
+    internal func Steering(finalPrompt string, attachments JsonElement?, cwd string?) string ->
+        JoinSlots(Selection(attachments, cwd), finalPrompt)
+
+    internal func PrecedingBatch(finalPrompt string, attachments JsonElement?, cwd string?, isFirst bool,
+                                hookContext string? = nil, rolloverRecovery string? = nil) string {
+        var prompt = finalPrompt
+        if let context = hookContext { prompt += "\n\n" + context }
+        if isFirst && rolloverRecovery != nil { prompt += "\n\n" + rolloverRecovery }
+        return JoinSlots(Selection(attachments, cwd), prompt)
+    }
+
+    private func RenderNotices(notices UserMessageChangeNotices?) string ->
+        if notices == nil { "" }
+        else { Combine(notices.WorkingDirectory, notices.AdditionalDirectories, notices.Model, notices.Mode, notices.GitHub) }
+
+    private func RenderReminders(reminders UserMessageReminders?) string {
+        if reminders == nil { return "" }
+        let blocks = List[string]()
+        for body in []string?{reminders.Image, reminders.NativeDocument, reminders.Plan, reminders.Todo,
+            reminders.Lsp, reminders.DynamicInstructions, reminders.CodeContext, reminders.HookContext} {
+            if body != nil && body.Length != 0 {
+                blocks.Add("<system_reminder>\n$body\n</system_reminder>")
+            }
+        }
+        return string.Join("\n", blocks)
+    }
+
+    private func JoinSlots(slots ...string?) string -> PromptWhitespace.Trim(Combine(slots))
+
+    private func Combine(slots ...string?) string {
+        let text = StringBuilder()
+        for slot in slots { AppendSlot(text, slot) }
+        return text.ToString()
+    }
+
+    private func AppendSlot(text StringBuilder, slot string?) {
+        if slot != nil && slot.Length != 0 {
+            if text.Length != 0 { let _ = text.Append("\n\n") }
+            let _ = text.Append(slot)
+        }
+    }
+
+    private func Selection(attachments JsonElement?, cwd string?) string? {
+        if cwd == nil || !Path.IsPathFullyQualified(cwd) || attachments == nil ||
+           attachments.Value.ValueKind != JsonValueKind.Array { return nil }
+
+        for attachment in attachments.Value.EnumerateArray() {
+            if ProjectionField.Text(attachment, "type") == "selection" {
+                return RenderSelection(attachment, cwd)
+            }
+        }
+        return nil
+    }
+
+    private func RenderSelection(attachment JsonElement, cwd string) string? {
+        let path = ProjectionField.Text(attachment, "filePath")
+        let bounds = ProjectionField.Member(attachment, "selection")
+        let start = Line(bounds, "start")
+        let end = Line(bounds, "end")
+        if string.IsNullOrEmpty(path) || start == nil || end == nil { return nil }
+        var relative string
+        try {
+            relative = Path.GetRelativePath(cwd, Path.GetFullPath(path, cwd))
+        } catch (ArgumentException) { return nil }
+        if Path.DirectorySeparatorChar == '\\' { relative = relative.Replace('\\', '/') }
+
+        let first = start.Value.ToString(CultureInfo.InvariantCulture)
+        let last = end.Value.ToString(CultureInfo.InvariantCulture)
+        let lines = if first == last { "line $first" } else { "lines $first-$last" }
+        let text = ProjectionField.Text(attachment, "text") ?? ""
+        let truncated = text.Length > SelectionLimit
+        let snippet = if truncated { text.Substring(0, SelectionLimit) + "..." } else { text }
+        let note = if truncated { "\n" + InterfaceStrings.Format(StringKeys.S18_008) } else { "" }
+        return "<ide_selection>\n" + InterfaceStrings.Format(StringKeys.S18_007) +
+            "\nFile: $relative ($lines)\n```\n$snippet\n```$note\n</ide_selection>"
+    }
+
+    private func Line(bounds JsonElement, name string) uint64? {
+        let value = ProjectionField.Member(ProjectionField.Member(bounds, name), "line")
+        if value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out let line) && line >= 0 {
+            return uint64(line) + 1
+        }
+        return nil
+    }
+}

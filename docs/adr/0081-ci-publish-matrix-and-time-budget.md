@@ -294,6 +294,10 @@ that the SHA is the draft's head and that the sample is low risk. Each
 product job verifies its checkout and first attempt before building,
 with only read access, no inherited secrets, and no persisted credentials.
 No validation job reports the required `gate` context.
+This is a maintainer-operated tool. GitHub permits dispatch by anyone
+with repository write access; there is no additional actor allowlist.
+A fresh dispatch can repeat a pilot, so do not re-dispatch for a SHA
+whose validation evidence already exists.
 
 The comparison runs all tests and both forms on Linux x64, Linux musl
 ARM64, Windows x64, and macOS ARM64. In the pilot, Linux x64 runs all

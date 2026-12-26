@@ -1,4 +1,6 @@
 name: CI pilot validation
+# Maintainer-operated. GitHub authorizes dispatch with repository write access.
+# A fresh dispatch can repeat a pilot; do not dispatch if that SHA already has evidence.
 run-name: Pilot validation PR ${{ inputs.pr_number }} at ${{ inputs.expected_sha }}
 
 on:

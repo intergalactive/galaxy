@@ -352,7 +352,7 @@ jobs:
           RID: ${{ fromJSON(inputs.target).rid }}
           RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
           PLAN_REASON: ${{ inputs.plan_reason }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_HEAD_SHA: ${{ inputs.validation_sha || github.event.pull_request.head.sha || github.sha }}
         run: |
           cutoff="${CI_METRICS_CUTOFF:-0}"
           if [[ ! "$cutoff" =~ ^[0-9]+$ ]] || (( $(date +%s) >= cutoff )); then

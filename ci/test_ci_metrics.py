@@ -49,6 +49,17 @@ class ProductTimingTests(unittest.TestCase):
                 self.assertEqual(["r2r"], report["publish_forms"])
                 self.assertTrue(report["complete"], report)
 
+    def test_metrics_report_the_sample_sha_for_a_dispatch(self):
+        dispatch = "b" * 40
+        for checkout, expected in ((HEAD, HEAD), ("", dispatch)):
+            with self.subTest(checkout=checkout):
+                subprocess.run(["python3", str(ROOT / "ci/ci_metrics.py"), "linux-x64"], cwd=self.directory,
+                               env={**os.environ, "GITHUB_SHA": dispatch, "EXPECTED_SHA": checkout,
+                                    "CI_HEAD_SHA": expected},
+                               check=True, capture_output=True)
+                report = json.loads((self.directory / "artifacts/ci-metrics/report.json").read_text())
+                self.assertEqual((expected, expected), (report["sha"], report["head_sha"]))
+
     def test_phase_journal_does_not_invent_duration_for_interrupted_phase(self):
         path = self.directory / "phases.jsonl"
         path.write_text('{"cache":"warm"}\n{"phase":"identity","at":1}\n'

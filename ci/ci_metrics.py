@@ -178,7 +178,8 @@ def main():
                               forms, probe == "true")
     report = {
         "version": 1, "rid": args.rid, "run": os.environ.get("GITHUB_RUN_ID"),
-        "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "sha": os.environ.get("GITHUB_SHA"),
+        "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+        "sha": os.environ.get("EXPECTED_SHA") or os.environ.get("GITHUB_SHA"),
         "head_sha": os.environ.get("CI_HEAD_SHA"),
         "plan": reason if re.fullmatch(r"[a-z_-]{1,40}", reason) else "unknown",
         "publish": bool(forms),

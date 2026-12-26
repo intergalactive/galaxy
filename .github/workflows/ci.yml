@@ -19,8 +19,13 @@ on:
         default: false
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Stack updates can deliver duplicate PR events. A retry of one run must
+  # not supersede its sibling or a new run for a later PR revision.
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build${{
+    github.event_name == 'pull_request' && github.run_attempt != '1'
+    && format('-retry-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 permissions:
   contents: read

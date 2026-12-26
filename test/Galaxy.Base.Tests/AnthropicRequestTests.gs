@@ -63,17 +63,18 @@ public class AnthropicRequestTests {
     }
 
     @Theory
-    @InlineData("fixture", 2000, nil, nil, 8192)
-    @InlineData("claude-haiku-4-5", 2000, 1024, nil, 8192)
-    @InlineData("claude-opus-4.6", 2000, nil, 32000, 32000)
+    @InlineData("fixture", nil, nil, nil, 8192)
+    @InlineData("claude-haiku-4-5", nil, 1024, nil, 8192)
+    @InlineData("claude-opus-4.6", nil, nil, 32000, 32000)
     @InlineData("claude-sonnet-5.5", 50000, nil, 50000, 50000)
     @InlineData("claude-haiku-5.5", 150000, nil, 128000, 128000)
     @InlineData("claude-unknown", 0, nil, 48000, 48000)
-    public func ClaudeBudgetAndCapUseTheModelIdAndPositiveServerLimit(id string, server int32, budget int32?,
+    public func ClaudeBudgetAndCapUseTheModelIdAndPositiveServerLimit(id string, server int32?, budget int32?,
                                                                      cap int32?, maximum int32) {
         let policies = ModelPolicyCatalog.BuiltIn
         let resolved = policies.Resolve(id, ProviderType.Anthropic, CatalogVendor.Anthropic)
-        let (modelBudget, modelCap) = policies.AnthropicRequestLimits(id, int64(server))
+        let (modelBudget, modelCap) = policies.AnthropicRequestLimits(id,
+            () -> if let limit = server { int64(limit) } else { throw InvalidOperationException("Unexpected cap lookup.") })
         Assert.Equal(budget, modelBudget)
         Assert.Equal(cap, modelCap)
         let wire = AnthropicRequest.Convert(JsonElement.Parse("{}"), ProviderWireOptions(

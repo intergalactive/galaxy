@@ -12,6 +12,10 @@ where specified. Select the first matching thinking row before serializing
 temperature and `output_config`, keeping structured output compatible with
 effort. A zero-token cache keep-alive does not enter the generation table.
 
+Validate configured output limits at provider registration. Zero in capability
+limits means absent; invalid catalog output limits are also absent. Only
+look up the server limit for models whose policy permits a server clamp.
+
 Keep the signed tool-result safeguards from ADR-0132 when using manual
 thinking. Omit manual thinking if the last assistant turn has a tool call
 without a leading thinking block. The builder explicitly registers a beta

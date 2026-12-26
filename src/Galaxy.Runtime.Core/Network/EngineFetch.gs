@@ -219,7 +219,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let policyLimit = if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil }
         let messages = route.ClientKind == ClientKind.Anthropic
         let (anthropicBudget, anthropicCap) = if messages {
-            ModelPolicyCatalog.BuiltIn.AnthropicRequestLimits(model.BehaviorId, config.ConfiguredOutputLimit(row))
+            ModelPolicyCatalog.BuiltIn.AnthropicRequestLimits(model.BehaviorId, () -> config.ConfiguredOutputLimit(row))
         } else { (nil, nil) }
         let limit = if messages {
             requestedLimit ?? (if anthropicCap != nil { float64(anthropicCap) } else { nil })

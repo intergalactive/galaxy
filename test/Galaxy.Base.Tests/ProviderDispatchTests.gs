@@ -943,20 +943,22 @@ public class ProviderDispatchTests {
         Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
     }
 
-    @Fact
-    public async func AnthropicTurnReadsDeclaredOutputLimitDespiteNullPromptLimit() Task {
+    @Theory
+    @InlineData(4096, 4096)
+    @InlineData(0, 64000)
+    public async func AnthropicTurnReadsDeclaredOutputLimitDespiteNullPromptLimit(declared int32, expected int32) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         let model = "claude-sonnet-5.5"
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
             ModelId: model, ModelCapabilities: JsonElement.Parse(
-                "{\"limits\":{\"max_output_tokens\":4096,\"max_prompt_tokens\":null}}")})
+                "{\"limits\":{\"max_output_tokens\":$declared,\"max_prompt_tokens\":null}}")})
         using let turn = fetch.CreateProviderTurn(registry, key, "fixture/$model", model, model, nil,
             _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
         using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
         let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
-        Assert.Equal(4096, wire.GetProperty("max_tokens").GetInt32())
+        Assert.Equal(expected, wire.GetProperty("max_tokens").GetInt32())
     }
 
     @Theory

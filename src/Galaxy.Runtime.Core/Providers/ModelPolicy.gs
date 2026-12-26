@@ -242,18 +242,19 @@ internal sealed class ModelPolicyCatalog(
         return policy.WithoutNullClientOptions()
     }
 
-    internal func AnthropicRequestLimits(modelId string, serverMax int64?) (int32?, int32?) {
+    internal func AnthropicRequestLimits(modelId string, readServerMax Func[int64?]) (int32?, int32?) {
         if !modelId.StartsWith("claude-", StringComparison.Ordinal) { return (nil, nil) }
         if IsHaiku45(modelId) { return (1024, nil) }
         let policy = Build(modelId)
         let budget int32? = if policy.ClientOptions.TryGetValue("thinkingBudget", out let value) { value.GetInt32() } else { nil }
         guard let cap = UnclampedOutputCap(modelId, policy) else { return (budget, nil) }
-        if serverMax != nil && serverMax > 0 && serverMax < cap {
-            if cap > 32000 { return (budget, int32(serverMax)) }
+        if cap <= 32000 {
             let (matched, _) = catalog.FindBehaviorMatch(modelId)
             let tuningKey = PolicyFor(matched)?.TuningSource ?? matched?.Id ?? modelId
-            if ListedOutputOverride(tuningKey) != nil { return (budget, int32(serverMax)) }
+            if ListedOutputOverride(tuningKey) == nil { return (budget, cap) }
         }
+        let serverMax = readServerMax()
+        if serverMax != nil && serverMax > 0 && serverMax < cap { return (budget, int32(serverMax)) }
         return (budget, cap)
     }
 

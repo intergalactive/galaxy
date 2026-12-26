@@ -43,7 +43,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
                  configuredHeaders []ProviderCredential, credential ProviderCredential?, credentialHeader string,
                  registration CredentialRegistration, warnRequest Action[string],
-                 modelFamily string?, policyFlags SessionFeatureFlags?, configuredLongContextPromptTokens int64?) {
+                 modelFamily string?, policyFlags SessionFeatureFlags?, configuredLimits ModelCatalogLimits) {
         Binding = binding
         BaseUrl = baseUrl
         ServerKind = config.ServerKind?.Value
@@ -62,8 +62,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         modelCapabilities = if config.ModelCapabilities.ValueKind == JsonValueKind.Undefined {
             default(JsonElement)
         } else { config.ModelCapabilities.Clone() }
-        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens,
-            LongContextPromptTokens: configuredLongContextPromptTokens)
+        catalogLimits = configuredLimits
         this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
@@ -127,8 +126,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             localOrigin: Origin.Class == ProviderOriginClass.Local)
 
     internal func ConfiguredOutputLimit(row NamedModelRow?) int64? ->
-        if row != nil { row.Limits.MaxOutputTokens }
-        else { catalogLimits.MaxOutputTokens ?? ModelCatalogEntryReader.ReadDeclaredOutputLimit(modelCapabilities) }
+        if row != nil { row.Limits.MaxOutputTokens } else { catalogLimits.MaxOutputTokens }
 
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
                                  sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {
@@ -324,7 +322,10 @@ internal sealed class ProviderConfiguration : IDisposable {
             ValidateLimit(config.MaxContextWindowTokens, "maxContextWindowTokens")
             ValidateLimit(config.MaxOutputTokens, "maxOutputTokens")
             ValidateLimit(config.MaxConcurrentRequests, "maxConcurrentRequests")
-            let configuredLongContextPromptTokens = ModelCatalogEntryReader.ReadConfiguredLongContextLimit(config.ModelCapabilities)
+            let declaredOutput = ModelCatalogEntryReader.ReadConfiguredOutputLimit(config.ModelCapabilities)
+            let configuredLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens,
+                config.MaxOutputTokens ?? declaredOutput,
+                LongContextPromptTokens: ModelCatalogEntryReader.ReadConfiguredLongContextLimit(config.ModelCapabilities))
             if let provider = config.ModelProvider {
                 if provider.Value is not ("openai" or "anthropic" or "azure_openai" or "aws_bedrock" or
                     "google" or "google_vertex" or "openrouter" or "github_copilot" or "claude_agent" or
@@ -397,7 +398,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
             return ProviderConfiguration(config, binding, baseUrl,
                 origin, configured.ToArray(), if credential == nil { nil } else { ProviderCredential(credential) },
-                credentialHeader, registration, warnRequest, modelFamily, flags, configuredLongContextPromptTokens)
+                credentialHeader, registration, warnRequest, modelFamily, flags, configuredLimits)
         }
 
         private func NormalizeBaseUrl(value string) string {

@@ -143,14 +143,21 @@ public class SettingsTests {
         let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
         Assert.Empty(loaded.Problems)
         let expected = JsonElement.Parse(canonical)
-        let hasService = expected.TryGetProperty("service", out _)
-        let defaultGroups = if hasService { 1 } else { 2 } // Telemetry, plus service when not supplied.
-        Assert.Equal(expected.GetPropertyCount() + defaultGroups, loaded.Values.Count)
-        if !hasService {
-            let retryCodes = loaded.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
-            Assert.Empty(retryCodes.EnumerateArray())
+        let defaults = await SettingsFile(dir.ChildPath("defaults.json"), TimeProvider.System).ReadAsync(token)
+        Assert.Empty(defaults.Problems)
+        let retryCodes = defaults.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
+        Assert.Empty(retryCodes.EnumerateArray())
+        var expectedCount = expected.GetPropertyCount()
+        for entry in defaults.Values {
+            if !expected.TryGetProperty(entry.Key, out _) {
+                Assert.True(JsonElement.DeepEquals(entry.Value, loaded.Get(entry.Key)!!), entry.Key)
+                expectedCount += 1
+            }
         }
+        Assert.Equal(expectedCount, loaded.Values.Count)
         for member in expected.EnumerateObject() {
+            // The service case deliberately supplies a registered setting.
+            if member.Name != "service" { Assert.Null(defaults.Get(member.Name)) }
             Assert.True(JsonElement.DeepEquals(member.Value, loaded.Get(member.Name)!!), member.Name)
         }
     }

@@ -13,7 +13,7 @@ import sys
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from classify_changes import PLATFORM_SOURCE, classify, decode_diff, lightweight, pr_labels, select_rids
+from classify_changes import DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, lightweight, pr_labels, select_rids
 from checkpoint_p02 import RIDS
 
 
@@ -31,6 +31,31 @@ EXTRA_PLATFORM = (
     r"(^|[^[:alnum:]_])(windows|linux|macos|osx|win32|darwin|freebsd|android|"
     r"x64|x86|arm64|musl|glibc|libc)([^[:alnum:]_]|$)"
 )
+# This lexical guard is a heuristic. Shadow mode does not skip jobs; full runs reveal missed failures.
+PROMPT_HOST_API = (
+    r"(^|[^[:alnum:]_])(RuntimeInformation|OperatingSystem|OSPlatform|OSVersion|OSDescription|"
+    r"OSArchitecture|ProcessArchitecture|RuntimeIdentifier|FrameworkDescription|"
+    r"Is64BitOperatingSystem|Is64BitProcess|ProcessorCount|MachineName|SystemDirectory|"
+    r"GetEnvironmentVariable|GetEnvironmentVariables|GetFolderPath|UserName|UserDomainName|"
+    r"CurrentDirectory|NewLine|AppendLine|IsLittleEndian|"
+    r"DirectorySeparatorChar|AltDirectorySeparatorChar|PathSeparator|VolumeSeparatorChar)"
+    r"([^[:alnum:]_]|$)"
+)
+PROMPT_RID_REASON = "reviewed-prompt-rids"
+PROMPT_COVERAGE = "conformance/coverage/P03.49.json"
+PROMPT_SPEC_TABLE = "conformance/spec-tables/P03.49.json"
+PROMPT_TEST_PREFIXES = ("xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests.",
+                        "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.")
+PROMPT_FIXTURE_LINES = {
+    "test/Galaxy.Architecture.Tests/SystemPromptPurityTests.gs": {
+        b'using let core = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))',
+        b'using let strings = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Base.Strings.dll"))',
+    },
+    "test/Galaxy.Base.Tests/SystemPromptAssemblerTests.gs": {
+        b'let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens",',
+        br'let json = "{\"currentWorkingDirectory\":\"/workspace\",\"osType\":\"Linux\"" +',
+    },
+}
 
 
 def git(root, *args):
@@ -161,16 +186,72 @@ def closure(graph, initial):
     return found
 
 
-def platform_risk(workspace, merge_base, head, paths):
+def platform_risk(workspace, merge_base, head, paths, *extra_patterns):
+    patterns = [arg for pattern in (PLATFORM_SOURCE, EXTRA_PLATFORM, *extra_patterns) for arg in ("-e", pattern)]
     result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-qaiE",
-                             "-e", PLATFORM_SOURCE, "-e", EXTRA_PLATFORM,
-                             merge_base, head, "--", *paths], timeout=15)
+                             *patterns, merge_base, head, "--", *paths], timeout=15)
     if result.returncode not in (0, 1):
         result.check_returncode()
     return result.returncode == 0
 
 
-def candidate(graph, policy, paths, labels, platform_source, event="pull_request"):
+def load_prompt_coverage(workspace, revision):
+    def unique_object(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate prompt metadata key")
+        return result
+
+    coverage, spec = (json.loads(git(workspace, "show", f"{revision}:{path}"), object_pairs_hook=unique_object)
+                      for path in (PROMPT_COVERAGE, PROMPT_SPEC_TABLE))
+    if (not isinstance(coverage, dict) or not coverage or spec != {"testCoverage": coverage}
+            or any(not isinstance(refs, list) or not refs
+                   or any(not isinstance(ref, str) or not ref.startswith(PROMPT_TEST_PREFIXES) for ref in refs)
+                   or len(set(refs)) != len(refs)
+                   for refs in coverage.values())):
+        raise ValueError("Unexpected prompt coverage metadata")
+    return coverage
+
+
+def prompt_inputs_safe(workspace, merge_base, head, paths):
+    metadata = {PROMPT_COVERAGE, PROMPT_SPEC_TABLE}
+    check_metadata = bool(metadata.intersection(paths))
+    expected = set(paths) | (metadata if check_metadata else set())
+    for revision in (merge_base, head):
+        records = git(workspace, "--literal-pathspecs", "ls-tree", "-zl", revision, "--", *sorted(expected))
+        present = set()
+        for record in records.split(b"\0")[:-1]:
+            attrs, name = record.split(b"\t", 1)
+            mode, kind, _, size = attrs.split()
+            if mode != b"100644" or kind != b"blob" or int(size) > 128 * 1024:
+                return False
+            present.add(os.fsdecode(name))
+        if present != expected:
+            return False
+    if check_metadata:
+        try:
+            if load_prompt_coverage(workspace, merge_base).keys() != load_prompt_coverage(workspace, head).keys():
+                return False
+        except (TypeError, ValueError):
+            return False
+    ordinary = sorted(set(paths) - PROMPT_FIXTURE_LINES.keys())
+    if ordinary and platform_risk(workspace, merge_base, head, ordinary, PROMPT_HOST_API):
+        return False
+    for path in set(paths) & PROMPT_FIXTURE_LINES.keys():
+        for revision in (merge_base, head):
+            result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-ahiE",
+                                     "-e", PLATFORM_SOURCE, "-e", EXTRA_PLATFORM, "-e", PROMPT_HOST_API,
+                                     revision, "--", path],
+                                    capture_output=True, timeout=15)
+            if result.returncode not in (0, 1):
+                result.check_returncode()
+            matches = [line.strip() for line in result.stdout.splitlines()]
+            if not set(matches) <= PROMPT_FIXTURE_LINES[path] or len(matches) != len(set(matches)):
+                return False
+    return True
+
+
+def candidate(graph, policy, paths, labels, platform_source, event="pull_request", *, prompt_safe=None):
     direct = graph["projects"]
     suites = set(graph["suites"])
     by_directory = defaultdict(list)
@@ -210,6 +291,14 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
         reason = "requested-rids" if rids else "known-docs"
     elif unowned:
         reason = "unknown-or-ambiguous-owner"
+    elif prompt_safe and any(path.startswith("src/Galaxy.Runtime.Core/Prompts/") for path in paths) and all(
+            lightweight(path) or path in policy["prompt-rid-pilot"] for path in paths):
+        if prompt_safe([path for path in paths if not lightweight(path)]):
+            requested = set(DEFAULT_PR_RIDS) | {rid for rid in RIDS if f"ci:{rid}" in labels}
+            rids = tuple(rid for rid in RIDS if rid in requested)
+            reason = PROMPT_RID_REASON
+        else:
+            reason = "unsafe-prompt-input"
     elif all(lightweight(path) or path in policy["pilot"] for path in paths):
         rids = select_rids(paths, labels, platform_source)
         if set(rids) == set(RIDS):
@@ -217,9 +306,9 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
     else:
         reason = "unreviewed-input"
 
-    if reason in ("reviewed-pilot", "requested-rids"):
+    if reason in ("reviewed-pilot", "requested-rids", PROMPT_RID_REASON):
         affected = closure(reverse, impacted)
-        tests = (affected & suites) | mandatory
+        tests = suites if reason == PROMPT_RID_REASON else (affected & suites) | mandatory
         needed = closure(direct, affected | tests)
     elif reason == "known-docs":
         affected = tests = needed = set()
@@ -234,6 +323,7 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
         "components": {project: (
             "changed-input" if project in impacted else "mandatory-suite" if project in mandatory and rids else
             "reverse-dependent" if project in affected else "build-prerequisite" if project in needed else
+            "retained-for-rid-pilot" if reason == PROMPT_RID_REASON else
             "outside-closure"
         ) for project in direct},
         "compile": "full" if rids else "none",
@@ -261,6 +351,11 @@ def existing_coverage(paths, labels, detect_platform):
     _, publish, wire = classify(paths)
     return {"rids": list(rids), "wire": wire,
             "publish": {rid: FORMS for rid in rids if publish and rid in PR_PUBLISH_RIDS}}
+
+
+def prompt_omissions(existing, selected):
+    return {"rids": sorted(set(existing["rids"]) - set(selected["rids"])),
+            "publish": {rid: forms for rid, forms in existing["publish"].items() if rid not in selected["publish"]}}
 
 
 def plan(workspace, base, head, checkout, event, labels):
@@ -300,12 +395,19 @@ def plan(workspace, base, head, checkout, event, labels):
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
         mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
         detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
-        selected = candidate(graph, mapping, paths, labels, detect_platform)
+        prompt_safe = lambda inputs: prompt_inputs_safe(workspace, merge_base, head, inputs)
+        selected = candidate(graph, mapping, paths, labels, detect_platform, prompt_safe=prompt_safe)
         result = {**identity, **selected}
         if "ci:full" in labels:
             normal_labels = set(labels) - {"ci:full"}
             result["existing_without_full_label"] = existing_coverage(paths, normal_labels, detect_platform)
-            result["without_full_label"] = candidate(graph, mapping, paths, normal_labels, detect_platform)
+            result["without_full_label"] = candidate(graph, mapping, paths, normal_labels, detect_platform,
+                                                    prompt_safe=prompt_safe)
+            if result["without_full_label"]["reason"] == PROMPT_RID_REASON:
+                result["would_skip_without_full_label"] = prompt_omissions(result["existing_without_full_label"],
+                                                                        result["without_full_label"])
+        elif selected["reason"] == PROMPT_RID_REASON:
+            result["would_skip"] = prompt_omissions(existing_coverage(paths, labels, detect_platform), selected)
         return result
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Component shadow could not classify: {error}", file=sys.stderr)

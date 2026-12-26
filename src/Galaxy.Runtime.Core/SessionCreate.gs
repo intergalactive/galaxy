@@ -39,6 +39,14 @@ internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded
     internal func IsWithin(ceiling SessionToolPolicy) bool ->
         HashSet[string](ceiling.Available, StringComparer.Ordinal).IsSupersetOf(Available) &&
         HashSet[string](Excluded, StringComparer.Ordinal).IsSupersetOf(ceiling.Excluded)
+
+    internal func AllowsOfflineBuiltin(name string) bool {
+        let qualified = "builtin:" + name
+        return MatchesBuiltin(Available, name, qualified) && !MatchesBuiltin(Excluded, name, qualified)
+    }
+
+    private func MatchesBuiltin(selectors ImmutableArray[string], name string, qualified string) bool ->
+        selectors.Contains(name) || selectors.Contains(qualified) || selectors.Contains("builtin:*")
 }
 
 internal sealed class SessionCreatePlan(
@@ -134,7 +142,11 @@ internal sealed class SessionCreatePlan(
             } else { ambient }).GetRawText())
             if route.Scope.Engine.Fetch.Admission.Offline {
                 let offline = JsonObject()
-                offline["removedTools"] = Names(route.Tools.Builtins?.OfflineRemoved ?? ImmutableArray[string].Empty)
+                let removed = JsonArray()
+                for name in route.Tools.Builtins?.OfflineRemoved ?? ImmutableArray[string].Empty {
+                    if route.Tools.Policy.AllowsOfflineBuiltin(name) { removed.Add(name) }
+                }
+                offline["removedTools"] = removed
                 offline["unreachableProviders"] = Names(route.Model.Providers.UnreachableProviders())
                 offline["unreachableMcpServers"] = JsonArray()
                 config["offline"] = offline

@@ -27,14 +27,20 @@ requests. Wildcards do not opt into literal-only tools. Stably sort built-ins
 by their fixed ranks, then append the MCP block, external tools, and the tool
 search definition in that order.
 
-An offline session reports `web_fetch` when requested, even while the network
-tool's implementation is deferred. This reports offline suppression, not an
-execution capability. Other network entries will be added with their owning
-features. The existing session policy and permission gates remain in place;
-eligibility alone does not populate `activeTools`.
+An offline session reports `web_fetch` only when requested and otherwise
+allowed by the session's tool policy, even while the network tool's
+implementation is deferred. This reports offline suppression, not an execution
+capability. Other network entries will be added with their owning features.
+The existing session policy and permission gates remain in place; eligibility
+alone does not populate `activeTools`.
 
-Keep process flag overrides opaque until the shell launcher defines their
-platform-specific values. Omission keeps the platform defaults.
+## Open specification questions
+
+- This slice reserves 24 assembly rows, while the broader table lists 26.
+  Additional rows remain deferred to their owning features.
+- The shell process flag override shape is unspecified. Keep overrides opaque
+  until the launcher defines their platform-specific values. Omission keeps
+  the platform defaults.
 
 ## Alternatives considered
 

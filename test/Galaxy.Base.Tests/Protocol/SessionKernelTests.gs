@@ -14,6 +14,7 @@ import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.IO.Pipelines
 import System.Linq
@@ -82,7 +83,7 @@ public class SessionKernelTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public async func CreateReportsOfflineToolRemovalWithoutAdmittingTools(offline bool) Task {
+    public async func CreateDoesNotReportOfflineRemovalsOutsideAnEmptyPolicy(offline bool) Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         await using let engine = process.OpenEngine(LaunchConfiguration(offline: offline), knobs: knobs)
@@ -93,11 +94,34 @@ public class SessionKernelTests {
         Assert.Empty(config.GetProperty("activeTools").EnumerateArray())
         Assert.Equal(offline, config.TryGetProperty("offline", out let offlineConfig))
         if offline {
-            Assert.Equal("web_fetch", Assert.Single(offlineConfig.GetProperty("removedTools").EnumerateArray()).GetString())
+            Assert.Empty(offlineConfig.GetProperty("removedTools").EnumerateArray())
         }
         let catalog = engine.FindSession("builtin-offline")!!.Route!!.Tools.Builtins!!
         let descriptor = Assert.Single(catalog.Definitions.EnumerateArray()).GetProperty("function")
         Assert.Equal("view", descriptor.GetProperty("name").GetString())
+    }
+
+    @Theory
+    @InlineData("web_fetch", nil, "[\"web_fetch\"]")
+    @InlineData("builtin:web_fetch", nil, "[\"web_fetch\"]")
+    @InlineData("builtin:*", "web_fetch", "[]")
+    @InlineData("builtin:*", "builtin:*", "[]")
+    @InlineData("builtin:*", "custom:web_fetch", "[\"web_fetch\"]")
+    @InlineData("custom:*", nil, "[]")
+    public async func OfflineReportUsesEffectivePolicyWithoutToolHandlers(available string, excluded string?, expected string) Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+        await using let engine = process.OpenEngine(LaunchConfiguration(offline: true), knobs: knobs)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection,
+            "{\"sessionId\":\"builtin-offline\",\"availableTools\":[],\"infiniteSessions\":false}")
+        let route = engine.FindSession("builtin-offline")!!.Route!!
+        // The current build rejects nonempty policies at session.create; exercise the report without replacing that gate.
+        route.Tools.Policy = SessionToolPolicy(ImmutableArray.Create(available),
+            if excluded == nil { ImmutableArray[string].Empty } else { ImmutableArray.Create(excluded) })
+        let config = SessionCreatePlan.Describe(route).GetProperty("sessionConfiguration")
+        Assert.Equal(expected, config.GetProperty("offline").GetProperty("removedTools").GetRawText())
+        Assert.Empty(config.GetProperty("activeTools").EnumerateArray())
     }
 
     @Fact

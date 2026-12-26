@@ -78,15 +78,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                   settings SettingsSnapshot, repository RepositorySettings, turnLoop TurnLoopConfig,
-                  provider ProviderConfiguration?, selection ModelSelectionResult) {
+                  providers ProviderRegistry, selection ModelSelectionResult) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
         Repository = repository
         ModelSelection = selection
-        Providers = ProviderRegistry(if provider == nil { Array.Empty[ProviderInstance]() } else {
-            []ProviderInstance{ProviderInstance.Single(provider, selection.Model)}
-        }, engine.Fetch.Admission, engine.Process.Catalog)
+        Providers = providers
         TurnLoop = turnLoop
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext

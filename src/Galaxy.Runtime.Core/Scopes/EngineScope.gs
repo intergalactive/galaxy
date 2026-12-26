@@ -36,6 +36,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let RuntimeSettings SettingsSnapshot
     internal let ManagedPolicySources ImmutableArray[(string?, string)]
     private let settingsResolution SettingsResolution
+    private let providerConfigSources ImmutableArray[string]
     internal let Clock TimeProvider
     internal let Fetch EngineFetch
     internal let Secrets RuntimeSecrets
@@ -153,6 +154,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         ProviderGates = providerGates
         this.thinkingDisplayUpdates = thinkingDisplayUpdates
         this.settingsResolution = settingsResolution
+        providerConfigSources = launch.ConfigSources.Select(path -> Path.GetFullPath(path)).ToImmutableArray()
         RuntimeSettings = runtimeSettings
         ManagedPolicySources = policySources
         Clock = clock
@@ -323,30 +325,39 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let resolved = if !enableConfigDiscovery && clientManagedSettings == nil && !enforceManagedModelDefaults && settingsOptions == nil {
             RuntimeSettings
         } else {
-            let safeOptions = if let options = settingsOptions { SessionPreparation.WithoutMember(options, "provider") } else { nil }
+            let safeOptions = if let options = settingsOptions { WithoutProviderOptions(options) } else { nil }
             settingsResolution.Resolve(repo, safeOptions, clientManagedSettings, enforceManagedModelDefaults)
         }
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
             FeatureFlagResolver.CombineSettings(resolved, settings), overrides, thinkingDisplayUpdates)
         var plan ProviderConfiguration? = nil
-        let warnings = if provider == nil { nil } else { List[string]() }
+        var registry ProviderRegistry? = nil
+        let warnings = List[string]()
         try {
-            if provider != nil && warnings != nil {
+            if provider != nil {
                 plan = ValidateSessionProvider(provider, id, resolved, flags, warnings.Add)
+            } else {
+                registry = BuildNamedRegistry(sessionOptions, resolved, flags, id, warnings.Add)
             }
             let requested = provider?.Model ?? SessionProviderOptions.ExplicitModel(sessionOptions) ?? construction?.Model
             SessionProviderOptions.RequireTopLevelModel(requested, plan, Process.Catalog)
-            let selection = ModelSelection.Resolve(Process.Catalog, plan != nil, sessionModel: requested,
-                singleProvider: if plan == nil { nil } else { ProviderInstance.Single(plan) },
-                configModel: settingsResolution.NamedModel)
+            let selection = registry?.SelectInitial(requested, settingsResolution.NamedModel) ??
+                ModelSelection.Resolve(Process.Catalog, true, sessionModel: requested,
+                    singleProvider: ProviderInstance.Single(plan!!), configModel: settingsResolution.NamedModel)
             if selection.Model != requested {
                 SessionProviderOptions.RequireTopLevelModel(selection.Model, plan, Process.Catalog)
             }
-            let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi, construction?.RetryCodes)
+            let wireApi = plan?.WireApi ?? (if let key = selection.Identity?.Provider { registry?.Resolve(key).Configuration.WireApi } else { nil })
+            if registry == nil {
+                registry = ProviderRegistry([]ProviderInstance{ProviderInstance.Single(plan!!, selection.Model)},
+                    Fetch.Admission, Process.Catalog)
+                plan = nil
+            }
+            let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, wireApi, construction?.RetryCodes)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
                 flags, resolved, repo, loop, selection, cwd, creatingClientName, suppressStart,
-                operation, construction, ref plan, dispatch, sessionOptions)
+                operation, construction, ref registry, dispatch, sessionOptions)
             WriteProviderWarnings(warnings, session.PublicId)
             selection.Report((level, message) -> WriteProviderDiagnostic(level, message, session.PublicId))
             return session
@@ -354,12 +365,27 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             WriteProviderWarnings(warnings, nil)
             rethrow
         } finally {
+            registry?.Dispose()
             plan?.Dispose()
         }
     }
 
-    private func WriteProviderWarnings(warnings List[string]?, sessionId string?) {
-        if warnings == nil || warnings.Count == 0 { return }
+    private func WithoutProviderOptions(options JsonElement) JsonElement ->
+        SessionPreparation.WithoutMember(SessionPreparation.WithoutMember(
+            SessionPreparation.WithoutMember(options, "provider"), "providers"), "models")
+
+    internal func OpenServerProviderRegistry() ProviderRegistry ->
+        BuildNamedRegistry(nil, RuntimeSettings, nil, nil, warning -> WriteProviderWarning(warning, nil))
+
+    private func BuildNamedRegistry(options JsonElement?, settings SettingsSnapshot, flags SessionFeatureFlags?,
+                                    id string?, warning Action[string]) ProviderRegistry {
+        let requestWarning = if id == nil { warning } else { Action[string](SessionProviderWarnings(this, id).Write) }
+        return NamedProviderRows.Build(providerConfigSources, options, Process.Catalog, Fetch.Admission,
+            config -> ProviderConfiguration.Validate(config, Process.Redaction, warning, warnRequest: requestWarning,
+                modelFamily: settings.ModelFamily, flags: flags), warning, ProviderGates)
+    }
+
+    private func WriteProviderWarnings(warnings List[string], sessionId string?) {
         for warning in warnings { WriteProviderWarning(warning, sessionId) }
     }
 
@@ -396,7 +422,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
                                 selection ModelSelectionResult, cwd string?, creatingClientName string?, suppressStart bool,
                                 operation SessionConstructionOperation?, construction SessionCreatePlan?,
-                                ref plan ProviderConfiguration?, dispatch RequestDispatch?, sessionOptions JsonElement?) SessionScope {
+                                ref registry ProviderRegistry?, dispatch RequestDispatch?, sessionOptions JsonElement?) SessionScope {
         let startedAt = Clock.GetUtcNow()
         using let work = EnterWork()
         using let lockOwner = LockOwnerScope.Enter()
@@ -418,8 +444,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     Routes.RequireAvailable(id, native)
                     session = SessionScope(this, flags, if operation == nil { caller } else { CancellationToken.None },
                         mirroredState, localContext, id, native, disposeResource,
-                        resolved, repo, loop, plan, selection)
-                    plan = nil
+                        resolved, repo, loop, registry!!, selection)
+                    registry = nil
                     let staged = session
                     operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
                         dispatch, sessionOptions, operation))
@@ -506,19 +532,29 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
                                      ceiling SessionToolPolicy?, settings SessionCreatePlan) JsonElement? {
+        var live SessionScope?
+        lock SessionGate {
+            RequireSessionConstructionLocked(owner, token)
+            live = FindSessionLocked(id)
+            if live != nil && trust {
+                throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.")
+            }
+        }
+        let provider = SessionProviderOptions.Read(settings.Options)
+        if live == nil { return nil }
+        if provider != nil {
+            using let validated = ValidateSessionProvider(provider, id, live.Settings, live.FeatureFlags, _ -> {})
+            SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
+        } else if SessionProviderOptions.HasNamedRows(settings.Options) {
+            using let named = BuildNamedRegistry(settings.Options, live.Settings, live.FeatureFlags, id, _ -> {})
+            let _ = named.SelectInitial(settings.Model, settingsResolution.NamedModel)
+        }
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)
-            if session != nil && trust {
-                throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.")
-            }
-            if session == nil {
-                SessionProviderOptions.RequireExplicitModel(settings.Options)
-                return nil
-            }
-            if let provider = SessionProviderOptions.Read(settings.Options) {
-                using let validated = ValidateSessionProvider(provider, id, session.Settings, session.FeatureFlags, _ -> {})
-                SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
+            if session == nil { return nil }
+            if !object.ReferenceEquals(live, session) {
+                throw InvalidOperationException("The session changed during create validation.")
             }
             let route = session.Route!!
             if ceiling != nil && !route.Tools.Policy.IsWithin(ceiling) {

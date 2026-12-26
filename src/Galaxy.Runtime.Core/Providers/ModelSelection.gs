@@ -28,22 +28,23 @@ internal shared class ModelSelection {
                           configModel string? = nil, availableModels ImmutableArray[CataloguedProviderModel] = default(ImmutableArray[CataloguedProviderModel]),
                           firstProviderConfigured ImmutableArray[ModelIdentity] = default(ImmutableArray[ModelIdentity]),
                           firstProviderDiscovered ImmutableArray[ModelIdentity] = default(ImmutableArray[ModelIdentity]),
-                          hasUsableCredential bool = false) ModelSelectionResult {
+                          hasUsableCredential bool = false, namedRegistry ProviderRegistry? = nil) ModelSelectionResult {
         if !hasProvider { return ModelSelectionResult(nil, "none", 0, FailureId: "SX-010") }
         let clientModel = NonBlank(sessionModel)
         if let requested = clientModel ?? NonBlank(persistedModel) {
             if let matched = singleProvider?.Configuration.MatchDeclaredModel(requested, catalog) {
                 return Choose(Identity(catalog, matched, singleProvider), "provider_config", 1)
             }
-            return Choose(Identity(catalog, requested, singleProvider), if clientModel == nil { "session" } else { "client" }, 1)
+            return Choose(Bind(catalog, requested, singleProvider, namedRegistry, availableModels),
+                if clientModel == nil { "session" } else { "client" }, 1)
         }
         if let declared = NonBlank(singleProvider?.Configuration.DeclaredModelId) {
             return Choose(Identity(catalog, declared, singleProvider), "provider_config", 2)
         }
         if let saved = NonBlank(configModel) {
-            return Choose(Identity(catalog, saved, singleProvider), "config", 3)
+            return Choose(Bind(catalog, saved, singleProvider, namedRegistry, availableModels), "config", 3)
         }
-        if let model = DefaultModel(catalog, availableModels) {
+        if let model = DefaultModel(catalog, availableModels, namedRegistry != nil) {
             return Choose(model, "default", 4)
         }
         if !firstProviderConfigured.IsDefault {
@@ -62,13 +63,15 @@ internal shared class ModelSelection {
         return ModelSelectionResult(nil, "none", 6, FailureId: if credential { "SX-017" } else { "SX-010" })
     }
 
-    private func DefaultModel(catalog ModelCatalog, availableModels ImmutableArray[CataloguedProviderModel]) ModelIdentity? {
+    private func DefaultModel(catalog ModelCatalog, availableModels ImmutableArray[CataloguedProviderModel],
+                              named bool) ModelIdentity? {
         if availableModels.IsDefaultOrEmpty { return nil }
         for id in catalog.DefaultCandidates {
             for model in availableModels {
                 if !model.Executable || model.SubagentOnly || model.Excluded || model.Entry.ModelPickerEnabled == false ||
                     IsRouter(model.Identity) { continue }
                 if catalog.CanonicalSelectionId(model.Identity.BehaviorId) == id {
+                    if named { return model.Identity with { SelectionId = id, CatalogSelectionId = model.Entry.Id } }
                     return ModelIdentity(id, id, model.Identity.WireModel, model.Identity.Provider)
                 }
             }
@@ -77,6 +80,15 @@ internal shared class ModelSelection {
     }
 
     private func NonBlank(id string?) string? -> if string.IsNullOrWhiteSpace(id) { nil } else { id }
+
+    private func Bind(catalog ModelCatalog, id string, singleProvider ProviderInstance?, namedRegistry ProviderRegistry?,
+                      models ImmutableArray[CataloguedProviderModel]) ModelIdentity {
+        if let match = namedRegistry?.FindModel(models, id) {
+            if match.SubagentOnly { throw SessionProviderOptions.Invalid("model is only available to subagents.") }
+            return match.Identity with { SelectionId = id, CatalogSelectionId = match.Entry.Id }
+        }
+        return Identity(catalog, id, singleProvider)
+    }
 
     private func Identity(catalog ModelCatalog, id string, provider ProviderInstance?) ModelIdentity {
         if provider == nil { return ModelIdentity(id, id, id) }

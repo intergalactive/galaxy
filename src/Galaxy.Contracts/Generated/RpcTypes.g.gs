@@ -77,6 +77,492 @@ public partial class SessionProviderOptions {
     }
 }
 
+@JsonConverter(typeof(NamedProviderTypeConverter))
+public partial class NamedProviderType {
+    public const Openai string = "openai"
+    public const Azure string = "azure"
+    public const Anthropic string = "anthropic"
+    public const Google string = "google"
+    public const GoogleVertex string = "google-vertex"
+    public const Openrouter string = "openrouter"
+    public const AnthropicBedrock string = "anthropic-bedrock"
+    public const AnthropicVertex string = "anthropic-vertex"
+    public const LocalModel string = "local_model"
+    public const GithubCopilot string = "github-copilot"
+    public const ClaudeAgent string = "claude-agent"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class NamedProviderTypeConverter : JsonConverter[NamedProviderType] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) NamedProviderType {
+        return NamedProviderType(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value NamedProviderType, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(NamedProviderWireApiConverter))
+public partial class NamedProviderWireApi {
+    public const Completions string = "completions"
+    public const Responses string = "responses"
+    public const Messages string = "messages"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class NamedProviderWireApiConverter : JsonConverter[NamedProviderWireApi] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) NamedProviderWireApi {
+        return NamedProviderWireApi(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value NamedProviderWireApi, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(NamedProviderTransportConverter))
+public partial class NamedProviderTransport {
+    public const Http string = "http"
+    public const Websockets string = "websockets"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class NamedProviderTransportConverter : JsonConverter[NamedProviderTransport] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) NamedProviderTransport {
+        return NamedProviderTransport(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value NamedProviderTransport, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class NamedProviderAzure {
+    @JsonPropertyName("apiVersion")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiVersion string?
+
+    public init() {
+        ApiVersion = nil
+    }
+}
+
+public partial class NamedProvider {
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(0)
+    public prop Name string
+
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type NamedProviderType?
+
+    @JsonPropertyName("baseUrl")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop BaseUrl string?
+
+    @JsonPropertyName("apiKey")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiKey string?
+
+    @JsonPropertyName("bearerToken")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop BearerToken string?
+
+    @JsonPropertyName("hasBearerTokenProvider")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HasBearerTokenProvider bool?
+
+    @JsonPropertyName("wireApi")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WireApi NamedProviderWireApi?
+
+    @JsonPropertyName("transport")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Transport NamedProviderTransport?
+
+    @JsonPropertyName("azure")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Azure NamedProviderAzure?
+
+    @JsonPropertyName("vertex")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Vertex ProviderVertexConfig?
+
+    @JsonPropertyName("headers")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Headers Dictionary[string, string]?
+
+    @JsonPropertyName("modelId")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelId string?
+
+    @JsonPropertyName("wireModel")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WireModel string?
+
+    @JsonPropertyName("maxPromptTokens")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxPromptTokens int64?
+
+    @JsonPropertyName("maxContextWindowTokens")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxContextWindowTokens int64?
+
+    @JsonPropertyName("maxOutputTokens")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxOutputTokens int64?
+
+    @JsonPropertyName("modelCapabilities")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ModelCapabilities JsonElement
+
+    @JsonPropertyName("providerName")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderName string?
+
+    @JsonPropertyName("modelProvider")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelProvider string?
+
+    @JsonPropertyName("serverKind")
+    @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ServerKind string?
+
+    @JsonPropertyName("slotAffinity")
+    @JsonPropertyOrder(20)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SlotAffinity bool?
+
+    @JsonPropertyName("maxConcurrentRequests")
+    @JsonPropertyOrder(21)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxConcurrentRequests int64?
+
+    @JsonPropertyName("messageThreads")
+    @JsonPropertyOrder(22)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MessageThreads bool?
+
+    @JsonPropertyName("aws")
+    @JsonPropertyOrder(23)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Aws ProviderAwsConfig?
+
+    public init() {
+        Name = ""
+        Type = nil
+        BaseUrl = nil
+        ApiKey = nil
+        BearerToken = nil
+        HasBearerTokenProvider = nil
+        WireApi = nil
+        Transport = nil
+        Azure = nil
+        Vertex = nil
+        Headers = nil
+        ModelId = nil
+        WireModel = nil
+        MaxPromptTokens = nil
+        MaxContextWindowTokens = nil
+        MaxOutputTokens = nil
+        ModelCapabilities = default(JsonElement)
+        ProviderName = nil
+        ModelProvider = nil
+        ServerKind = nil
+        SlotAffinity = nil
+        MaxConcurrentRequests = nil
+        MessageThreads = nil
+        Aws = nil
+    }
+}
+
+@JsonConverter(typeof(ProviderModelTierConverter))
+public partial class ProviderModelTier {
+    public const Small string = "small"
+    public const Standard string = "standard"
+    public const Frontier string = "frontier"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderModelTierConverter : JsonConverter[ProviderModelTier] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderModelTier {
+        return ProviderModelTier(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderModelTier, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(ProviderModelContextProfileConverter))
+public partial class ProviderModelContextProfile {
+    public const Full string = "full"
+    public const Lean string = "lean"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderModelContextProfileConverter : JsonConverter[ProviderModelContextProfile] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderModelContextProfile {
+        return ProviderModelContextProfile(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderModelContextProfile, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class ProviderModel {
+    @JsonPropertyName("id")
+    @JsonPropertyOrder(0)
+    public prop Id string
+
+    @JsonPropertyName("provider")
+    @JsonPropertyOrder(1)
+    public prop Provider string
+
+    @JsonPropertyName("modelId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelId string?
+
+    @JsonPropertyName("wireModel")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WireModel string?
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Name string?
+
+    @JsonPropertyName("maxPromptTokens")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxPromptTokens int64?
+
+    @JsonPropertyName("maxContextWindowTokens")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxContextWindowTokens int64?
+
+    @JsonPropertyName("maxOutputTokens")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxOutputTokens int64?
+
+    @JsonPropertyName("capabilities")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Capabilities JsonElement
+
+    @JsonPropertyName("tier")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tier ProviderModelTier?
+
+    @JsonPropertyName("contextProfile")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ContextProfile ProviderModelContextProfile?
+
+    @JsonPropertyName("prices")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Prices ModelPrices?
+
+    @JsonPropertyName("systemMessage")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop SystemMessage JsonElement
+
+    @JsonPropertyName("metadata")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Metadata JsonElement
+
+    public init() {
+        Id = ""
+        Provider = ""
+        ModelId = nil
+        WireModel = nil
+        Name = nil
+        MaxPromptTokens = nil
+        MaxContextWindowTokens = nil
+        MaxOutputTokens = nil
+        Capabilities = default(JsonElement)
+        Tier = nil
+        ContextProfile = nil
+        Prices = nil
+        SystemMessage = default(JsonElement)
+        Metadata = default(JsonElement)
+    }
+}
+
+@JsonConverter(typeof(ModelTierConverter))
+public partial class ModelTier {
+    public const Small string = "small"
+    public const Standard string = "standard"
+    public const Frontier string = "frontier"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ModelTierConverter : JsonConverter[ModelTier] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ModelTier {
+        return ModelTier(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ModelTier, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class Model {
+    @JsonPropertyName("id")
+    @JsonPropertyOrder(0)
+    public prop Id string
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(1)
+    public prop Name string
+
+    @JsonPropertyName("vendor")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Vendor string?
+
+    @JsonPropertyName("preview")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Preview bool?
+
+    @JsonPropertyName("capabilities")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Capabilities JsonElement
+
+    @JsonPropertyName("supported_endpoints")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SupportedEndpoints List[string]?
+
+    @JsonPropertyName("model_picker_enabled")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelPickerEnabled bool?
+
+    @JsonPropertyName("policy")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Policy JsonElement
+
+    @JsonPropertyName("billing")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Billing JsonElement
+
+    @JsonPropertyName("prices")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Prices ModelPrices?
+
+    @JsonPropertyName("metadata")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Metadata JsonElement
+
+    @JsonPropertyName("tier")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tier ModelTier?
+
+    @JsonPropertyName("modelProviderId")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelProviderId string?
+
+    @JsonPropertyName("modelProviderOrdering")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelProviderOrdering int64?
+
+    @JsonPropertyName("supportedContextTiers")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SupportedContextTiers List[string]?
+
+    public init() {
+        Id = ""
+        Name = ""
+        Vendor = nil
+        Preview = nil
+        Capabilities = default(JsonElement)
+        SupportedEndpoints = nil
+        ModelPickerEnabled = nil
+        Policy = default(JsonElement)
+        Billing = default(JsonElement)
+        Prices = nil
+        Metadata = default(JsonElement)
+        Tier = nil
+        ModelProviderId = nil
+        ModelProviderOrdering = nil
+        SupportedContextTiers = nil
+    }
+}
+
+public partial class ModelPrices {
+    @JsonPropertyName("input")
+    @JsonPropertyOrder(0)
+    public prop Input float64
+
+    @JsonPropertyName("output")
+    @JsonPropertyOrder(1)
+    public prop Output float64
+
+    @JsonPropertyName("cacheRead")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CacheRead float64?
+
+    @JsonPropertyName("cacheWrite")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CacheWrite float64?
+
+    @JsonPropertyName("cacheWrite1h")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CacheWrite1h float64?
+
+    public init() {
+        Input = default(float64)
+        Output = default(float64)
+        CacheRead = nil
+        CacheWrite = nil
+        CacheWrite1h = nil
+    }
+}
+
 @JsonConverter(typeof(ProviderConfigTypeConverter))
 public partial class ProviderConfigType {
     public const Openai string = "openai"
@@ -1733,6 +2219,27 @@ public partial class HostEventParams {
     }
 }
 
+public partial class ModelsListParams {
+    @JsonPropertyName("streamerMode")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop StreamerMode bool?
+
+    public init() {
+        StreamerMode = nil
+    }
+}
+
+public partial class ModelsListResult {
+    @JsonPropertyName("models")
+    @JsonPropertyOrder(0)
+    public prop Models List[Model]?
+
+    public init() {
+        Models = nil
+    }
+}
+
 public partial class PingParams {
     @JsonPropertyName("message")
     @JsonPropertyOrder(0)
@@ -2053,158 +2560,168 @@ public partial class SessionCreateParams {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Provider JsonElement
 
-    @JsonPropertyName("systemMessage")
+    @JsonPropertyName("providers")
     @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Providers List[NamedProvider]?
+
+    @JsonPropertyName("models")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Models List[ProviderModel]?
+
+    @JsonPropertyName("systemMessage")
+    @JsonPropertyOrder(14)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SystemMessage SessionCreateSystemMessage?
 
     @JsonPropertyName("streaming")
-    @JsonPropertyOrder(13)
+    @JsonPropertyOrder(15)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Streaming bool?
 
     @JsonPropertyName("includeSubAgentStreamingEvents")
-    @JsonPropertyOrder(14)
+    @JsonPropertyOrder(16)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IncludeSubAgentStreamingEvents bool?
 
     @JsonPropertyName("envValueMode")
-    @JsonPropertyOrder(15)
+    @JsonPropertyOrder(17)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnvValueMode string?
 
     @JsonPropertyName("errorCodesToRetry")
-    @JsonPropertyOrder(16)
+    @JsonPropertyOrder(18)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ErrorCodesToRetry List[JsonElement]?
 
     @JsonPropertyName("infiniteSessions")
-    @JsonPropertyOrder(17)
+    @JsonPropertyOrder(19)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop InfiniteSessions JsonElement
 
     @JsonPropertyName("permissionMode")
-    @JsonPropertyOrder(18)
+    @JsonPropertyOrder(20)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop PermissionMode SessionCreateParamsPermissionMode?
 
     @JsonPropertyName("includedBuiltinAgents")
-    @JsonPropertyOrder(19)
+    @JsonPropertyOrder(21)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IncludedBuiltinAgents List[string]?
 
     @JsonPropertyName("excludedBuiltinAgents")
-    @JsonPropertyOrder(20)
+    @JsonPropertyOrder(22)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExcludedBuiltinAgents List[string]?
 
     @JsonPropertyName("enableConfigDiscovery")
-    @JsonPropertyOrder(21)
+    @JsonPropertyOrder(23)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableConfigDiscovery bool?
 
     @JsonPropertyName("enableInstalledPlugins")
-    @JsonPropertyOrder(22)
+    @JsonPropertyOrder(24)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableInstalledPlugins bool?
 
     @JsonPropertyName("skipCustomInstructions")
-    @JsonPropertyOrder(23)
+    @JsonPropertyOrder(25)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipCustomInstructions bool?
 
     @JsonPropertyName("enableOnDemandInstructionDiscovery")
-    @JsonPropertyOrder(24)
+    @JsonPropertyOrder(26)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableOnDemandInstructionDiscovery bool?
 
     @JsonPropertyName("enableEnvironmentContext")
-    @JsonPropertyOrder(25)
+    @JsonPropertyOrder(27)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableEnvironmentContext bool?
 
     @JsonPropertyName("enableSkills")
-    @JsonPropertyOrder(26)
+    @JsonPropertyOrder(28)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableSkills bool?
 
     @JsonPropertyName("enableFileHooks")
-    @JsonPropertyOrder(27)
+    @JsonPropertyOrder(29)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableFileHooks bool?
 
     @JsonPropertyName("memory")
-    @JsonPropertyOrder(28)
+    @JsonPropertyOrder(30)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Memory SessionCreateParamsMemory?
 
     @JsonPropertyName("enableSessionStore")
-    @JsonPropertyOrder(29)
+    @JsonPropertyOrder(31)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableSessionStore bool?
 
     @JsonPropertyName("skipEmbeddingRetrieval")
-    @JsonPropertyOrder(30)
+    @JsonPropertyOrder(32)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipEmbeddingRetrieval bool?
 
     @JsonPropertyName("embeddingCacheStorage")
-    @JsonPropertyOrder(31)
+    @JsonPropertyOrder(33)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EmbeddingCacheStorage SessionCreateParamsEmbeddingCacheStorage?
 
     @JsonPropertyName("enableHostGitOperations")
-    @JsonPropertyOrder(32)
+    @JsonPropertyOrder(34)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableHostGitOperations bool?
 
     @JsonPropertyName("mcpOAuthTokenStorage")
-    @JsonPropertyOrder(33)
+    @JsonPropertyOrder(35)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop McpOAuthTokenStorage SessionCreateParamsMcpOAuthTokenStorage?
 
     @JsonPropertyName("enableOnDeviceMcpRegistry")
-    @JsonPropertyOrder(34)
+    @JsonPropertyOrder(36)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableOnDeviceMcpRegistry bool?
 
     @JsonPropertyName("requestPermission")
-    @JsonPropertyOrder(35)
+    @JsonPropertyOrder(37)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestPermission bool?
 
     @JsonPropertyName("requestUserInput")
-    @JsonPropertyOrder(36)
+    @JsonPropertyOrder(38)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestUserInput bool?
 
     @JsonPropertyName("requestElicitation")
-    @JsonPropertyOrder(37)
+    @JsonPropertyOrder(39)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestElicitation bool?
 
     @JsonPropertyName("requestExitPlanMode")
-    @JsonPropertyOrder(38)
+    @JsonPropertyOrder(40)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestExitPlanMode bool?
 
     @JsonPropertyName("requestShellAuthentication")
-    @JsonPropertyOrder(39)
+    @JsonPropertyOrder(41)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestShellAuthentication bool?
 
     @JsonPropertyName("requestCanvasRenderer")
-    @JsonPropertyOrder(40)
+    @JsonPropertyOrder(42)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestCanvasRenderer bool?
 
     @JsonPropertyName("sessionCapabilities")
-    @JsonPropertyOrder(41)
+    @JsonPropertyOrder(43)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SessionCapabilities List[string]?
 
     @JsonPropertyName("trustWorkingDirectory")
-    @JsonPropertyOrder(42)
+    @JsonPropertyOrder(44)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TrustWorkingDirectory bool?
 
@@ -2221,6 +2738,8 @@ public partial class SessionCreateParams {
         Verbosity = nil
         ContextTier = nil
         Provider = default(JsonElement)
+        Providers = nil
+        Models = nil
         SystemMessage = nil
         Streaming = nil
         IncludeSubAgentStreamingEvents = nil
@@ -2330,6 +2849,144 @@ public partial class SessionLifecycleParams {
     }
 }
 
+public partial class SessionModelGetCurrentParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionModelGetCurrentResult {
+    @JsonPropertyName("modelId")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelId string?
+
+    @JsonPropertyName("providerId")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderId string?
+
+    @JsonPropertyName("planBaseModelId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PlanBaseModelId string?
+
+    @JsonPropertyName("planBaseProviderId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PlanBaseProviderId string?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningEffort string?
+
+    @JsonPropertyName("contextTier")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ContextTier SessionCreateModelStateContextTier?
+
+    public init() {
+        ModelId = nil
+        ProviderId = nil
+        PlanBaseModelId = nil
+        PlanBaseProviderId = nil
+        ReasoningEffort = nil
+        ContextTier = nil
+    }
+}
+
+public partial class SessionModelListParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("skipCache")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SkipCache bool?
+
+    public init() {
+        SessionId = ""
+        SkipCache = nil
+    }
+}
+
+public partial class SessionModelListResult {
+    @JsonPropertyName("list")
+    @JsonPropertyOrder(0)
+    public prop List List[Model]?
+
+    @JsonPropertyName("providers")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Providers List[string]?
+
+    public init() {
+        List = nil
+        Providers = nil
+    }
+}
+
+public partial class SessionResumeParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("provider")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Provider JsonElement
+
+    @JsonPropertyName("providers")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Providers List[NamedProvider]?
+
+    @JsonPropertyName("models")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Models List[ProviderModel]?
+
+    public init() {
+        SessionId = ""
+        Model = nil
+        Provider = default(JsonElement)
+        Providers = nil
+        Models = nil
+    }
+}
+
+public partial class SessionResumeResult {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("sessionDirectory")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionDirectory string?
+
+    @JsonPropertyName("sessionConfiguration")
+    @JsonPropertyOrder(2)
+    public prop SessionConfiguration JsonElement
+
+    public init() {
+        SessionId = ""
+        SessionDirectory = nil
+        SessionConfiguration = default(JsonElement)
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -2382,6 +3039,16 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(ManagedPolicySource))
 @JsonSerializable(typeof(ManagedPolicySourceKind))
 @JsonSerializable(typeof(MessageAttachment))
+@JsonSerializable(typeof(Model))
+@JsonSerializable(typeof(ModelPrices))
+@JsonSerializable(typeof(ModelTier))
+@JsonSerializable(typeof(ModelsListParams))
+@JsonSerializable(typeof(ModelsListResult))
+@JsonSerializable(typeof(NamedProvider))
+@JsonSerializable(typeof(NamedProviderAzure))
+@JsonSerializable(typeof(NamedProviderTransport))
+@JsonSerializable(typeof(NamedProviderType))
+@JsonSerializable(typeof(NamedProviderWireApi))
 @JsonSerializable(typeof(OptionalSendMessagesRequestMode))
 @JsonSerializable(typeof(OptionalSendRequestMode))
 @JsonSerializable(typeof(OptionalSessionCreateParamsSessionId))
@@ -2396,6 +3063,9 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(ProviderConfigType))
 @JsonSerializable(typeof(ProviderConfigWireApi))
 @JsonSerializable(typeof(ProviderManagedIdentityClient))
+@JsonSerializable(typeof(ProviderModel))
+@JsonSerializable(typeof(ProviderModelContextProfile))
+@JsonSerializable(typeof(ProviderModelTier))
 @JsonSerializable(typeof(ProviderVertexConfig))
 @JsonSerializable(typeof(RequestId))
 @JsonSerializable(typeof(RpcJsonContextCollections))
@@ -2452,8 +3122,14 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionLifecycleEventMetadata))
 @JsonSerializable(typeof(SessionLifecycleEventType))
 @JsonSerializable(typeof(SessionLifecycleParams))
+@JsonSerializable(typeof(SessionModelGetCurrentParams))
+@JsonSerializable(typeof(SessionModelGetCurrentResult))
+@JsonSerializable(typeof(SessionModelListParams))
+@JsonSerializable(typeof(SessionModelListResult))
 @JsonSerializable(typeof(SessionOfflineConfiguration))
 @JsonSerializable(typeof(SessionProviderOptions))
+@JsonSerializable(typeof(SessionResumeParams))
+@JsonSerializable(typeof(SessionResumeResult))
 @JsonSerializable(typeof(StatusGetParams))
 @JsonSerializable(typeof(StatusGetResult))
 @JsonSerializable(typeof(Uuid))

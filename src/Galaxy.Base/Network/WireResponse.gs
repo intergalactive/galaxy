@@ -116,7 +116,7 @@ public sealed class WireError {
         if json.TryGetProperty(name, out let value) && value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
 }
 
-public enum TransportFailureKind { Configuration, Timeout, Connection, Cancelled }
+public enum TransportFailureKind { Configuration, Timeout, Connection, Cancelled, TlsVersionUnsupported }
 
 public data class TransportFailure(Kind TransportFailureKind, Message string, Errno string?, ConnectStage bool) {
     shared {

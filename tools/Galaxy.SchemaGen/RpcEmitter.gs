@@ -84,6 +84,8 @@ internal class RpcEmitter {
             for (field, _, anchor) in declarations {
                 if stability.HasExperimentalMember(field, anchor) {
                     let _ = fields.Add(Quote(wire))
+                } else if leaf.Method == "session.create" && wire != "callbacks" {
+                    NestedExperimentalFields(field, anchor, wire, stability, fields, HashSet[(JsonElement, JsonElement?)]())
                 }
                 if wire != "callbacks" {
                     continue
@@ -103,6 +105,25 @@ internal class RpcEmitter {
             }
         }
         return fields.ToArray()
+    }
+
+    private func NestedExperimentalFields(schema JsonElement, inheritedAnchor JsonElement?, path string, stability ApiShape,
+                                          fields SortedSet[string], active HashSet[(JsonElement, JsonElement?)]) {
+        if schema.ValueKind != JsonValueKind.Object || IsRawJson(schema) { return }
+        let (resolved, anchor) = FollowSchema(references, schema, inheritedAnchor)
+        if resolved.ValueKind != JsonValueKind.Object || IsRawJson(resolved) || !active.Add((resolved, anchor)) { return }
+        for member, declarations in ObjectShape(references, schema, inheritedAnchor, opaqueRaw: true).Declarations {
+            let nested = "$path.$member"
+            for (field, _, fieldAnchor) in declarations {
+                if stability.HasExperimentalMember(field, fieldAnchor) {
+                    let _ = fields.Add(Quote(nested))
+                } else {
+                    NestedExperimentalFields(field, fieldAnchor, nested, stability, fields, active)
+                }
+            }
+        }
+        NestedExperimentalFields(Field(resolved, "items"), anchor, path, stability, fields, active)
+        let _ = active.Remove((resolved, anchor))
     }
 
     internal func Proxies() string {

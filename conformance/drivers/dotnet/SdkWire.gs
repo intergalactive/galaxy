@@ -3,20 +3,24 @@ package Galaxy.Conformance.Dotnet
 import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Conformance
+import Galaxy.Contracts
 import Galaxy.Sdk
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
 import System.Linq
 import System.Text
 import System.Text.Json
+import System.Text.Json.Serialization
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
 internal class SdkWire : IAsyncDisposable {
     private let notices Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
+    private let sessions ConcurrentDictionary[string, GalaxySession] = ConcurrentDictionary[string, GalaxySession](StringComparer.Ordinal)
     private var client GalaxyClient?
     private var peer WireChild?
     private var deadline WireDeadline?
@@ -27,6 +31,7 @@ internal class SdkWire : IAsyncDisposable {
         driver.Errors.Register[GalaxyRpcException]("rpcError", error -> error.Code, nil)
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
         driver.Ops.Register("client.new", NewAsync)
+        driver.Ops.Register("client.createSession", CreateSessionAsync)
         driver.Ops.Register("client.start", async (_, token) -> {
             await Client().StartAsync(token)
             return JsonElement()
@@ -98,9 +103,55 @@ internal class SdkWire : IAsyncDisposable {
                     }
                 })
         } else {
+            if args.TryGetProperty("experimental", out let experimental) { options.Experimental = experimental.GetBoolean() }
+            if args.TryGetProperty("defaultAvailableTools", out let tools) {
+                options.DefaultAvailableTools = tools.EnumerateArray().Select(tool -> tool.GetString()!!).ToArray()
+            }
+            let defaults = args.Deserialize(RpcJsonContext.Default.SessionCreateParams)!!
+            options.Providers = defaults.Providers
+            options.Models = defaults.Models
+            if args.TryGetProperty("connection", out let connection) && connection.TryGetProperty("path", out _) {
+                let launch = WireConnection(args)
+                options.Connection = RuntimeConnection.ForStdio(path: launch.Path, args: launch.Args)
+            }
+            if args.TryGetProperty("testing", out let testing) {
+                options.Testing = testing.Deserialize(DriverSessionJsonContext.Default.GalaxyTestingOptions)
+            }
             client = GalaxyClient(options)
         }
         return Task.FromResult(JsonElement())
+    }
+
+    private async func CreateSessionAsync(args JsonElement, token CancellationToken) Task[JsonElement] {
+        let sdk = Client()
+        let alias = SuiteJson.Text(args, "as")
+        let supplied = args.TryGetProperty("config", out let config) ? config : args
+        let session = await sdk.CreateSessionAsync(SessionOptions(supplied), token).ConfigureAwait(false)
+        sessions[alias] = session
+        return ObjectValue(writer -> {
+            writer.WriteString("sessionId", session.Id)
+            if let directory = session.SessionDirectory { writer.WriteString("sessionDirectory", directory) }
+        })
+    }
+
+    private func SessionOptions(supplied JsonElement) SessionConfig {
+        let wire = supplied.Deserialize(RpcJsonContext.Default.SessionCreateParams) ??
+            throw InvalidDataException("Expected a session configuration object.")
+        let result = SessionConfig{
+            Model: wire.Model, SessionId: wire.SessionId.Value, Tools: wire.Tools,
+            AvailableTools: wire.AvailableTools, ExcludedTools: wire.ExcludedTools,
+            WorkingDirectory: wire.WorkingDirectory, Streaming: wire.Streaming,
+            Providers: wire.Providers, Models: wire.Models, EnableConfigDiscovery: wire.EnableConfigDiscovery,
+            EnableEnvironmentContext: wire.EnableEnvironmentContext
+        }
+        if let stream = wire.IncludeSubAgentStreamingEvents { result.IncludeSubAgentStreamingEvents = stream }
+        if supplied.TryGetProperty("systemMessage", out let systemMessage) {
+            result.SystemMessage = systemMessage.Deserialize(DriverSessionJsonContext.Default.SystemMessageConfig)
+        }
+        if supplied.TryGetProperty("provider", out let provider) {
+            result.Provider = provider.Deserialize(DriverSessionJsonContext.Default.ProviderConfig)
+        }
+        return result
     }
 
     private func PadDiagnostic(text string, length int32, fill char) string {
@@ -142,6 +193,12 @@ internal class SdkWire : IAsyncDisposable {
         peer?.Dispose()
     }
 }
+
+@JsonSourceGenerationOptions(PropertyNamingPolicy: JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter: true)
+@JsonSerializable(typeof(SystemMessageConfig))
+@JsonSerializable(typeof(Galaxy.Sdk.ProviderConfig))
+@JsonSerializable(typeof(GalaxyTestingOptions))
+internal partial class DriverSessionJsonContext : JsonSerializerContext { }
 
 internal class TeardownProbe {
     private let client GalaxyClient

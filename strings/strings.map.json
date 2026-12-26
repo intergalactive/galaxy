@@ -671,6 +671,12 @@
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
   },
+  "S16-011": {
+    "sliceId": "P03.81",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "CallbackCannotReenterCreateThatDependsOnItsInitialization"
+  },
   "S16-012": {
     "sliceId": "P02.17",
     "testAssembly": "Galaxy.Sdk.Tests",

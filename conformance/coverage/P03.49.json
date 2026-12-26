@@ -1,0 +1,14 @@
+{
+  "07a-U006": [
+    "xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests.AssemblerAndSharedTrimHaveNoAmbientAccess",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.SegmentsReconstructPromptWithNullDefaultsAndNoVersionSeparator"
+  ],
+  "07a-U008": [
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.TrimsPromptWhitespaceAtBothEnds"
+  ],
+  "07a-U009": [
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.MatchesRawGolden",
+    "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.ModelDisplayCopyIsOneLineOfEightyCharactersBeforeEscaping"
+  ]
+}

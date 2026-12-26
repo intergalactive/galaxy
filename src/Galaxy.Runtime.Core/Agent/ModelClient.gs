@@ -38,7 +38,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
-            let canonicalRequest = HistoryPreparation.PrepareRequest(request(context), context.Conversation, turn.HistoryOptions)
+            let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation)
             let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem, logicalCallId: context.CallId)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)

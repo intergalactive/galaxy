@@ -19,6 +19,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal let Origin ProviderOrigin
     internal let ServerKind string?
     internal let ModelProvider string
+    internal let ProviderName string?
     internal let DeclaredModelId string?
     private let wireModel string?
     private let origin Uri
@@ -49,7 +50,21 @@ internal sealed class ProviderConfiguration : IDisposable {
         ServerKind = config.ServerKind?.Value
         Origin = ProviderOrigin.Classify(binding.Kind, origin, ServerKind)
         HostedVendor = ModelCatalogRules.HostedVendor(binding.Type, origin)
-        ModelProvider = config.ModelProvider?.Value ?? binding.Type
+        ProviderName = config.ProviderName
+        ModelProvider = config.ModelProvider?.Value ?? (switch binding.Type {
+            case ProviderType.OpenAi: if Origin.Class == ProviderOriginClass.Remote { "openai" } else { switch ServerKind {
+                case "ollama": "ollama"
+                case "llama-server": "llama_cpp"
+                default: "other"
+            } }
+            case ProviderType.Azure: "azure_openai"
+            case ProviderType.AnthropicBedrock: "aws_bedrock"
+            case ProviderType.GoogleVertex or ProviderType.AnthropicVertex: "google_vertex"
+            case ProviderType.GitHubCopilot: "github_copilot"
+            case ProviderType.ClaudeAgent: "claude_agent"
+            case ProviderType.LocalModel: "llama_cpp"
+            default: binding.Type
+        })
         DeclaredModelId = config.ModelId
         wireModel = config.WireModel
         this.origin = origin
@@ -128,6 +143,9 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal func ConfiguredOutputLimit(row NamedModelRow?) int64? ->
         if row != nil { row.Limits.MaxOutputTokens } else { catalogLimits.MaxOutputTokens }
 
+    internal func ConfiguredPromptLimit(row NamedModelRow?) int64? ->
+        if row != nil { row.Limits.MaxPromptTokens } else { catalogLimits.MaxPromptTokens }
+
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
                                  sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {
         let declaration = ReasoningPolicy.Capability(row?.Capabilities ?? modelCapabilities, "vision")
@@ -180,7 +198,7 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader], defaults IEnumerable[FetchHeader]? = nil,
                                wire IEnumerable[FetchHeader]? = nil, requestId string? = nil,
-                               messagesWire bool = false) []FetchHeader {
+                               messagesWire bool = false, interactionType string? = nil) []FetchHeader {
         RequireRequestOrigin(target)
         let headers = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         if defaults != nil { ProviderHeaders.Apply(headers, defaults) }
@@ -202,6 +220,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                 warnRequest("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.")
             } else if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }
         }
+        ProviderHeaders.ApplyInteractionType(headers, Type, interactionType)
         var hostSeen = false
         for header in headers.Values {
             if let error = EngineFetch.HeaderValidationError(target, header.Name, header.Value, ref hostSeen) {

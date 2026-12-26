@@ -52,7 +52,7 @@ internal data class CanonicalCompletion(Id string, Model string, Created int64,
 
 internal data class ProviderReportedUsage(InputTokens int64? = nil, OutputTokens int64? = nil,
                                           CacheReadTokens int64? = nil, CacheWriteTokens int64? = nil,
-                                          ReasoningTokens int64? = nil) {
+                                          ReasoningTokens int64? = nil, Timings ProviderTimings? = nil) {
     internal func Write(writer Utf8JsonWriter) {
         writer.WriteStartObject()
         WriteCount(writer, "inputTokens", InputTokens)
@@ -62,6 +62,8 @@ internal data class ProviderReportedUsage(InputTokens int64? = nil, OutputTokens
         WriteCount(writer, "reasoningTokens", ReasoningTokens)
         writer.WriteEndObject()
     }
+
+    internal data class ProviderTimings(PrefillMs float64? = nil, DecodeMs float64? = nil)
 
     private func WriteCount(writer Utf8JsonWriter, key string, count int64?) {
         if let value = count { writer.WriteNumber(key, value) }

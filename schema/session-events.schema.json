@@ -226,6 +226,60 @@
     }
   },
   "definitions": {
+    "AssistantUsageData": {
+      "description": "Usage for one model call whose response body began. Counts are omitted when the provider does not report them.",
+      "type": "object",
+      "required": ["model"],
+      "properties": {
+        "model": {"type": "string"},
+        "provider": {"type": "string"},
+        "modelDisplayName": {"type": "string"},
+        "providerOrigin": {"type": "string", "enum": ["local_managed", "local_user", "remote_user"]},
+        "modelProvider": {"type": "string"},
+        "providerType": {"type": "string"},
+        "maxPromptTokens": {"type": "integer"},
+        "maxOutputTokens": {"type": "integer"},
+        "inputTokens": {"type": "integer", "description": "Total input tokens, including cache reads and writes."},
+        "outputTokens": {"type": "integer"},
+        "cacheReadTokens": {"type": "integer"},
+        "cacheWriteTokens": {"type": "integer"},
+        "reasoningTokens": {"type": "integer"},
+        "duration": {"type": "number", "description": "Client-observed call duration in milliseconds."},
+        "timeToFirstTokenMs": {"type": "number"},
+        "outputTtftMs": {"type": "number"},
+        "interTokenLatencyMs": {"type": "number"},
+        "timings": {"$ref": "#/definitions/AssistantUsageTimings", "x-stability": "experimental"},
+        "initiator": {"type": "string"},
+        "phase": {"type": "string", "enum": ["turnStart", "toolFollowUp", "continuation", "compaction", "utility", "advisor", "subagent"]},
+        "reasoningEffort": {"type": "string"},
+        "effort": {"type": "string"},
+        "interactionType": {"type": "string"},
+        "seedSent": {"type": "boolean", "x-stability": "experimental"},
+        "apiCallId": {"type": "string"},
+        "providerCallId": {"type": "string"},
+        "apiEndpoint": {"type": "string", "enum": ["/chat/completions", "/v1/messages", "/responses", "ws:/responses", "/interactions"], "x-stability": "experimental"},
+        "finishReason": {"type": "string"}
+      }
+    },
+    "AssistantUsageRecord": {
+      "type": "object",
+      "stability": "stable",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "type": "string", "const": "assistant.usage" },
+        "data": { "$ref": "#/definitions/AssistantUsageData" },
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
+      }
+    },
+    "AssistantUsageTimings": {
+      "description": "Processing times reported by a local model server, not measured by the client.",
+      "type": "object",
+      "properties": {
+        "prefillMs": {"type": "number"},
+        "decodeMs": {"type": "number"}
+      }
+    },
     "PermissionRecoveryAttempt": {
       "type": "object",
       "required": ["attemptId", "ordinal", "permissionKind", "requestFingerprint", "relation", "disposition", "reason"],
@@ -264,7 +318,8 @@
         { "$ref": "#/definitions/SessionErrorRecord" },
         { "$ref": "#/definitions/SessionWarningRecord" },
         { "$ref": "#/definitions/SessionInfoRecord" },
-        { "$ref": "#/definitions/PendingMessagesModifiedRecord" }
+        { "$ref": "#/definitions/PendingMessagesModifiedRecord" },
+        { "$ref": "#/definitions/AssistantUsageRecord" }
       ]
     },
     "MessageResponsesReasoning": {

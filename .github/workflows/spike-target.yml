@@ -227,7 +227,7 @@ jobs:
             dbus-uuidgen --ensure
             export GALAXY_S5_REQUIRE_KEYRING_DAEMON=1 GALAXY_S5_REQUIRE_SECRET_TOOL=1
           fi
-          curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+          bash ci/install-musl-sdk.sh 11.0.101 "$TARGET_RID" /usr/local/dotnet
           export DOTNET_ROOT=/usr/local/dotnet
           export PATH="/usr/local/dotnet:$PATH"
           mkdir -p artifacts/spike-results artifacts/spike-trx

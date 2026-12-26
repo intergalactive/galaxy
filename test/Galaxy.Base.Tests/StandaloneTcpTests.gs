@@ -9,6 +9,7 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO
 import System.IO.Pipelines
+import System.Linq
 import System.Net
 import System.Net.Sockets
 import System.Text
@@ -85,7 +86,9 @@ public class StandaloneTcpTests {
             ([]string{"--port=0", "--test-wrapper-fault=tcp-configure"}, "S01-016",
                 "failed to configure the TCP listener: injected tcp-configure failure")
         }
-        for (args, id, text) in rows { await AssertStartupFailureAsync(data, args, id, text) }
+        for batch in rows.Chunk(2) {
+            await Task.WhenAll(batch.Select(row -> AssertIsolatedStartupFailureAsync(row.Item1, row.Item2, row.Item3)))
+        }
 
         using let blocker = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
         if OperatingSystem.IsWindows() { blocker.ExclusiveAddressUse = true }
@@ -323,6 +326,11 @@ public class StandaloneTcpTests {
         Assert.InRange(port, 1, 65535)
         Assert.Equal(prefix + port.ToString(CultureInfo.InvariantCulture), line)
         return port
+    }
+
+    private async func AssertIsolatedStartupFailureAsync(args []string, id string, text string) Task {
+        using let dir = TestTempDirectory("tcp-startup-case")
+        await AssertStartupFailureAsync(WrapperArgumentTests.PrivateDataDirectory(dir), args, id, text)
     }
 
     private async func AssertStartupFailureAsync(data string, args []string, id string, text string, token string? = nil) Task {

@@ -51,7 +51,30 @@
           "clientName": { "type": "string" },
           "availableTools": { "type": "array", "items": { "type": "string" } },
           "excludedTools": { "type": "array", "items": { "type": "string" } },
+          "requestedTools": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental", "description": "Narrow built-in eligibility; * selects the standard set and does not select literal-only tools." },
           "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } },
+          "shellInitProfile": { "type": "string", "enum": ["none", "non-interactive"], "default": "none", "x-stability": "experimental" },
+          "shellProcessFlags": { "x-raw-json": true, "x-stability": "experimental", "description": "Optional shell process flags. When omitted, the platform defaults apply." },
+          "shellToolProcessFlags": { "x-raw-json": true, "x-stability": "experimental", "description": "Optional tool shell process flags. When omitted, the platform defaults apply." },
+          "logInteractiveShells": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "interactiveShellInput": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "secretEnvVarNames": { "type": "array", "items": { "type": "string" }, "default": [], "x-stability": "experimental" },
+          "largeOutput": {
+            "type": "object", "x-stability": "experimental",
+            "properties": {
+              "enabled": { "type": "boolean", "default": true },
+              "maxSizeBytes": { "type": "integer", "default": 20480 },
+              "outputDir": { "type": "string" },
+              "pathSeparator": { "type": "string" }
+            }
+          },
+          "edit": {
+            "type": "object", "x-stability": "experimental",
+            "properties": {
+              "maxFuzzyLevel": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "missFeedback": { "type": "boolean" }
+            }
+          },
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },
@@ -59,6 +82,8 @@
           "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
           "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
           "provider": { "type": "object", "x-raw-json": true },
+          "providers": { "type": "array", "items": { "$ref": "#/definitions/NamedProvider" } },
+          "models": { "type": "array", "items": { "$ref": "#/definitions/ProviderModel" }, "x-stability": "experimental" },
           "systemMessage": { "$ref": "#/definitions/SessionCreateSystemMessage" },
           "streaming": { "type": "boolean", "default": false },
           "includeSubAgentStreamingEvents": { "type": "boolean", "default": true },
@@ -134,6 +159,48 @@
               "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
             }
           }
+        }
+      }
+    },
+    "session.resume": {
+      "rpcMethod": "session.resume",
+      "description": "Reattach to a session with optional provider configuration.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "access": { "noExtension": true },
+      "params": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": { "$ref": "#/definitions/SessionId" },
+          "model": { "type": "string" },
+          "provider": { "type": "object", "x-raw-json": true },
+          "providers": { "type": "array", "items": { "$ref": "#/definitions/NamedProvider" } },
+          "models": { "type": "array", "items": { "$ref": "#/definitions/ProviderModel" }, "x-stability": "experimental" }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["sessionId", "sessionConfiguration"],
+        "properties": {
+          "sessionId": { "$ref": "#/definitions/SessionId" },
+          "sessionDirectory": { "type": "string" },
+          "sessionConfiguration": { "type": "object", "x-raw-json": true }
+        }
+      }
+    },
+    "models": {
+      "list": {
+        "rpcMethod": "models.list",
+        "description": "List models from the runtime's configured providers.",
+        "stability": "stable",
+        "feature": "core",
+        "params": { "type": "object", "properties": { "streamerMode": { "type": "boolean" } } },
+        "result": {
+          "type": "object",
+          "required": ["models"],
+          "properties": { "models": { "type": "array", "items": { "$ref": "#/definitions/Model" } } }
         }
       }
     },
@@ -232,7 +299,44 @@
       }
     }
   },
-  "session": {},
+  "session": {
+    "model": {
+      "list": {
+        "rpcMethod": "session.model.list",
+        "description": "List models in the session's provider context.",
+        "stability": "experimental",
+        "feature": "session.model",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "skipCache": { "type": "boolean" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["list"],
+          "properties": {
+            "list": { "type": "array", "items": { "$ref": "#/definitions/Model" } },
+            "providers": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      },
+      "getCurrent": {
+        "rpcMethod": "session.model.getCurrent",
+        "description": "Report the session's current model selection.",
+        "stability": "experimental",
+        "feature": "session.model",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
+        },
+        "result": { "$ref": "#/definitions/SessionCreateModelState" }
+      }
+    }
+  },
   "clientSession": {
     "session.event": {
       "rpcMethod": "session.event",
@@ -452,6 +556,96 @@
       "additionalProperties": false,
       "properties": {
         "provider": { "$ref": "#/definitions/ProviderConfig" }
+      }
+    },
+    "NamedProvider": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[^/]+$" },
+        "type": { "type": "string", "enum": ["openai", "azure", "anthropic", "google", "google-vertex", "openrouter", "anthropic-bedrock", "anthropic-vertex", "local_model", "github-copilot", "claude-agent"] },
+        "baseUrl": { "type": "string" },
+        "apiKey": { "type": "string" },
+        "bearerToken": { "type": "string" },
+        "hasBearerTokenProvider": { "type": "boolean", "x-stability": "experimental" },
+        "wireApi": { "type": "string", "enum": ["completions", "responses", "messages"] },
+        "transport": { "type": "string", "enum": ["http", "websockets"], "x-stability": "experimental" },
+        "azure": { "type": "object", "properties": { "apiVersion": { "type": "string" } }, "x-stability": "experimental" },
+        "vertex": { "$ref": "#/definitions/ProviderVertexConfig", "x-stability": "experimental" },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "modelId": { "type": "string", "x-stability": "experimental" },
+        "wireModel": { "type": "string" },
+        "maxPromptTokens": { "type": "integer", "minimum": 1 },
+        "maxContextWindowTokens": { "type": "integer", "minimum": 1 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "modelCapabilities": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
+        "providerName": { "type": "string", "x-stability": "experimental" },
+        "modelProvider": { "type": "string", "x-stability": "experimental" },
+        "serverKind": { "type": "string", "x-stability": "experimental" },
+        "slotAffinity": { "type": "boolean", "x-stability": "experimental" },
+        "maxConcurrentRequests": { "type": "integer", "minimum": 1, "x-stability": "experimental" },
+        "messageThreads": { "type": "boolean", "x-stability": "experimental" },
+        "aws": { "$ref": "#/definitions/ProviderAwsConfig", "x-stability": "experimental" }
+      }
+    },
+    "ProviderModel": {
+      "type": "object",
+      "required": ["id", "provider"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 },
+        "modelId": { "type": "string" },
+        "wireModel": { "type": "string" },
+        "name": { "type": "string" },
+        "maxPromptTokens": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "maxContextWindowTokens": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "maxOutputTokens": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "capabilities": {
+          "type": "object", "x-raw-json": true, "properties": {
+            "limits": {
+              "type": "object", "properties": {
+                "max_long_context_prompt_tokens": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+              }
+            }
+          }
+        },
+        "tier": { "type": "string", "enum": ["small", "standard", "frontier"] },
+        "contextProfile": { "type": "string", "enum": ["full", "lean"] },
+        "prices": { "$ref": "#/definitions/ModelPrices" },
+        "systemMessage": { "type": "object", "x-raw-json": true },
+        "metadata": { "type": "object", "x-raw-json": true }
+      }
+    },
+    "Model": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "vendor": { "type": "string" },
+        "preview": { "type": "boolean" },
+        "capabilities": { "type": "object", "x-raw-json": true },
+        "supported_endpoints": { "type": "array", "items": { "type": "string" } },
+        "model_picker_enabled": { "type": "boolean" },
+        "policy": { "type": "object", "x-raw-json": true },
+        "billing": { "type": "object", "x-raw-json": true },
+        "prices": { "$ref": "#/definitions/ModelPrices" },
+        "metadata": { "type": "object", "x-raw-json": true },
+        "tier": { "type": "string", "enum": ["small", "standard", "frontier"] },
+        "modelProviderId": { "type": "string" },
+        "modelProviderOrdering": { "type": "integer" },
+        "supportedContextTiers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ModelPrices": {
+      "type": "object",
+      "required": ["input", "output"],
+      "properties": {
+        "input": { "type": "number", "minimum": 0 },
+        "output": { "type": "number", "minimum": 0 },
+        "cacheRead": { "type": "number", "minimum": 0 },
+        "cacheWrite": { "type": "number", "minimum": 0 },
+        "cacheWrite1h": { "type": "number", "minimum": 0 }
       }
     },
     "ProviderConfig": {

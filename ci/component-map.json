@@ -1,0 +1,38 @@
+{
+  "pilot": [
+    "src/Galaxy.Base/Ids/IdTable.gs",
+    "src/Galaxy.Runtime.Core/FeatureFlags/FeatureFlagCatalog.gs",
+    "src/Galaxy.Runtime.Core/FeatureFlags/FeatureFlagResolver.gs",
+    "src/Galaxy.Runtime.Core/FeatureFlags/catalog.txt",
+    "src/Galaxy.Sdk/Errors/GalaxyErrors.gs",
+    "src/Galaxy.Sdk/Errors/SdkErrorMessages.gs",
+    "test/Galaxy.Base.Tests/IdTableTests.gs",
+    "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs"
+  ],
+  "mandatory": [
+    "test/Galaxy.Architecture.Tests",
+    "test/Galaxy.Base.Tests",
+    "test/Galaxy.Conformance.Tests",
+    "test/Galaxy.SchemaGen.Tests",
+    "test/Galaxy.Sdk.Tests",
+    "test/Galaxy.StringCatalog.Tests",
+    "test/Galaxy.Tools.Tests"
+  ],
+  "owners": {
+    "src/Shared/JsonNesting.gs": ["src/Galaxy.Base", "src/Galaxy.Runtime.Tools"],
+    "src/Shared/JsonStringCodeUnits.gs": ["src/Galaxy.Base", "src/Galaxy.Runtime.Tools", "src/Galaxy.Sdk"],
+    "src/Shared/WindowsArgumentEscaper.gs": ["src/Galaxy.Sdk", "test/Galaxy.Testing.Common"],
+    "src/Shared/WindowsProcessStructures.gs": ["src/Galaxy.Base", "src/Galaxy.Sdk"],
+    "test/Shared/EcmaRegexCases.gs": ["test/Galaxy.Base.Tests", "test/Fixtures/Architecture/SeamHost"],
+    "test/Shared/ScriptedModelClient.gs": ["test/Galaxy.Architecture.Tests", "test/Galaxy.Base.Tests"],
+    "test/Shared/YamlReaderFixtures.gs": ["test/Galaxy.Base.Tests", "test/Fixtures/ConnectionTokenProbe"],
+    "test/Fixtures/*": ["test/Galaxy.Architecture.Tests", "test/Galaxy.Base.Tests", "test/Galaxy.Conformance.Tests", "test/Galaxy.Sdk.Tests"],
+    "test/Galaxy.Base.Tests/Protocol/FramingCodecTests.gs": ["test/Galaxy.Framing.Compatibility.Tests"],
+    "strings/*": ["tools/Galaxy.StringCatalog", "test/Galaxy.StringCatalog.Tests", "test/Galaxy.Architecture.Tests"],
+    "schema/*": ["tools/Galaxy.SchemaGen", "src/Galaxy.Contracts", "src/Galaxy.Sdk"],
+    "schemas/*": ["tools/Galaxy.SettingsGen", "src/Galaxy.Base"],
+    "src/Galaxy.Contracts/Generated/*": ["tools/Galaxy.SchemaGen"],
+    "conformance/*": ["conformance/runner", "test/Galaxy.Conformance.Tests"],
+    "docs/sdk/connections.md": ["src/Galaxy.Sdk"]
+  }
+}

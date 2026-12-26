@@ -183,6 +183,12 @@ public class EnvironmentKnobRegistry {
             RuntimeClock.HookEnvironmentVariable, "unset = system clock",
             "Child clock hook endpoint; rejected when test hooks are not compiled in.", EnvironmentKnobQualifier.TestHook
         )
+        private let toolKnobs []EnvironmentKnobDefinition = []EnvironmentKnobDefinition{
+            EnvironmentKnobDefinition("GALAXY_BASH_PATH", "unset", "Override the agent Bash executable."),
+            EnvironmentKnobDefinition("USE_BUILTIN_RIPGREP", "true", "Append the bundled ripgrep directory to shell PATH."),
+            EnvironmentKnobDefinition("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", "20480", "Default tool output spill threshold in bytes."),
+            EnvironmentKnobDefinition("GALAXY_KEEP_TEMP_FILES", "off", "Keep temporary tool output after session close.")
+        }
 
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
@@ -190,7 +196,7 @@ public class EnvironmentKnobRegistry {
                 tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
                 backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
                 disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, thinkingDisplayUpdates, testClock}
-        )
+        ).AddRange(toolKnobs)
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
         public let Process EnvironmentKnobRegistry = ForProcess()

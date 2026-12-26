@@ -144,6 +144,7 @@ internal sealed class ProviderHttpClient {
 
     shared {
         internal func ClassifyHttp(error Exception, kind HttpRequestError, message string) TransportFailure {
+            if error.InnerException is TlsVersionUnsupportedException version { return version.ToTransportFailure() }
             var inner Exception? = error
             while inner != nil && !(inner is SocketException) { inner = inner.InnerException }
             let socket = if inner is SocketException failure { failure.SocketErrorCode }

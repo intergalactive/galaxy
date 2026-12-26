@@ -17,8 +17,8 @@ internal class SchemaFixture : IDisposable {
             "\"server\":{},\"session\":{},\"clientSession\":{},\"clientGlobal\":{},\"definitions\":{}}"
     }
 
-    internal init(preserveProductionApi bool = false) {
-        let source = Path.Combine(RepoPaths.FindRepoRoot(), "schema")
+    internal init(preserveProductionApi bool = false, sourceDirectory string? = nil) {
+        let source = sourceDirectory ?? Path.Combine(RepoPaths.FindRepoRoot(), "schema")
         for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "protocol-version.json"} {
             File.Copy(Path.Combine(source, file), temp.ChildPath(file))
         }

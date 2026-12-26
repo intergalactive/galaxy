@@ -270,6 +270,53 @@
         }
       },
       "additionalProperties": true
+    },
+    "tools": {
+      "description": "Tool settings.",
+      "default": null,
+      "type": "object",
+      "properties": {
+        "largeOutput": {
+          "description": "Settings for spilling large tool output to a file.",
+          "default": null,
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Allow large tool output to spill to a file.",
+              "default": true,
+              "type": "boolean"
+            },
+            "maxSizeBytes": {
+              "description": "Tool output threshold in bytes.",
+              "default": 20480,
+              "type": "integer"
+            },
+            "outputDir": {
+              "description": "Directory for spilled tool output.",
+              "default": null,
+              "type": "string"
+            }
+          },
+          "patternProperties": {
+            "^[eE][nN][aA][bB][lL][eE][dD](?![\\s\\S])": {
+              "$ref": "#/properties/tools/properties/largeOutput/properties/enabled"
+            },
+            "^[mM][aA][xX][-_]?[sS][iI][zZ][eE][-_]?[bB][yY][tT][eE][sS](?![\\s\\S])": {
+              "$ref": "#/properties/tools/properties/largeOutput/properties/maxSizeBytes"
+            },
+            "^[oO][uU][tT][pP][uU][tT][-_]?[dD][iI][rR](?![\\s\\S])": {
+              "$ref": "#/properties/tools/properties/largeOutput/properties/outputDir"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "patternProperties": {
+        "^[lL][aA][rR][gG][eE][-_]?[oO][uU][tT][pP][uU][tT](?![\\s\\S])": {
+          "$ref": "#/properties/tools/properties/largeOutput"
+        }
+      },
+      "additionalProperties": true
     }
   },
   "patternProperties": {
@@ -296,6 +343,9 @@
     },
     "^[tT][eE][lL][eE][mM][eE][tT][rR][yY](?![\\s\\S])": {
       "$ref": "#/properties/telemetry"
+    },
+    "^[tT][oO][oO][lL][sS](?![\\s\\S])": {
+      "$ref": "#/properties/tools"
     }
   },
   "additionalProperties": true,

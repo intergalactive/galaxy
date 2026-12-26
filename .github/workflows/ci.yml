@@ -19,8 +19,13 @@ on:
         default: false
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Stack updates can deliver duplicate PR events. A retry of one run must
+  # not supersede its sibling or a new run for a later PR revision.
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build${{
+    github.event_name == 'pull_request' && github.run_attempt != '1'
+    && format('-retry-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 permissions:
   contents: read
@@ -44,7 +49,10 @@ jobs:
       run_wire: ${{ (inputs.full || github.event_name == 'merge_group') && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
       selected_rids: ${{ steps.plan.outputs.selected_rids }}
       plan_base_sha: ${{ steps.plan.outputs.plan_base_sha }}
+      plan_reason: ${{ steps.plan.outputs.plan_reason }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
+      defer_r2r_rid: ${{ steps.publish_policy.outputs.deferred_rid }}
+      clean_build_linux_once: ${{ steps.clean_build.outputs.linux_once == 'true' }}
     steps:
       - name: Fetch history for change classification
         id: checkout
@@ -95,8 +103,15 @@ jobs:
              ' <<< "$RID_PLAN") &&
              { [[ "$RID_PLAN" == '[]' && "$DOCS_ONLY" == true ]] ||
                [[ "$RID_PLAN" != '[]' && "$DOCS_ONLY" == false ]]; }; then
+            reason=pr-verified-reduced
+            if [[ "$RID_PLAN" == '[]' ]]; then
+              reason=pr-verified-docs
+            elif jq -e --argjson full "$PRODUCT_RIDS" 'length == ($full | length)' <<< "$RID_PLAN" >/dev/null; then
+              reason=pr-verified-full
+            fi
             {
               echo "plan_base_sha=$PLAN_BASE_SHA"
+              echo "plan_reason=$reason"
               echo "selected_rids=$RID_PLAN"
               echo "docs_only=$DOCS_ONLY"
               echo "run_publish=$RUN_PUBLISH"
@@ -107,6 +122,34 @@ jobs:
             echo "No verified RID plan from base \`$BASE_SHA\`; running the full matrix." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Apply publish form policy
+        id: publish_policy
+        if: ${{ steps.plan.outputs.plan_reason == 'pr-verified-reduced' && steps.checkout.outcome == 'success' }}
+        env:
+          SELECTED_RIDS: ${{ steps.plan.outputs.selected_rids }}
+          PLAN_REASON: ${{ steps.plan.outputs.plan_reason }}
+          ALLOW_MACOS_R2R_DEFERRAL: ${{ !inputs.full && vars.CI_DEFER_MACOS_R2R == 'true' }}
+        run: |
+          policy="$GITHUB_WORKSPACE/.ci-base-policy/ci/publish_policy.py"
+          if [[ -f "$policy" ]]; then
+            python3 -EsB "$policy"
+          fi
+
+      - name: Select clean-build proof coverage from the base policy
+        id: clean_build
+        if: ${{ steps.plan.outputs.plan_reason == 'pr-verified-reduced' && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
+        shell: bash
+        env:
+          CI_LINUX_ONCE_CLEAN_BUILD: ${{ vars.CI_LINUX_ONCE_CLEAN_BUILD }}
+          PLAN_REASON: ${{ steps.plan.outputs.plan_reason }}
+          SELECTED_RIDS: ${{ steps.plan.outputs.selected_rids }}
+          FULL_REQUESTED: ${{ inputs.full }}
+        run: |
+          policy="$GITHUB_WORKSPACE/.ci-base-policy/ci/clean_build_policy.py"
+          if [[ -f "$policy" ]]; then
+            python3 -EsB "$policy" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Classify main push paths for Wire
         id: push_diff
         if: ${{ github.event_name == 'push' && steps.checkout.outcome == 'success' }}
@@ -115,6 +158,82 @@ jobs:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: python3 ci/classify_changes.py
+
+  component-shadow:
+    name: Advisory component shadow
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Checkout for advisory classification
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compute advisory component plan from base policy
+        id: component-shadow
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          policy="$RUNNER_TEMP/component-shadow-policy"
+          [[ ! -e "$policy" && ! -L "$policy" ]]
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$policy" "$BASE_SHA"
+          test "$(git -C "$policy" rev-parse --verify HEAD)" = "$BASE_SHA"
+          if [[ ! -f "$policy/ci/component_shadow.py" ]]; then
+            echo 'Component shadow policy not yet available on the PR base.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -EsB "$policy/ci/component_shadow.py" plan --out "$RUNNER_TEMP/component-shadow.json" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload advisory component plan
+        if: ${{ steps.component-shadow.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-shadow-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component-shadow.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Detect trusted graph changes
+        id: graph-inputs
+        if: ${{ github.event_name == 'push' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          changed=$(python3 ci/component_shadow.py drift)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Set up SDK for trusted graph check
+        id: graph-sdk
+        if: ${{ steps.graph-inputs.outputs.changed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Verify the reviewed project graph on main
+        if: ${{ steps.graph-sdk.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 ci/component_shadow.py check
 
   build-and-test:
     name: Build and test ${{ matrix.rid }}
@@ -175,8 +294,12 @@ jobs:
     with:
       enabled: ${{ needs.changes.outputs.selected_rids == '' || contains(fromJSON(needs.changes.outputs.selected_rids || '[]'), matrix.rid) }}
       target: ${{ toJSON(matrix) }}
-      run_publish: ${{ needs.changes.outputs.run_publish == 'true' }}
+      plan_reason: ${{ needs.changes.outputs.plan_reason || (github.event_name == 'pull_request' && 'pr-fallback') || (inputs.full && 'full-requested') || github.event_name }}
+      run_publish_aot: ${{ needs.changes.outputs.run_publish == 'true' }}
+      run_publish_r2r: ${{ needs.changes.outputs.run_publish == 'true' && needs.changes.outputs.defer_r2r_rid != matrix.rid }}
+      run_connection_token_probe: ${{ needs.changes.outputs.run_publish == 'true' }}
       run_wire: ${{ needs.changes.outputs.run_wire == 'true' }}
+      clean_build_linux_once: ${{ needs.changes.outputs.clean_build_linux_once == 'true' }}
 
   os-coverage:
     name: OS coverage
@@ -242,11 +365,58 @@ jobs:
       - name: Require P00 verdict inventory, target coverage, and blockers
         run: dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release --no-build -- --p00-exit --repo-root .
 
-      - name: Test CI change classification and checkpoint verification
+      - name: Test CI classification, checkpoint verification, and publish forms
         run: |
           python3 -m unittest discover -s ci -p test_classify_changes.py
           python3 -m unittest discover -s ci -p test_checkpoint_p02.py
           python3 -m unittest discover -s ci -p test_schema_gates.py
+          python3 -m unittest discover -s ci -p test_publish_forms.py
+          python3 -m unittest discover -s ci -p test_test_tiers.py
+
+  spike-compile:
+    name: Spike compile
+    needs: changes
+    if: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - id: checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: sdk
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+      - name: Install Linux native prerequisites
+        id: native
+        shell: bash
+        run: |
+          if command -v clang >/dev/null && dpkg-query -W -f='${db:Status-Status}' zlib1g-dev | grep -qx installed; then
+            exit 0
+          fi
+          # Only Ubuntu packages are needed; the runner's Microsoft feed can return 403.
+          for source in /etc/apt/sources.list.d/*.{list,sources}; do
+            if [[ -f "$source" ]] && grep -Eq '^[^#]*https?://packages\.microsoft\.com([/:[:space:]]|$)' "$source"; then
+              sudo rm -f -- "$source"
+            fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+      - name: Compile spike projects (compile only)
+        shell: bash
+        run: bash ci/build-spikes.sh
+      - name: Verify hook-enabled Linux NativeAOT supervisor startup
+        if: ${{ !cancelled() && needs.changes.outputs.run_publish == 'true' && steps.checkout.outcome == 'success' && steps.sdk.outcome == 'success' && steps.native.outcome == 'success' }}
+        shell: bash
+        run: |
+          smoke_root="$PWD/out/startup-environment-publish-linux-x64"
+          trap 'status=$?; rm -rf -- "$smoke_root" || :; exit "$status"' EXIT
+          # Keep the post-host hooks out of the shippable binary.
+          dotnet publish src/galaxy-runtime/galaxy-runtime.gsproj -c Debug -r linux-x64 -nr:false --nologo \
+            -p:PublishAot=true -p:GalaxyTestHooks=true -p:GalaxyBuildRid=linux-x64 \
+            -p:UseArtifactsOutput=true -p:ArtifactsPath="$smoke_root" -o "$smoke_root/bin-smoke"
+          python3 ci/verify-startup-environment.py hook "$smoke_root/bin-smoke/galaxy-runtime"
 
   wire:
     name: Wire conformance
@@ -296,7 +466,7 @@ jobs:
 
   gate:
     name: gate
-    needs: [changes, build-and-test, os-coverage, spikecheck, wire, schema-gates]
+    needs: [changes, build-and-test, os-coverage, spikecheck, spike-compile, wire, schema-gates]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -318,6 +488,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build-and-test.result }}
           OS_RESULT: ${{ needs.os-coverage.result }}
           VERDICTS_RESULT: ${{ needs.spikecheck.result }}
+          SPIKE_COMPILE_RESULT: ${{ needs.spike-compile.result }}
           WIRE_RESULT: ${{ needs.wire.result }}
           SCHEMA_RESULT: ${{ needs.schema-gates.result }}
           SCHEMA_CHECKPOINT_VERIFIED: ${{ needs.schema-gates.outputs.checkpoint_verified }}
@@ -327,6 +498,7 @@ jobs:
           PLAN_BASE_SHA: ${{ needs.changes.outputs.plan_base_sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+          CLEAN_BUILD_LINUX_ONCE: ${{ needs.changes.outputs.clean_build_linux_once }}
         run: |
           {
             echo '## CI results'
@@ -334,8 +506,10 @@ jobs:
             echo "- Build and test: $BUILD_RESULT"
             echo "- OS coverage: $OS_RESULT"
             echo "- Runner and verdict checks: $VERDICTS_RESULT"
+            echo "- Spike compile: $SPIKE_COMPILE_RESULT"
             echo "- Wire conformance: $WIRE_RESULT"
             echo "- Schema: $SCHEMA_RESULT"
+            echo "- Clean-build Linux-once deferral: ${CLEAN_BUILD_LINUX_ONCE:-false}"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
           require() {
             if [ "$2" != "$3" ]; then
@@ -369,11 +543,13 @@ jobs:
           fi
           if [ "$RUN_PRODUCT_MATRIX" = true ] && [ "$RELEASE_TAG" = false ]; then
             require 'Build and test' "$BUILD_RESULT" success
+            require 'Spike compile' "$SPIKE_COMPILE_RESULT" success
             require 'OS coverage' "$OS_RESULT" success
             require 'Schema' "$SCHEMA_RESULT" success
             require 'Schema evidence' "$SCHEMA_CHECKPOINT_VERIFIED" true
           else
             require 'Build and test' "$BUILD_RESULT" skipped
+            require 'Spike compile' "$SPIKE_COMPILE_RESULT" skipped
             require 'OS coverage' "$OS_RESULT" skipped
             if [ "$RELEASE_TAG" = true ]; then
               require 'Schema' "$SCHEMA_RESULT" success
@@ -389,25 +565,73 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_PUBLISH: ${{ needs.changes.outputs.run_publish }}
+          ALLOW_MACOS_R2R_DEFERRAL: ${{ !inputs.full && vars.CI_DEFER_MACOS_R2R == 'true' }}
+          ALLOW_CLEAN_BUILD_DEFERRAL: ${{ !inputs.full && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
+          PLAN_REASON: ${{ needs.changes.outputs.plan_reason }}
+          CLEAN_BUILD_LINUX_ONCE: ${{ needs.changes.outputs.clean_build_linux_once }}
         run: |
+          if [[ "$CLEAN_BUILD_LINUX_ONCE" == true ]] &&
+              [[ "$ALLOW_CLEAN_BUILD_DEFERRAL" != true || "$PLAN_REASON" != pr-verified-reduced || "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            echo '::error::Full clean-build evidence is required. Start a fresh full PR run.'
+            exit 1
+          fi
           expected="$PRODUCT_RIDS"
           if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$SELECTED_RIDS" ]]; then
             expected="$SELECTED_RIDS"
           fi
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[] | {name, conclusion}' |
-            jq -ers --argjson expected "$expected" '
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | {name, conclusion, run_attempt, steps: [.steps[]? | {name, conclusion}]}' | jq -cs '.')
+          jq -er --argjson expected "$expected" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg linux_once "$CLEAN_BUILD_LINUX_ONCE" --arg publish "$RUN_PUBLISH" '
               . as $jobs
-              | $expected[] as $rid
-              | "Build and test \($rid) / \($rid) (native)" as $name
-              | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
-              | if ($matches | length) != 1 then
-                  error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
-                elif $matches[0].conclusion != "success" then
-                  error("\($rid): expected success, got \($matches[0].conclusion)")
-                else "\($rid): product job succeeded" end
-            ' | tee -a "$GITHUB_STEP_SUMMARY"
+              | ($expected[] as $rid
+                 | "Build and test \($rid) / \($rid) (native)" as $name
+                 | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
+                 | (if $linux_once != "true" then "full" elif $rid == "linux-x64" then "linux-proof" else "secondary" end) as $tier
+                 | if ($matches | length) != 1 then
+                     error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
+                   elif $matches[0].conclusion != "success" then
+                     error("\($rid): expected success, got \($matches[0].conclusion)")
+                   elif $matches[0].run_attempt != $attempt or ([$matches[0].steps[] |
+                       select(.name == "Clean-build tier (\($tier))" and .conclusion == "success")] | length) != 1 then
+                     error("\($rid): missing clean-build tier \($tier) evidence from this attempt; use Re-run all jobs")
+                   else "\($rid): product job succeeded" end),
+                (if $publish == "true" then
+                   [$jobs[] | select(.run_attempt == $attempt and
+                     (.name == "Spike compile" or (.name | endswith(" / Spike compile"))))
+                     | .steps[] | select(.name == "Verify hook-enabled Linux NativeAOT supervisor startup")] as $smoke
+                   | if ($smoke | length) != 1 or $smoke[0].conclusion != "success" then
+                       error("Expected the hook-enabled NativeAOT smoke to succeed in this attempt; to retry, use Re-run all jobs")
+                     else "Hook-enabled NativeAOT smoke succeeded in this attempt" end
+                 else empty end)
+            ' <<< "$jobs" | tee -a "$GITHUB_STEP_SUMMARY"
+          deferred=$(jq -r --argjson expected "$expected" '
+            if ($expected | index("osx-arm64")) == null then false
+            else [.[] | select(.name | endswith("Build and test osx-arm64 / osx-arm64 (native)"))
+                  | .steps[].name | select(startswith("CI cohort ("))] as $cohort
+              | if ($cohort | length) != 1 or
+                   ($cohort[0] | test(", aot=(true|false), r2r=(true|false)\\) and advisory cutoffs$") | not)
+                then error("missing Mac publish selection evidence")
+                else $cohort[0] | contains("aot=true, r2r=false)") end
+            end
+          ' <<< "$jobs")
+          if [[ "$deferred" == true ]]; then
+            if [[ "$ALLOW_MACOS_R2R_DEFERRAL" != true || "$PLAN_REASON" != pr-verified-reduced || "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              echo '::error::Mac ReadyToRun evidence is required. Start a fresh full PR run.'
+              exit 1
+            fi
+            echo "macos_r2r_deferred=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "expected_rids=$expected" >> "$GITHUB_OUTPUT"
+
+      - name: macOS ReadyToRun was deferred
+        if: ${{ steps.rid_jobs.outputs.macos_r2r_deferred == 'true' }}
+        run: echo 'macOS ReadyToRun was deferred; do not reuse this gate after rollback.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean-build proofs were deferred on secondary RIDs
+        if: ${{ needs.changes.outputs.clean_build_linux_once == 'true' }}
+        run: echo 'Clean-build proofs were deferred; do not reuse this gate after rollback.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download available P01 reports
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Generic
@@ -69,6 +70,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             budget.GetInt32()
         } else { nil }
 
+    internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
+        if Route.ClientKind == ClientKind.Anthropic && Policy.Reasoning.ResolveEffort(nil) != CatalogEffort.None {
+            AnthropicRequest.ValidateExplicitHistory(request, Route.ToolResultDocumentTypes)
+        }
+        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions)
+    }
+
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
 
     internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool,
@@ -127,7 +135,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let forcedChoice = if canonicalRequest.ValueKind == JsonValueKind.Object &&
             canonicalRequest.TryGetProperty("tool_choice", out let choice) { RequestToolOptions.ReadForcedChoice(choice) } else { nil }
         if forcedChoice != nil {
-            RequestToolOptions.ValidateModel(Model.BehaviorId, provider.Configuration.Type)
+            RequestToolOptions.ValidateModel(Model, provider.Configuration.Type)
             RequestToolOptions.ValidateOffers(forcedChoice, tools, Route.ClientKind)
         }
         let filteredTools = if allowedTools != nil { tools } else { nil }
@@ -139,11 +147,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let capabilities = if anthropic && !allowInlineSystem {
             Policy.Capabilities with { MidConversationSystemMessages = false }
         } else { Policy.Capabilities }
-        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens,
+        let outputLimit = if anthropic && !generation { nil } else { MaxOutputTokens }
+        let wire = Converter.ToWireRequest(request, ProviderWireOptions(outputLimit,
             if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, capabilities,
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
             if anthropic { reasoning.Anthropic } else { nil }, Route.ToolResultDocumentTypes,
-            AnthropicCacheControl: if anthropic { true } else { nil }))
+            AnthropicCacheControl: if anthropic { true } else { nil },
+            AnthropicThinkingDisabled: anthropic && disablesThinking))
         let prepared = if chat {
                            ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
                        } else if anthropic && disablesThinking {

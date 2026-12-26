@@ -15,6 +15,7 @@ internal sealed class AppleFetchTls : Stream {
     private const ClosedGraceful int32 = -9805
     private const ClosedAbort int32 = -9806
     private const ClosedNoNotify int32 = -9816
+    private const PeerProtocolVersion int32 = -9836
     private const PeerAuthCompleted int32 = -9841
     private const BreakOnServerAuth int32 = 0
     private const AllowRenegotiation int32 = 8
@@ -65,6 +66,8 @@ internal sealed class AppleFetchTls : Stream {
                 return
             } else if status == WouldBlock {
                 await ReceiveAsync(token).ConfigureAwait(false)
+            } else if status == PeerProtocolVersion {
+                throw TlsVersionUnsupportedException()
             } else {
                 throw AuthenticationException("The macOS TLS handshake did not authenticate the peer (${status}).")
             }

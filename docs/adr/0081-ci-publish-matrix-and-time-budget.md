@@ -115,6 +115,40 @@ reaches the 30-minute ceiling during publish after its tests pass (for example
 [run 51658884329][linux-timeout]), so it joins the 45-minute group as a
 stopgap. Separating publish-form selection is tracked in #433.
 
+### Advisory timing and budgets
+
+Measure product phases and available test results on every running native
+leg before changing selection or setting enforcement thresholds. Publish
+attempt-specific timing artifacts, and keep reviewed aggregate history in
+the [CI budgets record](../ci-budgets.md). Group comparable first-attempt
+successes separately from cancellations, failures and retry work. Budgets
+are advisory; telemetry does not change `gate`, job ceilings, test selection
+or publish coverage.
+
+### Independent publish-form controls
+
+The Unix and Windows product helpers take independent `RUN_PUBLISH_AOT`
+and `RUN_PUBLISH_R2R` booleans. A missing form override falls back to the
+legacy `RUN_PUBLISH` setting (both by default). CI supplies both booleans
+from the existing policy, so this split does not yet defer any publish.
+The full-trim connection-token probe stays separately selected. If
+`RUN_CONNECTION_TOKEN_PROBE` is unset, it retains the legacy `RUN_PUBLISH`
+default, independent of the two product form overrides.
+
+`bin-<rid>` keeps its name and layout for consumers. Unix uploads
+`galaxy-<rid>-<form>.tar.gz`; Windows uploads the `<form>/` trees. Only
+selected forms appear. Each selected form still requires all three
+executables, identity and smoke checks, native signing-status checks where
+applicable, and notices. ReadyToRun still requires its regex sidecar.
+Selecting neither form produces no binary artifact. Timing and cohort
+evidence record the selected forms separately.
+
+Before any PR deferral, verify both forms on all seven real native RIDs
+and review the negative verification fixtures. Only a separate, reviewed
+policy change may defer redundant ReadyToRun on low-risk PRs; risky
+changes, main, and nightly retain their full coverage. Roll back form
+deferral by selecting both forms wherever publish applies.
+
 ### macOS ARM64 publish headroom
 
 Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
@@ -122,6 +156,166 @@ Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
 minutes. In #504, 16 successful Mac PR legs took 20–29 minutes and six
 legs hit the 30-minute ceiling during ReadyToRun publishing. This is a
 stopgap to avoid reruns, not a budget target or a publish policy change.
+
+### Linux musl x64 headroom
+
+Raise `linux-musl-x64` to 45 minutes for product CI after repeated 30-minute
+timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/actions/runs/51892389837).
+The longer ceiling avoids reruns without changing test or publish selection.
+`linux-arm64` and `win-arm64` retain their 30-minute ceilings.
+
+## Update (2026-12-26): ARM64 job headroom
+
+Raise `win-arm64` to 45 minutes and `linux-arm64` to 35 minutes. In a
+sample of 30 completed main-push and nightly runs, Windows ARM64 had eight
+annotation-confirmed 30-minute timeouts (including
+[a nightly](https://github.com/intergalactive/galaxy/actions/runs/51739647396/job/159947364942));
+seven successful legs took a median of 28:00 and a maximum of 29:53.
+Linux ARM64 had [one confirmed timeout](https://github.com/intergalactive/galaxy/actions/runs/51880793787/job/160413450460);
+14 successful legs took a median of 27:04 and a maximum of 29:42. Give Linux
+five more minutes rather than matching the Windows ceiling. These limits
+avoid reruns; neither changes the selected checks or publish forms.
+
+## Update (2026-12-26): macOS ReadyToRun deferral
+
+For #504, opt in by setting the repository Actions variable
+`CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
+and reviewing the negative verification fixtures. With the variable set,
+when the trusted base policy classifies a pull request as reduced and its
+selected RIDs include `osx-arm64`, a publish on that leg produces only the
+NativeAOT archive. The connection-token full-trim probe still runs when
+publishing is selected. The deferral itself does not change tests or
+publish selection on any other RID.
+
+Full and unclassified PRs, main, scheduled runs, manual runs, and merge
+groups keep their existing publish coverage. Use `ci:full` on a PR to
+request the existing full plan. The upload step requires exactly the
+selected archives or Windows form directories (including the expected
+executables). One form cannot mask the other being missing.
+The `bin-osx-arm64` artifact keeps its name; consumers must not assume
+an R2R archive is present in reduced PR artifacts.
+
+### Rollback
+
+1. Pause merging and disable auto-merge for affected open PRs. Unset
+   `CI_DEFER_MACOS_R2R` or set it to `false`. Changing the variable neither
+   starts CI nor invalidates old successful checks.
+2. Include PRs with prior deferred gates and PRs with queued or running
+   runs or retries that could have evaluated the old switch. Disable
+   auto-merge for any newly identified PRs and cancel those attempts;
+   treat any that finish during rollback as stale.
+3. For each affected open PR, apply `ci:full` to trigger a fresh full run.
+   If the label is already present, remove and reapply it. Do not reuse
+   or retry a pre-rollback run.
+4. Before resuming merges or auto-merge on affected PRs, verify each
+   fresh run is for the current PR head, was
+   triggered after rollback, and has a green `gate`. Verify the Mac
+   cohort shows both forms and its upload succeeded. A gate whose
+   **macOS ReadyToRun was deferred** step ran is stale evidence, even if
+   GitHub still accepts it for branch protection. The gate also rejects
+   reused AOT-only Mac evidence when deferral is no longer permitted.
+
+## Update (2026-12-26): Test cost inventory
+
+Tag the 14 xUnit cases that took more than 30 seconds on at least one native
+leg in the [sample PR](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
+[second PR](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
+or [main sample](https://github.com/intergalactive/galaxy/actions/runs/51907762026).
+The `Cost` trait is metadata, not a requirement for discovery. Tests
+without a trait still run. Keep existing test names and evidence mappings.
+
+| Cost | Meaning |
+| --- | --- |
+| `CleanBuild` | Independent, two-clean-build determinism proofs for product assemblies and schema bundles. |
+| `NativeParity` | A real native or full-trim fixture compared with managed behavior, including catalog, replay, YAML, contracts, and lifecycle. |
+| `BuildContract` | Build identity, analyzer, compiler, and generator checks that retain their current per-leg coverage. |
+| `Process` | An end-to-end process check, including a Release executable rejecting test-only hooks. |
+
+This inventory does not filter tests. Before allowing the clean-build tier
+to move to Linux x64 on a reduced PR, prove that the complementary selections
+cover the full discovered test IDs and keep the other tiers on their
+original legs. After building `Galaxy.slnx` in Release, run
+`python3 ci/verify_test_tiers.py` to compare VSTest case IDs, including theory
+rows. The verifier only permits the two reviewed determinism proofs to move;
+new tests remain on secondary legs even if tagged `CleanBuild`.
+The [#433 research](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8043188721)
+estimates a pilot target of 4–10 runner-minutes per eligible PR; test case
+durations can overlap and are not measured runner savings.
+
+## Update (2026-12-26): Opt-in Linux-once clean-build proofs
+
+`CI_LINUX_ONCE_CLEAN_BUILD` must be explicitly `true`. Only a base-verified,
+low-risk PR with the default three selected RIDs and no `ci:` override is
+eligible. An absent or unrecognized base policy never opts in. Platform,
+toolchain, workflow, and other full/fallback plans run all tests, as do
+full or forced PRs, main, merge queue, nightly, and manual runs. Release
+workflows retain their existing coverage.
+
+Linux x64 runs the entire suite, including both independent CleanBuild
+proofs. The secondary legs still build the entire solution. They exclude
+only the two reviewed names when those cases carry `Cost=CleanBuild`.
+Native parity, all other tiers, untagged cases, and new tests stay in
+their existing leg. Before filtering, each pilot leg validates that the
+VSTest-discovered ID multisets are disjoint and their union equals full
+discovery. Linux x64 must report both proofs as passing in TRX. Each
+secondary leg must report the exact verified selection in its fresh TRX,
+including explicit skips with reasons. Execution-enumerated theories may
+report multiple results for their single discovered ID, but never zero.
+A discovery or execution mismatch fails the leg.
+Checkpoint evidence requirements and publish selection do not change.
+
+The required `gate` summary identifies Linux-once deferral and checks
+that each expected RID has a successful matching tier record in the
+current attempt. Leave the switch off until full and tiered evidence has
+been compared on the pilot RIDs, including the same mandatory TRX and
+checkpoint reports. Compare matched first attempts with full builds, and
+record net runner-minutes including discovery overhead. The 4–10 minute
+target is not an observed saving.
+
+For rollback, pause merges, disable auto-merge on affected open PRs, and
+turn the variable off. Include PRs with a prior deferred gate and those
+with any queued or running run or retry that could have evaluated the old
+switch. Cancel those attempts and treat any that finish during rollback
+as stale. Variable changes do not invalidate existing green checks.
+Apply `ci:full` (remove and reapply it if already present) to trigger
+a fresh full run for each affected PR. Before resuming merges or
+auto-merge, require a green `gate` with deferral `false` on each current
+head from a run triggered after rollback. Do not reuse or retry a
+pre-rollback run.
+
+### One-run pilot validation
+
+Keep both repository switches off. Once the workflow is on `main`, open a
+same-repository draft PR based on current `main` with a docs-only change
+so opening it does not start ordinary product jobs. A maintainer with
+write access dispatches `pilot-validation.yml` **from `main`** once,
+passing the draft's number and exact head SHA. The trusted workflow checks
+that the SHA is the draft's head and that the sample is low risk. Each
+product job verifies its checkout and first attempt before building,
+with only read access, no inherited secrets, and no persisted credentials.
+No validation job reports the required `gate` context.
+This is a maintainer-operated tool. GitHub permits dispatch by anyone
+with repository write access; there is no additional actor allowlist.
+A fresh dispatch can repeat a pilot, so do not re-dispatch for a SHA
+whose validation evidence already exists.
+
+The comparison runs all tests and both forms on Linux x64, Linux musl
+ARM64, Windows x64, and macOS ARM64. In the pilot, Linux x64 runs all
+tests and verifies both passing clean-build proofs; Linux musl ARM64 and
+Windows x64 verify the secondary TRX results. The Mac runs all tests and
+publishes only NativeAOT. The workflow reuses a recent successful
+first-attempt comparison only if it used the same PR head, trusted
+workflow revision, four-RID cohort and still has the required artifacts.
+Ordinary PR checks use a merge commit, not the dispatched head SHA.
+
+Use the `Pilot validation outcome` check and each job's checkout SHA to
+verify the pair. Compare per-RID job durations (excluding queue) and sum
+runner-minutes for the same four jobs. Use TRX to confirm proof and
+secondary coverage, and the Mac artifacts to confirm both forms in the
+comparison and only NativeAOT in the pilot. Use offline negative
+fixtures; do not rerun or dispatch a second pilot if evidence is missing.
+Close the draft without merging. Approval to validate does not authorize
+enabling either repository switch.
 
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493

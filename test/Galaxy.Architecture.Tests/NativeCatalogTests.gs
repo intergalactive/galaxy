@@ -50,6 +50,7 @@ public class NativeCatalogTests {
     }
 
     @Fact
+    @Trait("Cost", "NativeParity")
     public async func FullyTrimmedNativeHostEnumeratesSameRegistrationsAsJit() Task {
         using let directory = TestTempDirectory("seam-host")
         let sdk = RepoPaths.ResolveDotnetPath()

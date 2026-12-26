@@ -955,6 +955,7 @@ public class SessionEventUnionTests {
     }
 
     @Fact
+    @Trait("Cost", "NativeParity")
     public async func ProductionLifecycleEventsRoundTripAndValidateUnderNativeAotWithZeroWarnings() Task {
         let repoRoot = RepoPaths.FindRepoRoot()
         let contractsProject = Path.Combine(repoRoot, "src", "Galaxy.Contracts", "Galaxy.Contracts.gsproj")

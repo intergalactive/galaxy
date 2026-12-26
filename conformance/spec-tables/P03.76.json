@@ -1,0 +1,25 @@
+{
+  "testCoverage": {
+    "08a-U014": [
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.PlatformAndRequestedToolsNarrowEachImplementedRow",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateDoesNotReportOfflineRemovalsOutsideAnEmptyPolicy",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.OfflineReportUsesEffectivePolicyWithoutToolHandlers"
+    ],
+    "08a-U016": [
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.WildcardsNeverRequestSubagentOnlyTools"
+    ],
+    "08a-U018": [
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.FreeformFallbackHasExactRequiredInputSchemaAndNoGrammar",
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.LocalOverlayPreservesExplicitProviderOverrides",
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.SelectedModelUsesSplitOnClaudeAndLocalEndpoints"
+    ],
+    "08a-U019": [
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.CompositionKeepsBlocksAndStableTies",
+      "xunit:Galaxy.Base.Tests.BuiltinToolPlanTests.SerializedToolArrayMatchesGoldenInSeparateProcesses"
+    ],
+    "08c-U042": [
+      "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
+      "xunit:Galaxy.Base.Tests.SettingsLayerTests.LargeToolOutputMergesNamedSettingsAndKeepsSiblingDefaults"
+    ]
+  }
+}

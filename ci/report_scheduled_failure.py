@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -172,12 +173,15 @@ def plan(run, jobs, logs, previous_jobs, issues, ref):
     return "\n\n".join(summary), writes
 
 
-def gh(repo, path, *args, payload=None, method="POST", binary=False):
+def gh(repo, path, *args, payload=None, method="POST", binary=False, deadline=None):
     command = ["gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}", *args]
     if payload is not None:
         command += ["--method", method, "--input", "-"]
+    timeout = 60 if deadline is None else min(60, deadline - time.monotonic())
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
     return subprocess.run(command, input=json.dumps(payload) if payload is not None else None,
-                          capture_output=True, text=not binary, check=True, timeout=60).stdout
+                          capture_output=True, text=not binary, check=True, timeout=timeout).stdout
 
 
 def bounded_body(body):
@@ -188,12 +192,12 @@ def bounded_body(body):
     return encoded[:BODY_BYTES - len(suffix)].decode(errors="ignore") + suffix
 
 
-def pages(repo, path, key=None):
-    for page in json.loads(gh(repo, path, "--paginate", "--slurp")):
+def pages(repo, path, key=None, **request):
+    for page in json.loads(gh(repo, path, "--paginate", "--slurp", **request)):
         yield from page[key] if key else page
 
 
-def normalize_timeouts(repo, jobs):
+def normalize_timeouts(repo, jobs, **request):
     """Only Actions' job-level check annotation can turn a cancellation red."""
     for job in jobs:
         if job["conclusion"] != "cancelled":
@@ -206,7 +210,7 @@ def normalize_timeouts(repo, jobs):
             continue
         # If evidence lookup fails, fail the reporter so the completion
         # watchdog can retry instead of treating an unknown cancellation as green.
-        annotations = pages(repo, f"check-runs/{job_id}/annotations?per_page=100")
+        annotations = pages(repo, f"check-runs/{job_id}/annotations?per_page=100", **request)
         for annotation in annotations:
             message = (annotation.get("message") or "").removesuffix(".") + "."
             if (annotation.get("annotation_level") == "failure" and annotation.get("path") == ".github"
@@ -553,10 +557,10 @@ def clean_comment(run, leg, job):
                      f"in the [completed job]({job['html_url']}).")}
 
 
-def reporter_bodies(repo, issue):
+def reporter_bodies(repo, issue, **request):
     yield issue["body"]
     author = (issue.get("user") or {}).get("id")
-    for comment in pages(repo, f"issues/{issue['number']}/comments?per_page=100"):
+    for comment in pages(repo, f"issues/{issue['number']}/comments?per_page=100", **request):
         if author is not None and (comment.get("user") or {}).get("id") == author:
             yield comment["body"]
 
@@ -616,10 +620,10 @@ def plan_comments(identity, encoded):
             for i, part in enumerate(parts, 1)]
 
 
-def product_trx_evidence(repo, run, leg, job):
+def product_trx_evidence(repo, run, leg, job, **request):
     path = f"actions/runs/{run['id']}/artifacts?name=trx-{leg}&per_page=100"
     try:
-        artifacts = list(pages(repo, path, "artifacts"))
+        artifacts = list(pages(repo, path, "artifacts", **request))
         # A partial rerun can leave an older upload under the same run and RID.
         relevant = [artifact for artifact in artifacts if not (
             artifact.get("created_at") and job.get("started_at") and artifact["created_at"] < job["started_at"]
@@ -628,7 +632,8 @@ def product_trx_evidence(repo, run, leg, job):
             return False, set()
         active = [artifact for artifact in relevant if not artifact["expired"]]
         if len(active) == 1:
-            data = gh(repo, f"actions/artifacts/{active[0]['id']}/zip", "--allow-escape-sequences", binary=True)
+            data = gh(repo, f"actions/artifacts/{active[0]['id']}/zip", "--allow-escape-sequences",
+                      binary=True, **request)
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 entries = [entry for entry in archive.infolist() if entry.filename.endswith(".trx")]
                 return bool(entries), set(trx_failures(archive, entries))

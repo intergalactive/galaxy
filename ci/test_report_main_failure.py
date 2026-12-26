@@ -10,6 +10,7 @@ import report_scheduled_failure as shared
 REPO = "example/galaxy"
 MAIN = "refs/heads/main"
 BOT = {"id": 5, "login": "github-actions[bot]"}
+HISTORY = "actions/workflows/18/runs?branch=main&event=push"
 
 
 class MainFailureTests(unittest.TestCase):
@@ -22,6 +23,8 @@ class MainFailureTests(unittest.TestCase):
         }
         self.latest = self.run
         self.history = []
+        self.attempts = {}
+        self.annotations = []
         self.unavailable = set()
         self.prs = [{"number": 27, "merged_at": "2026-12-26T00:00:00Z",
                      "merge_commit_sha": self.run["head_sha"], "base": {"ref": "main", "repo": {"full_name": REPO}}}]
@@ -46,7 +49,7 @@ class MainFailureTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def api(self, repo, path, *args):
+    def api(self, repo, path, *args, deadline=None):
         self.assertEqual(REPO, repo)
         self.calls.append(path)
         if path in self.unavailable:
@@ -55,30 +58,37 @@ class MainFailureTests(unittest.TestCase):
             return json.dumps(self.latest)
         if path == "actions/runs/42/attempts/1":
             return json.dumps(self.run)
-        if path.startswith("actions/workflows/18/runs?"):
-            return json.dumps({"workflow_runs": self.history})
+        if path in self.attempts:
+            return json.dumps(self.attempts[path])
+        if path.startswith(HISTORY):
+            status = path.split("&status=", 1)[1].split("&", 1)[0] if "&status=" in path else None
+            return json.dumps({"workflow_runs": [run for run in self.history if not status
+                                                 or run["conclusion"] == status]})
         if path == "actions/jobs/18/logs":
             return '  Failed Galaxy.Wire.Tests.Trace(case: "secret") [1 ms]'
         raise AssertionError(path)
 
-    def api_pages(self, repo, path, key=None):
+    def api_pages(self, repo, path, key=None, *, deadline=None):
         self.assertEqual(REPO, repo)
         self.calls.append(path)
         if path.startswith("issues?"):
-            return iter(self.issues)
+            return iter(issue for issue in self.issues if "state=all" in path or issue["state"] == "open")
         if path.startswith("issues/9/comments?"):
             return iter(self.comments)
         if path.startswith("commits/"):
             return iter(self.prs)
         if path == f"actions/runs/42/attempts/{self.run['run_attempt']}/jobs?per_page=100":
             return iter(self.jobs)
+        if path == "check-runs/18/annotations?per_page=100":
+            return iter(self.annotations)
         raise AssertionError(path)
 
     def writes(self, ref=MAIN):
         return report.plan(REPO, self.run["id"], self.run["run_attempt"], ref)[1]
 
-    def incident(self, initial_run):
-        self.issues = [{"number": 9, "user": BOT, "body": report.ISSUE + "\n" + report.event("bad", initial_run)}]
+    def incident(self, initial_run, state="open"):
+        self.issues = [{"number": 9, "user": BOT, "state": state,
+                        "body": report.ISSUE + "\n" + report.event("bad", initial_run)}]
 
     def test_failure_includes_evidence_and_falls_back_to_log_names(self):
         [(target, payload)] = self.writes()
@@ -95,16 +105,16 @@ class MainFailureTests(unittest.TestCase):
         self.jobs = self.jobs[-1:]
         self.prs = []
         self.unavailable.update({"actions/jobs/19/logs",
-                                 "actions/workflows/18/runs?branch=main&event=push&status=success&per_page=20"})
+                                 f"{HISTORY}&status=success&per_page=1"})
         [(_, payload)] = self.writes()
         self.assertIn("<code>gate</code>", payload["body"])
         self.assertIn("No unique merged PR found.", payload["body"])
 
-    def test_untrusted_and_cancelled_sources_do_not_query_or_write_issues(self):
+    def test_untrusted_sources_do_not_query_or_write_issues(self):
         for update in (
             {"event": "pull_request"}, {"event": "merge_group"}, {"event": "workflow_dispatch"},
             {"head_branch": "other"}, {"path": ".github/workflows/nightly-ci.yml"},
-            {"head_repository": {"full_name": "fork/galaxy"}}, {"conclusion": "cancelled"},
+            {"head_repository": {"full_name": "fork/galaxy"}},
         ):
             with self.subTest(update=update), patch.dict(self.run, update):
                 self.calls.clear()
@@ -113,6 +123,30 @@ class MainFailureTests(unittest.TestCase):
         self.calls.clear()
         self.assertEqual([], self.writes(ref="refs/heads/other"))
         self.assertEqual([], self.calls)
+
+    def test_cancelled_attempt_needs_a_verified_timeout_to_report(self):
+        self.incident({**self.run, "run_number": 79})
+        self.run["conclusion"] = "cancelled"
+        self.jobs[1].update(conclusion="cancelled", check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/18")
+        timeout = {"annotation_level": "failure", "path": ".github", "start_line": 1, "title": None,
+                   "message": "The job has exceeded the maximum execution time of 30m0s"}
+        self.annotations = [{**timeout, "path": "test/SomeTest.gs"}]
+        self.assertEqual([], self.writes())
+        self.assertFalse(any(path.startswith("issues?") for path in self.calls))
+        self.annotations = [timeout]
+        [(target, payload)] = self.writes()
+        self.assertEqual("issues/9/comments", target)
+        self.assertIn("maximum execution time", payload["body"])
+        self.assertIn("timed_out", payload["body"])
+        self.assertNotIn("Main is green", payload["body"])
+        self.assertNotIn("linux-x64", payload["body"])
+
+    def test_workflow_timeout_without_attributed_job_still_reports(self):
+        self.run["conclusion"] = "timed_out"
+        self.jobs = []
+        [(target, payload)] = self.writes()
+        self.assertEqual("issues", target)
+        self.assertIn("No failing job was attributed", payload["body"])
 
     def test_dedup_uses_only_reporter_receipts(self):
         self.incident({**self.run, "run_number": 79})
@@ -127,7 +161,7 @@ class MainFailureTests(unittest.TestCase):
         green = {**self.run, "run_number": 81, "head_sha": "b" * 40, "conclusion": "success"}
         self.history = [{**green, "event": "pull_request"}, {**green, "run_number": 79}]
         self.assertEqual(1, len(self.writes()))
-        self.history.append(green)
+        self.history.insert(0, green)
         self.assertEqual([], self.writes())
 
     def test_newer_retry_does_not_hide_failure_unless_it_succeeded(self):
@@ -136,6 +170,43 @@ class MainFailureTests(unittest.TestCase):
         self.assertIn("/runs/42/attempts/1", payload["body"])
         self.latest["conclusion"] = "success"
         self.assertEqual([], self.writes())
+
+    def test_intervening_green_supersedes_a_red_followed_by_cancellation(self):
+        self.latest = {**self.run, "run_attempt": 3, "conclusion": "cancelled"}
+        self.attempts["actions/runs/42/attempts/2"] = {**self.run, "run_attempt": 2, "conclusion": "success"}
+        self.assertEqual([], self.writes())
+
+    def test_newer_push_can_have_a_green_attempt_before_cancellation(self):
+        green = {**self.run, "id": 43, "run_number": 81, "head_sha": "b" * 40, "conclusion": "success"}
+        self.history = [{**green, "run_attempt": 2, "conclusion": "cancelled"}, self.run]
+        self.attempts["actions/runs/43/attempts/1"] = {**green, "head_branch": "other"}
+        self.assertEqual(1, len(self.writes()))
+        self.attempts["actions/runs/43/attempts/1"] = green
+        self.assertEqual([], self.writes())
+
+    def test_closed_incident_receipts_dedup_without_reopening(self):
+        self.incident({**self.run, "run_number": 79}, state="closed")
+        self.comments = [{"user": BOT, "body": report.event("bad", self.run)}]
+        self.assertEqual([], self.writes())
+        self.run["run_attempt"] += 1
+        [(target, _)] = self.writes()
+        self.assertEqual("issues", target)
+
+    def test_shared_evidence_deadline_keeps_all_failed_legs(self):
+        self.jobs = self.jobs[:2]
+        with patch.object(report.time, "monotonic", return_value=0) as clock:
+            def slow_artifact(*args, deadline):
+                self.assertEqual(report.EVIDENCE_SECONDS, deadline)
+                clock.return_value = deadline
+                return None, set()
+
+            with patch.object(report, "product_trx_evidence", side_effect=slow_artifact):
+                [(target, payload)] = self.writes()
+        self.assertEqual("issues", target)
+        self.assertIn("linux-x64", payload["body"])
+        self.assertIn("Wire conformance", payload["body"])
+        self.assertIn("reporter deadline", payload["body"])
+        self.assertFalse(any(path.endswith("/logs") for path in self.calls))
 
     def test_success_records_recovery_once_and_never_closes(self):
         self.incident(self.run)

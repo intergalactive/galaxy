@@ -87,17 +87,21 @@ the reporter unsuccessful so the missing plan can be retried.
 completed `CI` pushes to `main` in this repository. It runs the reporter
 from the trusted default-branch checkout. It never checks out the source
 run's SHA or executes artifact contents. The issue-writer has only read access to
-Actions, commits and PR metadata, and write access to issues.
+Actions, Checks, commits and PR metadata, and write access to issues.
 
 One open `bug` / `P0` issue tracks main CI. The reporter comments once per
 failed attempt using the same bot-owned event receipts as nightly reporting.
-It records the failing jobs, the commit and its associated PR when available,
-and qualified test names from TRX or the job log. It does not copy raw logs
-or test arguments. Cancelled runs never file or signal recovery.
+Closed incidents also suppress exact replays but are never updated.
+The reporter records the failing jobs, the commit and its associated PR when available,
+and collects qualified test names from TRX or job logs within a shared
+deadline. It does not copy raw logs or test arguments. An Actions timeout
+annotation on a cancelled job makes that job red, as for nightly runs.
+Ordinary cancellations do not file, and cancellations never signal recovery.
 
 Do not report a failure superseded by a newer successful main push or a
 successful retry of the same push. Order by CI run number and then by
-attempt, not by webhook delivery time.
+attempt, not by webhook delivery time. A later cancelled or in-progress
+retry does not erase an intervening success.
 If newer green evidence is unavailable, report the failure rather than
 silently dropping it. The first newer green attempt after the latest
 reported failure leaves a recovery comment unless a newer failure is

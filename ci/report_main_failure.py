@@ -7,10 +7,11 @@ import json
 import os
 import re
 import subprocess
+import time
 
 from report_scheduled_failure import (
     LOG_METHOD, RED, RID_JOB, bounded_body, console_failed_tests, failed_step, gh, pages,
-    product_trx_evidence, publish_writes, reporter_bodies,
+    normalize_timeouts, product_trx_evidence, publish_writes, reporter_bodies,
 )
 
 
@@ -18,12 +19,14 @@ ISSUE = "<!-- galaxy-main-ci -->"
 EVENT = re.compile(r"<!-- galaxy-main-ci-(bad|clean):(\d+):(\d+) -->")
 CI_PATH = ".github/workflows/ci.yml"
 READ_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
+DECISION_SECONDS = 240
+EVIDENCE_SECONDS = 120
 
 
-def trusted(repo, run):
+def trusted(repo, run, *, completed=True):
     return (run.get("path", "").split("@", 1)[0] == CI_PATH
             and run.get("head_branch") == "main" and run.get("event") == "push"
-            and run.get("status") == "completed"
+            and (not completed or run.get("status") == "completed")
             and all((run.get(key) or {}).get("full_name") == repo for key in ("repository", "head_repository"))
             and re.fullmatch(r"[a-f0-9]{40}", run.get("head_sha", "")))
 
@@ -37,37 +40,87 @@ def event(kind, run):
     return f"<!-- galaxy-main-ci-{kind}:{number}:{attempt} -->"
 
 
-def open_incident(repo):
-    path = "issues?state=open&creator=github-actions%5Bbot%5D&per_page=100"
-    matches = [issue for issue in pages(repo, path)
-               if not issue.get("pull_request")
-               and (issue.get("user") or {}).get("login") == "github-actions[bot]"
-               and (issue.get("body") or "").startswith(ISSUE + "\n")]
+def incidents(repo, state, deadline):
+    path = f"issues?state={state}&creator=github-actions%5Bbot%5D&per_page=100"
+    return [issue for issue in pages(repo, path, deadline=deadline)
+            if not issue.get("pull_request")
+            and (issue.get("user") or {}).get("login") == "github-actions[bot]"
+            and (issue.get("body") or "").startswith(ISSUE + "\n")]
+
+
+def open_incident(issues):
+    matches = [issue for issue in issues if issue["state"] == "open"]
     if len(matches) > 1:
         raise ValueError("Multiple open main CI incidents; consolidate them before retrying.")
     return matches[0] if matches else None
 
 
-def receipt_positions(repo, issue):
+def receipt_positions(repo, issue, deadline):
     bad, clean = set(), set()
-    for body in reporter_bodies(repo, issue):
+    for body in reporter_bodies(repo, issue, deadline=deadline):
         for line in body.splitlines()[:2]:
             if match := EVENT.fullmatch(line):
                 (bad if match[1] == "bad" else clean).add((int(match[2]), int(match[3])))
     return bad, clean
 
 
-def newer_result(repo, run, conclusion):
+def attempt_details(repo, latest, attempt, deadline):
+    run = (latest if latest["run_attempt"] == attempt else
+           json.loads(gh(repo, f"actions/runs/{latest['id']}/attempts/{attempt}", deadline=deadline)))
+    if (trusted(repo, run) and run["run_attempt"] == attempt
+            and all(run[key] == latest[key] for key in ("id", "run_number", "head_sha", "workflow_id"))):
+        return run
+    return None
+
+
+def newer_attempt_is_green(repo, latest, after, deadline):
+    for attempt in range(latest["run_attempt"], after, -1):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            run = attempt_details(repo, latest, attempt, deadline)
+        except READ_ERRORS:
+            continue
+        if run and run["conclusion"] == "success":
+            return True
+    return False
+
+
+def superseded(repo, run, latest, deadline):
+    if newer_attempt_is_green(repo, latest, run["run_attempt"], deadline):
+        return True
+    path = f"actions/workflows/{run['workflow_id']}/runs?branch=main&event=push"
+    # Common case: a newer push's latest attempt passed. Only inspect attempt
+    # history when the filtered list cannot see a previous green.
+    green = json.loads(gh(repo, f"{path}&status=success&per_page=1", deadline=deadline))["workflow_runs"]
+    if any(trusted(repo, other) and other["conclusion"] == "success" and position(other) > position(run)
+           for other in green):
+        return True
+    page = 1
+    while True:
+        history = json.loads(gh(repo, f"{path}&per_page=100&page={page}", deadline=deadline))["workflow_runs"]
+        for other in history:
+            if other["run_number"] <= run["run_number"]:
+                return False
+            if (trusted(repo, other, completed=False)
+                    and newer_attempt_is_green(repo, other, 0, deadline)):
+                return True
+        if len(history) < 100:
+            return False
+        page += 1
+
+
+def newer_failure(repo, run, deadline):
     path = (f"actions/workflows/{run['workflow_id']}/runs"
-            f"?branch=main&event=push&status={conclusion}&per_page=20")
-    history = json.loads(gh(repo, path))["workflow_runs"]
-    return any(trusted(repo, other) and other["conclusion"] == conclusion and position(other) > position(run)
+            "?branch=main&event=push&status=failure&per_page=1")
+    history = json.loads(gh(repo, path, deadline=deadline))["workflow_runs"]
+    return any(trusted(repo, other) and other["conclusion"] == "failure" and position(other) > position(run)
                for other in history)
 
 
-def associated_pr(repo, sha):
+def associated_pr(repo, sha, deadline):
     try:
-        prs = [pr for pr in pages(repo, f"commits/{sha}/pulls?per_page=100")
+        prs = [pr for pr in pages(repo, f"commits/{sha}/pulls?per_page=100", deadline=deadline)
                if pr.get("merged_at") and pr.get("base", {}).get("ref") == "main"
                and (pr["base"].get("repo") or {}).get("full_name") == repo]
     except READ_ERRORS:
@@ -86,25 +139,47 @@ def literal(text):
     return "<code>" + html.escape(sanitized).replace("@", "&#64;") + "</code>"
 
 
-def failed_tests(repo, run, job):
+def failed_tests(repo, run, job, deadline):
+    if time.monotonic() >= deadline:
+        return []
     tests = set()
     if leg := RID_JOB.fullmatch(job["name"]):
-        _, tests = product_trx_evidence(repo, run, leg[1], job)
+        _, tests = product_trx_evidence(repo, run, leg[1], job, deadline=deadline)
     names = {name for identity, _, _ in tests if LOG_METHOD.fullmatch(name := json.loads(identity)[0])}
-    if not names:
+    if not names and time.monotonic() < deadline:
         try:
-            log = gh(repo, f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
+            log = gh(repo, f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences", deadline=deadline)
         except READ_ERRORS:
             return []
         names = {display.partition("(")[0] for display in console_failed_tests(log)}
     return sorted(names)
 
 
-def failed_legs(repo, run):
+def failed_jobs(repo, run, deadline):
     path = f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
+    cancelled = run["conclusion"] == "cancelled"
     try:
-        bad = [job for job in pages(repo, path, "jobs") if job.get("conclusion") in RED]
+        jobs = list(pages(repo, path, "jobs", deadline=deadline))
     except READ_ERRORS:
+        if cancelled:
+            raise
+        return None
+    bad = []
+    unverified = None
+    for job in jobs:
+        try:
+            [job] = normalize_timeouts(repo, [job], deadline=deadline)
+        except READ_ERRORS as exc:
+            unverified = exc
+        if job.get("conclusion") in ({"timed_out"} if cancelled else RED):
+            bad.append(job)
+    if cancelled and not bad and unverified is not None:
+        raise unverified
+    return bad
+
+
+def failed_legs(repo, run, bad, deadline):
+    if bad is None:
         return "Unavailable (could not read jobs). See the CI run linked above."
     specific = [job for job in bad if job["name"] != "gate"]
     if not bad:
@@ -113,56 +188,71 @@ def failed_legs(repo, run):
     for job in specific or bad:
         step = failed_step(job).get("name")
         context = f"; step {literal(step)}" if step else ""
+        if diagnostic := job.get("timeout_diagnostic"):
+            context += f"; {literal(diagnostic)}"
         link = f"https://github.com/{repo}/actions/runs/{run['id']}/job/{job['id']}"
         lines.append(f"- {literal(job['name'])} ([job]({link}); {job['conclusion']}{context})")
-        names = failed_tests(repo, run, job)
+        names = failed_tests(repo, run, job, deadline)
         lines.extend(f"  - {literal(name)}" for name in names[:30])
         if len(names) > 30:
             lines.append(f"  - {len(names) - 30} more failed test names in the job evidence.")
+    if time.monotonic() >= deadline:
+        lines.extend(("", "Optional test evidence was limited by the reporter deadline."))
     return "\n".join(lines)
 
 
 def plan(repo, run_id, attempt, ref):
     if ref != "refs/heads/main":
         return "Reporter is not running on main.", []
-    run = json.loads(gh(repo, f"actions/runs/{run_id}"))
-    if run["run_attempt"] != attempt:
-        if trusted(repo, run) and run["conclusion"] == "success" and run["run_attempt"] > attempt:
-            return "The same main push has a newer successful attempt.", []
-        run = json.loads(gh(repo, f"actions/runs/{run_id}/attempts/{attempt}"))
-    if not trusted(repo, run) or run["id"] != run_id or run["run_attempt"] != attempt:
+    decision_deadline = time.monotonic() + DECISION_SECONDS
+    latest = json.loads(gh(repo, f"actions/runs/{run_id}", deadline=decision_deadline))
+    if latest["id"] != run_id or not trusted(repo, latest, completed=False) or latest["run_attempt"] < attempt:
         return "Not a trusted completed CI push to main.", []
-    if run["conclusion"] not in {"failure", "success"}:
+    run = attempt_details(repo, latest, attempt, decision_deadline)
+    if not run or run["conclusion"] not in {"failure", "success", "timed_out", "cancelled"}:
         return "Not a failure or a recovery; no issue update.", []
+    cancelled = run["conclusion"] == "cancelled"
+    if cancelled:
+        bad_jobs = failed_jobs(repo, run, min(decision_deadline, time.monotonic() + 60))
+        if not bad_jobs:
+            return "Cancelled without a verified timeout; no issue update.", []
 
-    issue = open_incident(repo)
-    bad, clean = receipt_positions(repo, issue) if issue else (set(), set())
+    recovery = run["conclusion"] == "success"
+    issues = incidents(repo, "open" if recovery else "all", decision_deadline)
+    issue = open_incident(issues)
+    bad, clean = receipt_positions(repo, issue, decision_deadline) if issue else (set(), set())
     current = position(run)
     link = f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{attempt}"
     sha = run["head_sha"]
     commit = f"[`{sha}`](https://github.com/{repo}/commit/{sha})"
     target = f"issues/{issue['number']}/comments" if issue else "issues"
-    if run["conclusion"] == "success":
+    if recovery:
         if not bad or current <= max(bad | clean) or (clean and max(clean) > max(bad)):
             return "No outstanding main CI incident to recover.", []
-        if newer_result(repo, run, "failure"):
+        if newer_failure(repo, run, decision_deadline):
             return "A newer main push already failed; this green attempt cannot confirm recovery.", []
         body = (f"{event('clean', run)}\nMain is green at {commit} in the [successful CI attempt]({link}). "
                 "Leaving this issue open for human triage or the fix PR.")
         return "Record main CI recovery.", [(target, {"body": body})]
 
-    if current in bad or any(green > current for green in clean):
+    if (current in bad or any(green > current for green in clean)
+            or any(current in receipt_positions(repo, closed, decision_deadline)[0]
+                   for closed in issues if closed["state"] == "closed")):
         return "Failure already recorded or superseded by a newer successful main push.", []
     try:
-        if newer_result(repo, run, "success"):
+        if superseded(repo, run, latest, min(decision_deadline, time.monotonic() + 60)):
             return "Failure superseded by a newer successful main push.", []
     except READ_ERRORS:
         print("Could not verify newer green CI evidence; reporting the failure.")
+    if not cancelled:
+        bad_jobs = failed_jobs(repo, run, min(decision_deadline, time.monotonic() + 60))
+    evidence_deadline = time.monotonic() + EVIDENCE_SECONDS
     prefix = "" if issue else ISSUE + "\n"
     body = bounded_body(
         f"{prefix}{event('bad', run)}\nMain CI failed at {commit} "
-        f"(associated PR: {associated_pr(repo, sha)}).\n\n"
-        f"[Failed CI attempt]({link})\n\n### Failing jobs and available test names\n\n{failed_legs(repo, run)}"
+        f"(associated PR: {associated_pr(repo, sha, evidence_deadline)}).\n\n"
+        f"[Failed CI attempt]({link})\n\n### Failing jobs and available test names\n\n"
+        f"{failed_legs(repo, run, bad_jobs, evidence_deadline)}"
     )
     payload = {"body": body}
     if not issue:

@@ -62,6 +62,7 @@ internal class SessionEventCore : IDisposable {
     private var hostDeliveryStarted int32
     private var modifiedAt DateTimeOffset
     private var lastSteeringMessageId string?
+    private let streaming bool
     internal var BeforeIdleCommitForTest Action? = nil
     internal var IdlePairPauseForTest (TaskCompletionSource, ManualResetEventSlim)? = nil
 
@@ -74,13 +75,14 @@ internal class SessionEventCore : IDisposable {
                   selection Func[EventModelSelection?]? = nil, stamp Func[EventEmission, JsonElement]? = nil,
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
                   applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil,
-                  admitFromBridge Func[AdmissionLease?]? = nil, delivery SessionEventDelivery? = nil) {
+                  admitFromBridge Func[AdmissionLease?]? = nil, delivery SessionEventDelivery? = nil, streaming bool = true) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
         this.admit = admit
         this.admitFromBridge = admitFromBridge ?? admit
         this.delivery = delivery
+        this.streaming = streaming
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
         this.clock = clock
@@ -197,16 +199,17 @@ internal class SessionEventCore : IDisposable {
             return core.BeginConversation()
         }
 
-        internal func EmitAsync(emission EventEmission) Task[RecordedSessionEvent] {
+        internal func EmitAsync(emission EventEmission) Task[RecordedSessionEvent?] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAdmittedAsync(emission, CancellationToken.None, nil)
         }
 
-        internal func EmitPromptAsync(prompt PromptPublication, agentId string?) Task[RecordedSessionEvent] {
+        internal async func EmitPromptAsync(prompt PromptPublication, agentId string?) Task[RecordedSessionEvent] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             let builder = prompt.Draft()
-            return core.EmitAdmittedAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId),
+            let pending = core.EmitAdmittedAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId),
                 CancellationToken.None, nil, prompt)
+            return (await pending.ConfigureAwait(false))!!
         }
 
         public func Dispose() {
@@ -215,7 +218,12 @@ internal class SessionEventCore : IDisposable {
     }
 
     internal async func EmitAsync(sessionId string, emission EventEmission, token CancellationToken,
-                                  receipt EventEmission? = nil) Task[RecordedSessionEvent] {
+                                  receipt EventEmission? = nil) Task[RecordedSessionEvent] ->
+        (await TryEmitAsync(sessionId, emission, token, receipt).ConfigureAwait(false)) ??
+            throw EventEmissionException("Streaming events are disabled for this session.")
+
+    internal async func TryEmitAsync(sessionId string, emission EventEmission, token CancellationToken,
+                                     receipt EventEmission? = nil) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         if sessionId != key.Id { throw EventEmissionException("Event session id does not match its owner.") }
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
@@ -223,7 +231,7 @@ internal class SessionEventCore : IDisposable {
     }
 
     internal async func EmitFromBridgeAsync(sessionId string, emission EventEmission,
-                                          token CancellationToken) Task[RecordedSessionEvent] {
+                                          token CancellationToken) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         if sessionId != key.Id || (admitFromBridge == nil && !isCurrent()) {
             throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
@@ -235,15 +243,18 @@ internal class SessionEventCore : IDisposable {
     }
 
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
-                                         receipt EventEmission?, prompt PromptPublication? = nil) Task[RecordedSessionEvent] {
+                                         receipt EventEmission?, prompt PromptPublication? = nil) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
+        token.ThrowIfCancellationRequested()
+        if !streaming && CreateEventGate.IsStreamingOnly(emission.Type) { return nil }
+        let enabledReceipt = if !streaming && receipt != nil && CreateEventGate.IsStreamingOnly(receipt.Type) { nil } else { receipt }
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
         try {
-            let (record, batch) = RecordAndRelease(write, emission, receipt, token, ref reservation, prompt)
+            let (record, batch) = RecordAndRelease(write, emission, enabledReceipt, token, ref reservation, prompt)
             reservation?.Release(batch)
             return record
         } finally {
@@ -668,6 +679,10 @@ internal class SessionEventCore : IDisposable {
 
     internal func ModifiedAt() DateTimeOffset {
         lock publicationLock { return modifiedAt }
+    }
+
+    internal func LastDurableTimestamp() string? {
+        lock stateLock { return if durable.Count == 0 { nil } else { durable[durable.Count - 1].Timestamp } }
     }
 
     internal func LastSteeringMessageId() string? {

@@ -43,7 +43,7 @@ internal shared class LifecycleEffects {
             }
         }
 
-        private func Reply(record RecordedSessionEvent) CallbackReply ->
-            CallbackResult(JsonElement.Parse("{\"id\":\"${record.Id}\"}"))
+        private func Reply(record RecordedSessionEvent?) CallbackReply ->
+            CallbackResult(JsonElement.Parse(if record == nil { "{\"id\":null}" } else { "{\"id\":\"${record.Id}\"}" }))
     }
 }

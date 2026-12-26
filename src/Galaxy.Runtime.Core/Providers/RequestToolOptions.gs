@@ -47,7 +47,8 @@ internal shared class RequestToolOptions {
 
     private func DisallowsForcedChoice(id string, providerType string) bool ->
         ModelCatalog.BuiltIn.FindIdentityRow(id, providerType)?.Id is
-            ("claude-fable-5.1" or "claude-fable-5.2" or "claude-opus-5.5" or "claude-sonnet-5.5")
+            ("claude-fable-5.1" or "claude-fable-5.2" or "claude-opus-5.5" or "claude-opus-5.6" or
+             "claude-sonnet-5.5" or "claude-sonnet-5.6")
 
     internal func ValidateOffers(choice ForcedToolChoice, tools IReadOnlyList[JsonElement]?, client string?) {
         if tools != nil {

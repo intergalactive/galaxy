@@ -52,7 +52,9 @@ artifacts only. It neither starts CI nor changes selection. Component hit
 rates divide selection counts by non-cancelled full first attempts whose
 plans name that component; the separate qualifying count counts distinct
 PRs within each policy digest. Cancelled attempts and explicit retries are
-diagnostic only. They can still show independently confirmed failures.
+diagnostic only for sample counts. Confirmed first-attempt misses (even
+when the job is later cancelled) remain in `missed_failures`; retry misses
+are reported separately under `retry_missed_failures`.
 
 To inspect a specific run or retry, collect the existing timing artifacts
 and shadow plan, keeping runs and attempts separate. For example, with
@@ -79,8 +81,10 @@ suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.
 Failed upload or verification steps can be missed even on a retained RID
 if the candidate skips the entire affected publish. Matching phase evidence
-can identify a specific failed or timed-out form. Ambiguous failures are
-gaps; cancellation alone is not a missed failure.
+can identify a specific failed or timed-out form. After a confirmed
+execution timeout, the collector falls back to job-log phase markers if
+the timing JSON was not uploaded. Ambiguous failures are gaps; cancellation
+alone is not a missed failure.
 
 The rollout threshold is **at least 30 distinct, gap-free full PRs for
 one reviewed policy where the candidate omits work the deployed policy

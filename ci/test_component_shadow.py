@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from checkpoint_p02 import RIDS
-from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, compare,
-                                      recent_evidence, summarize)
+from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, collect_attempt,
+                                      compare, recent_evidence, summarize)
 from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, RID_DEFINITION, ROOT, candidate,
                               existing_coverage, expected_reports, fingerprint, full, graph_changed, plan, platform_risk)
 
@@ -271,6 +271,41 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(0, policy["qualifying_full_prs"])
         self.assertEqual({}, policy["component_hits"])
 
+    def test_hard_publish_timeout_uses_job_log_when_no_timing_artifact_exists(self):
+        run, plan, jobs, reports = self.fixture()
+        run.update(run_attempt=1, conclusion="cancelled")
+        rid = RIDS[0]
+        plan["publish"] = {rid: ["aot"]}
+        job = jobs[0]
+        job.update(id=30, conclusion="timed_out")
+        job["steps"].append({"name": "Build, test, and optionally publish and verify (Unix native host)",
+                             "conclusion": "cancelled", "started_at": "2026-12-26T00:00:00Z"})
+        del reports[(55, 1, rid)]
+        lines = ("2026-12-26T00:01:00.1234567Z ci-phase: aot:galaxy-runtime 1798243260\n"
+                 "2026-12-26T00:02:00.1234567Z ci-phase: r2r:galaxy-runtime 1798243320\n"
+                 "2026-12-26T00:03:00.1234567Z ##[error]The operation was canceled.\n")
+        with patch("compare_component_shadow.api", return_value={"total_count": len(jobs), "jobs": jobs}), \
+                patch("compare_component_shadow.gh", return_value=lines) as log:
+            row = collect_attempt("example/repo", run, 1, plan, reports)
+        log.assert_called_once_with("example/repo", "actions/jobs/30/logs", "--allow-escape-sequences")
+        self.assertEqual([f"{rid}: missed r2r:galaxy-runtime failure"], row["missed"])
+        self.assertIn(f"{rid}: missing or stale suite evidence", row["gaps"])
+
+    def test_cancelled_wire_job_does_not_hide_an_earlier_verification_failure(self):
+        run, plan, jobs, reports = self.fixture()
+        run["conclusion"] = "cancelled"
+        wire = {"name": "Wire conformance", "conclusion": "cancelled", "steps": [
+            {"name": "Verify the wire CLI using the product build", "conclusion": "failure"},
+            {"name": "Upload Wire report", "conclusion": "cancelled"},
+        ]}
+        jobs.append(wire)
+        self.assertEqual(["Wire: verification failed before cancellation"],
+                         compare(run, 1, plan, jobs, reports)["missed"])
+        wire["steps"][0]["conclusion"] = "success"
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([], row["missed"])
+        self.assertIn("Wire: job cancelled without a confirmed timeout", row["gaps"])
+
     def test_clean_full_retry_is_diagnostic_only(self):
         run, plan, jobs, reports = self.fixture()
         plan["attempt"] = run["run_attempt"] = 2
@@ -284,6 +319,21 @@ class ComparisonTests(unittest.TestCase):
         policy = summarize([plan], [row])["per_policy"][plan["policy"]]
         self.assertEqual(0, policy["qualifying_full_prs"])
         self.assertEqual({}, policy["component_hits"])
+
+    def test_failed_retry_misses_do_not_contribute_to_first_attempt_rollout(self):
+        run, plan, jobs, reports = self.fixture()
+        plan["attempt"] = run["run_attempt"] = 2
+        run["conclusion"] = jobs[-1]["conclusion"] = jobs[-2]["conclusion"] = "failure"
+        for job in jobs:
+            job["run_attempt"] = 2
+        reports = {(run_id, 2, rid): value for (run_id, _, rid), value in reports.items()}
+        row = compare(run, 2, plan, jobs, reports)
+        self.assertEqual([f"{RIDS[-1]}: failure"], row["missed"])
+        totals = summarize([plan], [row])
+        self.assertEqual(0, totals["missed_failures"])
+        self.assertEqual(1, totals["retry_missed_failures"])
+        self.assertEqual(0, totals["per_policy"][plan["policy"]]["missed_failures"])
+        self.assertEqual(1, totals["per_policy"][plan["policy"]]["retry_missed_failures"])
 
     def test_reports_missed_failure_on_cut_suite_even_when_selected_rid_runs(self):
         run, plan, jobs, reports = self.fixture()

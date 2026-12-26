@@ -13,9 +13,9 @@ from zipfile import BadZipFile, ZipFile
 
 from checkpoint_p02 import RIDS
 from ci_history import BAD, COHORT_STEP, PRODUCT_JOB, PUBLISH_STEPS, REPO, api, cohort_metadata, load_reports, report_key
-from ci_metrics import EXECUTABLES
+from ci_metrics import EXECUTABLES, phase_sequence
 from component_shadow import SHA, expected_reports
-from report_scheduled_failure import normalize_timeouts
+from report_scheduled_failure import ANSI, LOG_PREFIX, gh, normalize_timeouts
 
 
 REPORT_STEPS = {"trx": "Upload TRX and test hang diagnostics",
@@ -33,6 +33,8 @@ PRODUCT_STEPS = {
     f"Build, test, and optionally publish and verify ({host})"
     for host in ("Unix native host", "Alpine musl container", "Windows")
 }
+PHASE_MARKER = re.compile(r"ci-phase: (\S+) ([1-9][0-9]*)")
+WIRE_VERIFY_STEP = "Verify the wire CLI using the product build"
 
 
 def unique_strings(values):
@@ -58,30 +60,55 @@ def valid_selection(plan):
             and valid_coverage(plan))
 
 
-def publish_failure(job, report, candidate):
+def timeout_log_phase(repo, job, rid, selected):
+    try:
+        log = gh(repo, f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return None
+    positions = {phase: index for index, phase in enumerate(phase_sequence(rid, True, selected, True))}
+    last, timestamp = None, 0
+    for line in log.splitlines():
+        if match := PHASE_MARKER.fullmatch(LOG_PREFIX.sub("", ANSI.sub("", line))):
+            phase, at = match[1], int(match[2])
+            if (phase not in positions or at < timestamp
+                    or (last is not None and positions[phase] <= positions[last])):
+                return None
+            last, timestamp = phase, at
+    return last
+
+
+def publish_failure(rid, job, report, candidate, read_timeout_phase):
     def failed(step):
         return step["conclusion"] in {"failure", "timed_out"} or (
             job["conclusion"] == "timed_out" and not job.get("queue_timeout")
             and step["conclusion"] == "cancelled" and step.get("started_at"))
 
     cohorts = [match for step in job["steps"] if (match := COHORT_STEP.fullmatch(step["name"]))]
-    selected = ({"aot", "r2r"} if len(cohorts) != 1 or cohorts[0][3] is None else
-                {form for form, value in zip(("aot", "r2r"), cohorts[0].groups()[2:]) if value == "true"})
-    if any(step["name"] in PUBLISH_ARTIFACT_STEPS and failed(step) for step in job["steps"]):
-        return "publish artifact" if selected and selected.isdisjoint(candidate) else None
-    if (report is None or report.get("invalid_markers") != 0 or report.get("missing_phases") != []
-            or not any(step["name"] in PRODUCT_STEPS and failed(step) for step in job["steps"])):
+    selected = (("aot", "r2r") if len(cohorts) != 1 or cohorts[0][3] is None else
+                tuple(form for form, value in zip(("aot", "r2r"), cohorts[0].groups()[2:]) if value == "true"))
+    omitted = set(selected) - set(candidate)
+    if not omitted:
         return None
-    phase = report.get("unfinished_phase") or ""
+    if any(step["name"] in PUBLISH_ARTIFACT_STEPS and failed(step) for step in job["steps"]):
+        return "publish artifact" if omitted == set(selected) else None
+    if not any(step["name"] in PRODUCT_STEPS and failed(step) for step in job["steps"]):
+        return None
+    phase = None
+    if report is not None and report.get("invalid_markers") == 0 and report.get("missing_phases") == []:
+        phase = report.get("unfinished_phase")
+    elif job["conclusion"] == "timed_out" and not job.get("queue_timeout") and read_timeout_phase is not None:
+        phase = read_timeout_phase(job, rid, selected)
+    if not phase:
+        return None
     form, _, binary = phase.partition(":")
-    if binary in EXECUTABLES and form in selected - set(candidate):
+    if binary in EXECUTABLES and form in omitted:
         return phase
-    if phase in {"verify", "package"} and selected and selected.isdisjoint(candidate):
+    if phase in {"verify", "package"} and omitted == set(selected):
         return phase
     return None
 
 
-def compare(run, attempt, plan, jobs, reports):
+def compare(run, attempt, plan, jobs, reports, read_timeout_phase=None):
     if not valid_selection(plan):
         raise ValueError("invalid or unclassifiable plan")
     if (run["event"] != "pull_request" or run.get("run_attempt", attempt) != attempt
@@ -148,7 +175,8 @@ def compare(run, attempt, plan, jobs, reports):
         report = reports.get((run["id"], attempt, rid))
         if report is not None and (report["head_sha"] != plan["head"] or report.get("sha") != plan["checkout"]):
             report = None
-        if rid in chosen_rids and (phase := publish_failure(job, report, plan["publish"].get(rid, ()))):
+        if rid in chosen_rids and (phase := publish_failure(
+                rid, job, report, plan["publish"].get(rid, ()), read_timeout_phase)):
             missed.add(f"{rid}: missed {phase} failure")
         if report is None:
             gaps.append(f"{rid}: missing or stale suite evidence")
@@ -183,6 +211,10 @@ def compare(run, attempt, plan, jobs, reports):
                 seen_reports.add("junit-conformance-wire")
             elif job["conclusion"] == "cancelled":
                 gaps.append("Wire: job cancelled without a confirmed timeout")
+                if not plan["wire"] and any(step["name"] == WIRE_VERIFY_STEP
+                                            and step["conclusion"] in {"failure", "timed_out"}
+                                            for step in job["steps"]):
+                    missed.add("Wire: verification failed before cancellation")
             elif job["conclusion"] in CONFIRMED_FAILURES and not plan["wire"]:
                 missed.add(f"Wire: {job['conclusion']}")
     if missing := (set(plan["reports"]) | set(expected_reports(RIDS, False))) - seen_reports:
@@ -217,11 +249,15 @@ def compare(run, attempt, plan, jobs, reports):
 
 
 def summarize(plans, rows):
-    cohorts = defaultdict(lambda: {"hits": Counter(), "selected": Counter(), "qualifying": set(), "missed": 0})
+    cohorts = defaultdict(lambda: {"hits": Counter(), "selected": Counter(), "qualifying": set(),
+                                   "missed": 0, "retry_missed": 0})
     for plan, row in zip(plans, rows):
         cohort = cohorts[row["policy"]]
+        if row["attempt"] != 1:
+            cohort["retry_missed"] += len(row["missed"])
+            continue
         cohort["missed"] += len(row["missed"])
-        if not row["full_matrix"] or row["attempt"] != 1 or row["conclusion"] not in ("success", "failure"):
+        if not row["full_matrix"] or row["conclusion"] not in ("success", "failure"):
             continue
         if not row["gaps"] and any(row["omissions"].values()):
             cohort["qualifying"].add(row["pr"])
@@ -230,8 +266,10 @@ def summarize(plans, rows):
         cohort["selected"].update(name for name, why in components.items() if why != "outside-closure")
     return {
         "missed_failures": sum(cohort["missed"] for cohort in cohorts.values()),
+        "retry_missed_failures": sum(cohort["retry_missed"] for cohort in cohorts.values()),
         "per_policy": {
             digest: {"qualifying_full_prs": len(cohort["qualifying"]), "missed_failures": cohort["missed"],
+                     "retry_missed_failures": cohort["retry_missed"],
                      "component_hits": {name: {"selected": cohort["selected"][name],
                                                "full_samples": cohort["hits"][name],
                                                "selection_rate": round(cohort["selected"][name] / cohort["hits"][name], 4)}
@@ -283,6 +321,12 @@ def attempt_details(repo, run, attempt):
     return run if run["run_attempt"] == attempt else api(repo, f"actions/runs/{run['id']}/attempts/{attempt}")
 
 
+def collect_attempt(repo, run, attempt, plan, reports):
+    origin = attempt_details(repo, run, attempt)
+    return compare(origin, attempt, plan, attempt_jobs(repo, run["id"], attempt), reports,
+                   lambda job, rid, forms: timeout_log_phase(repo, job, rid, forms))
+
+
 def recent_evidence(repo, since, limit):
     query = urlencode({"event": "pull_request", "status": "completed",
                        "created": f">={since}", "per_page": limit})
@@ -317,8 +361,7 @@ def recent_evidence(repo, since, limit):
                     reports[key] = report
                 except EVIDENCE_ERRORS as error:
                     issues.append({**source, "artifact": name, "reason": str(error)})
-            origin = attempt_details(repo, run, 1)
-            rows.append(compare(origin, 1, plan, attempt_jobs(repo, run_id, 1), reports))
+            rows.append(collect_attempt(repo, run, 1, plan, reports))
             plans.append(plan)
         except EVIDENCE_ERRORS as error:
             issues.append({**source, "reason": str(error)})
@@ -378,8 +421,7 @@ def main():
                     or run["status"] != "completed" or attempt > run["run_attempt"]):
                 raise ValueError("not a completed CI attempt")
             plan = stored[(run_id, attempt)][0]
-            origin = attempt_details(args.repo, run, attempt)
-            rows.append(compare(origin, attempt, plan, attempt_jobs(args.repo, run_id, attempt), reports))
+            rows.append(collect_attempt(args.repo, run, attempt, plan, reports))
             plans.append(plan)
         except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             issues.append({"run": run_id, "attempt": attempt, "reason": str(error)})

@@ -222,6 +222,18 @@ internal sealed class SessionQueueDrainer {
         catch (error Exception) { reportFault(error) }
     }
 
+    private func WakeSurvivors() {
+        try {
+            if !CanStart(false) { return }
+            lock gate {
+                // An existing reservation will recheck the intent when it completes.
+                if reservedUntil == nil && survivorRestartPending {
+                    let _ = Reserve(NewScheduled(nil, false, admittedOrder, true))
+                }
+            }
+        } catch (error Exception) { reportFault(error) }
+    }
+
     private func RememberWake(kind QueueWake, order int64) {
         if kind == QueueWake.IdleCheck { idleCheckPending = true }
         else {
@@ -326,7 +338,7 @@ internal sealed class SessionQueueDrainer {
                         ran = true
                         result = await RunCycleAsync(hooks, work, token).ConfigureAwait(false)
                         failure = result.Failure
-                        if work.AdmissionOrder != 0L && (result.ScanStopped || result.PauseBlocked) &&
+                        if work.AdmissionOrder != 0L && ((result.ScanStopped && !result.Declined) || result.PauseBlocked) &&
                             await queue.HasQueuedFifoAsync(token).ConfigureAwait(false) {
                             lock gate { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
                         }
@@ -345,6 +357,7 @@ internal sealed class SessionQueueDrainer {
                                earlierFailure Exception?) {
         var failure = earlierFailure
         var resume bool
+        var replaySurvivors = false
         var idleCheck bool
         var order = 0L
         lock gate {
@@ -371,7 +384,7 @@ internal sealed class SessionQueueDrainer {
             if (ran && (idleOwed || survivorRestartPending)) || (admittedOrder != 0L && !restoreOrder) {
                 try {
                     let stop = GetStop(hooks)
-                    if !stop.IsPending && ran && survivorRestartPending && !result.PauseBlocked { resume = true }
+                    replaySurvivors = !stop.IsPending && ran && survivorRestartPending && !result.PauseBlocked
                     if stop.IsPending {
                         if ran && idleOwed && stop.AbortRequest != nil &&
                             !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
@@ -399,6 +412,7 @@ internal sealed class SessionQueueDrainer {
         let _ = work.Reservation.TrySetResult(failure)
         if failure != nil { reportFault(failure) }
         if resume { Wake(QueueWake.Resume, 0L) }
+        if replaySurvivors { WakeSurvivors() }
         if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
         if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
         else { let _ = work.Completion?.TrySetException(failure) }
@@ -480,7 +494,7 @@ internal sealed class SessionQueueDrainer {
         }
         let recheck = !result.Halted || result.Declined || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
         return CycleResult(recheck, hasQueuedFifo && !result.PartialClear, result.ClearedThrough, retirementFailure,
-            ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted, Declined: result.Declined,
+            ScanStopped: !idleOnly && result.Stop.IsPending && (!result.Halted || result.Declined), Declined: result.Declined,
             PauseBlocked: result.PauseBlocked, RestartSurvivors: hasQueuedFifo && result.PartialClear)
     }
 

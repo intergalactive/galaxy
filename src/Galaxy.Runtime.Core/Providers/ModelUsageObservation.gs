@@ -5,6 +5,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import System
 import System.Diagnostics
+import System.Text.Json
 import System.Threading.Tasks
 
 internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
@@ -108,6 +109,19 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
         if let reducer = Anthropic { return reducer.ReportedFinishReason }
         let choices = result?.Response?.Completion.Choices
         return if choices != nil && choices.Count != 0 { choices[0].FinishReason } else { nil }
+    }
+
+    shared {
+        internal func OmitRedactedEnums(original JsonElement, redacted JsonElement) JsonElement {
+            var safe = redacted
+            for name in []string{"providerOrigin", "phase", "apiEndpoint"} {
+                if original.TryGetProperty(name, out let before) && redacted.TryGetProperty(name, out let after) &&
+                    !JsonElement.DeepEquals(before, after) {
+                    safe = ContractWire.RemoveEventProperty(safe, name)
+                }
+            }
+            return safe
+        }
     }
 }
 

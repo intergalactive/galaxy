@@ -2192,8 +2192,10 @@ public class ProviderDispatchTests {
     @InlineData("empty-500")
     @InlineData("body-500")
     @InlineData("cancelled")
+    @InlineData("redacted")
+    @InlineData("undecodable-finish")
     public async func UsageFollowsDeltasAndRequiresAResponseBody(mode string) Task {
-        let failed = mode is ("empty-500" or "body-500" or "cancelled")
+        let failed = mode is ("empty-500" or "body-500" or "cancelled" or "undecodable-finish")
         var body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
         body = body.Replace("\"input_tokens\":11,\"output_tokens\":1",
             "\"input_tokens\":11,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3", StringComparison.Ordinal)
@@ -2202,7 +2204,14 @@ public class ProviderDispatchTests {
             body = body.Replace(",\"usage\":{\"input_tokens\":11,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3}",
                 "", StringComparison.Ordinal).Replace(",\"usage\":{\"output_tokens\":0}", "", StringComparison.Ordinal)
         }
-        if mode == "cancelled" { body = body.Substring(0, body.IndexOf("event: message_delta", StringComparison.Ordinal)) }
+        if mode == "cancelled" {
+            body = body.Substring(0, body.IndexOf("event: message_delta", StringComparison.Ordinal))
+                .Replace("\"content\":[],\"usage\":", "\"content\":[],\"stop_reason\":\"\\uD800\",\"usage\":", StringComparison.Ordinal)
+        }
+        if mode == "undecodable-finish" {
+            body = body.Substring(0, body.IndexOf("event: message_stop", StringComparison.Ordinal))
+                .Replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"\\uD800\"", StringComparison.Ordinal)
+        }
         let content = if mode == "empty-500" { "" } else if mode == "body-500" { "{}" } else { body }
         let status = if mode is ("empty-500" or "body-500") { HttpStatusCode.InternalServerError } else { HttpStatusCode.OK }
         let responseContent Func[HttpContent] = () -> {
@@ -2219,7 +2228,10 @@ public class ProviderDispatchTests {
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
         let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
         let clock = ManualTimeProvider()
-        using let events = SessionEventCore(RegistryKey.Issue("usage"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let redaction = RedactionFilter(clock)
+        using let secret = if mode == "redacted" { redaction.Register("messages") } else { nil }
+        using let events = SessionEventCore(RegistryKey.Issue("usage"), RecursiveReadWriteLock.CreateSessionLock(clock), clock,
+            () -> true, redaction: redaction)
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
         let order = List[string]()
@@ -2239,7 +2251,13 @@ public class ProviderDispatchTests {
                 return ValueTask.CompletedTask
             })
         let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(10))
-        if failed { Assert.IsType[RunResult.Failed](result) } else { Assert.IsType[RunResult.Completed](result) }
+        if failed {
+            let failure = Assert.IsType[RunResult.Failed](result).Failure
+            if mode == "cancelled" { Assert.IsType[FailedRun.AbortedRun](failure) }
+            if mode == "undecodable-finish" {
+                Assert.Equal("incomplete_stream", Assert.IsType[AttemptOutcome.NonRetryableError](failure.LastAttempt).ResultClass)
+            }
+        } else { Assert.IsType[RunResult.Completed](result) }
         Assert.Single(handler.Requests)
         Assert.False(handler.Requests[0].Headers.ContainsKey("x-interaction-type"))
         if mode == "empty-500" {
@@ -2251,16 +2269,22 @@ public class ProviderDispatchTests {
             Assert.Equal("delta", order[0])
             Assert.Equal("assistant.usage", order[order.Count - 1])
             Assert.DoesNotContain("assistant.message", order)
-        } else { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage", "assistant.message"}, order) }
+        } else if mode == "undecodable-finish" { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage"}, order) }
+        else { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage", "assistant.message"}, order) }
         let usage = Assert.Single(answers.Where(record -> record.Type == "assistant.usage"))
         Assert.True(usage.Ephemeral)
         Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "assistant.usage")
         let data = usage.Snapshot().Data
         Assert.Equal("provider-request", data.GetProperty("providerCallId").GetString())
         Assert.Equal("conversation-user", data.GetProperty("interactionType").GetString())
+        if mode == "redacted" {
+            Assert.False(data.TryGetProperty("apiEndpoint", out _))
+            Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
+        } else { Assert.Equal("/v1/messages", data.GetProperty("apiEndpoint").GetString()) }
+        if mode is ("cancelled" or "undecodable-finish") { Assert.False(data.TryGetProperty("finishReason", out _)) }
         Assert.False(data.TryGetProperty("timings", out _))
         Assert.False(data.TryGetProperty("reasoningTokens", out _))
-        if mode is ("reported" or "cancelled") {
+        if mode is ("reported" or "redacted" or "cancelled" or "undecodable-finish") {
             Assert.Equal(16L, data.GetProperty("inputTokens").GetInt64())
             Assert.Equal(2L, data.GetProperty("cacheReadTokens").GetInt64())
             Assert.Equal(3L, data.GetProperty("cacheWriteTokens").GetInt64())
@@ -2269,7 +2293,7 @@ public class ProviderDispatchTests {
                 Assert.False(data.TryGetProperty(name, out _))
             }
         }
-        if mode == "reported" { Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64()) }
+        if mode is ("reported" or "redacted" or "undecodable-finish") { Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64()) }
         else { Assert.False(data.TryGetProperty("outputTokens", out _)) }
         if !failed {
             Assert.Equal(data.GetProperty("apiCallId").GetString(), answers[1].Snapshot().Data.GetProperty("apiCallId").GetString())

@@ -17,3 +17,7 @@ the completion to the turn driver for durable publication. Do not infer token
 counts or local-server processing times from client observations. Client
 latencies measure the reducer's token events; they are separate from server
 prefill and decode timings.
+
+At publication, omit optional enum members whose values were changed by
+redaction. Omit an undecodable provider finish reason without discarding
+reported counts or changing the call's outcome.

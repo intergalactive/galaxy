@@ -16,6 +16,8 @@ public class RuleGoldenCase {
     public let Options ReplayNormalizationOptions
     public let Headers IReadOnlyDictionary[string, string]?
     public let Endpoint string?
+    private let firstPass Lazy[NormalizedReplayRequest]
+    internal prop FirstPass NormalizedReplayRequest -> firstPass.Value
 
     public init(
         ruleId string,
@@ -33,6 +35,7 @@ public class RuleGoldenCase {
         Options = options ?? ReplayNormalizationOptions.Default
         Headers = headers
         Endpoint = endpoint
+        firstPass = Lazy[NormalizedReplayRequest](() -> ReplayRequestNormalizer.NormalizeJson(BeforeJson, Options, Headers, Endpoint))
     }
 }
 
@@ -500,12 +503,7 @@ public class RuleCoverageAndGoldenTests {
     public func GoldenPairMatchesExpectedNormalizedRequest(index int32, ruleId string, label string) {
         let testCase = cases[index]
         Assert.Equal(ruleId, testCase.RuleId)
-        let actual = ReplayRequestNormalizer.NormalizeJson(
-            testCase.BeforeJson,
-            testCase.Options,
-            testCase.Headers,
-            testCase.Endpoint
-        )
+        let actual = testCase.FirstPass
         let expectedNormalized = BuildExpectedFromRaw(testCase.ExpectedAfterJson, actual.Mappings)
         let comparison = ReplayRequestComparer.Compare(expectedNormalized, actual)
         Assert.True(comparison.IsEqual, "[$ruleId: $label]\n${comparison.FormatReport()}\nActual JSON: ${actual.ToJson()}")
@@ -517,8 +515,7 @@ public class RuleCoverageAndGoldenTests {
     @Fact
     public func NormalizationIsIdempotentAcrossAllRuleGoldens() {
         for testCase in cases {
-            let normalized = ReplayRequestNormalizer.NormalizeJson(testCase.BeforeJson, testCase.Options, testCase.Headers, testCase.Endpoint)
-            ReplayRequestNormalizer.AssertFixedPoint(normalized, testCase.Options, "[${testCase.RuleId}: ${testCase.Label}]")
+            ReplayRequestNormalizer.AssertFixedPoint(testCase.FirstPass, testCase.Options, "[${testCase.RuleId}: ${testCase.Label}]")
         }
     }
 

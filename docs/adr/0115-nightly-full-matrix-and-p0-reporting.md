@@ -56,3 +56,27 @@ Full nightlies cover the seven supported RIDs in
 The reporter reconciles issues for supported RID legs and still reports
 other required nightly jobs. It does not file new Intel Mac issues or treat
 retirement as recovery. The P0 and deduplication policies are unchanged.
+
+A runner-confirmed job timeout is a P0 and deduplicates by leg and timed
+out step, even when Actions records the job as cancelled or no TRX was
+uploaded. Manual cancellation is not a failure or a recovery signal.
+An annotated runner queue timeout is a separate infrastructure failure.
+A cancelled run may report a proven timeout, but its successful sibling
+jobs cannot close issues.
+When no underlying job explains a red product gate, report the gate
+failure instead of suppressing it. A failed reporter with a green product
+gate is a reporting bug (P1), even when it timed out or the watchdog also
+records a recovery. The watchdog files that P1 before planning or writing
+product recovery. It is not a product P0. Nightly failure writes persist
+the chosen fingerprints for each run, attempt and job. On replay, the
+reporter retries missing writes without changing fingerprints when new
+logs become available. Before closing an issue, it treats annotated
+timeouts in newer historical attempts as red, even if Actions recorded
+those attempts' jobs as cancelled.
+
+Store one retry plan per job attempt. When it cannot fit inline, publish
+one job-level P0 with the number of omitted failure details, then store the
+full plan in bounded, numbered comments on that issue. A failed comment
+write does not suppress the alert; a retry checks which chunks arrived.
+If a job's retry plan cannot be recovered, report the other jobs and mark
+the reporter unsuccessful so the missing plan can be retried.

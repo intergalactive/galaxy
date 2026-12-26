@@ -1,12 +1,18 @@
 import json
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
-from report_scheduled_failure import collect, fingerprint, plan
+from report_scheduled_failure import collect, fingerprint, normalize_timeouts, plan, reconcile
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "scheduled_failure.json"
+REPO = "example/galaxy"
+MAIN = "refs/heads/main"
+TIMEOUT_ANNOTATION = {"annotation_level": "failure", "path": ".github", "start_line": 1, "title": "",
+                      "message": "The job has exceeded the maximum execution time of 30m0s"}
+QUEUE_TIMEOUT_MESSAGE = "The job has exceeded the maximum execution time while awaiting a runner for 24h0m0s"
 
 
 class ScheduledFailureTests(unittest.TestCase):
@@ -129,11 +135,133 @@ class ScheduledFailureTests(unittest.TestCase):
 
     def test_generic_runner_exit_falls_back_to_failed_step(self):
         self.logs["15"] = "##[error]Process completed with exit code 1."
-        self.jobs.append({"id": 15, "name": "Run benchmarks / macOS", "conclusion": "timed_out",
+        self.jobs.append({"id": 15, "name": "Run benchmarks / macOS", "conclusion": "failure",
                           "steps": [{"name": "Run fixture", "conclusion": "failure"}]})
         _, writes = self.report()
         self.assertEqual(2, len(writes))
         self.assertIn("Step failed: Run fixture", writes[1][1]["body"])
+
+    def test_only_job_level_timeout_evidence_converts_a_cancelled_job(self):
+        timeout = {**self.jobs[0], "conclusion": "cancelled",
+                   "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/13"}
+        self.run_data["conclusion"] = "cancelled"
+        self.jobs = [timeout]
+        self.logs["13"] = TIMEOUT_ANNOTATION["message"]
+        for annotation, red in (({**TIMEOUT_ANNOTATION, "path": "tests.py"}, False),
+                                ({**TIMEOUT_ANNOTATION, "message": "The operation was canceled."}, False),
+                                (TIMEOUT_ANNOTATION, True)):
+            with self.subTest(annotation=annotation):
+                with patch("report_scheduled_failure.gh", return_value=json.dumps([[annotation]])) as gh:
+                    jobs = list(normalize_timeouts(REPO, [timeout]))
+                gh.assert_called_once_with(REPO, "check-runs/13/annotations?per_page=100", "--paginate", "--slurp")
+                _, writes = plan(self.run_data, jobs, self.logs, self.previous_jobs, [], MAIN)
+                self.assertEqual(int(red), len(writes))
+                if red:
+                    self.assertIn(TIMEOUT_ANNOTATION["message"], writes[0][1]["body"])
+        with patch("report_scheduled_failure.gh") as gh:
+            altered = {**timeout, "check_run_url": "https://api.github.com/repos/other/repo/check-runs/13"}
+            self.assertEqual([altered], list(normalize_timeouts(REPO, [altered])))
+            gh.assert_not_called()
+
+    def test_watchdog_uses_completed_attempt_and_dedupes_a_partial_report(self):
+        run = {**self.run_data, "id": 400, "status": "completed", "event": "schedule",
+               "conclusion": "failure", "run_attempt": 2, "workflow_id": 88, "path": ".github/workflows/bench.yml",
+               "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
+        source = [{**self.jobs[0], "conclusion": "cancelled",
+                   "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/13"}]
+        reporter = {"name": "Report scheduled failures", "conclusion": "failure"}
+        issues, comments = [], []
+        seen_attempts = []
+        timeout_checks = 0
+
+        def fake_gh(_, path, *args):
+            nonlocal timeout_checks
+            if path == "actions/runs/400":
+                return json.dumps(run)
+            if "/attempts/" in path:
+                attempt = int(path.split("/")[4])
+                seen_attempts.append(attempt)
+                return json.dumps([{"jobs": [reporter, {"name": "old leg", "conclusion": "skipped"}]
+                                    if attempt == 2 else source}])
+            if path.startswith("check-runs/"):
+                timeout_checks += 1
+                if timeout_checks == 1:
+                    raise subprocess.CalledProcessError(1, ["gh"], stderr="temporary API failure")
+                return json.dumps([[TIMEOUT_ANNOTATION]])
+            if path.startswith("actions/workflows/"):
+                return json.dumps([{"workflow_runs": []}])
+            if path.startswith("actions/jobs/"):
+                return ""
+            if path.startswith("issues?"):
+                return json.dumps([issues])
+            if path.startswith("issues/78/comments?"):
+                return json.dumps([comments])
+            self.fail(f"unexpected request: {path}")
+
+        with patch("report_scheduled_failure.gh", side_effect=fake_gh):
+            self.assertEqual([], reconcile(REPO, 400, 1, MAIN)[1])
+            run["head_repository"] = {"full_name": "other/repo"}
+            self.assertEqual([], reconcile(REPO, 400, 2, MAIN)[1])
+            self.assertEqual([], seen_attempts)
+            run["head_repository"] = {"full_name": REPO}
+            reporter["conclusion"] = "success"
+            self.assertEqual([], reconcile(REPO, 400, 2, MAIN)[1])
+            self.assertEqual([2], seen_attempts)
+            reporter["conclusion"] = "failure"
+            with self.assertRaises(subprocess.CalledProcessError):
+                reconcile(REPO, 400, 2, MAIN)
+            _, [(path, payload)], failed = reconcile(REPO, 400, 2, MAIN)
+            self.assertFalse(failed)
+            self.assertEqual("issues", path)
+            self.assertIn("<!-- galaxy-sched-attempt:400:1:13 -->", payload["body"])
+            issues.append({"number": 78, "user": {"id": 1}, "body": payload["body"].replace(
+                "<!-- galaxy-sched-attempt:400:1:13 -->\n", "")})
+            _, [(path, comment)], failed = reconcile(REPO, 400, 2, MAIN)
+            self.assertFalse(failed)
+            self.assertEqual("issues/78/comments", path)
+            comments.append({**comment, "user": {"id": 1}})
+            self.assertEqual([], reconcile(REPO, 400, 2, MAIN)[1])
+
+    def test_queue_timeout_is_a_distinct_runner_infrastructure_failure(self):
+        run = {**self.run_data, "conclusion": "cancelled"}
+        cancelled = {**self.jobs[0], "conclusion": "cancelled",
+                     "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/13"}
+        markers = []
+        for message in (TIMEOUT_ANNOTATION["message"], QUEUE_TIMEOUT_MESSAGE, "The operation was canceled."):
+            with patch("report_scheduled_failure.gh",
+                       return_value=json.dumps([[{**TIMEOUT_ANNOTATION, "message": message}]])):
+                jobs = list(normalize_timeouts(REPO, [cancelled]))
+            _, writes = plan(run, jobs, {}, self.previous_jobs, [], MAIN)
+            if message == "The operation was canceled.":
+                self.assertEqual([], writes)
+            else:
+                [(_, payload)] = writes
+                self.assertIn(message, payload["body"])
+                self.assertEqual(message == QUEUE_TIMEOUT_MESSAGE, "awaiting a runner" in payload["title"])
+                markers.append(payload["body"].splitlines()[0])
+        self.assertNotEqual(*markers)
+
+    def test_attempt_deduplication_does_not_depend_on_logs_being_available(self):
+        run = {**self.run_data, "id": 400, "run_attempt": 1, "workflow_id": 88}
+        jobs = self.jobs[:1]
+        [(_, early)] = plan(run, jobs, {}, [], [], MAIN)[1]
+        [(_, late)] = plan(run, jobs, self.logs, [], [], MAIN)[1]
+        self.assertNotEqual(early["body"].splitlines()[0], late["body"].splitlines()[0])
+        marker = "<!-- galaxy-sched-attempt:400:1:13 -->\n"
+        for in_comment in (False, True):
+            with self.subTest(in_comment=in_comment):
+                issue = {"number": 78, "state": "closed", "user": {"id": 1},
+                         "body": early["body"].replace(marker, "") if in_comment else early["body"]}
+
+                def fake_gh(_, path, *args):
+                    if path.startswith("issues?"):
+                        return json.dumps([[issue]])
+                    if in_comment and path.startswith("issues/78/comments?"):
+                        return json.dumps([[{"body": marker, "user": {"id": 1}}]])
+                    self.fail(f"unexpected request: {path}")
+
+                with patch("report_scheduled_failure.gh", side_effect=fake_gh):
+                    self.assertEqual([], plan(*collect(REPO, 400, MAIN, run, jobs), MAIN)[1])
 
     def test_live_collection_reports_timed_out_job_despite_cancelled_sibling(self):
         self.run_data["conclusion"] = "failure"
@@ -162,7 +290,7 @@ class ScheduledFailureTests(unittest.TestCase):
                 return json.dumps([{"workflow_runs": history}])
             if path.startswith("actions/runs/300/jobs?"):
                 return json.dumps([{"jobs": self.previous_jobs[:1]}, {"jobs": self.previous_jobs[1:]}])
-            if path == "issues?state=open&labels=scheduled-failure&per_page=100":
+            if path == "issues?state=all&labels=scheduled-failure&per_page=100":
                 return json.dumps([[{"number": 1}], [{"number": 2}]])
             self.fail(f"unexpected request: {path}")
 

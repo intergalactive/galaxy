@@ -35,7 +35,7 @@ public class EventEmissionTests {
         }
         using let broadcasts = core.SubscribeBroadcast()
         if settles {
-            let idle = await HostEventEmitBridge.EmitAsync(core, JsonElement.Parse(json), CancellationToken.None)
+            let idle = (await HostEventEmitBridge.EmitAsync(core, JsonElement.Parse(json), CancellationToken.None))!!
             let receipt = Assert.Single(core.Tail(10))
             Assert.Same(idle, Assert.Single(core.TailEphemeral()))
             Assert.Equal("session.run_settled", receipt.Type)

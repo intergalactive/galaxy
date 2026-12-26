@@ -1442,7 +1442,7 @@ public class ConversationProjectionTests {
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let input = JsonElement.Parse("{\"sessionId\":\"${key.Id}\",\"eventType\":\"user.message\"," +
             "\"data\":{\"content\":\"request\\ud800\"" + sourceMember + "}}")
-        let record = await HostEventEmitBridge.EmitAsync(core, input, CancellationToken.None)
+        let record = (await HostEventEmitBridge.EmitAsync(core, input, CancellationToken.None))!!
         let live = core.ReadConversation()
         let replayed = ReplayLiveLog(core)
         for state in []ConversationProjection{live, replayed} {

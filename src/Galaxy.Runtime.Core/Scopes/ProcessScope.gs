@@ -17,6 +17,7 @@ import System.Threading
 import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("galaxy-bench")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("galaxy-conformance-dotnet")
 
@@ -101,7 +102,8 @@ public class ProcessScope {
             ModelQueries.Register(registry)
         }
         for route in routes {
-            if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
+            if route.EngineHandled && route.Scope == "clientGlobal" &&
+                route.WireName is (HostEventWire.Method or SessionLifecycleNotification.Method) {
                 registry.RegisterEngineHandled(route.Scope, route.WireName)
             }
             if route.EngineHandled && route.Scope == "clientSession" && route.WireName == SessionEventDelivery.Method {

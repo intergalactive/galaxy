@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -9,13 +10,19 @@ import System.Text.Json
 internal class ChatRequestOptions {
     shared {
         internal func Prepare(canonicalRequest JsonElement, chat bool, maxOutputTokens float64?,
-                              filteredTools IReadOnlyList[JsonElement]?) JsonElement {
-            if !chat && filteredTools == nil { return canonicalRequest }
+                              filteredTools IReadOnlyList[JsonElement]?, model string? = nil,
+                              turn TurnLoopConfig? = nil) JsonElement {
+            let disableParallel = turn?.AllowMultipleToolCalls == false
+            let responseFormat = turn?.ResponseFormat
+            if !chat && filteredTools == nil && model == nil && !disableParallel && responseFormat == nil { return canonicalRequest }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
             writer.WriteStartObject()
             for property in canonicalRequest.EnumerateObject() {
                 if chat && property.NameEquals("max_tokens") { continue }
+                if (model != nil && property.NameEquals("model")) ||
+                   (disableParallel && property.NameEquals("parallel_tool_calls")) ||
+                   (responseFormat != nil && property.NameEquals("response_format")) { continue }
                 if filteredTools != nil && property.NameEquals("tools") {
                     if filteredTools.Count != 0 {
                         writer.WriteStartArray("tools")
@@ -28,6 +35,12 @@ internal class ChatRequestOptions {
                     (property.NameEquals("tool_choice") || (chat && property.NameEquals("parallel_tool_calls"))) { continue }
                 writer.WritePropertyName(property.Name)
                 writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+            }
+            if model != nil { writer.WriteString("model", model) }
+            if disableParallel && filteredTools?.Count != 0 { writer.WriteBoolean("parallel_tool_calls", false) }
+            if let format = responseFormat {
+                writer.WritePropertyName("response_format")
+                writer.WriteRawValue(format.GetRawText(), skipInputValidation: true)
             }
             if chat {
                 if let limit = maxOutputTokens {

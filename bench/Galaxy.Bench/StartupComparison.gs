@@ -9,6 +9,7 @@ internal shared class StartupComparison {
     private const Cold string = "startup.cold_to_connect"
     private const First string = "startup.time_to_first_response"
     private let DiffMetrics []string = []string{DiffWorkload.Id, DiffWorkload.AllocatedId, DiffWorkload.ColdId}
+    private let RequestMetrics []string = []string{RequestBuildWorkload.Id, RequestBuildWorkload.AllocatedId, RequestBuildWorkload.ColdId}
 
     internal func Record(reportPath string, baselineDir string, output TextWriter) {
         let json = File.ReadAllText(reportPath)
@@ -17,7 +18,8 @@ internal shared class StartupComparison {
         let rid = ReadHeader(root)
         let _ = ReadStats(root, Cold)
         let _ = ReadStats(root, First)
-        let _ = ReadDiff(root)
+        let _ = ReadHotPath(root, DiffMetrics)
+        let _ = ReadHotPath(root, RequestMetrics)
         let _ = Directory.CreateDirectory(baselineDir)
         let path = Path.Combine(baselineDir, "$rid.json")
         File.WriteAllText(path, json)
@@ -30,20 +32,21 @@ internal shared class StartupComparison {
         let rid = ReadHeader(candidate)
         let cold = ReadStats(candidate, Cold)
         let first = ReadStats(candidate, First)
-        let diff = ReadDiff(candidate)
+        let diff = ReadHotPath(candidate, DiffMetrics)
+        let request = ReadHotPath(candidate, RequestMetrics)
         output.WriteLine("## SDK stdio startup ($rid)")
         output.WriteLine()
         output.WriteLine("- `$Cold`: p50 ${Ms(cold.P50)}, p95 ${Ms(cold.P95)}")
         output.WriteLine("- `$First`: p50 ${Ms(first.P50)}, p95 ${Ms(first.P95)} (report only)")
-        if let values = diff {
-            for i in 0 ... DiffMetrics.Length {
-                let unit = DiffUnit(DiffMetrics[i])
-                output.WriteLine("- `${DiffMetrics[i]}`: p50 ${Format(values[i].P50, unit)}, p95 ${Format(values[i].P95, unit)}")
-            }
-        }
+        PrintHotPath(DiffMetrics, diff, output)
+        PrintHotPath(RequestMetrics, request, output)
         output.WriteLine()
 
-        let path = Path.Combine(baselineDir, "$rid.json")
+        var path = Path.Combine(baselineDir, "$rid.json")
+        if !enforce && !File.Exists(path) {
+            let advisory = Path.Combine(baselineDir, "advisory", "$rid.json")
+            if File.Exists(advisory) { path = advisory }
+        }
         let notConfigured = enforce ? " Enforcement is not configured." : ""
         var baselineJson string
         try {
@@ -63,9 +66,13 @@ internal shared class StartupComparison {
         }
         let reference = ReadStats(previous, Cold)
         let _ = ReadStats(previous, First)
-        let previousDiff = ReadDiff(previous)
+        let previousDiff = ReadHotPath(previous, DiffMetrics)
+        let previousRequest = ReadHotPath(previous, RequestMetrics)
         if enforce && previousDiff != nil && diff == nil {
             throw InvalidDataException("Candidate report is missing the measured diff benchmark.")
+        }
+        if enforce && previousRequest != nil && request == nil {
+            throw InvalidDataException("Candidate report is missing the measured request_build benchmark.")
         }
         for field in []string{"form", "warmup"} {
             if previous.GetProperty(field).GetRawText() != candidate.GetProperty(field).GetRawText() {
@@ -99,17 +106,8 @@ internal shared class StartupComparison {
         output.WriteLine()
         let tail = candidateCount < baselineCount ? "p95 (low confidence: fewer candidate samples make the tail estimate noisy)" : "p95"
         var regressed = CheckMetric(Cold, "ms", reference, cold, limits, tail, output)
-        if let measured = diff {
-            let diffLimits = setup.GetProperty(DiffWorkload.Id).GetProperty(os)
-            if let prior = previousDiff {
-                for i in 0 ... DiffMetrics.Length {
-                    let metric = DiffMetrics[i]
-                    regressed = CheckMetric(metric, DiffUnit(metric), prior[i], measured[i], diffLimits, tail, output) || regressed
-                }
-            } else {
-                output.WriteLine("No recorded diff baseline for $rid; diff is report only.$notConfigured")
-            }
-        }
+        regressed = CheckHotPath(DiffMetrics, previousDiff, diff, setup, os, rid, tail, notConfigured, output) || regressed
+        regressed = CheckHotPath(RequestMetrics, previousRequest, request, setup, os, rid, tail, notConfigured, output) || regressed
         output.WriteLine()
         if regressed {
             output.WriteLine(enforce ? "REGRESSION (enforced)." : "REGRESSION (report only).")
@@ -141,20 +139,48 @@ internal shared class StartupComparison {
         throw InvalidDataException("Unsupported startup benchmark RID '$rid'.")
     }
 
-    private func ReadDiff(root JsonElement) []?SamplePercentiles {
+    private func ReadHotPath(root JsonElement, metrics []string) []?SamplePercentiles {
         if !root.TryGetProperty("hotPath", out let paths) ||
-           (!paths.TryGetProperty(DiffWorkload.AllocatedId, out _) && !paths.TryGetProperty(DiffWorkload.ColdId, out _)) {
+           (!paths.TryGetProperty(metrics[1], out _) && !paths.TryGetProperty(metrics[2], out _) &&
+            (metrics[0] == DiffWorkload.Id || !paths.TryGetProperty(metrics[0], out _))) {
             return nil
         }
-        let values = [DiffMetrics.Length]SamplePercentiles
-        for i in 0 ... DiffMetrics.Length {
-            let metric = DiffMetrics[i]
-            values[i] = ReadStats(root, metric, "hotPath", DiffUnit(metric))
+        let values = [metrics.Length]SamplePercentiles
+        for i in 0 ... metrics.Length {
+            let metric = metrics[i]
+            values[i] = ReadStats(root, metric, "hotPath", HotPathUnit(metric))
         }
         return values
     }
 
-    private func DiffUnit(metric string) string -> metric == DiffWorkload.AllocatedId ? "bytes" : "ms"
+    private func PrintHotPath(metrics []string, values []?SamplePercentiles, output TextWriter) {
+        if values == nil { return }
+        for i in 0 ... metrics.Length {
+            let unit = HotPathUnit(metrics[i])
+            output.WriteLine("- `${metrics[i]}`: p50 ${Format(values[i].P50, unit)}, p95 ${Format(values[i].P95, unit)}")
+        }
+    }
+
+    private func CheckHotPath(metrics []string, prior []?SamplePercentiles, values []?SamplePercentiles,
+                              setup JsonElement, os string, rid string, tail string,
+                              notConfigured string, output TextWriter) bool {
+        if values == nil { return false }
+        let id = metrics[0]
+        let limits = setup.GetProperty(id).GetProperty(os)
+        if prior == nil {
+            output.WriteLine("No recorded $id baseline for $rid; $id is report only.$notConfigured")
+            return false
+        }
+        var regressed = false
+        for i in 0 ... metrics.Length {
+            let metric = metrics[i]
+            regressed = CheckMetric(metric, HotPathUnit(metric), prior[i], values[i], limits, tail, output) || regressed
+        }
+        return regressed
+    }
+
+    internal func HotPathUnit(metric string) string ->
+        if metric is (DiffWorkload.AllocatedId or RequestBuildWorkload.AllocatedId) { "bytes" } else { "ms" }
 
     private func ReadStats(root JsonElement, metric string, group string = "metrics", unit string = "ms") SamplePercentiles {
         let value = root.GetProperty(group).GetProperty(metric)

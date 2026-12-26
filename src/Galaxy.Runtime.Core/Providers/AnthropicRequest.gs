@@ -32,9 +32,24 @@ internal shared class AnthropicRequest {
         }
     }
 
+    internal func ThinkingBetas(request JsonElement, options ProviderWireOptions) IReadOnlyList[string] {
+        let result = List[string]()
+        let thinking = AnthropicThinkingRequest.Resolve(request, options,
+            AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens))
+        thinking.AddBetas(result, options.AnthropicThinking, options.AnthropicBindingRejected)
+        if result.Count != 0 && thinking.Type == "enabled" {
+            let messages = ProjectionField.Member(request, "messages")
+            if messages.ValueKind == JsonValueKind.Array && LastAssistantToolUseLacksThinking(
+                ArrangeTurns(ConvertTurns(messages, options.ToolResultDocumentTypes), List[JsonElement](), options, true, out _)) {
+                result.Clear()
+            }
+        }
+        return result
+    }
+
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
-        let turns = List[AnthropicTurn]()
+        var turns = List[AnthropicTurn]()
         let tools = ToolDefinitions(request)
         let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
         let thinking = AnthropicThinkingRequest.Resolve(request, options, maximum)
@@ -42,19 +57,7 @@ internal shared class AnthropicRequest {
         var dropManual = false
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
-            let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
-            let manualThinking = manual && !LastAssistantToolUseLacksThinking(candidates)
-            if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
-            let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
-            let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
-            for candidate in candidates {
-                if candidate.Role == MessageRole.System {
-                    if candidate.LeadingInstruction || !inlineSystem { system.AddRange(candidate.Blocks) }
-                    else { turns.Add(candidate) }
-                } else if !candidate.Compaction || !AppendCompaction(turns, candidate.Blocks) {
-                    AddTurn(turns, candidate, cache, manualThinking)
-                }
-            }
+            turns = ArrangeTurns(ConvertTurns(messages, options.ToolResultDocumentTypes), system, options, manual, out let manualThinking)
             dropManual = manual && LastAssistantToolUseLacksThinking(turns)
             if manualThinking && !dropManual { ValidateSignedToolResults(turns) }
             if manualThinking && !dropManual && turns.Count >= 3 {
@@ -110,6 +113,24 @@ internal shared class AnthropicRequest {
             }
             writer.WriteEndObject()
         })
+    }
+
+    private func ArrangeTurns(candidates List[AnthropicTurn], system List[JsonElement],
+                              options ProviderWireOptions, manual bool, out manualThinking bool) List[AnthropicTurn] {
+        let turns = List[AnthropicTurn]()
+        manualThinking = manual && !LastAssistantToolUseLacksThinking(candidates)
+        if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
+        let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
+        let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
+        for candidate in candidates {
+            if candidate.Role == MessageRole.System {
+                if candidate.LeadingInstruction || !inlineSystem { system.AddRange(candidate.Blocks) }
+                else { turns.Add(candidate) }
+            } else if !candidate.Compaction || !AppendCompaction(turns, candidate.Blocks) {
+                AddTurn(turns, candidate, cache, manualThinking)
+            }
+        }
+        return turns
     }
 
     private func LastAssistantToolUseLacksThinking(turns List[AnthropicTurn]) bool {

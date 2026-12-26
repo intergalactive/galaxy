@@ -111,11 +111,15 @@ internal sealed class SessionFeatureFlags {
         }
     }
 
+    internal var WaitRegisteredForTest TaskCompletionSource? = nil
+
     private func PrepareRead(revision int64?) (FeatureFlagSnapshot?, Task?) {
         lock gate {
             if closed { return (nil, nil) }
             let state = current.State
-            return (state, if revision == state.Revision { changed.Task } else { nil })
+            if revision != state.Revision { return (state, nil) }
+            let _ = WaitRegisteredForTest?.TrySetResult()
+            return (state, changed.Task)
         }
     }
 

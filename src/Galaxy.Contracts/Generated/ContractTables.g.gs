@@ -58,6 +58,7 @@ public shared class ContractMetadataTable {
         result.Add(("session.featureFlags.configure", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.featureFlags.read", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.featureFlags.update", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.lifecycle", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.resume", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))

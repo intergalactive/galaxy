@@ -130,3 +130,14 @@ source workflow. Attempt markers are checked before log-derived
 fingerprints so a retry cannot open a duplicate when logs become
 available. The required `gate` and product timeout ceilings
 are unchanged by this reporting update.
+
+## Update (2026-12-26)
+
+The Linux x64 product leg still checks that its shipped NativeAOT wrapper
+reaches cold startup before publishing. On the same publish-enabled runs,
+the parallel job that compiles spikes builds the separate hook-enabled
+Debug NativeAOT wrapper and exercises supervisor inheritance and the warm
+cache negative control. Both jobs are required by `gate`. The hook-enabled
+binary is never uploaded. A failed hook fixture fails the required job
+and remains reportable on nightlies. See the
+[post-stack timing record](../ci-budgets.md#post-stack-sample-2026-12-26).

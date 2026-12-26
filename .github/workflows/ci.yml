@@ -370,6 +370,17 @@ jobs:
       - name: Compile spike projects (compile only)
         shell: bash
         run: bash ci/build-spikes.sh
+      - name: Verify hook-enabled Linux NativeAOT supervisor startup
+        if: ${{ needs.changes.outputs.run_publish == 'true' }}
+        shell: bash
+        run: |
+          smoke_root="$PWD/out/startup-environment-publish-linux-x64"
+          trap 'status=$?; rm -rf -- "$smoke_root" || :; exit "$status"' EXIT
+          # Keep the post-host hooks out of the shippable binary.
+          dotnet publish src/galaxy-runtime/galaxy-runtime.gsproj -c Debug -r linux-x64 -nr:false --nologo \
+            -p:PublishAot=true -p:GalaxyTestHooks=true -p:GalaxyBuildRid=linux-x64 \
+            -p:UseArtifactsOutput=true -p:ArtifactsPath="$smoke_root" -o "$smoke_root/bin-smoke"
+          python3 ci/verify-startup-environment.py hook "$smoke_root/bin-smoke/galaxy-runtime"
 
   wire:
     name: Wire conformance

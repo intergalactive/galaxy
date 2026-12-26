@@ -26,6 +26,7 @@ SELECTION_FIELDS = {"reason", "rids", "wire", "publish", "suites", "catalog_suit
 PLAN_ARTIFACT = "component-shadow-attempt-1"
 TIMING_ARTIFACTS = {f"ci-timing-{rid}-attempt-1": rid for rid in RIDS}
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
+UNUSABLE_POLICIES = {"stale-graph", "invalid-or-unavailable-policy"}
 EVIDENCE_ERRORS = (BadZipFile, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 CONFIRMED_FAILURES = BAD - {"cancelled"}
 PUBLISH_ARTIFACT_STEPS = PUBLISH_STEPS | {"Require exactly the selected publish forms"}
@@ -52,8 +53,9 @@ def valid_coverage(plan):
 def valid_selection(plan):
     return (plan["version"] == 1 and plan["event"] == "pull_request"
             and type(plan["pr"]) is int and plan["pr"] > 0
-            and all(SHA.fullmatch(plan[name]) for name in ("head", "base", "checkout", "merge_base"))
-            and re.fullmatch(r"[a-f0-9]{64}", plan["policy"])
+            and all(isinstance(plan.get(name), str) and SHA.fullmatch(plan[name])
+                    for name in ("head", "base", "checkout", "merge_base"))
+            and isinstance(plan.get("policy"), str) and re.fullmatch(r"[a-f0-9]{64}", plan["policy"])
             and all(unique_strings(plan[key]) for key in ("suites", "catalog_suites", "reports"))
             and set(plan["suites"]) <= set(plan["catalog_suites"])
             and plan["catalog_suites"] and isinstance(plan["components"], dict)
@@ -110,6 +112,8 @@ def publish_failure(rid, job, report, candidate, read_log_phase):
 
 def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
     if not valid_selection(plan):
+        if plan.get("reason") in UNUSABLE_POLICIES:
+            raise ValueError(f"{plan['reason']}: missing usable plan identity or catalog")
         raise ValueError("invalid or unclassifiable plan")
     if (run["event"] != "pull_request" or run.get("run_attempt", attempt) != attempt
             or plan["run"] != run["id"] or plan["attempt"] != attempt
@@ -143,6 +147,8 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 and (job["conclusion"] != "cancelled" or any(
                     step.get("started_at") and step["conclusion"] != "skipped" for step in job["steps"]))}
     gaps, missed, suite_hits = [], set(), Counter()
+    if plan["reason"] in UNUSABLE_POLICIES:
+        gaps.append(f"shadow policy: {plan['reason']}")
     conclusion = run["conclusion"]
     if conclusion == "cancelled":
         gaps.append("attempt cancelled")
@@ -253,6 +259,8 @@ def summarize(plans, rows):
                                    "missed": 0, "retry_missed": 0})
     for plan, row in zip(plans, rows):
         cohort = cohorts[row["policy"]]
+        if row["reason"] in UNUSABLE_POLICIES:
+            continue
         if row["attempt"] != 1:
             cohort["retry_missed"] += len(row["missed"])
             continue

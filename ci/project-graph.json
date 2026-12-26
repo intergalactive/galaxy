@@ -1,5 +1,5 @@
 {
-  "inputs": "3b3e73847b7366bd64d8de96148d3f9c2c636582eb050d5087a57deb3c74e533",
+  "inputs": "be5d40759f5ba37d8b096b8debba960840c0779da4578a2bd00db1b029defebb",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -287,6 +287,10 @@
       "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
       "src/Galaxy.Base/Galaxy.Base.gsproj"
     ],
+    "test/Fixtures/ToolSurfaceProbe/ToolSurfaceProbe.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
     "test/Fixtures/ZeroTestsFixture/ZeroTestsFixture.gsproj": [],
     "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj": [],
     "test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj": [
@@ -326,6 +330,7 @@
       "src/galaxy-runtime/galaxy-runtime.gsproj",
       "test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj",
       "test/Fixtures/ContainmentFixture/ContainmentFixture.gsproj",
+      "test/Fixtures/ToolSurfaceProbe/ToolSurfaceProbe.gsproj",
       "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
     ],

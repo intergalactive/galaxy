@@ -56,12 +56,36 @@ jobs:
     steps:
       - name: Fetch history for change classification
         id: checkout
-        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Require a fresh project graph fingerprint
+        id: graph-freshness
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          test "$CHECKOUT_OUTCOME" = success
+          python3 -EsB ci/component_shadow.py check-fingerprint
+          changed=$(python3 -EsB ci/component_shadow.py drift)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Set up SDK for changed project graph
+        if: ${{ steps.graph-freshness.outputs.changed == 'true' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Require regenerated project graph
+        if: ${{ steps.graph-freshness.outputs.changed == 'true' }}
+        timeout-minutes: 3
+        run: python3 -EsB ci/component_shadow.py check
 
       - name: Classify PR paths with base policy
         id: pr_plan

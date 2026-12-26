@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
+- **Amended by:** [ADR-0133](0133-conformance-manifest-fragments.md) splits
+  the manifests into per-slice fragments without changing the merged views.
 
 ## Context
 
@@ -28,7 +30,7 @@ as tools. Peer entries are single-key objects such as
 `{"expect":{"method":"connect","as":"c"}}`. Callback arguments are data,
 including delays and sequences, never executable snippets.
 
-The [tables](../../conformance/spec-tables.json) record the 15 areas and
+The [table fragments](../../conformance/spec-tables/) record the 15 areas and
 sections (§12.6), deferred parity rows (§16.2) and declared divergences
 (§16.3). Names are the displayed table labels, including section numbers.
 Each `manifests/<sdk>.json` contains `skip` entries with `id`, `feature` and
@@ -50,7 +52,7 @@ replaces the default expectation only for a declared SDK/row combination:
 }
 ```
 
-Generate [`coverage.json`](../../conformance/coverage.json) from `covers`,
+Generate the [coverage fragments](../../conformance/coverage/) from `covers`,
 including empty sections. A subsection also covers its parent. Sort sections
 and IDs ordinally, deduplicate IDs and emit UTF-8 with LF. The solution test
 checks the committed bytes in CI. `validate --write-coverage` is the explicit

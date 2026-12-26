@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
 
 from classify_changes import PLATFORM_SOURCE, classify, decode_diff, lightweight, pr_labels, select_rids
 from checkpoint_p02 import RIDS
@@ -19,6 +20,8 @@ from checkpoint_p02 import RIDS
 ROOT = Path(__file__).resolve().parents[1]
 RID_DEFINITION = "ci/checkpoint_p02.py"
 PROJECT_GRAPH = "ci/project-graph.json"
+GRAPH_VERSION = 2
+GRAPH_FIX = "MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate"
 POLICY = ("ci/component-map.json", "ci/rid-change-map.json", PROJECT_GRAPH, RID_DEFINITION,
           "ci/classify_changes.py", "ci/component_shadow.py")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -36,26 +39,80 @@ def git(root, *args):
 
 def is_graph_input(path):
     return bool(path) and (
-        Path(path).suffix in (".props", ".targets", ".csproj", ".gsproj", ".slnx")
-        or Path(path).name.lower() in ("global.json", "nuget.config")
-        or path.startswith("ci/Graph/") or path in (".gitattributes", RID_DEFINITION, "ci/component_shadow.py")
+        Path(path).suffix in (".csproj", ".gsproj", ".slnx")
+        or Path(path).name.startswith("Directory.Build.")
+        or Path(path).name.lower() in ("directory.packages.props", "global.json", "nuget.config")
+        or path.startswith("ci/Graph/")
+        or path in (".gitattributes", RID_DEFINITION, "ci/component_shadow.py")
     )
 
 
-def graph_inputs(root):
-    return sorted(filter(is_graph_input, os.fsdecode(git(root, "ls-files", "-z")).split("\0")))
+def tracked_paths(root):
+    return set(os.fsdecode(git(root, "ls-files", "-z")).split("\0")) - {""}
+
+
+def graph_inputs(root, imports=()):
+    tracked = tracked_paths(root)
+    if missing := set(imports) - tracked:
+        raise ValueError("Untracked repo-local MSBuild imports; regenerate from a clean checkout: "
+                         + ", ".join(sorted(missing)))
+    inputs = sorted(set(filter(is_graph_input, tracked)) | set(imports))
+    if links := [path for path in inputs if (root / path).is_symlink()]:
+        raise ValueError("Repository graph inputs must not be symbolic links: " + ", ".join(links))
+    return inputs
+
+
+def recorded_imports(root, imports, projects):
+    tracked = tracked_paths(root)
+    # Restore writes these beside intermediates, with a name tied to the importing project.
+    restore_names = {Path(project).name + suffix for project in projects
+                     for suffix in (".nuget.g.props", ".nuget.g.targets")}
+    return sorted(path for path in imports if path in tracked or Path(path).name not in restore_names)
+
+
+def msbuild_document(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as source:
+            _, element = next(ET.iterparse(source, events=("start",)))
+        return element.tag in ("Project", "{http://schemas.microsoft.com/developer/msbuild/2003}Project")
+    except (ET.ParseError, LookupError, StopIteration, ValueError):
+        return False
 
 
 def graph_changed(root, base, head):
     if not all(SHA.fullmatch(commit) for commit in (base, head)):
         raise ValueError("Invalid graph diff identity")
-    paths = os.fsdecode(git(root, "diff", "--name-only", "-z", "--no-renames", base, head, "--")).split("\0")
-    return any(path == PROJECT_GRAPH or is_graph_input(path) for path in paths)
+    paths = set(os.fsdecode(git(root, "diff", "--name-only", "-z", "--no-renames", base, head, "--")).split("\0")) - {""}
+    if any(path == PROJECT_GRAPH or is_graph_input(path) for path in paths):
+        return True
+    if not paths:
+        return False
+    imports = json.loads((root / PROJECT_GRAPH).read_text())["imports"]
+    # A new conditional or wildcard import need not have appeared in the previous evaluation.
+    return not paths.isdisjoint(imports) or any(
+        (root / path).is_symlink() or msbuild_document(root / path) for path in paths)
 
 
-def fingerprint(root):
+def fingerprint(root, imports=()):
     return sha256(json.dumps([(path, sha256((root / path).read_bytes()).hexdigest())
-                              for path in graph_inputs(root)]).encode()).hexdigest()
+                              for path in graph_inputs(root, imports)]).encode()).hexdigest()
+
+
+def graph_current(root, graph):
+    imports = graph.get("imports")
+    return (graph["version"] == GRAPH_VERSION and isinstance(imports, list)
+            and all(isinstance(path, str) for path in imports) and imports == sorted(set(imports))
+            and graph["inputs"] == fingerprint(root, imports))
+
+
+def check_fingerprint(root):
+    try:
+        graph = json.loads((root / PROJECT_GRAPH).read_text())
+        return graph_current(root, graph)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return False
 
 
 def generate(root):
@@ -72,9 +129,12 @@ def generate(root):
         subprocess.run(["dotnet", output / "Graph.dll", root, manifest, destination],
                        cwd=root, check=True, timeout=180)
         edges = {path: [] for path in projects}
-        tests = set()
+        tests, imports = set(), set()
         for line in destination.read_text().splitlines():
             action, project, *value = line.split("\t")
+            if action == "import":
+                imports.add(project)
+                continue
             if project not in edges or (value and value[0] not in edges):
                 raise ValueError(f"Untracked project in evaluated graph: {line}")
             if action == "test":
@@ -84,9 +144,9 @@ def generate(root):
 
     # Only solution test suites have product TRX; spike and fixture projects
     # still participate in the evaluated graph and its prerequisite closure.
-    from xml.etree import ElementTree as ET
+    imports = recorded_imports(root, imports, projects)
     solution = {entry.get("Path") for entry in ET.parse(root / "Galaxy.slnx").iter("Project")}
-    return {"version": 1, "inputs": fingerprint(root), "projects": edges,
+    return {"version": GRAPH_VERSION, "inputs": fingerprint(root, imports), "imports": imports, "projects": edges,
             "suites": sorted(tests & solution)}
 
 
@@ -207,29 +267,41 @@ def plan(workspace, base, head, checkout, event, labels):
     identity = {"version": 1, "event": event, "base": base, "head": head, "checkout": checkout,
                 "pr": int(os.environ.get("PR_NUMBER", "0")),
                 "run": int(os.environ.get("GITHUB_RUN_ID", "0")),
-                "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0"))}
+                "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0")),
+                "merge_base": None, "policy": None, "labels": []}
+    projects, suites = (), ()
     try:
         if not all(SHA.fullmatch(value) for value in (base, head, checkout)):
             raise ValueError("Invalid commit identity")
+        if event == "pull_request":
+            merge_base = git(workspace, "merge-base", base, head).decode().strip()
+            if not SHA.fullmatch(merge_base):
+                raise ValueError("Invalid merge-base identity")
+            identity["merge_base"] = merge_base
         if labels is None:
             labels = pr_labels() if event == "pull_request" else []
+        identity["labels"] = sorted(labels)
         if git(ROOT, "rev-parse", "HEAD").decode().strip() != base:
             raise ValueError("Policy is not checked out at the base commit")
         policy_hash = sha256(b"".join((ROOT / path).read_bytes() for path in POLICY)).hexdigest()
         identity["policy"] = policy_hash
         graph = json.loads((ROOT / PROJECT_GRAPH).read_text())
-        if graph["version"] != 1 or graph["inputs"] != fingerprint(ROOT):
-            return {**identity, **full("stale-graph", graph["projects"], graph["suites"], event=event)}
+        if not isinstance(graph["projects"], dict) or not isinstance(graph["suites"], list) or any(
+                not isinstance(suite, str) for suite in graph["suites"]):
+            raise ValueError("Invalid graph catalog")
+        projects, suites = graph["projects"], graph["suites"]
+        if not graph_current(ROOT, graph):
+            return {**identity, **full("stale-graph", projects, suites, event=event)}
         mapping = json.loads((ROOT / "ci/component-map.json").read_text())
         if event != "pull_request":
-            return {**identity, **full("non-pr", graph["projects"], graph["suites"], event=event)}
-        merge_base = git(workspace, "merge-base", base, head).decode().strip()
-        paths = decode_diff(git(workspace, "diff", "--name-only", "-z", "--no-renames", merge_base, head, "--"))
+            return {**identity, **full("non-pr", projects, suites, event=event)}
+        diff = git(workspace, "diff", "--name-only", "-z", "--no-renames", merge_base, head, "--")
+        paths = decode_diff(diff) if diff else []
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
         mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
         detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
         selected = candidate(graph, mapping, paths, labels, detect_platform)
-        result = {**identity, "merge_base": merge_base, "labels": sorted(labels), **selected}
+        result = {**identity, **selected}
         if "ci:full" in labels:
             normal_labels = set(labels) - {"ci:full"}
             result["existing_without_full_label"] = existing_coverage(paths, normal_labels, detect_platform)
@@ -237,15 +309,20 @@ def plan(workspace, base, head, checkout, event, labels):
         return result
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Component shadow could not classify: {error}", file=sys.stderr)
-        return {**identity, **full("invalid-or-unavailable-policy", event=event)}
+        return {**identity, **full("invalid-or-unavailable-policy", projects, suites, event=event)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("generate", "check", "plan", "drift"))
+    parser.add_argument("mode", choices=("generate", "check", "check-fingerprint", "plan", "drift"))
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     snapshot = ROOT / PROJECT_GRAPH
+    stale = f"Project graph drift: run `{GRAPH_FIX}` and commit {PROJECT_GRAPH}.\n"
+    if args.mode == "check-fingerprint":
+        if not check_fingerprint(ROOT):
+            parser.exit(1, stale)
+        return
     if args.mode == "drift":
         print(str(graph_changed(ROOT, os.environ["BASE_SHA"], os.environ["HEAD_SHA"])).lower())
         return
@@ -261,8 +338,8 @@ def main():
         return
     generated = json.dumps(generate(ROOT), indent=2, sort_keys=True) + "\n"
     if args.mode == "check":
-        if snapshot.read_text() != generated:
-            parser.exit(1, "Project graph drift: review and regenerate ci/project-graph.json.\n")
+        if not snapshot.is_file() or snapshot.read_text() != generated:
+            parser.exit(1, stale)
     else:
         snapshot.write_text(generated)
 

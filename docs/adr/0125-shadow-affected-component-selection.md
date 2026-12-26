@@ -49,3 +49,18 @@ gaps before counting an attempt, review per-component hit rates, and
 independently review every allowlist entry. Activating any part of the
 plan requires a separate decision and a documented full-mode rollback;
 on a missed signal, revert the affected narrowing immediately.
+
+## Update (2026-12-26)
+
+Require graph freshness through the existing `gate`. A separate job
+checks the snapshot fingerprint on PR and merge-queue checkouts, and
+evaluates the complete graph only when a graph input or the snapshot
+changed. Fingerprint tracked repo-local imports observed across
+evaluation contexts as well as declared project/build inputs. This checks
+the merged tree, including interactions with newer base changes. The
+[runbook](../verify/ci-component-shadow.md) documents regeneration.
+Only `gate` depends on validation; PR evaluation never runs on the
+classifier's runner or delays product job startup. The shadow planner
+still reads only verified base policy. Fallback artifacts retain the
+PR's Git identity when available so the report can show why they did not
+qualify.

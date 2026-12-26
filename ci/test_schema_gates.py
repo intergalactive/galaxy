@@ -121,7 +121,7 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
         env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", SELECTED_RIDS="",
                    GITHUB_STEP_SUMMARY=os.devnull,
                    DOCS_ONLY="", PR_BASE_SHA=BASE_SHA, PLAN_BASE_SHA="",
-                   CHANGES_RESULT="success", BUILD_RESULT="success",
+                   CHANGES_RESULT="success", GRAPH_RESULT="success", BUILD_RESULT="success",
                    SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true", OS_RESULT="success",
                    VERDICTS_RESULT="success", SPIKE_COMPILE_RESULT="success",
                    WIRE_RESULT="success", RUN_WIRE="true",
@@ -135,7 +135,7 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
                 self.assertEqual(verified == "true", self.require_results(SCHEMA_CHECKPOINT_VERIFIED=verified))
 
     def test_gate_requires_each_selected_job_even_when_skipped_or_cancelled(self):
-        for job in ("CHANGES_RESULT", "BUILD_RESULT", "OS_RESULT", "SCHEMA_RESULT", "WIRE_RESULT",
+        for job in ("CHANGES_RESULT", "GRAPH_RESULT", "BUILD_RESULT", "OS_RESULT", "SCHEMA_RESULT", "WIRE_RESULT",
                     "VERDICTS_RESULT", "SPIKE_COMPILE_RESULT"):
             for result in ("failure", "cancelled", "skipped"):
                 with self.subTest(job=job, result=result):
@@ -188,7 +188,7 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
     def test_release_tag_skips_spike_compilation_but_requires_schema(self):
         release = dict(GITHUB_EVENT_NAME="push", RELEASE_TAG="true", BUILD_RESULT="skipped",
                        SPIKE_COMPILE_RESULT="skipped", OS_RESULT="skipped",
-                       VERDICTS_RESULT="skipped", RUN_WIRE="false", WIRE_RESULT="skipped")
+                       VERDICTS_RESULT="skipped", GRAPH_RESULT="skipped", RUN_WIRE="false", WIRE_RESULT="skipped")
         self.assertTrue(self.require_results(**release))
         self.assertFalse(self.require_results(**(release | {"SPIKE_COMPILE_RESULT": "success"})))
         self.assertFalse(self.require_results(**release, SCHEMA_RESULT="skipped"))

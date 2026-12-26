@@ -85,6 +85,15 @@ public class EmbeddedHostStartTests {
         values["HTTPS_PROXY"] = "http://second.invalid"
         Assert.NotEqual(initial, standalone.Fetch.CreateProviderClient().NetworkingId)
         Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+
+        values["HTTPS_PROXY"] = "http://user:\uFFFD@127.0.0.1:0"
+        let invalid = standalone.Fetch.CreateProviderClient()
+        let _ = values.Remove("HTTPS_PROXY")
+        Assert.NotEqual(standalone.Fetch.CreateProviderClient().NetworkingId, invalid.NetworkingId)
+        Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+        let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() ->
+            invalid.OpenAsync(Uri("https://example.invalid"), HttpMethod.Get, Array.Empty[FetchHeader](), nil, CancellationToken.None))
+        Assert.Equal("Invalid environment proxy URL.", failure.Message)
     }
 
     @Fact
@@ -105,6 +114,25 @@ public class EmbeddedHostStartTests {
         Assert.Equal(proxy, captured.HttpsProxy)
         let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, FetchOwner(FetchOwnerKind.None))
         Assert.Equal(Uri(proxy), await FetchProxy.SelectAsync(remote, nil, CancellationToken.None))
+    }
+
+    @Fact
+    public async func LiveProxyRejectsMalformedStartupOverrideWithoutFallingBack() Task {
+        let values = Dictionary[string, string?](StringComparer.Ordinal){
+            ["https_proxy"] = "http://live.invalid", ["HTTPS_PROXY"] = "http://fallback.invalid"
+        }
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(values), TimeProvider.System)
+        let startup = Dictionary[string, string?](StringComparer.Ordinal){
+            ["https_proxy"] = "http://user:\uFFFD@proxy.invalid",
+            ["NO_PROXY"] = "example.invalid,\uFFFD"
+        }
+        let captured = FetchStartupEnvironment.CaptureLiveProxy(knobs, false, startup)
+        Assert.Null(captured.NoProxy)
+        let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, FetchOwner(FetchOwnerKind.None))
+        let failure = await Assert.ThrowsAsync[FetchProxyConfigurationException](async () -> {
+            let _ = await FetchProxy.SelectAsync(remote, nil, CancellationToken.None)
+        })
+        Assert.Equal("Invalid environment proxy URL.", failure.Message)
     }
 
     @Theory

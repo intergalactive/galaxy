@@ -39,18 +39,25 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
         internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool,
                                        startup IReadOnlyDictionary[string, string?]? = nil) FetchProxyEnvironment {
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
-                return FetchProxyEnvironment.FromConfirmed(FetchProxyEnvironment.CaptureConfirmed(
-                    key -> ReadProxy(key, registry, nil, windows, startup)))
+                let values = FetchProxyEnvironment.CaptureConfirmed(key ->
+                    ReadProxy(key, registry, nil, windows, startup,
+                        keepReplacementCharacter: key is "http_proxy" or "HTTP_PROXY" or "https_proxy" or "HTTPS_PROXY"))
+                // Preserve malformed URLs through alias selection so routing can reject them rather than fall back.
+                return FetchProxyEnvironment.FromConfirmed(values) with { RejectReplacementCharacter = true }
             }
         }
 
         private func ReadProxy(key string, registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string]?,
-                               windows bool, startup IReadOnlyDictionary[string, string?]?) string? {
+                               windows bool, startup IReadOnlyDictionary[string, string?]?,
+                               keepReplacementCharacter bool = false) string? {
             if startup != nil && startup.TryGetValue(key, out let value) {
-                return EnvironmentSnapshot.ReadInherited(key, _ -> value, windows)
+                return EnvironmentSnapshot.ReadInherited(key, _ -> value, windows, keepReplacementCharacter)
             }
-            return if overrides == nil { EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows) }
-                   else { EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows) }
+            return if overrides == nil {
+                EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows, keepReplacementCharacter)
+            } else {
+                EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows)
+            }
         }
 
         private func ReadRegistered(registry EnvironmentKnobRegistry, key string) string? {

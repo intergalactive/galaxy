@@ -2325,6 +2325,111 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData(false, "content_filter", "Filtered text", nil)
+    @InlineData(true, "content_filter", "", nil)
+    @InlineData(false, "stop", "", "Refused")
+    @InlineData(true, "length", "Visible refusal", "Refused")
+    public async func BufferedRefusalDiscardsSiblingCallsBeforeHandoff(refusalFirst bool, finish string,
+                                                                      text string, refusal string?) Task {
+        let ready = ToolCall("ready", FunctionInput("read", "{}"))
+        let broken = ToolCall("broken", FunctionInput("read", "{\"path\":}"))
+        let failure = CanonicalMessage(MessageRole.Tool, TextContent("Invalid arguments"), ToolCallId: broken.Id)
+        let envelope = ReasoningEnvelope(ReasoningFamily.AnthropicMessages,
+            []JsonElement{JsonElement.Parse("{\"type\":\"thinking\"}")}, []JsonElement{})
+        let filtered = CompletionChoice(5, CanonicalMessage(MessageRole.Assistant, TextContent(text),
+            ToolCalls: []ToolCall{broken}, ReasoningText: "hidden", ReasoningBlocks: envelope, Refusal: refusal), finish)
+        let callable = CompletionChoice(3, CanonicalMessage(MessageRole.Assistant, TextContent("Sibling"),
+            ToolCalls: []ToolCall{ready}, ReasoningBlocks: envelope), "length")
+        let choices = if refusalFirst { []CompletionChoice{filtered, callable} } else { []CompletionChoice{callable, filtered} }
+        let usage = ProviderReportedUsage(InputTokens: 17L, OutputTokens: 9L)
+        let buffered = AnthropicStreamResult(JsonElement.Parse("{\"replay\":true}"),
+            CanonicalCompletion("id", "fixture", 0L, choices, nil, usage),
+            []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, ready), CheckedToolCall(ToolArgumentStatus.Failed, broken, failure)},
+            []ToolCall{ready}, []CanonicalMessage{failure},
+            []AnthropicToolMetadata{AnthropicToolMetadata("read", nil, false), AnthropicToolMetadata("read", "{\"path\":}", true)})
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            BufferedReader(buffered))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("buffered-refusal"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let expected = if text != "" { text } else { refusal ?? InterfaceStrings.Format(StringKeys.S18_057) }
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) -> {
+                Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+                let response = result.Response!!
+                let choice = Assert.Single(response.Completion.Choices)
+                Assert.Equal("content_filter", choice.FinishReason)
+                Assert.Equal(expected, Assert.IsType[TextContent](choice.Message.Content).Value)
+                Assert.Null(choice.Message.ToolCalls)
+                Assert.Null(choice.Message.ReasoningBlocks)
+                Assert.Empty(response.RunnableTools)
+                Assert.Empty(response.ToolFailures)
+                Assert.Same(usage, result.Usage)
+                let published = Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "assistant.message")).Snapshot().Data
+                Assert.Equal("content_filter", published.GetProperty("finishReason").GetString())
+                Assert.Equal(expected, published.GetProperty("content").GetString())
+                if refusal != nil { Assert.Equal(refusal, published.GetProperty("refusal").GetString()) }
+                for field in []string{"toolRequests", "toolRequestMetadata", "reasoningText", "reasoningBlocks"} {
+                    Assert.False(published.TryGetProperty(field, out _))
+                }
+                return Task.FromResult(result)
+            })
+        Assert.IsType[RunResult.Completed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        Assert.Equal(1, handler.Attempts)
+        Assert.DoesNotContain(events.Read(nil, 100), item -> item.Type is "tool.execution_complete" or
+            "assistant.turn_retry" or "model.call_failure" or "session.model_change")
+    }
+
+    @Theory
+    @InlineData("stop", "tool_calls", false, "tool_calls")
+    @InlineData("tool_calls", "stop", false, "tool_calls")
+    @InlineData("tool_calls", "length", true, "length")
+    @InlineData("length", "tool_calls", true, "length")
+    @InlineData("stop", "stop", true, "tool_calls")
+    @InlineData("stop", "stop", false, "stop")
+    public func BufferedFinishPrecedencePreservesCallsAndCountsUsageOnce(first string, second string, hasCall bool,
+                                                                          expected string) {
+        let call = ToolCall("call", FunctionInput("read", "{}"))
+        let calls = if hasCall { []ToolCall{call} } else { []ToolCall{} }
+        let choices = []CompletionChoice{
+            CompletionChoice(7, CanonicalMessage(MessageRole.Assistant, TextContent("first")), first),
+            CompletionChoice(2, CanonicalMessage(MessageRole.Assistant, TextContent("second"), ToolCalls: calls), second)
+        }
+        let usage = ProviderReportedUsage(InputTokens: 17L, OutputTokens: 9L)
+        let normalized = JsonElement.Parse("{\"prompt_tokens\":17,\"completion_tokens\":9,\"total_tokens\":26}")
+        let completion = CanonicalCompletion("id", "fixture", 0L, choices, normalized, usage)
+        let buffered = AnthropicStreamResult(default(JsonElement), completion,
+            if hasCall { []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, call)} } else { []CheckedToolCall{} },
+            calls, []CanonicalMessage{},
+            if hasCall { []AnthropicToolMetadata{AnthropicToolMetadata("read", nil, false)} } else { []AnthropicToolMetadata{} })
+        let result = ProviderModelClient.CompleteResponse(buffered, ModelContext(), "call")
+        let response = result.Response!!
+        let choice = Assert.Single(response.Completion.Choices)
+        Assert.Equal(expected, choice.FinishReason)
+        Assert.Equal(expected, response.Assistant.Data.GetProperty("finishReason").GetString())
+        Assert.Equal("firstsecond", response.Assistant.Data.GetProperty("content").GetString())
+        if hasCall {
+            Assert.IsType[AttemptOutcome.ToolCallsReady](result.Outcome)
+            Assert.Same(call, Assert.Single(response.RunnableTools))
+        } else { Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome) }
+        Assert.Equal(26, response.Completion.Usage.Value.GetProperty("total_tokens").GetInt32())
+        Assert.Same(usage, response.Completion.ProviderReportedUsage)
+        Assert.Same(usage, result.Usage)
+    }
+
+    private sealed class BufferedReader(buffered AnthropicStreamResult) : IProviderStreamReader {
+        public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                              onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] ->
+            Task.FromResult(ProviderModelClient.CompleteResponse(buffered, context, attempt.CallId))
+    }
+
+    @Theory
     @InlineData("\"id\":\"\",", true)
     @InlineData("", false)
     public async func FinalizedMissingToolIdFailsBeforeAppendOrDispatch(idField string, closeBlock bool) Task {

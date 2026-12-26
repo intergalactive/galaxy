@@ -86,9 +86,7 @@ internal sealed class SessionCreatePlan(
                 handlers.BuildSessionToolSurface(Id, Tools.Available, Tools.Excluded, ExternalTools))
         }
         let selected = route.Model.SelectedModel
-        let providerId = if selected == nil { nil } else {
-            route.Model.Providers.ResolveModel(selected)?.Entry.ModelProviderId
-        }
+        let providerId = session.ModelSelection.Identity?.Provider?.Id
         route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
             Effort, Summary, Verbosity, Tier)
         Descriptor = Describe(route, features.Ambient, features.Capabilities, CallbackFlags.Contains("requestElicitation"))

@@ -769,6 +769,73 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("", 4096, 4096)
+    @InlineData("\"maxOutputTokens\":100000,", 100000, 64000)
+    public async func NamedAnthropicTurnUsesCatalogOutputLimitThenPolicyCap(direct string, catalogLimit int32, wireLimit int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",$direct" +
+            "\"capabilities\":{\"limits\":{\"max_output_tokens\":4096}}}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let model = Assert.Single(session.Providers.ListModels())
+        Assert.Equal(int64(catalogLimit), model.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Theory
+    @InlineData(4096, 100000, true, 4096)
+    @InlineData(100000, 100000, true, 64000)
+    @InlineData(4096, 1024, true, 1024)
+    @InlineData(4096, 0, false, 0)
+    public async func AnthropicExplicitGenerationLimitIsCappedWithoutChangingCacheKeepAlive(catalogLimit int32,
+                                                      requested int32, generation bool, wireLimit int32) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"x/sonnet\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"modelId\":\"claude-sonnet-5.5\",\"maxOutputTokens\":$catalogLimit}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        let mode = if generation { ProviderAttemptMode.Generation } else { ProviderAttemptMode.MessagesCacheKeepAlive }
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[],\"max_tokens\":$requested}"), mode: mode)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(generation, wire.GetProperty("stream").GetBoolean())
+        Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Fact
+    public async func AnthropicTurnUsesTheCatalogLimitSynthesizedFromTheNamedProvider() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"claude-sonnet-5.5\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"," +
+            "\"modelId\":\"claude-sonnet-5.5\",\"maxOutputTokens\":4096}]}")
+        let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let model = Assert.Single(session.Providers.ListModels())
+        Assert.Equal("x/claude-sonnet-5.5", model.Entry.Id)
+        Assert.Equal(4096L, model.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        using let turn = fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(4096, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Theory
     @InlineData("openai")
     @InlineData("anthropic")
     public async func FilteredProviderAttemptSendsDeepHistoryUnchanged(provider string) Task {

@@ -75,9 +75,10 @@ public class SdkLifecycleTests {
             Assert.Equal(GalaxyClientState.Connected, client.State)
             Assert.Equal(data, client.RuntimeConfiguration!!.DataDirectory)
             Assert.Equal(1L, (await client.PingAsync()).ProtocolVersion)
-            let error = await Assert.ThrowsAsync[GalaxyRpcException](() -> client.CallAsync("models.list"))
+            let unknownMethod = "fixture.unknown"
+            let error = await Assert.ThrowsAsync[GalaxyRpcException](() -> client.CallAsync(unknownMethod))
             Assert.Equal(-32601, error.Code)
-            Assert.Equal(InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", "models.list")}), error.Message)
+            Assert.Equal(InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", unknownMethod)}), error.Message)
             Assert.Equal("pong: after", (await client.PingAsync("after")).Message)
         }
 

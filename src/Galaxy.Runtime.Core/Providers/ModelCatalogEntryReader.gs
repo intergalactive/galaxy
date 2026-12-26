@@ -67,6 +67,15 @@ internal shared class ModelCatalogEntryReader {
         }
     }
 
+    internal func ReadDeclaredOutputLimit(capabilities JsonElement) int64? {
+        if capabilities.ValueKind != JsonValueKind.Object { return nil }
+        let limits = Field(capabilities, "limits")
+        if limits.ValueKind != JsonValueKind.Object || Field(limits, "max_output_tokens").ValueKind == JsonValueKind.Null {
+            return nil
+        }
+        return ReadConfiguredCount(limits, "max_output_tokens", "capabilities.limits")
+    }
+
     internal func ReadConfiguredLimits(capabilities JsonElement) ModelCatalogLimits {
         if capabilities.ValueKind == JsonValueKind.Undefined { return ModelCatalogLimits() }
         let limits = ConfiguredObject(capabilities, "limits", "capabilities")

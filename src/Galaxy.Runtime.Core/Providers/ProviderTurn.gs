@@ -168,7 +168,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             AnthropicCacheControl: if anthropic { true } else { nil },
             AnthropicGeneration: generation, AnthropicThinkingDisabled: requested?.DisableThinking == true,
             AnthropicBindingRejected: anthropic && rejectedThinkingBindings.ContainsKey((provider.Key, Model.WireModel)),
-            AnthropicBetas: betas)
+            AnthropicBetas: betas, AnthropicEffortRequested: anthropic && requested?.Effort != nil && resolved != nil)
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,

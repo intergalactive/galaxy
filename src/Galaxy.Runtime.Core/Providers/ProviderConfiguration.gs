@@ -128,7 +128,7 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     internal func ConfiguredOutputLimit(row NamedModelRow?) int64? ->
         if row != nil { row.Limits.MaxOutputTokens }
-        else { catalogLimits.MaxOutputTokens ?? ModelCatalogEntryReader.ReadConfiguredLimits(modelCapabilities).MaxOutputTokens }
+        else { catalogLimits.MaxOutputTokens ?? ModelCatalogEntryReader.ReadDeclaredOutputLimit(modelCapabilities) }
 
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
                                  sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {

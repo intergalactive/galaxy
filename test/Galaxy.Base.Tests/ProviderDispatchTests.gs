@@ -528,6 +528,44 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("\"required\"", "any", "", nil, nil)
+    @InlineData("{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "tool", "", nil, nil)
+    @InlineData("\"auto\"", "auto", "", nil, "enabled")
+    @InlineData("\"required\"", nil, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}", nil, nil)
+    @InlineData("{\"type\":\"tool\",\"name\":\"read\"}", nil, ",\"requestOptions\":{\"thinkingBudget\":1024}", nil, nil)
+    @InlineData("\"required\"", nil, "", "low", nil)
+    public async func AnthropicForcedChoiceSuppressesDefaultManualThinkingAndRejectsExplicitRequests(
+        choice string, wireChoice string?, controls string, effort string?, thinking string?) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let model = if effort == nil { "claude-haiku-4.5" } else { "claude-opus-4.6" }
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"adaptive_thinking\":false}}")})
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/$model", model, model, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        let request = JsonElement.Parse("{\"temperature\":0.5,\"max_tokens\":1000,\"tools\":[{\"name\":\"read\"}]," +
+            "\"tool_choice\":$choice$controls}")
+        let reasoning = ProviderReasoningOptions(ReasoningPolicy.ParseEffort(effort))
+        if wireChoice == nil {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+                let _ = turn.PrepareAttempt(request, reasoning: reasoning)
+            })
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_093), error.Message)
+            Assert.Equal(0, handler.Attempts)
+            return
+        }
+        using let response = await turn.PrepareAttempt(request, reasoning: reasoning).OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        let selected = body.GetProperty("tool_choice")
+        Assert.Equal(wireChoice, ProjectionField.Text(selected, "type"))
+        if wireChoice == "tool" { Assert.Equal("read", ProjectionField.Text(selected, "name")) }
+        Assert.Equal(thinking, ProjectionField.Text(ProjectionField.Member(body, "thinking"), "type"))
+        Assert.Equal(if thinking == nil { 1000 } else { 1025 }, body.GetProperty("max_tokens").GetInt32())
+        Assert.Equal(if thinking == nil { 0.5 } else { 1.0 }, body.GetProperty("temperature").GetDouble())
+    }
+
+    @Theory
     @InlineData("\"required\"", "{\"tool_choice\":\"required\"}")
     @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}},\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"write\"}}]}")
     @InlineData("{\"function\":{\"name\":\"read\"}}", "{\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}},\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"read\"}}]}")
@@ -903,6 +941,22 @@ public class ProviderDispatchTests {
         using let response = await turn.PrepareAttempt(JsonElement.Parse("{\"messages\":[]}")).OpenAsync(CancellationToken.None)
         let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
         Assert.Equal(wireLimit, wire.GetProperty("max_tokens").GetInt32())
+    }
+
+    @Fact
+    public async func AnthropicTurnReadsDeclaredOutputLimitDespiteNullPromptLimit() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let model = "claude-sonnet-5.5"
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelId: model, ModelCapabilities: JsonElement.Parse(
+                "{\"limits\":{\"max_output_tokens\":4096,\"max_prompt_tokens\":null}}")})
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/$model", model, model, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        using let response = await turn.PrepareAttempt(JsonElement.Parse("{}")).OpenAsync(CancellationToken.None)
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(4096, wire.GetProperty("max_tokens").GetInt32())
     }
 
     @Theory

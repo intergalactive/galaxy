@@ -18,6 +18,11 @@ without a leading thinking block. The builder explicitly registers a beta
 only when it writes the corresponding thinking field. The dispatcher joins
 those registrations and owns the version and beta headers.
 
+[Anthropic rejects forced tool choice with manual thinking][tool-choice].
+Spec 06 §6.3.1–§6.3.3 and spec 05 §5.5 do not define this combination.
+Preserve forced choice and omit default-only manual thinking; reject
+an explicit request for both locally with S06-093.
+
 The session can record a confirmed block-binding rejection per provider and
 wire model. Spec 06a §11.3 does not identify the provider error that confirms
 such a rejection, so automatic classification and retry are not implemented.
@@ -26,3 +31,5 @@ such a rejection, so automatic classification and retry are not implemented.
 
 - Spec 06 §6.3.1, §6.3.2, and §6.3.3.
 - Spec 06a §11.1, §11.2, and §11.3.
+
+[tool-choice]: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use#tool-choice

@@ -30,8 +30,9 @@ internal data class AnthropicThinkingRequest(Type string? = nil, Effort string? 
             let thinking = ProjectionField.Member(request, "thinking")
             let explicitType = ProjectionField.Text(thinking, "type")
             let requestOptions = ProjectionField.Member(request, "requestOptions")
-            let budget = ReadBudget(thinking, "budget_tokens") ?? ReadBudget(request, "thinkingBudget") ??
-                ReadBudget(requestOptions, "thinkingBudget") ?? options.AnthropicThinkingBudget
+            let explicitBudget = ReadBudget(thinking, "budget_tokens") ?? ReadBudget(request, "thinkingBudget") ??
+                ReadBudget(requestOptions, "thinkingBudget")
+            let budget = explicitBudget ?? options.AnthropicThinkingBudget
             let mode = ProjectionField.Flag(request, "thinkingMode") ?? ProjectionField.Flag(requestOptions, "thinkingMode") ??
                 (if explicitType is ("enabled" or "adaptive") { true } else { nil })
             let effort = options.ReasoningEffort
@@ -56,6 +57,12 @@ internal data class AnthropicThinkingRequest(Type string? = nil, Effort string? 
             }
             if adaptive == AdaptiveThinking.Required && mode == false { return AnthropicThinkingRequest("disabled") }
             if requested {
+                if RequestToolOptions.ReadForcedChoice(ProjectionField.Member(request, "tool_choice")) != nil {
+                    if mode == true || (explicitBudget ?? 0) != 0 || options.AnthropicEffortRequested {
+                        throw RequestToolOptions.Unsatisfiable()
+                    }
+                    return AnthropicThinkingRequest()
+                }
                 let manual = budget ?? EffortBudget(effort)
                 // Clamp before narrowing: max_tokens can come from a larger configured limit.
                 let upper = Math.Max(1024.0, maxTokens - 1.0)

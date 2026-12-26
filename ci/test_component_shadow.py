@@ -1,0 +1,288 @@
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from textwrap import dedent
+import unittest
+from unittest.mock import patch
+
+from checkpoint_p02 import RIDS
+from compare_component_shadow import REPORT_STEPS, SELECTION_FIELDS, compare, summarize
+from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, RID_DEFINITION, ROOT, candidate,
+                              existing_coverage, expected_reports, fingerprint, full, graph_changed, plan, platform_risk)
+
+
+GRAPH = json.loads((ROOT / "ci/project-graph.json").read_text())
+POLICY = json.loads((ROOT / "ci/component-map.json").read_text())
+SDK_ERROR = "src/Galaxy.Sdk/Errors/GalaxyErrors.gs"
+
+
+def fixture_git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+
+
+def fixture_commit(root):
+    fixture_git(root, "add", ".")
+    fixture_git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+    return fixture_git(root, "rev-parse", "HEAD")
+
+
+class SelectionTests(unittest.TestCase):
+    def select(self, paths, labels=(), risk=False, event="pull_request"):
+        return candidate(GRAPH, POLICY, paths, labels, lambda _: risk, event)
+
+    def test_sdk_pilot_selects_reverse_consumers_and_forward_build_prerequisites(self):
+        chosen = self.select([SDK_ERROR], ["ci:win-arm64"])
+        self.assertEqual("reviewed-pilot", chosen["reason"])
+        self.assertEqual(["linux-x64", "linux-musl-arm64", "win-x64", "win-arm64"], chosen["rids"])
+        self.assertIn("Galaxy.Sdk.Tests", chosen["suites"])
+        self.assertEqual("reverse-dependent", chosen["components"]["test/Fixtures/DotnetDriver/DotnetDriver.gsproj"])
+        self.assertEqual("build-prerequisite", chosen["components"]["tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"])
+        self.assertEqual("full", chosen["compile"])
+        self.assertTrue(chosen["wire"])
+
+    def test_nonreference_inputs_unknowns_and_platform_risk_never_narrow(self):
+        for path in ("docs/sdk/connections.md", "docs/runtime/new.gs", "src/Shared/JsonStringCodeUnits.gs",
+                     "test/Galaxy.Base.Tests/Protocol/FramingCodecTests.gs", "src/Galaxy.Contracts/Generated/out.gs",
+                     "test/Fixtures/Surprise/new.gs", "src/Added/Added.gsproj", "conformance/vectors/example.json"):
+            with self.subTest(path=path):
+                self.assertEqual(list(RIDS), self.select([SDK_ERROR, path])["rids"])
+        self.assertEqual(list(RIDS), self.select([SDK_ERROR], risk=True)["rids"])
+        self.assertEqual(list(RIDS), self.select([SDK_ERROR], ["ci:full"])["rids"])
+        self.assertEqual(list(RIDS), self.select([SDK_ERROR], event="merge_group")["rids"])
+        self.assertEqual([], self.select(["docs/adr/example.md"])["rids"])
+
+    def test_risky_fallback_keeps_all_rids_wire_and_both_forms_on_pr_publish_rids(self):
+        for path in (".github/workflows/schema-recheck.yml", "global.json", "src/Galaxy.Base/IO/Atomics.gs"):
+            with self.subTest(path=path):
+                result = self.select([path])
+                self.assertTrue(result["wire"])
+                self.assertEqual(list(RIDS), result["rids"])
+                self.assertEqual(dict.fromkeys(PR_PUBLISH_RIDS, ["aot", "r2r"]), result["publish"])
+                self.assertEqual(result["catalog_suites"], result["suites"])
+        self.assertEqual(dict.fromkeys(RIDS, ["aot", "r2r"]),
+                         self.select(["global.json"], event="merge_group")["publish"])
+
+    def test_rid_definition_changes_both_graph_freshness_and_drift_detection(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            path = Path(temp)
+            fixture_git(path, "init", "-q")
+            rid = path / RID_DEFINITION
+            rid.parent.mkdir()
+            rid.write_text('RIDS = ("linux-x64",)\n')
+            base = fixture_commit(path)
+            snapshot = fingerprint(path)
+            (path / "README.md").write_text("ordinary docs\n")
+            docs = fixture_commit(path)
+            self.assertFalse(graph_changed(path, base, docs))
+            self.assertEqual(snapshot, fingerprint(path))
+            rid.write_text('RIDS = ("linux-x64", "win-arm64")\n')
+            changed = fixture_commit(path)
+            self.assertTrue(graph_changed(path, docs, changed))
+            self.assertNotEqual(snapshot, fingerprint(path))
+            self.assertIn(RID_DEFINITION, DIGEST_INPUTS)
+
+    def test_old_blob_and_rename_source_keep_platform_risk(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            path = Path(temp)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", path, *args], text=True).strip()
+
+            def commit():
+                git("add", ".")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            source = path / SDK_ERROR
+            source.parent.mkdir(parents=True)
+            source.write_text("let platform = \"musl\"\n")
+            base = commit()
+            source.write_text("let platform = \"portable\"\n")
+            head = commit()
+            self.assertTrue(platform_risk(path, base, head, [SDK_ERROR]))
+            source.rename(path / "Moved.gs")
+            changed = git("diff", "--name-only", "--no-renames", head, commit()).splitlines()
+            self.assertEqual(list(RIDS), self.select(changed)["rids"])
+
+    def test_stale_graph_returns_full_without_reading_pr_diff(self):
+        base = "1" * 40
+        with patch("component_shadow.git", return_value=(base + "\n").encode()) as git, \
+             patch("component_shadow.fingerprint", return_value="outdated"):
+            result = plan(ROOT, base, "2" * 40, "3" * 40, "pull_request", [])
+        self.assertEqual("stale-graph", result["reason"])
+        self.assertEqual(list(RIDS), result["rids"])
+        self.assertEqual(1, git.call_count)
+
+
+class WorkflowIsolationTests(unittest.TestCase):
+    def test_shadow_is_not_required_and_only_runs_the_verified_base_worktree(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        shadow = workflow.split("\n  component-shadow:\n", 1)[1].split("\n  build-and-test:", 1)[0]
+        authoritative = workflow.replace("\n  component-shadow:\n" + shadow, "")
+        self.assertNotIn("ci/component_shadow.py", authoritative)
+        for line in authoritative.splitlines():
+            if line.lstrip().startswith("needs:"):
+                self.assertNotIn("component-shadow", line)
+        self.assertIn("continue-on-error: true", shadow)
+        step = shadow.split("      - name: Compute advisory component plan from base policy\n", 1)[1]
+        script = dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            checkout, runner = Path(temp) / "checkout", Path(temp) / "runner"
+            checkout.mkdir()
+            runner.mkdir()
+            fixture_git(checkout, "init", "-q")
+            source = checkout / "ci/component_shadow.py"
+            source.parent.mkdir()
+            source.write_text("print('verified base policy fixture')\n")
+            base = fixture_commit(checkout)
+            source.write_text("raise RuntimeError('PR policy must not run')\n")
+            planted = checkout / ".ci-base-policy/ci/component_shadow.py"
+            planted.parent.mkdir(parents=True)
+            planted.write_text("raise RuntimeError('planted worktree must not run')\n")
+            head = fixture_commit(checkout)
+            summary = runner / "summary"
+            env = dict(os.environ, BASE_SHA=base, HEAD_SHA=head, RUNNER_TEMP=str(runner),
+                       GITHUB_WORKSPACE=str(checkout), GITHUB_STEP_SUMMARY=str(summary),
+                       GITHUB_OUTPUT=str(runner / "out"))
+            command = ["bash", "-eo", "pipefail", "-c", script]
+            subprocess.run(command, cwd=checkout, env=env, check=True, capture_output=True, timeout=30)
+            self.assertEqual("verified base policy fixture\n", summary.read_text())
+            self.assertEqual(base, fixture_git(runner / "component-shadow-policy", "rev-parse", "HEAD"))
+            stale = subprocess.run(command, cwd=checkout, env=env, capture_output=True, timeout=30)
+            self.assertNotEqual(0, stale.returncode)
+            self.assertEqual("verified base policy fixture\n", summary.read_text())
+
+
+class ComparisonTests(unittest.TestCase):
+    def fixture(self):
+        head, checkout = "1" * 40, "2" * 40
+        run = {"event": "pull_request", "id": 55, "head_sha": head}
+        plan = dict(version=1, event="pull_request", run=55, attempt=1, pr=10, head=head,
+                    checkout=checkout, base="3" * 40, merge_base="4" * 40, policy="5" * 64,
+                    reason="reviewed-pilot", labels=[], rids=list(RIDS[:3]), suites=["Chosen.Tests"], compile="full",
+                    catalog_suites=["Chosen.Tests", "OnFullOnly.Tests"], publish={}, wire=False,
+                    reports=expected_reports(RIDS[:3], False),
+                    components={"one": "changed-input", "two": "outside-closure"})
+        jobs, reports = [], {}
+        for rid in RIDS:
+            jobs.append({"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                         "run_attempt": 1, "steps": [
+                             {"name": step, "conclusion": "success"} for step in REPORT_STEPS.values()]})
+            reports[(55, 1, rid)] = {"head_sha": head, "sha": checkout, "tests": {
+                "failed": 0, "malformed": 0, "assemblies": [
+                    {"report": f"{suite}-results-{rid}", "cases": 1, "passed": 1, "failed": 0, "other": 0}
+                    for suite in plan["catalog_suites"]]}}
+        jobs.append({"name": "gate", "conclusion": "success"})
+        return run, plan, jobs, reports
+
+    def test_reports_missed_failure_on_cut_suite_even_when_selected_rid_runs(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[0]
+        jobs[0]["conclusion"] = "failure"
+        tests = reports[(55, 1, rid)]["tests"]
+        tests["failed"] = 1
+        tests["assemblies"][1].update(passed=0, failed=1)
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([f"{rid}/OnFullOnly.Tests: 1 failed"], row["missed"])
+        self.assertEqual([], row["gaps"])
+        self.assertEqual(1, summarize([plan], [row])["missed_failures"])
+
+    def test_incomplete_omitted_suite_still_records_confirmed_failure(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[0]
+        tests = reports[(55, 1, rid)]["tests"]
+        tests["assemblies"][1].update(cases=2, passed=0, failed=1, other=1)
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([f"{rid}/OnFullOnly.Tests: 1 failed"], row["missed"])
+        self.assertTrue(row["gaps"])
+
+    def test_missing_mandatory_uploads_on_omitted_rid_disqualify_attempt(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[-1]
+        jobs[len(RIDS) - 1]["steps"] = []
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertTrue(row["full_matrix"])
+        self.assertIn(f"trx-{rid}", " ".join(row["gaps"]))
+        self.assertIn(f"checkpoint-p02-{rid}", " ".join(row["gaps"]))
+        self.assertEqual(0, summarize([plan], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
+
+    def test_zero_cases_stale_missing_reports_and_reused_jobs_are_not_complete(self):
+        run, plan, jobs, reports = self.fixture()
+        reports[(55, 1, RIDS[0])]["tests"]["assemblies"][0].update(cases=0, passed=0)
+        reports[(55, 1, RIDS[1])]["sha"] = "0" * 40
+        del reports[(55, 1, RIDS[2])]
+        jobs[len(RIDS) - 1]["run_attempt"] = 0
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertFalse(row["full_matrix"])
+        self.assertEqual(4 + 1, len(row["gaps"]))
+        self.assertEqual(0, summarize([plan], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
+        with self.assertRaisesRegex(ValueError, "identity"):
+            compare(run, 2, plan, jobs, reports)
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            compare(run, 1, {**plan, "rids": [RIDS[0], RIDS[0]]}, jobs, reports)
+
+    def test_full_override_counterfactual_compares_without_changing_label_plan(self):
+        run, plan, jobs, reports = self.fixture()
+        overridden = {**plan, "reason": "full-label", "labels": ["ci:full"], "rids": list(RIDS),
+                      "existing_without_full_label": {"rids": plan["rids"], "wire": False, "publish": {}},
+                      "without_full_label": {key: copy.deepcopy(plan[key]) for key in
+                                             SELECTION_FIELDS}}
+        row = compare(run, 1, overridden, jobs, reports)
+        self.assertTrue(row["counterfactual_full_label"])
+        self.assertEqual(plan["rids"], row["candidate_rids"])
+        self.assertEqual(1, summarize([overridden, overridden], [row, {**row, "run": 56}])
+                         ["per_policy"][plan["policy"]]["qualifying_full_prs"])
+        self.assertEqual(list(RIDS), overridden["rids"])
+        self.assertEqual([], row["omissions"]["rids"])
+        self.assertEqual(["OnFullOnly.Tests"], row["omissions"]["suites"])
+
+    def test_docs_only_full_override_adds_no_rollout_evidence(self):
+        run, plan, jobs, reports = self.fixture()
+        paths = ["docs/adr/example.md"]
+        normal = existing_coverage(paths, [], lambda _: False)
+        candidate_without_label = {key: plan[key] for key in SELECTION_FIELDS}
+        candidate_without_label.update(reason="known-docs", rids=[], compile="none", reports=[], suites=[])
+        overridden = {**plan, "reason": "full-label", "labels": ["ci:full"], "rids": list(RIDS),
+                      "existing_without_full_label": normal, "without_full_label": candidate_without_label}
+        row = compare(run, 1, overridden, jobs, reports)
+        self.assertEqual([], row["gaps"])
+        self.assertFalse(any(row["omissions"].values()))
+        self.assertEqual(0, summarize([overridden], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
+        with self.assertRaisesRegex(ValueError, "missing or invalid deployed coverage"):
+            compare(run, 1, {**overridden, "existing_without_full_label": None}, jobs, reports)
+
+    def test_full_pr_fallback_has_no_publish_gaps_with_all_four_representatives(self):
+        run, plan, jobs, reports = self.fixture()
+        suites = [f"test/{name}/{name}.gsproj" for name in plan["catalog_suites"]]
+        fallback = {**plan, **full("unreviewed-input", suites=suites)}
+        for rid, job in zip(RIDS, jobs):
+            if rid in PR_PUBLISH_RIDS:
+                upload = "Windows" if rid.startswith("win-") else "Unix tar.gz preserving +x mode"
+                job["steps"].append({"name": f"Upload published executables ({upload})", "conclusion": "success"})
+        jobs.append({"name": "Wire conformance", "conclusion": "success"})
+        row = compare(run, 1, fallback, jobs, reports)
+        self.assertEqual([], row["gaps"])
+        self.assertFalse(any(row["omissions"].values()))
+
+    def test_non_narrowing_fallbacks_do_not_count_and_policies_stay_separate(self):
+        run, plan, jobs, reports = self.fixture()
+        full = {**plan, "reason": "unreviewed-input", "rids": list(RIDS),
+                "suites": plan["catalog_suites"], "reports": expected_reports(RIDS, False)}
+        first = compare(run, 1, plan, jobs, reports)
+        fallback = compare(run, 1, full, jobs, reports)
+        second_policy = "2" * 64
+        different = {**plan, "policy": second_policy}
+        second = compare(run, 1, different, jobs, reports)
+        self.assertEqual([], fallback["gaps"])
+        result = summarize([plan, full, different], [first, {**fallback, "pr": 11}, {**second, "pr": 12}])
+        self.assertEqual({plan["policy"]: 1, second_policy: 1},
+                         {digest: cohort["qualifying_full_prs"] for digest, cohort in result["per_policy"].items()})

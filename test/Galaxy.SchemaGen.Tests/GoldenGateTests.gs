@@ -84,12 +84,15 @@ public class GoldenGateTests {
         Assert.Empty(GoldenGate.Update(fixture.Dir, goldenDir))
         Assert.Empty(GoldenGate.Check(fixture.Dir, goldenDir))
 
-        // Add a new method to candidate schema without updating golden copy.
-        let _ = fixture.Leaf("server", "ping", "ping", "stable", "core")
+        // Rename a wire parameter on an existing method, leaving the golden copy unchanged.
+        let parameters = fixture.Api["server"]!!["settings.read"]!!["params"]!!["properties"]!!.AsObject()
+        let key = parameters["key"]!!.DeepClone()
+        Assert.True(parameters.Remove("key"))
+        parameters["settingKey"] = key
         fixture.Save()
 
         let driftErrors = GoldenGate.Check(fixture.Dir, goldenDir)
-        Assert.NotEmpty(driftErrors)
+        Assert.Contains(driftErrors, error -> error.StartsWith("GOLDEN mismatch 'RpcTypes.g.gs'", StringComparison.Ordinal))
 
         Assert.Empty(GoldenGate.Update(fixture.Dir, goldenDir))
         Assert.Empty(GoldenGate.Check(fixture.Dir, goldenDir))

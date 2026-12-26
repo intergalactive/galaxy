@@ -39,22 +39,35 @@ def git(root, *args):
 
 def is_graph_input(path):
     return bool(path) and (
-        Path(path).suffix in (".props", ".targets", ".csproj", ".gsproj", ".slnx", ".xml")
+        Path(path).suffix in (".csproj", ".gsproj", ".slnx")
         or Path(path).name.startswith("Directory.Build.")
-        or Path(path).name.lower() in ("global.json", "nuget.config")
-        or path.startswith(("build/", "ci/Graph/"))
+        or Path(path).name.lower() in ("directory.packages.props", "global.json", "nuget.config")
+        or path.startswith("ci/Graph/")
         or path in (".gitattributes", RID_DEFINITION, "ci/component_shadow.py")
     )
 
 
+def tracked_paths(root):
+    return set(os.fsdecode(git(root, "ls-files", "-z")).split("\0")) - {""}
+
+
 def graph_inputs(root, imports=()):
-    tracked = set(os.fsdecode(git(root, "ls-files", "-z")).split("\0")) - {""}
+    tracked = tracked_paths(root)
     if missing := set(imports) - tracked:
-        raise ValueError("Stage all repo-local MSBuild imports before regenerating: " + ", ".join(sorted(missing)))
+        raise ValueError("Untracked repo-local MSBuild imports; regenerate from a clean checkout: "
+                         + ", ".join(sorted(missing)))
     inputs = sorted(set(filter(is_graph_input, tracked)) | set(imports))
     if links := [path for path in inputs if (root / path).is_symlink()]:
         raise ValueError("Repository graph inputs must not be symbolic links: " + ", ".join(links))
     return inputs
+
+
+def recorded_imports(root, imports, projects):
+    tracked = tracked_paths(root)
+    # Restore writes these beside intermediates, with a name tied to the importing project.
+    restore_names = {Path(project).name + suffix for project in projects
+                     for suffix in (".nuget.g.props", ".nuget.g.targets")}
+    return sorted(path for path in imports if path in tracked or Path(path).name not in restore_names)
 
 
 def msbuild_document(path):
@@ -131,8 +144,9 @@ def generate(root):
 
     # Only solution test suites have product TRX; spike and fixture projects
     # still participate in the evaluated graph and its prerequisite closure.
+    imports = recorded_imports(root, imports, projects)
     solution = {entry.get("Path") for entry in ET.parse(root / "Galaxy.slnx").iter("Project")}
-    return {"version": GRAPH_VERSION, "inputs": fingerprint(root, imports), "imports": sorted(imports), "projects": edges,
+    return {"version": GRAPH_VERSION, "inputs": fingerprint(root, imports), "imports": imports, "projects": edges,
             "suites": sorted(tests & solution)}
 
 

@@ -14,7 +14,7 @@ from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIE
                                       compare, recent_evidence, summarize)
 from component_shadow import (GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, RID_DEFINITION, ROOT,
                               candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
-                              graph_changed, main, plan, platform_risk)
+                              graph_changed, main, plan, platform_risk, recorded_imports)
 
 
 GRAPH = json.loads((ROOT / "ci/project-graph.json").read_text())
@@ -221,6 +221,45 @@ class GraphFreshnessTests(unittest.TestCase):
             changed = fixture_commit(root)
             self.assertTrue(graph_changed(root, addition, changed))
             self.assertFalse(check_fingerprint(root))
+
+    def test_unrelated_xml_and_build_directory_files_do_not_stale_the_graph(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            (root / "App.gsproj").write_text("<Project />")
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            snapshot.write_text(json.dumps({"version": GRAPH_VERSION, "imports": [], "inputs": fingerprint(root)}))
+            base = fixture_commit(root)
+            for name, content in (("docs/examples/config.xml", "<config />"), ("build/notes.txt", "Notes")):
+                path = root / name
+                path.parent.mkdir(parents=True)
+                path.write_text(content)
+            self.assertFalse(graph_changed(root, base, fixture_commit(root)))
+            self.assertTrue(check_fingerprint(root))
+
+    def test_restore_outputs_are_not_recorded_as_repository_imports(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            (root / ".gitignore").write_text("obj/\n")
+            (root / "App.gsproj").write_text("<Project />")
+            authored = "build/App.gsproj.nuget.g.props"
+            (root / authored).parent.mkdir()
+            (root / authored).write_text("<Project />")
+            fixture_commit(root)
+            before = fingerprint(root, [authored])
+            generated = ("obj/App.gsproj.nuget.g.props", "local-output/App.gsproj.nuget.g.targets")
+            for name in generated:
+                path = root / name
+                path.parent.mkdir()
+                path.write_text("<Project />")
+            evaluated = recorded_imports(root, {authored, *generated}, ["App.gsproj"])
+            self.assertEqual([authored], evaluated)
+            self.assertEqual(before, fingerprint(root, evaluated))
 
 
 class WorkflowIsolationTests(unittest.TestCase):

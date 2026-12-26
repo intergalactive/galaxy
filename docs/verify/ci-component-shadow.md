@@ -23,12 +23,15 @@ MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py check
 
 Stage new graph inputs before regenerating so Git lists them. Review
 reference changes and the non-reference map together. The checked-in
-graph fingerprints tracked project/build inputs and all repo-local
-imports observed during graph evaluation. Put optional build inputs
-under `build/` or use conventional MSBuild filenames; a newly changed
-MSBuild XML document also triggers evaluation even at a nonstandard path.
-Routine source changes do not force reevaluation. The RID definition is
-both a graph input and part of the policy digest.
+graph fingerprints declared inputs and tracked repo-local imports
+observed during graph evaluation. Untracked NuGet restore imports are
+not recorded. A changed MSBuild XML document can trigger evaluation at a
+nonstandard path, but unrelated XML files and directories are not
+fingerprinted. The RID definition is both a graph input and part of the
+policy digest.
+
+Graph-affecting MSBuild conditions must depend only on declared graph
+inputs, not on ordinary marker files.
 
 Only `gate` requires the isolated project-graph job. It checks the
 fingerprint on PR and merge-queue checkouts without MSBuild. When a graph

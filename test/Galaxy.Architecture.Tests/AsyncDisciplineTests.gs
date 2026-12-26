@@ -232,37 +232,77 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
 
     @Fact
     public async func ClosureSuppressionSurvivesRenumberingButNotAnEditAtTheSameIlOffset() Task {
-        using let artifacts = TestTempDirectory("closure-suppression")
+        let parent = Path.Combine(RepoPaths.FindRepoRoot(), "artifacts")
+        let _ = Directory.CreateDirectory(parent)
+        using let artifacts = TestTempDirectory("closure-suppression", parent)
         let original = await CompileClosureFinding(artifacts.ChildPath("original"), false, 1)
         let renumbered = await CompileClosureFinding(artifacts.ChildPath("renumbered"), true, 1)
         let changed = await CompileClosureFinding(artifacts.ChildPath("changed"), true, 2)
 
-        Assert.NotEqual(original.Text, renumbered.Text)
-        let key = original.Key!!
-        Assert.Contains("|Fixture.ClosureProbe|Create[", key, StringComparison.Ordinal)
-        Assert.Contains("|lambda:body.1/body.1:", key, StringComparison.Ordinal)
-        Assert.Equal(key, renumbered.Key)
-        let suppression = []string{"$key | Fixture: same closure and IL."}
-        Assert.Empty(AsyncSuppressions.Apply([]AsyncDiagnostic{renumbered}, suppression))
-        Assert.Equal(renumbered.Text, changed.Text)
-        let stale = AsyncSuppressions.Apply([]AsyncDiagnostic{changed}, suppression)
+        for member in []string{"Nested", "Parent", "Generic", "Literal"} {
+            let before = Assert.Single(ClosureFindings(original, member))
+            let after = Assert.Single(ClosureFindings(renumbered, member))
+            let modified = Assert.Single(ClosureFindings(changed, member))
+            Assert.NotEqual(before.Text, after.Text)
+            let key = before.Key!!
+            Assert.Equal(key, after.Key)
+            let suppression = []string{"$key | Fixture: same closure and IL."}
+            Assert.Empty(AsyncSuppressions.Apply([]AsyncDiagnostic{after}, suppression))
+            if member == "Nested" || member == "Literal" {
+                Assert.Contains(" at IL_", after.Text, StringComparison.Ordinal)
+                Assert.Equal(after.Text, modified.Text)
+                AssertStaleClosureSuppression(key, modified)
+            }
+        }
+        let siblings = ClosureFindings(renumbered, "Siblings")
+        Assert.Equal(2, siblings.Length)
+        let first = Assert.Single(siblings.Where(v -> v.Key!!.Contains("|lambda:body.1:", StringComparison.Ordinal)))
+        let survivor = Assert.Single(ClosureFindings(changed, "Siblings"))
+        Assert.Contains("|lambda:body.1:", survivor.Key!!, StringComparison.Ordinal)
+        AssertStaleClosureSuppression(first.Key!!, survivor)
+    }
+
+    private func ClosureFindings(findings []AsyncDiagnostic, member string) []AsyncDiagnostic {
+        return findings.Where(v -> v.Key?.Contains("|${member}[", StringComparison.Ordinal) == true).ToArray()
+    }
+
+    private func AssertStaleClosureSuppression(key string, changed AsyncDiagnostic) {
+        let stale = AsyncSuppressions.Apply([]AsyncDiagnostic{changed}, []string{"$key | Fixture: stale closure."})
         Assert.Contains("StaleAsyncSuppression: $key", stale)
         Assert.Contains(changed.Report(), stale)
     }
 
-    private async func CompileClosureFinding(directory string, insertUnrelated bool, adjustment int32) Task[AsyncDiagnostic] {
+    private async func CompileClosureFinding(directory string, insertUnrelated bool, adjustment int32) Task[[]AsyncDiagnostic] {
         let _ = Directory.CreateDirectory(directory)
         let project = Path.Combine(directory, "ClosureProbe.gsproj")
         File.WriteAllText(project, "<Project Sdk=\"Gsharp.NET.Sdk\"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>")
         let unrelated = if insertUnrelated { "    public func Earlier(value int32) Action -> () -> GC.KeepAlive(value)" } else { "" }
+        let first = if adjustment == 1 { "() -> { let _ = Task.Delay(value) }, " } else { "" }
+        let literal = if adjustment == 1 { "\\uD800" } else { "\\uFFFD" }
         File.WriteAllLines(Path.Combine(directory, "ClosureProbe.gs"), []string{
             "package Fixture",
             "import System",
             "import System.Threading.Tasks",
             "public class ClosureProbe {",
             unrelated,
-            "    public func Create(value int32) Func[Action] -> () -> {",
+            "    public func Nested(value int32) Func[Action] -> () -> {",
             "        return () -> { let _ = Task.Delay(value + $adjustment) }",
+            "    }",
+            "    public func Parent(value int32) Func[Action] -> () -> {",
+            "        let _ = Task.Delay(value)",
+            "        return () -> GC.KeepAlive(value)",
+            "    }",
+            "    public func Literal(value int32) Action -> () -> {",
+            "        let _ = Task.Delay(value)",
+            "        GC.KeepAlive(\"$literal\")",
+            "    }",
+            "    public func Siblings(value int32) []Action -> []Action{$first() -> { let _ = Task.Delay(value) }}",
+            "}",
+            "public class GenericClosure[T] {",
+            unrelated,
+            "    public func Generic(value T) Action -> () -> {",
+            "        let _ = Task.Delay(1)",
+            "        GC.KeepAlive(value)",
             "    }",
             "}"
         })
@@ -271,7 +311,13 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             "build", project, "-c", "Release", "-nr:false", "-o", output
         })
         using let assembly = ManagedAssembly(Path.Combine(output, "ClosureProbe.dll"))
-        return Assert.Single(AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty()))
+        let codeUnit = if adjustment == 1 { 0xD800 } else { 0xFFFD }
+        Assert.Contains(assembly.UserStrings(), text -> text.Length == 1 && int32(text[0]) == codeUnit)
+        let generic = Assert.Single(assembly.Metadata.MethodDefinitions.Where(handle ->
+            assembly.Metadata.GetString(assembly.Metadata.GetMethodDefinition(handle).Name) == "Generic"))
+        let instructions = ILDecoder.Decode(assembly, assembly.Metadata.GetMethodDefinition(generic))!!.Instructions
+        Assert.Contains(instructions, inst -> inst.OpCode == ILOpCode.Ldftn && inst.Token.Kind == HandleKind.MemberReference)
+        return AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
     }
 
     private func InsertionFixtureDiagnostics(assembly ManagedAssembly) []AsyncDiagnostic {

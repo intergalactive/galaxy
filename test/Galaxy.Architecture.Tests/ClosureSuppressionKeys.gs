@@ -9,10 +9,15 @@ import System.Reflection.Metadata
 import System.Reflection.Metadata.Ecma335
 import System.Security.Cryptography
 
-internal data class ClosureCreation(Owner MethodOrigin, Body string, Ordinal int32)
+internal data class ClosureCreation(Owner MethodOrigin, Method MethodDefinitionHandle, Body string, Ordinal int32) {
+    internal func Position() string -> "$Body.$Ordinal"
+}
+
 internal data class ClosureCreationIndex(
     Lambdas Dictionary[string, List[ClosureCreation]],
-    Boxes Dictionary[string, List[(string, string)]]
+    Children Dictionary[string, List[(MethodOrigin, ClosureCreation)]],
+    Boxes Dictionary[string, List[(string, string)]],
+    Machines Dictionary[string, string]
 )
 
 internal class ClosureSuppressionKeys {
@@ -44,37 +49,65 @@ internal class ClosureSuppressionKeys {
         var cursor = site
         let path = List[string]()
         let visited = HashSet[string](StringComparer.Ordinal)
-        let aliases = List[(string, string)]()
-        while true {
+        let creators = List[MethodDefinitionHandle]()
+        while IsLambda(cursor) {
             let id = Identity(cursor)
-            if !visited.Add(id) {
-                return nil
-            }
-            if creations.Value.Boxes.TryGetValue(id, out let boxes) {
-                for box in boxes {
-                    aliases.Add((box.Item1, "<box-scope-${path.Count}-${box.Item2}>"))
-                }
-            }
-            if !IsLambda(cursor) {
-                break
-            }
-            if !creations.Value.Lambdas.TryGetValue(id, out let sites) || sites.Count != 1 {
+            if !visited.Add(id) || !creations.Value.Lambdas.TryGetValue(id, out let sites) || sites.Count != 1 {
                 return nil
             }
             let creation = sites[0]
-            if IsClosureType(cursor.TypeName) {
-                aliases.Add((cursor.TypeName, "<lambda-scope-${path.Count}>"))
-            }
-            path.Add("${creation.Body}.${creation.Ordinal}")
+            path.Add(creation.Position())
+            creators.Add(creation.Method)
             cursor = creation.Owner
         }
         path.Reverse()
-        let bodyOwner = assembly.TypeName(reader.GetTypeDefinition(method.GetDeclaringType()))
-        if bodyOwner != site.TypeName {
-            aliases.Add((bodyOwner, "<this-state-machine>"))
+        creators.Reverse()
+        let aliases = Dictionary[string, string](StringComparer.Ordinal)
+        if !AddAliases(cursor, "root", aliases, HashSet[string](StringComparer.Ordinal)) {
+            return nil
         }
-        let revision = Fingerprint(site, method, body, aliases.OrderByDescending(alias -> alias.Item1.Length).ToArray())
-        return if revision == nil { nil } else { "${Identity(cursor)}|lambda:${string.Join("/", path)}:$revision" }
+        let substitutions = aliases.OrderByDescending(alias -> alias.Key.Length).ToArray()
+        let digests = List[string]()
+        for handle in creators {
+            let creator = reader.GetMethodDefinition(handle)
+            let digest = Fingerprint(creator, ILDecoder.Decode(assembly, creator)!!, substitutions)
+            if digest == nil { return nil }
+            digests.Add(digest)
+        }
+        let revision = Fingerprint(method, body, substitutions)
+        if revision == nil { return nil }
+        digests.Add(revision)
+        let combined = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(string.Concat(digests))))
+        return "${Identity(cursor)}|lambda:${string.Join("/", path)}:$combined"
+    }
+
+    private func AddAliases(
+        site MethodOrigin, path string, aliases Dictionary[string, string], visited HashSet[string]
+    ) bool {
+        let id = Identity(site)
+        if !visited.Add(id) { return false }
+        if IsClosureType(site.TypeName) {
+            if !aliases.TryAdd(site.TypeName, "<lambda-$path>") { return false }
+        } else if IsLambda(site) {
+            let _ = aliases.TryAdd("${site.TypeName}|${site.MethodName}", "${site.TypeName}|<lambda-$path>")
+            let _ = aliases.TryAdd("${site.TypeName}::${site.MethodName}", "${site.TypeName}::<lambda-$path>")
+        }
+        if creations.Value.Machines.TryGetValue(id, out let machine) {
+            if !aliases.TryAdd(machine, "<state-machine-$path>") { return false }
+        }
+        if creations.Value.Boxes.TryGetValue(id, out let boxes) {
+            for box in boxes {
+                if !aliases.TryAdd(box.Item1, "<box-$path-${box.Item2}>") { return false }
+            }
+        }
+        if creations.Value.Children.TryGetValue(id, out let children) {
+            for child in children {
+                if !AddAliases(child.Item1, "$path/${child.Item2.Position()}", aliases, visited) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private func Origin(method MethodDefinition) MethodOrigin {
@@ -84,7 +117,9 @@ internal class ClosureSuppressionKeys {
 
     private func BuildCreations() ClosureCreationIndex {
         let lambdas = Dictionary[string, List[ClosureCreation]](StringComparer.Ordinal)
+        let children = Dictionary[string, List[(MethodOrigin, ClosureCreation)]](StringComparer.Ordinal)
         let boxes = Dictionary[string, List[(string, string)]](StringComparer.Ordinal)
+        let machines = Dictionary[string, string](StringComparer.Ordinal)
         for handle in reader.MethodDefinitions {
             let method = reader.GetMethodDefinition(handle)
             if let body = ILDecoder.Decode(assembly, method) {
@@ -92,6 +127,7 @@ internal class ClosureSuppressionKeys {
                 var originBody = "body"
                 if (owner.MethodName == "MoveNext" || owner.MethodName.EndsWith(".MoveNext", StringComparison.Ordinal)) &&
                    stateMachines.TryGetValue(owner.TypeName, out let original) {
+                    machines[Identity(original)] = owner.TypeName
                     owner = original
                     originBody = "async"
                 }
@@ -101,14 +137,11 @@ internal class ClosureSuppressionKeys {
                     if inst.OpCode != ILOpCode.Ldftn && inst.OpCode != ILOpCode.Ldvirtftn && inst.OpCode != ILOpCode.Newobj {
                         continue
                     }
-                    var token = inst.Token
-                    if token.Kind == HandleKind.MethodSpecification {
-                        token = reader.GetMethodSpecification(MethodSpecificationHandle(token)).Method
-                    }
-                    if token.Kind != HandleKind.MethodDefinition {
+                    let targetHandle = LocalMethod(inst.Token)
+                    if targetHandle.IsNil {
                         continue
                     }
-                    let target = Origin(reader.GetMethodDefinition(MethodDefinitionHandle(token)))
+                    let target = Origin(reader.GetMethodDefinition(targetHandle))
                     if inst.OpCode == ILOpCode.Newobj {
                         // Box types carry another assembly-wide ordinal. Tie each to its allocating body.
                         if target.TypeName.Contains("+<>__Box_", StringComparison.Ordinal) && seenBoxes.Add(target.TypeName) {
@@ -130,22 +163,73 @@ internal class ClosureSuppressionKeys {
                         sites = List[ClosureCreation]()
                         lambdas.Add(id, sites)
                     }
-                    sites.Add(ClosureCreation(owner, originBody, ordinal))
+                    let creation = ClosureCreation(owner, handle, originBody, ordinal)
+                    sites.Add(creation)
+                    let ownerId = Identity(owner)
+                    if !children.TryGetValue(ownerId, out var nested) {
+                        nested = List[(MethodOrigin, ClosureCreation)]()
+                        children.Add(ownerId, nested)
+                    }
+                    nested.Add((target, creation))
                 }
             }
         }
-        return ClosureCreationIndex(lambdas, boxes)
+        return ClosureCreationIndex(lambdas, children, boxes, machines)
+    }
+
+    private func LocalMethod(token EntityHandle) MethodDefinitionHandle {
+        if token.Kind == HandleKind.MethodSpecification {
+            return LocalMethod(reader.GetMethodSpecification(MethodSpecificationHandle(token)).Method)
+        }
+        if token.Kind == HandleKind.MethodDefinition {
+            return MethodDefinitionHandle(token)
+        }
+        if token.Kind != HandleKind.MemberReference {
+            return MethodDefinitionHandle()
+        }
+        let member = reader.GetMemberReference(MemberReferenceHandle(token))
+        if member.GetKind() != MemberReferenceKind.Method {
+            return MethodDefinitionHandle()
+        }
+        var parent = member.Parent
+        if parent.Kind == HandleKind.TypeSpecification {
+            var spec = reader.GetBlobReader(reader.GetTypeSpecification(TypeSpecificationHandle(parent)).Signature)
+            // ECMA-335 GENERICINST, followed by CLASS or VALUETYPE and the open type.
+            if spec.ReadByte() != 0x15 { return MethodDefinitionHandle() }
+            let kind = spec.ReadByte()
+            if kind != 0x11 && kind != 0x12 { return MethodDefinitionHandle() }
+            parent = spec.ReadTypeHandle()
+        }
+        if parent.Kind != HandleKind.TypeDefinition {
+            return MethodDefinitionHandle()
+        }
+        let name = reader.GetString(member.Name)
+        let reference = MethodSignatureKey(member)
+        var match = MethodDefinitionHandle()
+        for handle in reader.GetTypeDefinition(TypeDefinitionHandle(parent)).GetMethods() {
+            let method = reader.GetMethodDefinition(handle)
+            if reader.GetString(method.Name) == name && signatures.FullMethod(method) == reference {
+                if !match.IsNil { return MethodDefinitionHandle() }
+                match = handle
+            }
+        }
+        return match
+    }
+
+    private func MethodSignatureKey(member MemberReference) string {
+        let sig = member.DecodeMethodSignature[string, int32](signatures, 0)
+        return "[${sig.Header.RawValue:X2};required=${sig.RequiredParameterCount}]${signatures.Method(sig)}"
     }
 
     private func Fingerprint(
-        site MethodOrigin, method MethodDefinition, decoded DecodedMethodBody, aliases [](string, string)
+        method MethodDefinition, decoded DecodedMethodBody, aliases []KeyValuePair[string, string]
     ) string? {
         let raw = assembly.Image.GetMethodBody(method.RelativeVirtualAddress)
         var il = raw.GetILReader()
         using let bytes = MemoryStream()
         using let canonical = BinaryWriter(bytes)
         canonical.Write(raw.LocalVariablesInitialized)
-        canonical.Write(Normalize(site.FullSignature!!, aliases))
+        canonical.Write(Normalize(signatures.FullMethod(method), aliases))
         let locals = if raw.LocalSignature.IsNil { Array.Empty[string]() } else {
             reader.GetStandaloneSignature(raw.LocalSignature).DecodeLocalSignature[string, int32](signatures, 0).ToArray()
         }
@@ -157,11 +241,14 @@ internal class ClosureSuppressionKeys {
         for inst in decoded.Instructions {
             canonical.Write(int32(inst.OpCode))
             let _ = ILDecoder.TryGetOperandEncoding(inst.OpCode, out let encoding)
-            if encoding == ILOperandEncoding.InlineToken {
-                il.Offset = inst.NextOffset - 4
-                if inst.OpCode == ILOpCode.Ldstr {
-                    canonical.Write(reader.GetUserString(MetadataTokens.UserStringHandle(il.ReadInt32() & 0x00ffffff)))
-                } else if let resolved = ResolveToken(inst.Token) {
+            if inst.OpCode == ILOpCode.Ldstr {
+                let text = reader.GetUserString(MetadataTokens.UserStringHandle(inst.Int32Operand & 0x00ffffff))
+                canonical.Write(text.Length)
+                for codeUnit in text {
+                    canonical.Write(uint16(codeUnit))
+                }
+            } else if encoding == ILOperandEncoding.InlineToken {
+                if let resolved = ResolveToken(inst.Token) {
                     canonical.Write(Normalize(resolved, aliases))
                 } else {
                     return nil
@@ -187,10 +274,10 @@ internal class ClosureSuppressionKeys {
         return Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray()))
     }
 
-    private func Normalize(value string, aliases [](string, string)) string {
+    private func Normalize(value string, aliases []KeyValuePair[string, string]) string {
         var normalized = value
         for alias in aliases {
-            normalized = normalized.Replace(alias.Item1, alias.Item2, StringComparison.Ordinal)
+            normalized = normalized.Replace(alias.Key, alias.Value, StringComparison.Ordinal)
         }
         return normalized
     }
@@ -221,8 +308,7 @@ internal class ClosureSuppressionKeys {
                 }
                 let name = reader.GetString(member.Name)
                 return if member.GetKind() == MemberReferenceKind.Method {
-                    let sig = member.DecodeMethodSignature[string, int32](signatures, 0)
-                    "$parent::${name}[${sig.Header.RawValue:X2};required=${sig.RequiredParameterCount}]${signatures.Method(sig)}"
+                    "$parent::${name}${MethodSignatureKey(member)}"
                 } else {
                     "$parent::$name:${member.DecodeFieldSignature[string, int32](signatures, 0)}"
                 }

@@ -20,14 +20,20 @@ its function-pointer instruction's ordinal among lambda creation
 instructions in that member's IL body. Map async state-machine bodies
 back to their named members and keep body and async ordinals separate.
 For a nested closure, keep the path of ordinals from the named member.
+Resolve delegate targets on constructed local generic types back to the
+matching open method definition; do not match by method name alone.
 
 The key still includes the diagnostic kind, IL offset, and same-site
 diagnostic ordinal. It also includes a SHA-256 fingerprint of the
-closure body (or its async state-machine body). Hash instruction
-operands, locals and exception regions, resolving metadata tokens to
-names. Replace closure and capture box type names with local identities
-based on their creation sites. Changing the suppressed body invalidates
-the key even if its diagnostic stays at the same IL offset.
+closure body (or its async state-machine body) and the creator bodies
+along its path. Hash instruction operands, locals and exception regions,
+resolving metadata tokens to names. Replace closure and capture box type
+names throughout the member's closure tree with local identities based
+on their creation sites. Hash string literals as UTF-16 code units so
+distinct literals remain distinct. Changing the suppressed body
+invalidates the key even if its diagnostic stays at the same IL offset.
+Changing a creator invalidates the key even if an identical sibling
+inherits the original ordinal.
 
 ## Consequences
 

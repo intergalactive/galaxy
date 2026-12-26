@@ -31,12 +31,7 @@ public class SystemPromptAssemblerTests {
     public func PreambleIdentifiesOnlyGalaxy() {
         let text = SegmentText(Assemble("{}"), "identity_preamble")
         Assert.Equal(PromptStrings.Get(PromptStrings.Preamble), text)
-        PromptContractCheck.Matches(text, PromptContract(11, []PromptDirective{
-            Directive("Identify the agent as Galaxy", "\\b(?:are|am) Galaxy\\b"),
-            Directive("Describe an AI agent for coding", "\\bAI agent\\b.*\\b(?:code|coding)\\b")
-        }))
-        let names = Regex.Matches(text, "(?<!^)\\b[A-Z][A-Za-z]*\\b").Select(match -> match.Value)
-        Assert.Equal[string]([]string{"Galaxy", "AI"}, names)
+        PromptContractCheck.Matches(text, PreambleContract())
     }
 
     @Fact
@@ -44,9 +39,8 @@ public class SystemPromptAssemblerTests {
         let text = SegmentText(Assemble("{\"hasInteractiveMode\":true}"), "interaction_mode")
         Assert.Equal(PromptStrings.Get(PromptStrings.Interactive), text)
         PromptContractCheck.Matches(text, PromptContract(12, []PromptDirective{
-            Directive("Describe the interactive tool", "\\binteractive tool\\b"),
-            Directive("Help users with software engineering work",
-                "\\b(?:help|assist|support) users\\b.*\\bsoftware engineering\\b")
+            Directive("Describe an interactive tool that helps users with software engineering",
+                "\\AAs an interactive tool, you (?:help|assist|support) users with software engineering(?: work)?\\.\\s*\\z")
         }))
     }
 
@@ -54,25 +48,35 @@ public class SystemPromptAssemblerTests {
     public func NonInteractiveModeExplainsHowToProceed() {
         let text = SegmentText(Assemble("{}"), "interaction_mode")
         Assert.Equal(PromptStrings.Get(PromptStrings.NonInteractive), text)
-        PromptContractCheck.Matches(text, PromptContract(47, []PromptDirective{
-            Directive("No channel for communicating with the user",
-                "\\bno (?:channel|way)\\b[^.]*\\b(?:communicat\\w*|contact)\\b[^.]*\\buser\\b"),
-            Directive("Complete the whole task before stopping",
-                "\\b(?:do not|never) stop until\\b[^.]*\\bcomplet\\w*\\b[^.]*\\b(?:entire|whole) task\\b"),
-            Directive("Do not pause for questions or confirmation",
-                "\\b(?:do not|never) (?:pause|wait)\\b[^.]*\\bquestions\\b[^.]*\\bconfirmation\\b"),
-            Directive("Make sensible assumptions and proceed independently",
-                "\\b(?:reasonable|sensible) assumptions\\b[^.]*\\b(?:continue|proceed)\\b[^.]*\\b(?:on your own|autonomously)\\b")
-        }))
+        PromptContractCheck.Matches(text, NonInteractiveContract())
     }
 
     @Fact
     public func TaskInstructionsDescribeTheJob() {
         let text = SegmentText(Assemble("{}"), "identity_task_instructions")
         Assert.Equal(PromptStrings.Get(PromptStrings.TaskInstructions), text)
-        PromptContractCheck.Matches(text, PromptContract(10, []PromptDirective{
-            Directive("Do what the user requested", "\\b(?:job|role|task)\\b.*\\b(?:carry out|complete|fulfill)\\b.*\\buser's request\\b")
-        }))
+        PromptContractCheck.Matches(text, TaskContract())
+    }
+
+    @Fact
+    public func PreambleContractRejectsAnotherProductAtTheStart() {
+        let failures = PromptContractCheck.Check("Cursor: you are Galaxy, an AI agent for coding.", PreambleContract())
+        Assert.Equal("Missing directive: Identify only Galaxy as an AI coding agent", Assert.Single[string](failures))
+    }
+
+    @Fact
+    public func NonInteractiveContractRejectsProhibitingIndependentWork() {
+        let text = PromptStrings.Get(PromptStrings.NonInteractive).Replace(
+            "you should make reasonable assumptions and continue the work on your own",
+            "do not make reasonable assumptions or continue the work on your own")
+        let failures = PromptContractCheck.Check(text, NonInteractiveContract())
+        Assert.Equal("Missing directive: Make sensible assumptions and proceed independently", Assert.Single[string](failures))
+    }
+
+    @Fact
+    public func TaskContractRejectsNegatingTheUsersRequest() {
+        let failures = PromptContractCheck.Check("Your job is not to carry out the user's request.", TaskContract())
+        Assert.Equal("Missing directive: Do what the user requested", Assert.Single[string](failures))
     }
 
     @Fact
@@ -122,6 +126,31 @@ public class SystemPromptAssemblerTests {
 
     private func SegmentText(result SystemPromptResult, id string) string ->
         result.Segments.Single(segment -> segment.Segment == id).Content
+
+    private func PreambleContract() PromptContract -> PromptContract(11, []PromptDirective{
+        Directive("Identify only Galaxy as an AI coding agent",
+            "\\AYou are (?-i:Galaxy), an AI agent (?:that works on code|for coding)\\.\\z")
+    })
+
+    private func NonInteractiveContract() PromptContract -> PromptContract(47, []PromptDirective{
+        Sentence("No channel for communicating with the user",
+            "You have no (?:channel for communicating with|way to contact) the user"),
+        Sentence("Complete the whole task before stopping",
+            "(?:Do not stop until you have completed the (?:entire|whole) task|Complete the (?:entire|whole) task before stopping)"),
+        Sentence("Do not pause for questions or confirmation",
+            "Do not (?:pause|wait) to ask questions or (?:request|seek) confirmation"),
+        Sentence("Make sensible assumptions and proceed independently",
+            "(?:(?:Where|When) details are missing, )?(?:you should )?make (?:reasonable|sensible) assumptions and " +
+            "(?:continue the work|proceed) (?:on your own|autonomously)")
+    })
+
+    private func TaskContract() PromptContract -> PromptContract(10, []PromptDirective{
+        Directive("Do what the user requested",
+            "\\AYour (?:job|role|task) is to (?:carry out|complete|fulfill) the user's request\\.\\z")
+    })
+
+    private func Sentence(name string, body string) PromptDirective ->
+        Directive(name, "(?:\\A|[.!?]\\s+)(?:" + body + ")\\.(?=\\s|\\z)")
 
     private func Directive(name string, pattern string) PromptDirective ->
         PromptDirective(name, (text string) -> Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))

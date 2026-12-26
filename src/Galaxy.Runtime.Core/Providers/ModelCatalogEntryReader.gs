@@ -67,6 +67,13 @@ internal shared class ModelCatalogEntryReader {
         }
     }
 
+    internal func ReadConfiguredOutputLimit(capabilities JsonElement) int64? {
+        if capabilities.ValueKind != JsonValueKind.Object { return nil }
+        let limits = Field(capabilities, "limits")
+        if limits.ValueKind != JsonValueKind.Object { return nil }
+        return ReadConfiguredCount(limits, "max_output_tokens", "capabilities.limits")
+    }
+
     internal func ReadConfiguredLimits(capabilities JsonElement) ModelCatalogLimits {
         if capabilities.ValueKind == JsonValueKind.Undefined { return ModelCatalogLimits() }
         let limits = ConfiguredObject(capabilities, "limits", "capabilities")
@@ -128,11 +135,13 @@ internal shared class ModelCatalogEntryReader {
             AnthropicThinkingPolicy.Normalize(adaptive, declaration), Strings(item, "reasoning_effort"))
     }
 
-    private func ReadLimits(item JsonElement) ModelCatalogLimits ->
-        ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
-            Count(item, "max_output_tokens"), Count(item, "served_context_window_tokens"),
+    private func ReadLimits(item JsonElement) ModelCatalogLimits {
+        let output = TryReadTierLimit(item, "max_output_tokens")
+        return ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
+            if output > 0 { output } else { nil }, Count(item, "served_context_window_tokens"),
             Choice(item, "servedWindowSource", "props", "ps", "show", "models"),
             ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision), TryReadTierLimit(item, LongContextLimit))
+    }
 
     private func TryReadTierLimit(item JsonElement, name string) int64? {
         if item.ValueKind != JsonValueKind.Object { return nil }

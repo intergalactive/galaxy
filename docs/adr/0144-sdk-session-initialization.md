@@ -20,7 +20,9 @@ subscriber before sending the request. Publish the response fields on
 that session only after verifying its ID. Restore the prior session
 after a failed create unless the connection has already ended. On
 receipt of the create reply, the RPC reader settles the mapping before
-routing the next frame.
+routing the next frame. A timeout claims the request and restores the
+mapping under the routing lock, before a late reply can be ignored and
+its following event routed.
 
 Keep initialization ordering per client, not per connection or workspace.
 Each queued entry depends on all earlier overlapping entries. Cancelling

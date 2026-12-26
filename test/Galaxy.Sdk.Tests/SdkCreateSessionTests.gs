@@ -1,5 +1,7 @@
 package Galaxy.Sdk.Tests
 
+import Galaxy.Base.Strings
+import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Sdk
 import System
@@ -105,10 +107,11 @@ public class SdkCreateSessionTests {
     }
 
     @Theory
-    @InlineData("{\"sessionId\":\"different\"}", "different")
-    @InlineData("{}", "missing")
-    @InlineData(nil, "test error")
-    public async func FailedReplyRestoresPriorSessionBeforeFollowingEvent(result string?, reason string) Task {
+    @InlineData("{\"sessionId\":\"different\"}", "different", false)
+    @InlineData("{}", "missing", false)
+    @InlineData(nil, "test error", false)
+    @InlineData(nil, nil, true)
+    public async func FailedCreateRestoresPriorSessionBeforeFollowingEvent(result string?, reason string?, expire bool) Task {
         using let data = SdkPrivateDirectory()
         using let clock = ReplyDisposalClock(timeout)
         let peer = LifecyclePeer()
@@ -124,10 +127,14 @@ public class SdkCreateSessionTests {
             var seen = false
             prior.RegisterBroadcast("session.start", (_, _) -> Task.FromResult(true), _ -> { seen = true })
 
-            // Stall the call continuation after its reply, but let the reader reach the fence.
+            // Stall the call continuation after settlement, but let the reader reach the fence.
             clock.HoldNextDisposal()
             let replacement = client.CreateSessionAsync(Config("known"))
             let request = await ReadAsync(peer, "session.create")
+            if expire {
+                clock.ExpireRequest()
+                Assert.True(await clock.Disposing.Task.WaitAsync(timeout))
+            }
             if result != nil { await ReplyAsync(peer, request, result) }
             else { await peer.ErrorAsync(request.GetProperty("id").GetInt32(), -32602, "{}") }
             await StartEventAsync(peer, "known")
@@ -137,8 +144,13 @@ public class SdkCreateSessionTests {
             Assert.False(replacement.IsCompleted)
             Assert.True(seen)
             clock.Release.Set()
-            let error = await Assert.ThrowsAnyAsync[GalaxyError](() -> replacement.WaitAsync(timeout))
-            Assert.Contains(reason, error.Message, StringComparison.Ordinal)
+            if expire {
+                let error = await Assert.ThrowsAsync[TimeoutException](() -> replacement.WaitAsync(timeout))
+                Assert.Equal(RpcErrors.SendAndWaitTimeout().Message, error.Message)
+            } else {
+                let error = await Assert.ThrowsAnyAsync[GalaxyError](() -> replacement.WaitAsync(timeout))
+                Assert.Contains(reason!!, error.Message, StringComparison.Ordinal)
+            }
         } finally {
             clock.Release.Set()
             await client.ForceStopAsync()
@@ -196,7 +208,9 @@ public class SdkCreateSessionTests {
             callbackGate.SetResult(true)
             let response = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
             Assert.True(response.GetProperty("result").GetBoolean())
-            Assert.Equal("Cannot re-enter session initialization for $target from its callback", await seen.Task.WaitAsync(timeout))
+            let message = await seen.Task.WaitAsync(timeout)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_011, []StringSlot{StringSlot("id", target)}), message)
+            Assert.Equal("Cannot re-enter session initialization for $target from its callback", message)
             await ReplyAsync(peer, request, "{\"sessionId\":\"$firstId\",\"sessionConfiguration\":{}}")
             Assert.Equal(firstId, (await create.WaitAsync(timeout)).Id)
             if middle != nil {
@@ -234,6 +248,8 @@ public class SdkCreateSessionTests {
             "\"data\":{\"sessionId\":\"$id\",\"version\":1,\"producer\":\"fixture\",\"galaxyVersion\":\"1\"}}}}")
 
     private sealed class ReplyDisposalClock(timeout TimeSpan) : TimeProvider, IDisposable {
+        private let requestClock ManualTimeProvider = ManualTimeProvider()
+        private let requestTimeout TimeSpan = TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds)
         private var holdNext int32
         private let disposalTimeout TimeSpan = timeout
         internal let Disposing TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -241,13 +257,13 @@ public class SdkCreateSessionTests {
 
         internal func HoldNextDisposal() { Volatile.Write(ref holdNext, 1) }
 
+        internal func ExpireRequest() { requestClock.Advance(requestTimeout) }
+
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            let timer = TimeProvider.System.CreateTimer(callback, state, dueTime, period)
-            if dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds) &&
-                Interlocked.Exchange(ref holdNext, 0) != 0 {
-                return HeldTimer(timer, this)
+            if dueTime == requestTimeout && Interlocked.Exchange(ref holdNext, 0) != 0 {
+                return HeldTimer(requestClock.CreateTimer(callback, state, dueTime, period), this)
             }
-            return timer
+            return TimeProvider.System.CreateTimer(callback, state, dueTime, period)
         }
 
         public func Dispose() { Release.Dispose() }

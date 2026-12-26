@@ -115,12 +115,12 @@ internal class SdkRpcRequests {
         CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil)
 
     internal func CallWithResponseAsync(method string, parameters JsonElement, token CancellationToken,
-                                        onResponse Action[JsonElement?]) Task[JsonElement] ->
-        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, onResponse)
+                                        settlement SdkRpcSettlement) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement)
 
     private async func CallCoreAsync(method string, parameters JsonElement?, token CancellationToken, timeoutMilliseconds int32,
                                      handshake SdkConnectDeadline?, escalation SdkStopEscalation?,
-                                     onResponse Action[JsonElement?]?) Task[JsonElement] {
+                                     settlement SdkRpcSettlement?) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -133,7 +133,7 @@ internal class SdkRpcRequests {
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
             let id = nextId
-            call = PendingSdkRequest(id, token, handshake, escalation, onResponse)
+            call = PendingSdkRequest(id, token, handshake, escalation, settlement)
             pending.Add(id, call)
             call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
         }
@@ -199,12 +199,24 @@ internal class SdkRpcRequests {
         pending.TryGetValue(call.Id, out let current) && Object.ReferenceEquals(call, current)
 
     private func FailRequest(call PendingSdkRequest, error Exception) {
+        if let settlement = call.Settlement {
+            // Claim and roll back under the routing lock. The reader releases the RPC lock
+            // before routing notifications, so it cannot see an unsettled failed mapping.
+            lock settlement.Gate {
+                if TryTakeFailedRequest(call) { call.Fail(error) }
+            }
+        } else if TryTakeFailedRequest(call) {
+            call.Fail(error)
+        }
+    }
+
+    private func TryTakeFailedRequest(call PendingSdkRequest) bool {
         lock gate {
-            if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return }
+            if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return false }
             let _ = pending.Remove(call.Id)
             RemoveQueuedWriteLocked(call)
+            return true
         }
-        let _ = call.Completion.TrySetException(error)
     }
 
     private func CheckHandshakeDeadline(call PendingSdkRequest) {
@@ -610,6 +622,8 @@ internal class SdkRpcRequests {
     }
 }
 
+internal data class SdkRpcSettlement(Gate object, Apply Action[JsonElement?])
+
 internal class PendingSdkRequest {
     internal prop Id int64 { get; }
     internal prop Token CancellationToken { get; }
@@ -619,16 +633,16 @@ internal class PendingSdkRequest {
     internal var CancelQueued bool
     internal let Handshake SdkConnectDeadline?
     internal let Escalation SdkStopEscalation?
-    private let onResponse Action[JsonElement?]?
+    internal let Settlement SdkRpcSettlement?
     internal var HandshakeTimer ITimer?
 
     internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil,
-                  onResponse Action[JsonElement?]? = nil) {
+                  settlement SdkRpcSettlement? = nil) {
         Id = id
         Token = token
         Handshake = handshake
         Escalation = escalation
-        this.onResponse = onResponse
+        Settlement = settlement
     }
 
     internal class SdkHandshakeTimeoutException : TimeoutException { }
@@ -636,12 +650,16 @@ internal class PendingSdkRequest {
     internal func Settle(read Func[JsonElement]) {
         try {
             let reply = read.Invoke()
-            onResponse?.Invoke(reply)
+            Settlement?.Apply.Invoke(reply)
             let _ = Completion.TrySetResult(reply)
         } catch (ex Exception) {
-            onResponse?.Invoke(nil)
-            let _ = Completion.TrySetException(ex)
+            Fail(ex)
         }
+    }
+
+    internal func Fail(error Exception) {
+        Settlement?.Apply.Invoke(nil)
+        let _ = Completion.TrySetException(error)
     }
 }
 

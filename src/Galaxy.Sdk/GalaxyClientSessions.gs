@@ -42,18 +42,18 @@ public partial class GalaxyClient {
             if let subscriber = supplied.OnEvent { let _ = session.On[SessionEvent](subscriber) }
             sessions[id] = session
         }
-        var restoredOnReply bool? = nil
+        var restoredOnSettlement bool? = nil
         try {
-            let _ = await rpc.CallWithResponseAsync("session.create", parameters, token, reply -> {
-                // Update routing before the reader handles the next frame. Session cleanup stays off the reader.
+            let _ = await rpc.CallWithResponseAsync("session.create", parameters, token, SdkRpcSettlement(gate, (reply JsonElement?) -> {
+                // Update routing before processing more events. Session cleanup stays off the reader.
                 if let result = reply {
                     StoreCreation(session, result, expectedGeneration)
                 } else {
-                    restoredOnReply = RestoreSessionMapping(session, prior)
+                    restoredOnSettlement = RestoreSessionMapping(session, prior)
                 }
-            }).ConfigureAwait(false)
+            })).ConfigureAwait(false)
         } catch (Exception) {
-            let restored = restoredOnReply ?? RestoreSessionMapping(session, prior)
+            let restored = restoredOnSettlement ?? RestoreSessionMapping(session, prior)
             session.MarkDisconnected()
             if !restored { prior?.MarkDisconnected() }
             rethrow

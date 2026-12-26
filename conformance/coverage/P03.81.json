@@ -1,11 +1,11 @@
 {
   "16a-U025": [
+    "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.FailedCreateRestoresPriorSessionBeforeFollowingEvent",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.InvalidConfigurationDoesNotStartOrSend",
-    "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.InvalidReplyRestoresPriorSessionObject",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.ReceivesStartAfterTheReplyAndExposesCreationResult"
   ],
   "16a-U027": [
-    "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.CallbackCannotReenterCreateForItsInitializingSession",
+    "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.CallbackCannotReenterCreateThatDependsOnItsInitialization",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.CancelledMiddleOperationDoesNotBreakPrefixChain"
   ],
   "16b-U006": [

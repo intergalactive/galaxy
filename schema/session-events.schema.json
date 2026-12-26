@@ -81,7 +81,7 @@
     },
     "system.message": {
       "stability": "experimental",
-      "description": "Snapshot of a system or developer prompt slot.",
+      "description": "Snapshot of a system or developer prompt slot, emitted once per run and projected into system context.",
       "type": "object",
       "required": ["content", "role"],
       "properties": {
@@ -293,7 +293,7 @@
       "type": "object",
       "properties": {
         "promptVersion": {"type": "string"},
-        "variables": {"type": "object", "x-raw-json": true}
+        "variables": {"type": "object", "x-raw-json": true, "description": "Prepared runtime variables, including the gitCommitTrailer inputs."}
       }
     },
     "AssistantToolRequest": {

@@ -259,7 +259,9 @@ public class VerificationTests {
 
     @Fact
     public func EveryMappingNamesATestLoadingTheKey() {
-        CheckMap(File.ReadAllText(FileName("strings.map.json")))
+        let outputs = TestOutputs()
+        CatalogChecks.CheckMap(File.ReadAllText(FileName("strings.map.json")), InterfaceStrings.Entries, outputs)
+        CatalogChecks.CheckMap(File.ReadAllText(FileName("prompt-strings.map.json")), PromptStrings.Keys(), outputs)
     }
 
     @Fact

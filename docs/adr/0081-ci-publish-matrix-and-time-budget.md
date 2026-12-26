@@ -210,6 +210,33 @@ an R2R archive is present in reduced PR artifacts.
    GitHub still accepts it for branch protection. The gate also rejects
    reused AOT-only Mac evidence when deferral is no longer permitted.
 
+## Update (2026-12-26): Test cost inventory
+
+Tag xUnit cases that took more than 30 seconds on at least one native
+leg in the [sample PR](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
+[second PR](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
+or [main sample](https://github.com/intergalactive/galaxy/actions/runs/51907762026).
+The `Cost` trait is metadata, not a requirement for discovery. Tests
+without a trait still run. Keep existing test names and evidence mappings.
+
+| Cost | Meaning |
+| --- | --- |
+| `CleanBuild` | Independent, two-clean-build determinism proofs for product assemblies and schema bundles. |
+| `NativeParity` | A real native or full-trim fixture compared with managed behavior, including catalog, replay, YAML, contracts, and lifecycle. |
+| `BuildContract` | Build identity, analyzer, compiler, and generator checks that retain their current per-leg coverage. |
+| `Process` | An end-to-end process check, including a Release executable rejecting test-only hooks. |
+
+This inventory does not filter tests. Before allowing the clean-build tier
+to move to Linux x64 on a reduced PR, prove that the complementary selections
+cover the full discovered test IDs and keep the other tiers on their
+original legs. After building `Galaxy.slnx` in Release, run
+`python3 ci/verify_test_tiers.py` to compare VSTest case IDs, including theory
+rows. The verifier only permits the two reviewed determinism proofs to move;
+new tests remain on secondary legs even if tagged `CleanBuild`.
+The [#433 research](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8043188721)
+estimates a pilot target of 4–10 runner-minutes per eligible PR; test case
+durations can overlap and are not measured runner savings.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

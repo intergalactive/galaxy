@@ -59,6 +59,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             return await pending.ConfigureAwait(false)
         } catch (error ProviderHttpConfigurationException) {
             return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
+        } catch (error MissingToolCallIdException) {
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError("missing_tool_call_id", error.Message), context.Continuation)
         } catch (error SseLimitException) {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream", error.Message), context.Continuation)
         } catch (error HttpRequestException) {

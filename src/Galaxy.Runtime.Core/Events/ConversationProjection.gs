@@ -16,7 +16,10 @@ internal data class ConversationSelection(Model string?, ProviderId string?, Rea
 internal data class SystemContextSlot(Role string, Name string?)
 internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
-internal data class ConversationTurnOutput(TurnId string, HasText bool = false, MessageCount int32 = 0)
+internal data class ConversationTurnOutput(TurnId string?, Occurrence object, HasText bool = false, MessageCount int32 = 0,
+                                          InteractionId string? = nil) {
+    internal prop Scope ReplayToolScope -> ReplayToolScope(TurnId, InteractionId)
+}
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
 
 internal data class ConversationProjection(
@@ -35,7 +38,8 @@ internal data class ConversationProjection(
     UserRequestedCommands ImmutableDictionary[string, string],
     Selection ConversationSelection? = nil,
     TurnOutput ConversationTurnOutput? = nil,
-    PermissionRecoveryRunState JsonElement? = nil
+    PermissionRecoveryRunState JsonElement? = nil,
+    RejectedTools ReplayToolIntake? = nil
 ) {
     shared {
         internal let Empty ConversationProjection = ConversationProjection(
@@ -69,8 +73,30 @@ internal class ConversationReducer {
             return state
         }
 
+        internal func ReplayDurable(records IEnumerable[RecordReadResult]) ConversationProjection {
+            var state = ConversationProjection.Empty
+            for classified in records {
+                if let envelope = classified.Envelope {
+                    state = Apply(state, envelope, replay: true, validated: true)
+                } else if let rejected = classified.RejectedTools { state = RejectTools(state, rejected) }
+            }
+            return state
+        }
+
+        private func RejectTools(state ConversationProjection, rejected RejectedAssistantTools) ConversationProjection {
+            if rejected.Candidates.Count == 0 && rejected.Suppressed.Count == 0 { return state }
+            let correlation = rejected.Scope.Within(state.TurnOutput?.Scope)
+            var pending = state.PendingToolCalls
+            for key in rejected.Suppressed { pending = ToolCompletionMatching.Suppress(pending, key, correlation) }
+            let rejections = if rejected.Candidates.Count == 0 { state.RejectedTools } else {
+                let intake = state.RejectedTools ?? ReplayToolIntake.Empty
+                intake.Reject(rejected.Candidates, correlation)
+            }
+            return state with { PendingToolCalls = pending, RejectedTools = rejections }
+        }
+
         internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
-                            rejectRenderedAttachments bool = false, replay bool = false) ConversationProjection {
+                            rejectRenderedAttachments bool = false, replay bool = false, validated bool = false) ConversationProjection {
             if envelope.Ephemeral == true { return state }
             let data = envelope.Data
             if envelope.Type == "session.binary_asset" {
@@ -106,12 +132,13 @@ internal class ConversationReducer {
                         } else { message }) }
                 case "user.message": User(state, data, rejectRenderedAttachments)
                 case "system.message": SystemContext(state, data)
-                case "assistant.turn_start":
-                    if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
-                    else { state }
+                case "assistant.turn_start": {
+                    let correlation = ReplayToolScope.Read(data)
+                    state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId) }
+                }
                 case "assistant.turn_end" when state.TurnOutput != nil &&
-                    state.TurnOutput.TurnId == ProjectionField.Text(data, "turnId"): state with { TurnOutput = nil }
-                case "assistant.message": Assistant(state, data, replay)
+                    state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId: state with { TurnOutput = nil }
+                case "assistant.message": Assistant(state, data, replay && !validated)
                 case "tool.execution_complete": CompleteTool(state, data)
                 case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
                     ProjectionField.Flag(data, "continuePendingWork") != true:
@@ -186,28 +213,33 @@ internal class ConversationReducer {
             return state with { SystemContextMessages = state.SystemContextMessages.SetItem(SystemContextSlot(role!!, name), message) }
         }
 
-        private func Assistant(state ConversationProjection, data JsonElement, replay bool) ConversationProjection {
-            guard let rawText = ProjectionField.Text(data, "content") else { return state }
+        private func Assistant(state ConversationProjection, data JsonElement, replayUnchecked bool) ConversationProjection {
             let turn = state.TurnOutput
-            let turnId = ProjectionField.Text(data, "turnId") ?? turn?.TurnId
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
+            let requests = ProjectionField.Items(data, "toolRequests")
+            if replayUnchecked && RejectedAssistantTools.Read(data, requests, requireInvalidId: true) is RejectedAssistantTools rejected {
+                return RejectTools(state, rejected)
+            }
+            guard let rawText = ProjectionField.Text(data, "content") else { return state }
+            let correlation = ReplayToolScope.Read(data).Within(turn?.Scope)
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.PendingToolCalls
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
-                for request in ProjectionField.Items(data, "toolRequests") {
+                let phase = if requests.Count > 1 { Object() } else { nil }
+                let occurrence = if turn != nil && !correlation.ConflictsWith(turn.Scope) { turn.Occurrence } else { nil }
+                for request in requests {
                     let id = ProjectionField.Text(request, "toolCallId")
                     if string.IsNullOrEmpty(id) {
-                        if replay { return state }
                         throw JsonException("Assistant tool call requires a non-empty ID.")
                     }
                     let details = if calls.Count < metadata.Count { metadata[calls.Count] } else { default(JsonElement) }
                     let call = ReadCall(request, details, id)
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
-                    index = ToolCompletionMatching.Issue(index, call, turnId)
+                    index = ToolCompletionMatching.Issue(index, call, correlation.TurnId, correlation.InteractionId, phase, occurrence)
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
                     let refusal = ProjectionField.Text(data, "refusal")
@@ -238,7 +270,7 @@ internal class ConversationReducer {
                 ReasoningWireField: ProjectionField.Text(data, "reasoningWireField"), Citations: ProjectionField.Get(data, "citations"),
                 OutputTokens: ProjectionField.Int(data, "outputTokens"),
                 GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
-            let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
+            let nextTurn = if turn == nil || correlation.ConflictsWith(turn.Scope) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
             let chat = state.ChatMessages.Add(message)
@@ -299,9 +331,13 @@ internal class ConversationReducer {
             }
             let key = ToolPairKey(id, caller?.CallerId)
             if state.PendingToolCalls.TryGetValue(key, out let pending) {
+                let correlation = ReplayToolScope.Read(data)
+                let rejected = state.RejectedTools
+                if rejected?.CanAccept(key, correlation) == false { return state }
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id, Caller: caller)
                 let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
-                    ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, state.ChatMessages)
+                    correlation.TurnId, ProjectionField.Flag(data, "success") == true, state.ChatMessages,
+                    correlation.InteractionId, strict: rejected?.HasRejected(key) == true)
                 if object.ReferenceEquals(remaining, pending) { return state }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
                 let index = if remaining.Groups.IsEmpty && remaining.SuppressedTurns.IsEmpty { state.PendingToolCalls.Remove(key) }

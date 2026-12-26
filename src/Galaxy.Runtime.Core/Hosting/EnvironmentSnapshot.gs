@@ -40,10 +40,11 @@ internal class EnvironmentSnapshot {
             return ReadInherited(name, read, windows)
         }
 
-        internal func ReadInherited(name string, read Func[string, string?], windows bool) string? {
+        internal func ReadInherited(name string, read Func[string, string?], windows bool,
+                                    keepReplacementCharacter bool = false) string? {
             if let value = read(name) {
                 // .NET can replace malformed native UTF-8 before exposing a Unix environment value.
-                if (windows || !value.Contains('\uFFFD')) && Valid(value) { return value }
+                if (windows || keepReplacementCharacter || !value.Contains('\uFFFD')) && Valid(value) { return value }
             }
             return nil
         }

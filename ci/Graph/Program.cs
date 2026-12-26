@@ -49,6 +49,12 @@ static void Evaluate(string root, string manifest, string destination)
         {
             var project = node.ProjectInstance;
             var path = Relative(project.FullPath);
+            foreach (var import in project.ImportPaths)
+            {
+                var local = Path.GetRelativePath(root, import);
+                if (!local.StartsWith("../", StringComparison.Ordinal) && !Path.IsPathRooted(local))
+                    result.Add("import\t" + Relative(import));
+            }
             if (project.GetPropertyValue("IsTestProject") == "true")
                 result.Add("test\t" + path);
             foreach (var reference in node.ProjectReferences)

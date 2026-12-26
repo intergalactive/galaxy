@@ -1,0 +1,27 @@
+{
+  "testCoverage": {
+    "07a-U031": [
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.MatchesRawGolden",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.PrimaryOrdersNoticesAndRemindersAndTrimsWholeTemplate"
+    ],
+    "18-U023": [
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.PrecedingBatchCombinesPreparedTextWithoutPerTurnContext",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy"
+    ],
+    "18-U029": [
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.MatchesRawGolden",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.PrimaryOrdersNoticesAndRemindersAndTrimsWholeTemplate"
+    ],
+    "18-U031": [
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.CrossShareSelectionPreservesExtendedUncPath",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.OverlongSelectionPathDoesNotAbortThePrompt",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.SelectionUsesFirstAttachmentAndCwdRelativePaths",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.UnixSelectionDoesNotTreatDifferentCaseAsTheSameDirectory"
+    ],
+    "18-U032": [
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.MatchesRawGolden",
+      "xunit:Galaxy.Base.Tests.UserMessageTemplateTests.SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy"
+    ]
+  }
+}

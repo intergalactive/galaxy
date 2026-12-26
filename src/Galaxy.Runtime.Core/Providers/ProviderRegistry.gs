@@ -10,7 +10,7 @@ import System.Threading
 internal data class ProviderKey(Id string, Kind ProviderKind)
 
 internal sealed class ProviderInstance(id string, config ProviderConfiguration, sessionModel string? = nil,
-                                       named bool = true) {
+                                       named bool = true, rows ImmutableArray[NamedModelRow] = default(ImmutableArray[NamedModelRow])) {
     shared {
         internal func Single(config ProviderConfiguration, sessionModel string? = nil) ProviderInstance ->
             ProviderInstance(config.Type, config, sessionModel, named: false)
@@ -20,6 +20,7 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
     internal let Configuration ProviderConfiguration = config
     internal let SessionModel string? = sessionModel
     internal let Named bool = named
+    internal let Rows ImmutableArray[NamedModelRow] = rows
 
     internal func ResolveBaseUrl() Uri -> Uri(config.BaseUrl)
 
@@ -32,6 +33,20 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
             config.CatalogModel(Key.Id, model, ordering, Named, catalog, admission)
         }
         else { nil }
+
+    internal func CatalogRow(row NamedModelRow, ordering int32, catalog ModelCatalog,
+                             admission NetworkAdmission?) CataloguedProviderModel ->
+        config.CatalogNamedModel(Key, row, ordering, catalog, admission)
+
+    internal func FindRow(selection ModelIdentity) NamedModelRow? {
+        if !Rows.IsDefaultOrEmpty {
+            let selected = selection.CatalogSelectionId ?? selection.SelectionId
+            for row in Rows {
+                if selected == id + "/" + row.Id { return row }
+            }
+        }
+        return nil
+    }
 }
 
 internal sealed class ProviderRegistry : IDisposable {
@@ -73,6 +88,23 @@ internal sealed class ProviderRegistry : IDisposable {
     internal func ListModels(includeHidden bool = false) ImmutableArray[CataloguedProviderModel] ->
         CollectModels(picker: true, includeHidden: includeHidden)
 
+    internal prop HasProviders bool -> !ordered.IsEmpty
+
+    internal func SelectInitial(sessionModel string?, configModel string?) ModelSelectionResult {
+        let models = CollectModels(picker: false)
+        let first = ImmutableArray.CreateBuilder[ModelIdentity]()
+        var credential = false
+        for provider in ordered { credential = credential || provider.Configuration.HasCredential }
+        for model in models {
+            if model.Entry.ModelProviderOrdering == 0 && model.Executable && !model.SubagentOnly && !model.Excluded {
+                first.Add(model.Identity)
+            }
+        }
+        return ModelSelection.Resolve(catalog ?? ModelCatalog.BuiltIn, HasProviders, sessionModel: sessionModel,
+            configModel: configModel, availableModels: models, firstProviderConfigured: first.ToImmutable(),
+            hasUsableCredential: credential, namedRegistry: this)
+    }
+
     internal func UnreachableProviders() ImmutableArray[string] {
         let result = ImmutableArray.CreateBuilder[string]()
         for provider in ordered {
@@ -85,19 +117,39 @@ internal sealed class ProviderRegistry : IDisposable {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
         let models = ImmutableArray.CreateBuilder[CataloguedProviderModel]()
         for i in 0 ... ordered.Length {
-            if let model = ordered[i].CatalogModel(i, catalog ?? ModelCatalog.BuiltIn, admission) {
-                if !picker || (!model.SubagentOnly && !model.Excluded && (includeHidden || model.Entry.ModelPickerEnabled != false)) {
-                    models.Add(model)
+            let provider = ordered[i]
+            let actualCatalog = catalog ?? ModelCatalog.BuiltIn
+            if !provider.Rows.IsDefaultOrEmpty {
+                for row in provider.Rows {
+                    let model = provider.CatalogRow(row, i, actualCatalog, admission)
+                    if Visible(model, picker, includeHidden) { models.Add(model) }
                 }
+            } else if let model = provider.CatalogModel(i, actualCatalog, admission) {
+                if Visible(model, picker, includeHidden) { models.Add(model) }
             }
         }
         return models.ToImmutable()
     }
 
     internal func ResolveModel(id string) CataloguedProviderModel? {
-        let model = ModelCatalogSynthesis.Select(CollectModels(picker: false), id, namedProviders, catalog ?? ModelCatalog.BuiltIn)
+        let model = FindModel(CollectModels(picker: false), id)
         return if model != nil && model.Executable && !model.SubagentOnly { model } else { nil }
     }
+
+    internal func FindModel(models ImmutableArray[CataloguedProviderModel], id string) CataloguedProviderModel? ->
+        ModelCatalogSynthesis.Select(models, id, namedProviders, catalog ?? ModelCatalog.BuiltIn)
+
+    internal func CatalogOutputLimit(provider ProviderInstance, selection ModelIdentity, row NamedModelRow?) int64? {
+        let actualCatalog = catalog ?? ModelCatalog.BuiltIn
+        let entry = if row != nil { provider.CatalogRow(row, 0, actualCatalog, admission).Entry }
+                    else if provider.Rows.IsDefaultOrEmpty { provider.CatalogModel(0, actualCatalog, admission)?.Entry }
+                    else { nil }
+        if entry == nil || entry.Id != (selection.CatalogSelectionId ?? selection.SelectionId) { return nil }
+        return entry.Capabilities?.Limits?.MaxOutputTokens
+    }
+
+    private func Visible(model CataloguedProviderModel, picker bool, includeHidden bool) bool ->
+        !picker || (!model.SubagentOnly && !model.Excluded && (includeHidden || model.Entry.ModelPickerEnabled != false))
 
     public func Dispose() {
         if Interlocked.Exchange(ref disposed, 1) != 0 { return }

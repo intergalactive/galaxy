@@ -1,0 +1,21 @@
+{
+  "otherSections": ["16 §19b"],
+  "testCoverage": {
+    "16a-U029@P03": [
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.OnlyExplicitOptionsAndProtocolDefaultsAreSent",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.RetainsOnlySuppliedResupplyFieldsAndIsolatedCopies",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.RoundTripsCallerConfigurationThroughGeneratedDtos",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.WholeSessionProviderRequiresAnExplicitNonBlankModel"
+    ],
+    "16a-U030@P03": [
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.ProviderRejectsInvalidCoreSettings",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.ProviderValidatesCommandLimitsAndHeadersWithoutEchoingTheirContents",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.ReplaceRequiresContentButAcceptsAnExplicitEmptyString",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.RoundTripsCallerConfigurationThroughGeneratedDtos",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.RoundTripsSystemMessageBlocksWithoutFlatteningMetadata"
+    ],
+    "16b-U054": [
+      "xunit:Galaxy.Sdk.Tests.SdkSessionConfigurationTests.WireSpellingGoldenDoesNotPromoteNestedNamesToCreateFields"
+    ]
+  }
+}

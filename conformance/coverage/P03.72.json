@@ -1,0 +1,12 @@
+{
+  "02-U040": [
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.ModelRpcsAdvertiseTheirFeatureAndListPricedRowsInProviderOrder"
+  ],
+  "06-3-U005": [
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.ConfiguredLongContextLimitIsValidatedAndNeverComesFromPricing",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.CreateRejectsSingleAndNamedProvidersAndSessionRowsWin",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.DuplicateWithinOneFileIsARegistryError",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.GatedNamedProviderWarnsOnceAndSkipsItsModels",
+    "xunit:Galaxy.Base.Tests.Protocol.NamedProviderTests.SelectionSplitsOnlyAtAConfiguredProviderName"
+  ]
+}

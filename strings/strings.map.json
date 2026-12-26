@@ -497,6 +497,18 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
   },
+  "S06-024": {
+    "sliceId": "P03.72",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.NamedProviderTests",
+    "testMethod": "GatedNamedProviderWarnsOnceAndSkipsItsModels"
+  },
+  "S06-062": {
+    "sliceId": "P03.72",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.NamedProviderTests",
+    "testMethod": "GatedNamedProviderWarnsOnceAndSkipsItsModels"
+  },
   "S06-084": {
     "sliceId": "P03.39",
     "testAssembly": "Galaxy.Base.Tests",
@@ -622,6 +634,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.PersistenceTests",
     "testMethod": "NoNamedSourceUsesExactDiagnosticAndWritesNothing"
+  },
+  "S13-005": {
+    "sliceId": "P03.20",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "TlsVersionRejectionStopsTheRunWithATypedSessionError"
   },
   "S14-018": {
     "sliceId": "P24.25",

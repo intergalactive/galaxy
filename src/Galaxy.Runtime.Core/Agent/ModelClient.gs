@@ -90,6 +90,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         Failure(context, error.Data[typeof(TransportFailure)] as TransportFailure ?? TransportFailure.Classify(fallback))
 
     private func Failure(context TurnAttemptContext, error TransportFailure) ModelAttemptResult {
+        if error.Kind == TransportFailureKind.TlsVersionUnsupported {
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError(TlsVersionUnsupportedException.ErrorCode,
+                error.Message, transport: error), context.Continuation)
+        }
         if error.Kind == TransportFailureKind.Configuration {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("configuration_failure", error.Message), context.Continuation)
         }

@@ -1,5 +1,32 @@
 $ErrorActionPreference = 'Stop'
 
+function Write-CiPhase([string]$Name) {
+    if ($metricsPath) {
+        try {
+            $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Write-Host "ci-phase: $Name $timestamp"
+            Add-Content -LiteralPath $metricsPath -Encoding utf8 -Value "{`"phase`":`"$Name`",`"at`":$timestamp}"
+        } catch {
+            Write-Warning "Unable to record CI phase telemetry."
+        }
+    }
+}
+
+$metricsPath = $null
+if ($env:CI_METRICS -eq '1') {
+    try {
+        $null = New-Item -ItemType Directory -Force -Path 'artifacts/ci-metrics'
+        $metricsPath = 'artifacts/ci-metrics/phases.jsonl'
+        $packageCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+        $cache = if ((Test-Path -LiteralPath $packageCache) -and (Get-ChildItem -LiteralPath $packageCache | Select-Object -First 1)) { 'warm' } else { 'cold' }
+        Set-Content -LiteralPath $metricsPath -Encoding utf8 -Value "{`"cache`":`"$cache`"}"
+    } catch {
+        $metricsPath = $null
+        Write-Warning "Unable to initialize CI phase telemetry."
+    }
+}
+
+Write-CiPhase identity
 $TargetRid = $env:TARGET_RID
 if ([string]::IsNullOrWhiteSpace($TargetRid)) {
     throw "TARGET_RID environment variable is required."
@@ -56,6 +83,7 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($EffectiveVersion)) {
 Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | VersionPrefix: $VersionPrefix | Version: $EffectiveVersion | Commit: $CommitSha | CI Run: $CiRunId"
 
 if ($RunnerMode -eq "native") {
+    Write-CiPhase build
     Write-Host "==> Building Galaxy.slnx (Release)"
     dotnet build Galaxy.slnx -c Release `
         @MsbuildVersionArgs `
@@ -64,10 +92,12 @@ if ($RunnerMode -eq "native") {
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
+    Write-CiPhase catalog
     Write-Host "==> Verifying the interface string catalog and compiled test map"
     dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
     if ($LASTEXITCODE -ne 0) { throw "String catalog verification failed with exit code $LASTEXITCODE" }
 
+    Write-CiPhase test
     Write-Host "==> Running dotnet test Galaxy.slnx (Release)"
     Get-ChildItem -Path "test" -Directory | ForEach-Object {
         $tr = Join-Path $_.FullName "TestResults"
@@ -89,6 +119,7 @@ if ($RunnerMode -eq "native") {
         $env:GALAXY_EXPECTED_VERSION = $prevExpectedVersion
     }
 
+    if ($testExitCode -eq 0) { Write-CiPhase test_evidence } else { Write-CiPhase failed:test }
     $TrxOutDir = Join-Path "artifacts" (Join-Path "trx" $TargetRid)
     New-Item -ItemType Directory -Force -Path $TrxOutDir | Out-Null
 
@@ -119,6 +150,7 @@ if ($RunnerMode -eq "native") {
 
 if ($env:RUN_PUBLISH -ceq 'false') {
     Write-Host "==> Skipping executable publish and verification for $TargetRid."
+    Write-CiPhase done
     return
 }
 
@@ -140,6 +172,7 @@ function Publish-Executable {
     $aotOut = Join-Path $aotRoot "out\$AssemblyName"
     $r2rOut = Join-Path $r2rRoot "out\$AssemblyName"
 
+    Write-CiPhase "aot:$AssemblyName"
     Write-Host "==> Publishing $AssemblyName ($TargetRid, aot)"
     dotnet publish $ProjectPath -c Release -r $TargetRid `
         @MsbuildVersionArgs `
@@ -158,6 +191,7 @@ function Publish-Executable {
     if (-not (Test-Path $aotSrc)) { throw "Expected NativeAOT executable at $aotSrc" }
     Copy-Item -Path $aotSrc -Destination $aotDst -Force
 
+    Write-CiPhase "r2r:$AssemblyName"
     Write-Host "==> Publishing $AssemblyName ($TargetRid, r2r)"
     dotnet publish $ProjectPath -c Release -r $TargetRid `
         @MsbuildVersionArgs `
@@ -193,6 +227,7 @@ Publish-Executable -ProjectPath "src\galaxy-runtime\galaxy-runtime.gsproj" -Proj
 Publish-Executable -ProjectPath "src\Galaxy.Cli\Galaxy.Cli.gsproj" -ProjectDirName "Galaxy.Cli" -AssemblyName "galaxy"
 Publish-Executable -ProjectPath "tools\IdentityProbe\IdentityProbe.gsproj" -ProjectDirName "IdentityProbe" -AssemblyName "IdentityProbe"
 
+Write-CiPhase verify
 $outAot = Join-Path (Get-Location).Path "out\publish-aot-$TargetRid"
 $outR2r = Join-Path (Get-Location).Path "out\publish-r2r-$TargetRid"
 if (Test-Path $outAot) { Remove-Item -Recurse -Force $outAot }
@@ -315,3 +350,4 @@ if ($RunnerMode -eq "native") {
 }
 
 Write-Host "==> Completed $TargetRid ($RunnerMode) successfully."
+Write-CiPhase done

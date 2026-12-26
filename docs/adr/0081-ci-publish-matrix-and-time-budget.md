@@ -115,6 +115,16 @@ reaches the 30-minute ceiling during publish after its tests pass (for example
 [run 51658884329][linux-timeout]), so it joins the 45-minute group as a
 stopgap. Separating publish-form selection is tracked in #433.
 
+### Advisory timing and budgets
+
+Measure product phases and available test results on every running native
+leg before changing selection or setting enforcement thresholds. Publish
+attempt-specific timing artifacts, and keep reviewed aggregate history in
+the [CI budgets record](../ci-budgets.md). Group comparable first-attempt
+successes separately from cancellations, failures and retry work. Budgets
+are advisory; telemetry does not change `gate`, job ceilings, test selection
+or publish coverage.
+
 ### macOS ARM64 publish headroom
 
 Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,

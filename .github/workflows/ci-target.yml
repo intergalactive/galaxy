@@ -16,6 +16,9 @@ on:
       run_wire:
         type: boolean
         required: true
+      plan_reason:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -34,6 +37,7 @@ jobs:
     timeout-minutes: ${{ contains(fromJSON('["linux-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
     env:
       CI_JOB_TIMEOUT_MINUTES: ${{ contains(fromJSON('["linux-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
+      CI_METRICS: "1"
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
       # Product packages use a representative per OS/libc family on PRs.
       # The separate full-trim probe keeps its existing RID coverage.
@@ -43,13 +47,14 @@ jobs:
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
       GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     steps:
-      - name: Set advisory startup probe cutoff
-        if: ${{ github.event_name == 'pull_request' }}
+      - name: CI cohort (${{ inputs.plan_reason }}, ${{ env.CI_JOB_TIMEOUT_MINUTES }} min) and advisory cutoffs
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
         run: |
-          echo "STARTUP_PROBE_CUTOFF=$(( $(date +%s) + (CI_JOB_TIMEOUT_MINUTES - 7) * 60 ))" >> "$GITHUB_ENV"
+          now=$(date +%s)
+          echo "STARTUP_PROBE_CUTOFF=$((now + (CI_JOB_TIMEOUT_MINUTES - 7) * 60))" >> "$GITHUB_ENV"
+          echo "CI_METRICS_CUTOFF=$((now + (CI_JOB_TIMEOUT_MINUTES - 3) * 60))" >> "$GITHUB_ENV"
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -108,6 +113,7 @@ jobs:
             -e RUNNER_MODE="$RUNNER_MODE" \
             -e RUN_PUBLISH \
             -e RUN_CONNECTION_TOKEN_PROBE \
+            -e CI_METRICS \
             -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
@@ -283,4 +289,37 @@ jobs:
             artifacts/checkpoint-p02/wire.xml
           if-no-files-found: error
           overwrite: true
+          retention-days: 14
+
+      - name: Summarize advisory CI metrics
+        id: ci-metrics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          RID: ${{ fromJSON(inputs.target).rid }}
+          RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
+          PLAN_REASON: ${{ inputs.plan_reason }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cutoff="${CI_METRICS_CUTOFF:-0}"
+          if [[ ! "$cutoff" =~ ^[0-9]+$ ]] || (( $(date +%s) >= cutoff )); then
+            echo "Skipping telemetry upload to leave headroom before the product job deadline."
+            exit 0
+          fi
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" ci/ci_metrics.py "$RID"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload advisory CI metrics
+        if: ${{ !cancelled() && steps.ci-metrics.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-timing-${{ fromJSON(inputs.target).rid }}-attempt-${{ github.run_attempt }}
+          path: artifacts/ci-metrics/report.json
+          if-no-files-found: ignore
           retention-days: 14

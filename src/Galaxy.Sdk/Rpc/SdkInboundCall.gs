@@ -19,18 +19,32 @@ internal class SdkInboundCall {
     internal prop Key string { get; }
     internal prop Id JsonElement { get; }
     internal prop Method string { get; }
+    internal let Context SdkSessionInitialization.CallbackContext?
 
-    internal init(key string, id JsonElement, method string, report Action[SdkInboundCall, SdkCallbackReply]) {
+    internal init(key string, id JsonElement, method string, report Action[SdkInboundCall, SdkCallbackReply],
+                  context SdkSessionInitialization.CallbackContext?) {
         Key = key
         Id = id
         Method = method
+        Context = context
         this.report = report
     }
 
     internal func Start(dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?, parameters JsonElement?,
                         tryClaimStart Func[SdkInboundCall, bool], schedule Action[Func[Task]]?, timing SdkDispatchTiming?) {
-        if let scheduler = schedule { scheduler.Invoke(() -> InvokeAsync(dispatch, parameters, tryClaimStart, timing)) }
-        else { worker = Task.Run(() -> InvokeAsync(dispatch, parameters, tryClaimStart, timing)) }
+        let scopedDispatch = WithContext(dispatch)
+        if let scheduler = schedule { scheduler.Invoke(() -> InvokeAsync(scopedDispatch, parameters, tryClaimStart, timing)) }
+        else { worker = Task.Run(() -> InvokeAsync(scopedDispatch, parameters, tryClaimStart, timing)) }
+    }
+
+    private func WithContext(dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?)
+                             Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? {
+        guard let context = Context else { return dispatch }
+        if dispatch == nil { return nil }
+        return (method, parameters, token) -> {
+            using let callbackScope = context.Enter()
+            return dispatch.Invoke(method, parameters, token)
+        }
     }
 
     internal func Abandon() {

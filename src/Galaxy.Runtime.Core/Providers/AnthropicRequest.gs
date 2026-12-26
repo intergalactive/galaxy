@@ -22,25 +22,28 @@ internal shared class AnthropicRequest {
         "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
 
-    internal func ValidateExplicitHistory(request JsonElement, documents IReadOnlySet[string]?) {
-        if !HasManualThinking(request) { return }
+    internal func ValidateHistory(request JsonElement, options ProviderWireOptions) {
+        let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
+        if AnthropicThinkingRequest.Resolve(request, options, maximum).Type != "enabled" { return }
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
-            ValidateSignedToolResults(ConvertTurns(messages, documents), beforeRepair: true)
+            let turns = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
         }
     }
-
-    private func HasManualThinking(request JsonElement) bool ->
-        ProjectionField.Text(ProjectionField.Member(request, "thinking"), "type") == "enabled"
 
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
         let turns = List[AnthropicTurn]()
         let tools = ToolDefinitions(request)
-        let manualThinking = !options.AnthropicThinkingDisabled && HasManualThinking(request)
+        let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
+        let thinking = AnthropicThinkingRequest.Resolve(request, options, maximum)
+        let manual = thinking.Type == "enabled"
+        var dropManual = false
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
             let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            let manualThinking = manual && !LastAssistantToolUseLacksThinking(candidates)
             if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
             let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
             let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
@@ -52,8 +55,9 @@ internal shared class AnthropicRequest {
                     AddTurn(turns, candidate, cache, manualThinking)
                 }
             }
-            if manualThinking { ValidateSignedToolResults(turns) }
-            if manualThinking && turns.Count >= 3 {
+            dropManual = manual && LastAssistantToolUseLacksThinking(turns)
+            if manualThinking && !dropManual { ValidateSignedToolResults(turns) }
+            if manualThinking && !dropManual && turns.Count >= 3 {
                 let last = turns.Count - 1
                 if IsPlainAssistant(turns[last]) && turns[last - 1].ToolResults && HasSignedToolCall(turns[last - 2]) {
                     throw ProviderHttpConfigurationException(
@@ -65,17 +69,7 @@ internal shared class AnthropicRequest {
         return Build(writer -> {
             writer.WriteStartObject()
             Copy(writer, request, "model")
-            let requested = ProjectionField.Member(request, "max_tokens")
-            let cap = options.MaxOutputTokens
-            if requested.ValueKind == JsonValueKind.Number {
-                if cap != nil && requested.TryGetDouble(out let count) && count >= cap {
-                    writer.WriteNumber("max_tokens", cap)
-                } else {
-                    Copy(writer, request, "max_tokens")
-                }
-            } else if cap != nil {
-                writer.WriteNumber("max_tokens", cap)
-            }
+            writer.WriteNumber("max_tokens", if manual { Math.Max(1025.0, maximum) } else { maximum })
             if system.Count != 0 {
                 writer.WritePropertyName("system")
                 WriteBlocks(writer, system)
@@ -94,23 +88,43 @@ internal shared class AnthropicRequest {
                 ProviderToolDefinitions.Write(writer, tools, ClientKind.Anthropic)
                 WriteToolChoice(writer, request)
             }
-            Copy(writer, request, "temperature")
-            Copy(writer, request, "thinking")
+            if thinking.Type is ("adaptive" or "enabled") { writer.WriteNumber("temperature", 1) }
+            else { Copy(writer, request, "temperature") }
+            if !dropManual {
+                thinking.Write(writer, options.AnthropicThinking, options.AnthropicBindingRejected, options.AnthropicBetas)
+            }
             let format = ProjectionField.Member(request, "response_format")
-            if ProjectionField.Text(format, "type") == "json_schema" {
-                let schema = ProjectionField.Member(ProjectionField.Member(format, "json_schema"), "schema")
-                if schema.ValueKind == JsonValueKind.Object {
-                    writer.WriteStartObject("output_config")
+            let schema = ProjectionField.Member(ProjectionField.Member(format, "json_schema"), "schema")
+            let structured = ProjectionField.Text(format, "type") == "json_schema" && schema.ValueKind == JsonValueKind.Object
+            if thinking.Effort != nil || structured {
+                writer.WriteStartObject("output_config")
+                if let effort = thinking.Effort { writer.WriteString("effort", effort) }
+                if structured {
                     writer.WriteStartObject("format")
                     writer.WriteString("type", "json_schema")
                     writer.WritePropertyName("schema")
                     ModelVisibleJson.Write(writer, schema, stripPrivate: false)
                     writer.WriteEndObject()
-                    writer.WriteEndObject()
                 }
+                writer.WriteEndObject()
             }
             writer.WriteEndObject()
         })
+    }
+
+    private func LastAssistantToolUseLacksThinking(turns List[AnthropicTurn]) bool {
+        var index = turns.Count
+        while index > 0 {
+            index--
+            let turn = turns[index]
+            if turn.Role != MessageRole.Assistant { continue }
+            if ProjectionField.Text(turn.Blocks[0], "type") is ("thinking" or "redacted_thinking") { return false }
+            for block in turn.Blocks {
+                if ProjectionField.Text(block, "type") == "tool_use" { return true }
+            }
+            return false
+        }
+        return false
     }
 
     internal func HasInlineSystem(wire JsonElement) bool -> InlineSystemIndices(wire).Length != 0

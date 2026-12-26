@@ -87,6 +87,11 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
     internal func Finish() AnthropicStreamResult {
         if !stopped { throw JsonException("Anthropic stream produced no assistant message: missing message_stop.") }
+        // Validate the whole response before repairing any tools, including valid siblings.
+        for block in blocks {
+            if block.Kind == "tool_use" && block.Tool == nil { throw MissingToolCallIdException() }
+        }
+        for block in blocks { PrepareTool(block) }
         return AnthropicResponse.Normalize(message, blocks, usage, stopReason, stopSequence, stopDetails, inputTransformations, refusal)
     }
 
@@ -162,6 +167,20 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
     private func CloseBlock(block AnthropicStreamBlock) IReadOnlyList[StreamingChunk] {
         block.Closed = true
+        let tail = block.FlushText()
+        if block.Kind == "text" && tail != "" {
+            return []StreamingChunk{Visible(tail, false, false)}
+        }
+        if block.Kind == "thinking" {
+            let text = block.Text.ToString()
+            block.Interruption = text == AnthropicThinkingPolicy.InterruptionSentinel
+            let remaining = if block.ShowingThinking { tail } else { text }
+            if !block.Interruption && remaining != "" { return []StreamingChunk{DisplayThinking(remaining, false)} }
+        }
+        return Array.Empty[StreamingChunk]()
+    }
+
+    private func PrepareTool(block AnthropicStreamBlock) {
         if let tool = block.Tool {
             let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
             let missing = tool.Input.Name == ""
@@ -188,17 +207,6 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 block.ServerInput = function.Arguments
             }
         }
-        let tail = block.FlushText()
-        if block.Kind == "text" && tail != "" {
-            return []StreamingChunk{Visible(tail, false, false)}
-        }
-        if block.Kind == "thinking" {
-            let text = block.Text.ToString()
-            block.Interruption = text == AnthropicThinkingPolicy.InterruptionSentinel
-            let remaining = if block.ShowingThinking { tail } else { text }
-            if !block.Interruption && remaining != "" { return []StreamingChunk{DisplayThinking(remaining, false)} }
-        }
-        return Array.Empty[StreamingChunk]()
     }
 
     private func RedactDiagnostic(raw string) string {
@@ -254,12 +262,13 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal let Citations List[JsonElement] = List[JsonElement]()
     internal let Tool ToolCall? = if AnthropicResponse.StringValue(raw, "type") == "tool_use" {
         let id = AnthropicResponse.StringValue(raw, "id")
-        if string.IsNullOrEmpty(id) { throw JsonException("Invalid Anthropic tool call ID.") }
-        let name = if let value = AnthropicResponse.Property(raw, "name") {
-            if value.ValueKind != JsonValueKind.String { throw JsonException("Invalid Anthropic tool name.") }
-            value.GetString()!!
-        } else { "" }
-        ToolCall(id, FunctionInput(name, "{}"))
+        if string.IsNullOrEmpty(id) { nil } else {
+            let name = if let value = AnthropicResponse.Property(raw, "name") {
+                if value.ValueKind != JsonValueKind.String { throw JsonException("Invalid Anthropic tool name.") }
+                value.GetString()!!
+            } else { "" }
+            ToolCall(id, FunctionInput(name, "{}"))
+        }
     } else { nil }
     internal var Checked CheckedToolCall?
     internal var ServerInput string?

@@ -1,0 +1,26 @@
+{
+  "preamble": {
+    "sliceId": "P03.50",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.SystemPromptAssemblerTests",
+    "testMethod": "PreambleIdentifiesOnlyGalaxy"
+  },
+  "interaction_mode.interactive": {
+    "sliceId": "P03.50",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.SystemPromptAssemblerTests",
+    "testMethod": "InteractiveModeDescribesTheTool"
+  },
+  "interaction_mode.non_interactive": {
+    "sliceId": "P03.50",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.SystemPromptAssemblerTests",
+    "testMethod": "NonInteractiveModeExplainsHowToProceed"
+  },
+  "task_instructions": {
+    "sliceId": "P03.50",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.SystemPromptAssemblerTests",
+    "testMethod": "TaskInstructionsDescribeTheJob"
+  }
+}

@@ -36,6 +36,7 @@ public class OsAttributeTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func OsAttributeWithoutSkipReason_FailsCompilation() Task {
         let root = RepoPaths.FindRepoRoot()
         let fixtureProject = Path.Combine(

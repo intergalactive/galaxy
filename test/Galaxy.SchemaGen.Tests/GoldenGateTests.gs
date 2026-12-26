@@ -127,6 +127,7 @@ public class GoldenGateTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func RegeneratingTwiceViaCliIsByteIdentical() Task {
         using let temp = TestTempDirectory("golden-cli")
         let first = temp.ChildPath("first")

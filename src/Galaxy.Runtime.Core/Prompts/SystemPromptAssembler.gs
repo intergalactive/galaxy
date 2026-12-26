@@ -38,8 +38,9 @@ internal shared class SystemPromptAssembler {
     }
 
     private func AddIdentity(segments List[PromptSegment], input SystemPromptInput) {
-        Add(segments, "identity_preamble", nil, " ")
-        Add(segments, "interaction_mode", nil, "\n")
+        Add(segments, "identity_preamble", PromptStrings.Get(PromptStrings.Preamble), " ")
+        let interaction = if input.HasInteractiveMode { PromptStrings.Interactive } else { PromptStrings.NonInteractive }
+        Add(segments, "interaction_mode", PromptStrings.Get(interaction), "\n")
         Add(segments, "tone_and_style", nil, "\n\n")
         Add(segments, "search_and_delegation", nil, "\n\n")
         Add(segments, "tool_efficiency", nil, "\n\n")
@@ -58,7 +59,7 @@ internal shared class SystemPromptAssembler {
             // Reserve the opt-in block without emitting platform facts or instructions yet.
             Add(segments, "environment_context", Wrap("environment_context", ""), "\n\n")
         }
-        Add(segments, "identity_task_instructions", nil, "\n")
+        Add(segments, "identity_task_instructions", PromptStrings.Get(PromptStrings.TaskInstructions), "\n")
         if segments.Count > 0 {
             let index = segments.Count - 1
             let last = segments[index]

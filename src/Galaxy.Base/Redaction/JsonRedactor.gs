@@ -55,9 +55,9 @@ internal class JsonRedactor {
 
     internal func Redact(element JsonElement) string -> Encode(element, 0, nil)
 
-    internal func RedactStructure(element JsonElement) ReadOnlyMemory[byte] {
+    internal func RedactStructure(element JsonElement, trustedRootValue string?) ReadOnlyMemory[byte] {
         let output = ArrayBufferWriter[byte]()
-        WriteStructure(output, element)
+        WriteStructure(output, element, trustedRootValue: trustedRootValue)
         return output.WrittenMemory
     }
 
@@ -137,7 +137,7 @@ internal class JsonRedactor {
     }
 
     private func WriteStructure(output ArrayBufferWriter[byte], element JsonElement, nesting int32 = 0,
-                                proxyValue bool = false) {
+                                proxyValue bool = false, trustedRootValue string? = nil) {
         // Utf8JsonWriter cannot emit opaque property names. Write delimiters
         // directly so every child writes into the same buffer.
         if nesting >= Limits.MaxJsonNestingDepth && (element.ValueKind is JsonValueKind.Object or JsonValueKind.Array) {
@@ -151,8 +151,12 @@ internal class JsonRedactor {
                     if separator { WriteByte(output, uint8(',')) }
                     let name = WriteStructuralName(output, field)
                     WriteByte(output, uint8(':'))
-                    WriteStructure(output, field.Value, nesting + 1,
-                        name != nil && logFields && ProxyLogRedaction.IsProxyField(name))
+                    if trustedRootValue != nil && name == trustedRootValue {
+                        output.Write(JsonMarshal.GetRawUtf8Value(field.Value))
+                    } else {
+                        WriteStructure(output, field.Value, nesting + 1,
+                            name != nil && logFields && ProxyLogRedaction.IsProxyField(name))
+                    }
                     separator = true
                 }
                 WriteByte(output, uint8('}'))

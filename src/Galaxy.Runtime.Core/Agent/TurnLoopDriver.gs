@@ -4,6 +4,7 @@ import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -43,7 +44,8 @@ internal abstract class QueueDrainResult {
     }
 }
 
-internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider) {
+internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
+                                    promptInputs Func[TurnRunWork, PromptCapture]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -63,6 +65,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     })
     private var draining int32
     internal var BeforeFinishAttemptForTest Action[AttemptOutcome]? = nil
+    private let promptCache PreparedPromptCache = PreparedPromptCache()
 
     internal func TryEnqueue(work TurnRunWork) bool -> queue.Writer.TryWrite(work)
     internal func StopAccepting() { let _ = queue.Writer.TryComplete() }
@@ -128,9 +131,19 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var number = work.Config.FirstTurn
         var state = work.Continuation
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
+        let captured = promptInputs?.Invoke(work)
+        var prompt PreparedPromptContext? = nil
+        if captured != nil {
+            let publication = PromptPublication(promptCache, captured, work.InteractionId)
+            let recorded = await writer.EmitPromptAsync(publication, work.AgentId).ConfigureAwait(false)
+            let prepared = publication.Prepared!!
+            let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
+            prompt = if published == prepared.SystemMessage { prepared } else { prepared with { SystemMessage = published } }
+        }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
-            let context = TurnAttemptContext(id, work.Config, state, phase, conversation, CallId: Guid.NewGuid().ToString("N"))
+            let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
+                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

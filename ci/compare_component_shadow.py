@@ -147,6 +147,7 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 and (job["conclusion"] != "cancelled" or any(
                     step.get("started_at") and step["conclusion"] != "skipped" for step in job["steps"]))}
     gaps, missed, suite_hits = [], set(), Counter()
+    missed_details = set()
     if plan["reason"] in UNUSABLE_POLICIES:
         gaps.append(f"shadow policy: {plan['reason']}")
     conclusion = run["conclusion"]
@@ -173,7 +174,8 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
             gaps.append(f"{rid}: job cancelled without a confirmed timeout")
             if any(steps.get(name) == "failure" for name in PRODUCT_STEPS | PUBLISH_ARTIFACT_STEPS):
                 confirmed = "failure"
-        if confirmed and rid not in chosen_rids:
+        omitted_rid = rid not in chosen_rids
+        if confirmed and omitted_rid:
             missed.add(f"{rid}: {confirmed}")
         for prefix, step in REPORT_STEPS.items():
             if steps.get(step) == "success":
@@ -198,8 +200,13 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 gaps.append(f"{rid}: empty, duplicate or unrecognized suite evidence")
                 continue
             identified.add(name)
-            if suite["failed"] and (rid not in chosen_rids or name not in chosen_suites):
-                missed.add(f"{rid}/{name}: {suite['failed']} failed")
+            if suite["failed"]:
+                detail = f"{rid}/{name}: {suite['failed']} failed"
+                if omitted_rid:
+                    missed.add(f"{rid}: {confirmed or 'suite failure'}")
+                    missed_details.add(detail)
+                elif name not in chosen_suites:
+                    missed.add(detail)
             if suite["cases"] < 1 or suite["other"] or suite["passed"] + suite["failed"] == 0:
                 gaps.append(f"{rid}: empty, duplicate or unrecognized suite evidence")
                 continue
@@ -252,24 +259,36 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
             "actual_publish_forms": published,
             "candidate_suites": plan["suites"], "observed_suite_hits": dict(suite_hits),
             "expected_reports": plan["reports"], "observed_reports": sorted(seen_reports),
-            "omissions": omissions, "missed": sorted(missed), "gaps": sorted(set(gaps))}
+            "omissions": omissions, "missed": sorted(missed), "missed_details": sorted(missed_details),
+            "gaps": sorted(set(gaps))}
 
 
 def summarize(plans, rows):
-    cohorts = defaultdict(lambda: {"hits": Counter(), "selected": Counter(), "qualifying": set(),
-                                   "missed": 0, "retry_missed": 0})
+    def totals():
+        return {"qualifying": set(), "missed": 0, "retry_missed": 0}
+
+    def rollout(values):
+        return {"qualifying_full_prs": len(values["qualifying"]), "missed_failures": values["missed"],
+                "retry_missed_failures": values["retry_missed"]}
+
+    cohorts = defaultdict(lambda: {**totals(), "hits": Counter(), "selected": Counter(),
+                                   "by_candidate": defaultdict(totals)})
     for plan, row in zip(plans, rows):
         cohort = cohorts[row["policy"]]
         if row["reason"] in UNUSABLE_POLICIES:
             continue
+        candidate = cohort["by_candidate"][row["reason"]]
         if row["attempt"] != 1:
             cohort["retry_missed"] += len(row["missed"])
+            candidate["retry_missed"] += len(row["missed"])
             continue
         cohort["missed"] += len(row["missed"])
+        candidate["missed"] += len(row["missed"])
         if not row["full_matrix"] or row["conclusion"] not in ("success", "failure"):
             continue
         if not row["gaps"] and any(row["omissions"].values()):
             cohort["qualifying"].add(row["pr"])
+            candidate["qualifying"].add(row["pr"])
         components = plan.get("without_full_label", plan)["components"]
         cohort["hits"].update(components.keys())
         cohort["selected"].update(name for name, why in components.items() if why != "outside-closure")
@@ -277,8 +296,9 @@ def summarize(plans, rows):
         "missed_failures": sum(cohort["missed"] for cohort in cohorts.values()),
         "retry_missed_failures": sum(cohort["retry_missed"] for cohort in cohorts.values()),
         "per_policy": {
-            digest: {"qualifying_full_prs": len(cohort["qualifying"]), "missed_failures": cohort["missed"],
-                     "retry_missed_failures": cohort["retry_missed"],
+            digest: {**rollout(cohort),
+                     "by_candidate": {name: rollout(candidate) for name, candidate in
+                                      sorted(cohort["by_candidate"].items())},
                      "component_hits": {name: {"selected": cohort["selected"][name],
                                                "full_samples": cohort["hits"][name],
                                                "selection_rate": round(cohort["selected"][name] / cohort["hits"][name], 4)}

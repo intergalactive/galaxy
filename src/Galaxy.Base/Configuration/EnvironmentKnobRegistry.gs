@@ -187,7 +187,11 @@ public class EnvironmentKnobRegistry {
             EnvironmentKnobDefinition("GALAXY_BASH_PATH", "unset", "Override the agent Bash executable."),
             EnvironmentKnobDefinition("USE_BUILTIN_RIPGREP", "true", "Append the bundled ripgrep directory to shell PATH."),
             EnvironmentKnobDefinition("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", "20480", "Default tool output spill threshold in bytes."),
-            EnvironmentKnobDefinition("GALAXY_KEEP_TEMP_FILES", "off", "Keep temporary tool output after session close.")
+            EnvironmentKnobDefinition("GALAXY_KEEP_TEMP_FILES", "off", "Keep temporary tool output after session close."),
+            EnvironmentKnobDefinition("PATH", "unset", "Executable search path for prepared prompt context."),
+            EnvironmentKnobDefinition("HOME", "unset", "Unix home directory for prepared prompt context."),
+            EnvironmentKnobDefinition("USERPROFILE", "unset", "Windows home directory for prepared prompt context."),
+            EnvironmentKnobDefinition("GH_HOST", "unset", "GitHub CLI host for prepared prompt context.")
         }
 
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(

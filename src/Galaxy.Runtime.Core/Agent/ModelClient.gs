@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Network
 import Galaxy.Base.Tokens
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Globalization
@@ -14,7 +15,8 @@ import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
                                        Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil,
-                                       CallId string? = nil) {
+                                       CallId string? = nil, PreparedPrompt PreparedPromptContext? = nil,
+                                       BoundModel ModelIdentity? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -33,11 +35,21 @@ internal interface IProviderStreamReader {
 internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, ProviderTurn],
                                           request Func[TurnAttemptContext, JsonElement],
                                           reader IProviderStreamReader) : IModelClient {
+    internal convenience init(fetch EngineFetch, providers ProviderRegistry,
+                              createConverter Func[string, IProviderConverter?],
+                              request Func[TurnAttemptContext, JsonElement], reader IProviderStreamReader) {
+        init((context TurnAttemptContext) -> fetch.CreateProviderTurn(providers, context.BoundModel ??
+            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter), request, reader)
+    }
+
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                    httpToken CancellationToken, dispatch RequestWriteMarker? = nil) Task[ModelAttemptResult] {
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
+            if context.BoundModel != nil && context.BoundModel != turn.Model {
+                throw ProviderHttpConfigurationException("The provider turn does not match the run's bound model.")
+            }
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation)
             let attempt = turn.PrepareAttempt(canonicalRequest, allowInlineSystem: context.AllowInlineSystem, logicalCallId: context.CallId)
             let warmup = O200kTokenizer.WarmUp()

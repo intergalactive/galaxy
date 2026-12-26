@@ -1007,9 +1007,10 @@ public class QueueDrainerTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func PartialClearReplaysSurvivorScanAfterBlockingAborts(thirdAbort bool) Task {
+    @InlineData("none")
+    @InlineData("driver")
+    @InlineData("retirement")
+    public async func PartialClearReplaysSurvivorScanAfterBlockingAborts(thirdAbortAt string) Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
         let stopping = await fixture.Queue.EnqueueResumePendingAsync()
@@ -1020,19 +1021,28 @@ public class QueueDrainerTests {
         let third = DrainAbortRequest()
         let scanningSurvivors = Gate()
         let secondRequested = Gate()
-        let survivorReserved = Gate()
+        let readyForThirdAbort = Gate()
         let thirdRequested = Gate()
         let attempted = List[DrainAbortRequest]()
         let processed = List[int64]()
         var pending = DrainStop.None
         var scans = 0
         var survivorAttempts = 0
+        let thirdAbort = thirdAbortAt != "none"
         fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
             AwaitAbortCleanup: (token CancellationToken) -> {
                 scans++
                 if scans != 2 { return Task.CompletedTask }
                 scanningSurvivors.SetResult()
                 return secondRequested.Task.WaitAsync(token)
+            },
+            Retire: async (_ int64?, token CancellationToken) -> {
+                if thirdAbortAt == "retirement" && survivorAttempts == 1 {
+                    Assert.True(await fixture.Queue.HasQueuedFifoAsync(token))
+                    readyForThirdAbort.SetResult()
+                    await thirdRequested.Task.WaitAsync(token)
+                }
+                return false
             },
             PendingStop: () -> pending,
             AbortAftermath: (request DrainAbortRequest, _ CancellationToken) -> {
@@ -1049,9 +1059,11 @@ public class QueueDrainerTests {
             }
             survivorAttempts++
             if thirdAbort && survivorAttempts == 1 {
-                survivorReserved.SetResult()
-                await thirdRequested.Task.WaitAsync(token)
-                Assert.Same(third, pending.AbortRequest)
+                if thirdAbortAt == "driver" {
+                    readyForThirdAbort.SetResult()
+                    await thirdRequested.Task.WaitAsync(token)
+                    Assert.Same(third, pending.AbortRequest)
+                }
                 return DrainStep.NotProcessed()
             }
             processed.Add(work.Item.Order)
@@ -1063,7 +1075,7 @@ public class QueueDrainerTests {
         pending = DrainStop(second)
         secondRequested.SetResult()
         if thirdAbort {
-            await survivorReserved.Task.WaitAsync(timeout)
+            await readyForThirdAbort.Task.WaitAsync(timeout)
             pending = DrainStop(third)
             thirdRequested.SetResult()
         }

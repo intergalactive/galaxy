@@ -493,8 +493,9 @@ internal sealed class SessionQueueDrainer {
             hasQueuedFifo = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
         }
         let recheck = !result.Halted || result.Declined || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
+        let scanStopped = if result.Declined { initialStop.IsPending } else { result.Stop.IsPending && !result.Halted }
         return CycleResult(recheck, hasQueuedFifo && !result.PartialClear, result.ClearedThrough, retirementFailure,
-            ScanStopped: !idleOnly && result.Stop.IsPending && (!result.Halted || result.Declined), Declined: result.Declined,
+            ScanStopped: !idleOnly && scanStopped, Declined: result.Declined,
             PauseBlocked: result.PauseBlocked, RestartSurvivors: hasQueuedFifo && result.PartialClear)
     }
 

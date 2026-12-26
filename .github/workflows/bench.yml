@@ -84,9 +84,11 @@ jobs:
     concurrency:
       group: scheduled-failure-benchmarks
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     steps:
       - uses: actions/checkout@v4

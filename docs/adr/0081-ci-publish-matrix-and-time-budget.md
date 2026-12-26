@@ -133,6 +133,13 @@ minutes. In #504, 16 successful Mac PR legs took 20–29 minutes and six
 legs hit the 30-minute ceiling during ReadyToRun publishing. This is a
 stopgap to avoid reruns, not a budget target or a publish policy change.
 
+### Linux musl x64 headroom
+
+Raise `linux-musl-x64` to 45 minutes for product CI after repeated 30-minute
+timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/actions/runs/51892389837).
+The longer ceiling avoids reruns without changing test or publish selection.
+`linux-arm64` and `win-arm64` retain their 30-minute ceilings.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

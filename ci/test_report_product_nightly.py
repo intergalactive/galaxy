@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from report_scheduled_failure import nightly_plan, publish_write
+from report_scheduled_failure import main, nightly_plan, publish_write, publish_writes, reconcile
 
 
 MAIN = "refs/heads/main"
@@ -79,6 +79,7 @@ class ProductNightlyTests(unittest.TestCase):
         self.trx = None
         self.comments = []
         self.api_errors = {}
+        self.annotations = {}
 
     def fake_gh(self, repo, path, *args, **kwargs):
         if path in self.api_errors:
@@ -97,15 +98,20 @@ class ProductNightlyTests(unittest.TestCase):
             return self.trx
         if path == "issues?state=all&labels=scheduled-failure&per_page=100":
             return json.dumps([self.issues])
-        if path == "issues/12/comments?per_page=100":
-            return json.dumps([self.comments])
+        if path in {"issues/12/comments?per_page=100", "issues/13/comments?per_page=100"}:
+            return json.dumps([self.comments if path.startswith("issues/12/") else []])
         if path.startswith("actions/jobs/") and path.endswith("/logs"):
             return self.logs.get(int(path.split("/")[2]), "")
+        if path.startswith("check-runs/") and "/annotations?" in path:
+            return json.dumps([self.annotations[int(path.split("/")[1])]])
         self.fail(f"Unexpected API call: {path}")
 
-    def plan(self, ref=MAIN):
+    def plan(self, ref=MAIN, product_result=None):
+        return self.plan_result(ref, product_result)[1]
+
+    def plan_result(self, ref=MAIN, product_result=None):
         with patch("report_scheduled_failure.gh", side_effect=self.fake_gh):
-            return nightly_plan("example/galaxy", self.current, ref)[1]
+            return nightly_plan("example/galaxy", self.current, ref, product_result)
 
     def open_issue(self, state="open", flaky=False):
         path, payload = self.plan()[0]
@@ -156,6 +162,148 @@ class ProductNightlyTests(unittest.TestCase):
         self.assertEqual(["issues/12/comments"], [path for path, _ in self.plan()])
         self.move(52, [job("linux-x64 (native)", "success"), job("gate", "failure", job_id=2)])
         self.assertEqual("issues", self.plan()[0][0])
+
+    def test_cancelled_nightly_timeout_is_p0_and_dedupes_without_trx(self):
+        leg = job("linux-x64 (native)", "cancelled",
+                  check_run_url="https://api.github.com/repos/example/galaxy/check-runs/1")
+        leg["steps"][0]["started_at"] = "2026-12-24T05:10:00Z"
+        self.current.update(status="completed", conclusion="cancelled")
+        self.jobs[(50, 1)] = [leg, job("gate", "cancelled", job_id=2)]
+        self.annotations[1] = [{"message": "The operation was canceled.", "path": ".github",
+                                "start_line": 1, "annotation_level": "failure"}]
+        self.assertEqual([], self.plan())
+        self.api_errors["actions/runs/50/artifacts?name=trx-linux-x64&per_page=100"] = AssertionError(
+            "timeout attribution should not query TRX")
+        self.annotations[1][0]["message"] = "The job has exceeded the maximum execution time of 30m0s"
+        payload = self.open_issue()
+        self.assertEqual(["scheduled-failure", "bug", "P0"], payload["labels"])
+        self.assertIn("Failed timeout:", payload["body"])
+        self.assertIn("maximum execution time", payload["body"])
+        self.assertEqual([], self.plan())
+
+    def test_red_gate_is_reported_when_upstream_has_no_attributable_failure(self):
+        self.move(51, [job("linux-x64 (native)", "cancelled"), job("OS coverage", "skipped", job_id=2),
+                       job("gate", "failure", job_id=3, step="Verify product checks")])
+        [(_, payload)] = self.plan()
+        self.assertIn("Leg: gate", payload["body"])
+        self.assertIn("P0", payload["labels"])
+
+    def test_unattributed_red_nightly_is_reported_but_green_product_is_not(self):
+        self.current.update(status="completed", conclusion="failure")
+        self.jobs[(50, 1)] = [{"name": "Report product nightly", "conclusion": "failure"}]
+        [(_, payload)] = self.plan()
+        self.assertIn("Unattributed product failure", payload["body"])
+        self.assertEqual("P0", payload["labels"][-1])
+        self.jobs[(50, 1)].append(job("gate", "success"))
+        self.assertEqual([], self.plan())
+
+    def test_watchdog_labels_a_reporter_only_failure_as_p1_not_product_p0(self):
+        repository = {"full_name": "example/galaxy"}
+        self.current.update(status="completed", conclusion="failure", repository=repository,
+                            head_repository=repository, path=".github/workflows/nightly-ci.yml")
+        self.jobs[(50, 1)] = [job("gate", "success"), {"name": "Report product nightly", "conclusion": "failure"}]
+
+        def fake(repo, path, *args):
+            if path == "actions/runs/50":
+                return json.dumps(self.current)
+            if path.startswith("actions/workflows/42/runs?"):
+                return json.dumps([{"workflow_runs": []}] if "--slurp" in args else {"workflow_runs": []})
+            return self.fake_gh(repo, path, *args)
+
+        with patch("report_scheduled_failure.gh", side_effect=fake):
+            _, [(path, payload)], failed = reconcile("example/galaxy", 50, 1, MAIN)
+            self.assertFalse(failed)
+        self.assertEqual("issues", path)
+        self.assertIn("Scheduled failure reporter", payload["title"])
+        self.assertEqual(["scheduled-failure", "bug", "P1"], payload["labels"])
+
+    def test_watchdog_reports_reporter_timeout_even_when_recovery_also_writes(self):
+        self.open_issue()
+        self.move(51, [job("linux-x64 (native)", "success"), job("gate", "success", job_id=4),
+                       {"id": 5, "name": "Report product nightly", "conclusion": "cancelled",
+                        "check_run_url": "https://api.github.com/repos/example/galaxy/check-runs/5"}])
+        repository = {"full_name": "example/galaxy"}
+        self.current.update(status="completed", conclusion="failure", repository=repository,
+                            head_repository=repository, path=".github/workflows/nightly-ci.yml")
+        self.annotations[5] = [{"message": "The job has exceeded the maximum execution time of 5m0s",
+                                "path": ".github", "start_line": 1, "annotation_level": "failure"}]
+
+        def fake(repo, path, *args):
+            if path == "actions/runs/51":
+                return json.dumps(self.current)
+            if path.startswith("actions/workflows/42/runs?") and "--slurp" in args:
+                return json.dumps([{"workflow_runs": []}])
+            return self.fake_gh(repo, path, *args)
+
+        with patch("report_scheduled_failure.gh", side_effect=fake):
+            _, writes, failed = reconcile("example/galaxy", 51, 1, MAIN)
+            self.assertFalse(failed)
+            self.assertEqual(["issues", "issues/12/comments", "issues/12"], [path for path, _ in writes])
+            self.assertIn("<!-- galaxy-sched-attempt:51:1:5 -->", writes[0][1]["body"])
+            self.assertIn("execution time of 5m0s", writes[0][1]["body"])
+            self.assertEqual(["scheduled-failure", "bug", "P1"], writes[0][1]["labels"])
+            self.current["conclusion"] = "cancelled"
+            self.assertEqual(["issues"], [path for path, _ in reconcile("example/galaxy", 51, 1, MAIN)[1]])
+
+    def test_watchdog_publishes_p1_even_when_recovery_write_fails_and_dedupes_retry(self):
+        self.open_issue()
+        self.move(51, [job("linux-x64 (native)", "success"), job("gate", "success", job_id=4),
+                       {"id": 5, "name": "Report product nightly", "conclusion": "failure"}])
+        repository = {"full_name": "example/galaxy"}
+        self.current.update(status="completed", conclusion="failure", repository=repository,
+                            head_repository=repository, path=".github/workflows/nightly-ci.yml")
+        attempted = []
+
+        def fake(repo, path, *args, **kwargs):
+            if path == "actions/runs/51":
+                return json.dumps(self.current)
+            if path.startswith("actions/workflows/42/runs?") and "--slurp" in args:
+                return json.dumps([{"workflow_runs": []}])
+            if "payload" in kwargs:
+                attempted.append(path)
+                if path == "issues":
+                    payload = kwargs["payload"]
+                    self.assertIn("P1", payload["labels"])
+                    self.issues.append({"number": 13, "state": "open", "body": payload["body"], "user": BOT})
+                    return '{"number": 13}'
+                raise subprocess.CalledProcessError(1, ["gh", "api"], stderr="recovery write failed")
+            return self.fake_gh(repo, path, *args, **kwargs)
+
+        with (patch("report_scheduled_failure.gh", side_effect=fake),
+              patch("sys.argv", ["reporter", "--reconcile", "51", "--source-attempt", "1", "--ref", MAIN]),
+              patch.dict("os.environ", {"GITHUB_REPOSITORY": "example/galaxy"}),
+              patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", new_callable=io.StringIO)):
+            self.assertEqual(1, main())
+            self.assertEqual(1, main())
+        self.assertEqual(["issues", "issues/12/comments", "issues/12/comments"], attempted)
+
+    def test_cancelled_nightly_reports_runner_queue_timeout_without_closing_sibling_issue(self):
+        self.open_issue()
+        self.move(51, [job("linux-x64 (native)", "success"), job("win-x64 (native)", "cancelled", job_id=6,
+                           check_run_url="https://api.github.com/repos/example/galaxy/check-runs/6")])
+        self.current.update(status="completed", conclusion="cancelled")
+        self.annotations[6] = [{"message": "The job has exceeded the maximum execution time while awaiting a runner "
+                                            "for 24h0m0s",
+                                "path": ".github", "start_line": 1, "annotation_level": "failure"}]
+        [(path, payload)] = self.plan()
+        self.assertEqual("issues", path)
+        self.assertIn("Failed runner-queue-timeout:", payload["body"])
+        self.assertIn("awaiting a runner for 24h0m0s", payload["body"])
+        self.assertEqual("P0", payload["labels"][-1])
+
+    def test_in_progress_cancelled_product_ignores_sibling_failure_and_recovery(self):
+        self.open_issue()
+        self.move(51, [job("linux-x64 (native)", "success"),
+                       job("win-x64 (native)", "failure", job_id=2)])
+        self.assertIsNone(self.current["conclusion"])
+        self.assertEqual([], self.plan(product_result="cancelled"))
+        self.jobs[(51, 1)].append(job("osx-arm64 (native)", "cancelled", job_id=3,
+                                      check_run_url="https://api.github.com/repos/example/galaxy/check-runs/3"))
+        self.annotations[3] = [{"message": "The job has exceeded the maximum execution time of 45m0s",
+                                "path": ".github", "start_line": 1, "annotation_level": "failure"}]
+        [(path, alert)] = self.plan(product_result="cancelled")
+        self.assertEqual("issues", path)
+        self.assertIn("Leg: osx-arm64", alert["body"])
 
     def test_uses_failed_trx_test_definition_over_console_diagnostics(self):
         self.trx = trx_archive("""<TestRun xmlns="urn:trx"><Results>
@@ -213,6 +361,19 @@ class ProductNightlyTests(unittest.TestCase):
         self.move(54, [job(nested_rid, "success")])
         self.assertEqual(("issues/12", {"state": "closed", "state_reason": "completed"}), self.plan()[-1])
 
+    def test_newer_timeout_in_an_earlier_attempt_blocks_historical_recovery(self):
+        self.open_issue()
+        self.move(51, [job("linux-x64 (native)", "success")])
+        self.history = [run(52, attempt=2, conclusion="cancelled"), run(51), run(50)]
+        self.jobs[(52, 2)] = []
+        self.jobs[(52, 1)] = [job("linux-x64 (native)", "cancelled", job_id=6,
+                                check_run_url="https://api.github.com/repos/example/galaxy/check-runs/6")]
+        self.annotations[6] = [{"message": "The operation was canceled.", "path": ".github",
+                                "start_line": 1, "annotation_level": "failure"}]
+        self.assertEqual("closed", self.plan()[-1][1]["state"])
+        self.annotations[6][0]["message"] = "The job has exceeded the maximum execution time of 30m0s"
+        self.assertEqual([], self.plan())
+
     def test_reporter_only_retry_finishes_close_with_original_clean_marker(self):
         self.open_issue(flaky=True)
         self.history = [run(51)]
@@ -247,6 +408,116 @@ class ProductNightlyTests(unittest.TestCase):
         self.assertIn("/runs/51/attempts/1", original[1]["body"])
         self.issues = [{"number": 12, "state": "open", "body": original[1]["body"], "user": BOT, "labels": []}]
         self.assertEqual([], self.plan())
+
+    def test_replay_does_not_replace_recorded_step_failure_with_newly_available_logs(self):
+        self.open_issue()
+        self.move(50, [], attempt=2)
+        self.logs[1] = "2026-12-23T06:35:12Z   Failed Galaxy.Tests.Case [120 ms]"
+        self.assertEqual([], self.plan())
+
+    def test_receipt_for_another_job_does_not_act_as_legacy_record(self):
+        self.open_issue()
+        body = self.issues[0]["body"]
+        self.issues[0]["body"] = body.replace("galaxy-nightly-attempt:50:1:1:",
+                                              "galaxy-nightly-attempt:50:1:2:")
+        self.move(50, [], attempt=2)
+        [(path, alert)] = self.plan()
+        self.assertEqual("issues/12/comments", path)
+        self.assertIn("galaxy-nightly-attempt:50:1:1:", alert["body"])
+
+    def test_replay_retries_only_unwritten_identities_from_a_partial_job_report(self):
+        self.logs[1] = "  Failed Galaxy.Tests.First [40 ms]\n  Failed Galaxy.Tests.Second [20 ms]"
+        [(_, first), (_, second)] = self.plan()
+        self.assertIn("<!-- galaxy-nightly-attempt:50:1:1:", first["body"])
+        self.assertIn("<!-- galaxy-nightly-attempt-ref:50:1:1 -->", second["body"])
+        self.issues = [{"number": 12, "state": "open", "body": first["body"], "user": BOT, "labels": []}]
+        self.move(50, [], attempt=2)
+        self.logs[1] = "  Failed Galaxy.Tests.Refined [40 ms]"
+        [(path, retry)] = self.plan()
+        self.assertEqual("issues", path)
+        self.assertEqual(second["body"].splitlines()[0], retry["body"].splitlines()[0])
+        self.assertIn("Galaxy.Tests.Second", retry["body"])
+        self.assertNotIn("Galaxy.Tests.Refined", retry["body"])
+        self.issues.append({"number": 13, "state": "open", "body": retry["body"], "labels": []})
+        self.assertEqual([], self.plan())
+
+    def test_large_job_alert_survives_partial_plan_storage_and_all_bodies_fit(self):
+        self.logs[1] = "\n".join(f"  Failed Galaxy.Tests.Case{i}(input: '{'é' * 110}') [40 ms]"
+                                 for i in range(300))
+        [(path, alert)] = self.plan()
+        self.assertEqual("issues", path)
+        self.assertEqual(["scheduled-failure", "bug", "P0"], alert["labels"])
+        self.assertIn("300 individual failure details omitted", alert["body"])
+        chunks = alert["_nightly_plan"]
+        self.assertGreater(len(chunks), 1)
+        for body in [alert["body"], *chunks]:
+            self.assertLess(len(body.encode()), 65_536)
+        self.assertNotIn(chunks[0].splitlines()[0], alert["body"])
+        attempted = []
+
+        def fake(repo, endpoint, *args, **kwargs):
+            payload = kwargs["payload"]
+            attempted.append(endpoint)
+            self.assertLess(len(payload["body"].encode()), 65_536)
+            if endpoint == "issues":
+                self.assertNotIn("_nightly_plan", payload)
+                self.issues = [{"number": 12, "state": "open", "body": payload["body"], "user": BOT, "labels": []}]
+                return '{"number": 12}'
+            if len(attempted) == 3:
+                raise subprocess.CalledProcessError(1, ["gh", "api"], stderr="chunk write failed")
+            self.comments.append({**payload, "user": BOT})
+            return "{}"
+
+        with patch("report_scheduled_failure.gh", side_effect=fake), patch("sys.stderr", new_callable=io.StringIO):
+            self.assertTrue(publish_writes("example/galaxy", [(path, alert)], stop_on_error=True))
+        self.assertEqual(["issues", *(["issues/12/comments"] * len(chunks))], attempted)
+        self.assertNotIn(chunks[1], {item["body"] for item in self.comments})
+        self.move(50, [], attempt=2)
+        original_log = self.logs[1]
+        for log in ("", original_log.replace("Galaxy.Tests.Case", "Galaxy.Tests.Different")):
+            self.logs[1] = log
+            summary, writes, failed = self.plan_result()
+            self.assertTrue(failed)
+            self.assertEqual([], writes)
+            self.assertIn("checksum-valid nightly retry plan", summary)
+        self.logs[1] = original_log
+        self.assertEqual([("issues/12/comments", {"body": chunks[1]})], self.plan())
+        self.comments.append({"body": chunks[1], "user": BOT})
+        self.logs[1] = self.logs[1].replace("Galaxy.Tests.Case", "Galaxy.Tests.NewEvidence")
+        self.assertEqual([], self.plan())
+
+    def test_incomplete_linux_retry_still_publishes_windows_alert_and_fails(self):
+        self.logs[1] = "\n".join(f"  Failed Galaxy.Tests.Case{i} [40 ms]" for i in range(350))
+        linux = self.open_issue()
+        self.comments = [{"body": linux["_nightly_plan"][0], "user": BOT}]
+        self.jobs[(50, 1)].append(job("win-x64 (native)", "failure", job_id=2))
+        self.move(50, [], attempt=2)
+        self.api_errors["actions/jobs/1/logs"] = subprocess.CalledProcessError(1, ["gh", "api"])
+        repository = {"full_name": "example/galaxy"}
+        self.current.update(status="completed", conclusion="failure", repository=repository,
+                            head_repository=repository, path=".github/workflows/nightly-ci.yml")
+        for command in (["--product-nightly"], ["--reconcile", "50", "--source-attempt", "2"]):
+            with self.subTest(command=command):
+                writes = []
+
+                def fake(repo, path, *args, **kwargs):
+                    if path == "actions/runs/50":
+                        return json.dumps(self.current)
+                    if "payload" in kwargs:
+                        writes.append((path, kwargs["payload"]))
+                        return '{"number": 13}'
+                    return self.fake_gh(repo, path, *args, **kwargs)
+
+                with (patch("report_scheduled_failure.gh", side_effect=fake),
+                      patch("sys.argv", ["reporter", *command, "--ref", MAIN]),
+                      patch.dict("os.environ", {"GITHUB_REPOSITORY": "example/galaxy", "GITHUB_RUN_ID": "50"}),
+                      patch("sys.stdout", new_callable=io.StringIO) as summary,
+                      patch("sys.stderr", new_callable=io.StringIO)):
+                    self.assertEqual(1, main())
+                [(path, alert)] = writes
+                self.assertEqual("issues", path)
+                self.assertIn("Leg: win-x64", alert["body"])
+                self.assertIn("checksum-valid nightly retry plan", summary.getvalue())
 
     def test_stale_replay_records_the_failure_and_closes_the_created_issue(self):
         self.move(50, [], attempt=2)

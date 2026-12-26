@@ -183,7 +183,7 @@ public class SessionKernelTests {
         Assert.Equal("provider contains a value of the wrong shape.", error.GetProperty("message").GetString())
         Assert.False(requester.HasOwningAttachment(live))
         let _ = await CreateAsync(requester,
-            "{\"sessionId\":\"provider-adoption\",\"availableTools\":[],\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"baseUrl\":\"https://fixture.invalid/\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
+            "{\"sessionId\":\"provider-adoption\",\"availableTools\":[],\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid/v1\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
         Assert.True(requester.HasOwningAttachment(live))
         Assert.Same(providers, live.Route!!.Model.Providers)
     }

@@ -175,6 +175,7 @@ internal sealed class AttemptCancellation : IDisposable {
     private let interruptRegistration NonblockingCancellationRegistration
     private var fired int32
     internal prop HttpToken CancellationToken -> request.Token
+    internal prop InterruptToken CancellationToken -> interrupt.Token
 
     internal init(httpRegistration CancellationToken, release Action[AttemptCancellation]) {
         this.release = release

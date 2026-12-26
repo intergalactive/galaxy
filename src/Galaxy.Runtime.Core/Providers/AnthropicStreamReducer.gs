@@ -24,6 +24,8 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
     private var previousProgress bool?
     private var lastBlockIndex int32 = -1
 
+    internal prop IsStopped bool -> stopped
+
     internal func Push(frame SseEvent) IReadOnlyList[StreamingChunk] {
         let name = frame.Name
         if frame.Kind == SseEventKind.ApiError { throw JsonException("Anthropic stream returned an API error.") }

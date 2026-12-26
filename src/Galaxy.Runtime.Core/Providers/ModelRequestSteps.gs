@@ -1,0 +1,59 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Runtime.Core
+import System
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+internal enum ModelRequestStep {
+    ResolveModel, PlanRoute, PrepareHistory, BuildTools, CompletionOptions, Headers, Convert,
+    Dispatch, ReduceAndNormalize, PostProcess
+}
+
+internal data class ModelRequestHooks(
+    Observe Action[ModelRequestStep]? = nil,
+    Guard Action[JsonElement, int32]? = nil,
+    Dispatch Func[TurnAttemptContext, ProviderAttempt, CancellationToken, Task[ProviderHttpResponse]]? = nil)
+
+internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?)
+
+internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
+    internal var PreparingToDispatch bool
+    // Entering SendAsync can still leave an attempt waiting for DNS, TLS, or a write.
+    internal let Written RequestWriteMarker = RequestWriteMarker()
+
+    // The transport token is notified asynchronously; check the sources before opening HTTP.
+    internal prop Source TurnCancellationSource ->
+        if main.IsCancellationRequested { TurnCancellationSource.Main }
+        else if interrupt.IsCancellationRequested { TurnCancellationSource.Interrupt }
+        else { TurnCancellationSource.None }
+
+    internal func Check(token CancellationToken) {
+        main.ThrowIfCancellationRequested()
+        interrupt.ThrowIfCancellationRequested()
+        token.ThrowIfCancellationRequested()
+    }
+
+    internal func BeginDispatch(token CancellationToken) {
+        Check(token)
+        PreparingToDispatch = false
+    }
+}
+
+// Scoped to one turn, including its retries. The underlying engine owns the HTTP pool.
+internal sealed class ModelTurnScope : IDisposable {
+    private var turn ProviderTurn?
+
+    internal func Get(context TurnAttemptContext, create Func[TurnAttemptContext, ProviderTurn]) ProviderTurn {
+        if let existing = turn { return existing }
+        let created = create(context)
+        turn = created
+        return created
+    }
+
+    public func Dispose() {
+        turn?.Dispose()
+        turn = nil
+    }
+}

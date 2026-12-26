@@ -152,7 +152,8 @@ internal class AnthropicResponse {
         }
 
         internal func AssistantEvent(result AnthropicStreamResult, messageId string, chunkIndex int64? = nil,
-                                     chunkCount int64? = nil) EventEmission {
+                                     chunkCount int64? = nil, turnId string? = nil, interactionId string? = nil,
+                                     apiCallId string? = nil) EventEmission {
             let choice = result.Completion.Choices[0]
             let message = choice.Message
             let data = Render(writer -> {
@@ -161,6 +162,9 @@ internal class AnthropicResponse {
                 writer.WriteString("content", (message.Content as TextContent)?.Value ?? "")
                 writer.WriteString("model", result.Completion.Model)
                 writer.WriteString("finishReason", choice.FinishReason)
+                if let turn = turnId { writer.WriteString("turnId", turn) }
+                if let interaction = interactionId { writer.WriteString("interactionId", interaction) }
+                if let call = apiCallId { writer.WriteString("apiCallId", call) }
                 if let index = chunkIndex { writer.WriteNumber("chunkIndex", index) }
                 if let count = chunkCount { writer.WriteNumber("chunkCount", count) }
                 if let refusal = message.Refusal { writer.WriteString("refusal", refusal) }

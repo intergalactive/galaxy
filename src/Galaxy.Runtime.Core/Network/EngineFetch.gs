@@ -44,6 +44,7 @@ internal sealed class FetchRequest(url Uri) {
     internal prop AllowLocalhost bool
     internal prop Registration FetchCancellation.Registration?
     internal prop Dispatch RequestWriteMarker?
+    internal prop DispatchState ModelDispatchState?
     internal var Owner FetchOwner = FetchOwner(FetchOwnerKind.None)
 }
 
@@ -236,7 +237,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
-            anthropicBudget, providers.RejectedThinkingBindings)
+            anthropicBudget, providers.RejectedThinkingBindings, redaction)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->
@@ -377,7 +378,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             // dial callback only authenticates the first CONNECT on that socket.
             let exclusive = request.DisableConnectionReuse || (authorization != nil && target.Scheme == "https")
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
-                exclusive, cancellation, request.Dispatch)
+                exclusive, cancellation, request.Dispatch ?? request.DispatchState?.Written,
+                if hop == 0 { request.DispatchState } else { nil })
             let response = await pending.ConfigureAwait(false)
             var transferred = false
             try {
@@ -420,7 +422,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     private async func SendHopAsync(key FetchClientKey, target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?,
                                     headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool,
-                                    cancellation CancellationToken, dispatch RequestWriteMarker?) Task[FetchStream] {
+                                    cancellation CancellationToken, dispatch RequestWriteMarker?,
+                                    dispatchState ModelDispatchState?) Task[FetchStream] {
         let (lease, send) = Rent(key, pins.Length != 0 || exclusive, cancellation)
         var response HttpResponseMessage? = nil
         var transferred = false
@@ -431,6 +434,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 let _ = message.Headers.TryAddWithoutValidation("Proxy-Authorization", key.ProxyAuthorization)
             }
             if pins.Length != 0 { dialer.AttachPins(message, pins) }
+            dispatchState?.BeginDispatch(transport.Token)
             let sending = SendRequest(lease.Client, message, transport.Token, dispatch)
             if customClient { BeforeCustomResponseAwaitForTest?.Invoke() }
             let headersReady = await sending.ConfigureAwait(false)

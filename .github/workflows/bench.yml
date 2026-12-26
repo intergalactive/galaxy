@@ -15,7 +15,7 @@ jobs:
     uses: ./.github/workflows/benchmark-matrix.yml
 
   pinned:
-    name: Pinned startup and diff (${{ matrix.rid }})
+    name: Pinned startup and hot paths (${{ matrix.rid }})
     if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, galaxy-bench-pinned, "${{ matrix.os }}", X64]
     timeout-minutes: 20
@@ -46,7 +46,7 @@ jobs:
           dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
           dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
             run bench/echo.json report.json --runtime "$runtime" --rid "${{ matrix.rid }}" \
-            --runner-label galaxy-bench-pinned --n 30 --diff true
+            --runner-label galaxy-bench-pinned --n 30 --diff true --request-build true
           dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
             record-startup-baseline report.json startup-baseline
       - name: Upload benchmark report
@@ -58,7 +58,7 @@ jobs:
             startup-baseline/${{ matrix.rid }}.json
           if-no-files-found: error
           retention-days: 14
-      - name: Enforce startup and diff tolerances
+      - name: Enforce startup and hot-path tolerances
         shell: bash
         run: |
           dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \

@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Base.Redaction
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Concurrent
@@ -21,19 +22,24 @@ internal data class ProviderReasoningOptions(Effort CatalogEffort? = nil, Summar
 
 internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri, method HttpMethod,
                                       headers []FetchHeader, body []uint8,
+                                      canonicalBody JsonElement,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
-                                                FetchCancellation.Registration?, RequestWriteMarker?,
+                                                FetchCancellation.Registration?, ModelDispatchState?,
                                                 Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
+    internal let CanonicalBody JsonElement = canonicalBody
+    internal prop WireBody ReadOnlyMemory[uint8] -> body.AsMemory()
+    internal prop BodyLength int32 -> body.Length
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil,
-                            dispatch RequestWriteMarker? = nil) Task[ProviderHttpResponse] {
+                            dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
+        token.ThrowIfCancellationRequested()
         if Interlocked.Exchange(ref opened, 1) != 0 { throw InvalidOperationException("The provider attempt has already started.") }
-        return send(Url, Method, headers, body, token, registration, dispatch)
+        return send(Url, Method, headers, body, token, registration, dispatchState)
     }
 }
 
@@ -42,13 +48,15 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                    endpoint DispatchEndpoint, userAgent ProviderUserAgent, policy ResolvedModelPolicy,
                                    estimator ModelTokenEstimator, replay bool, historyOptions HistoryPreparationOptions,
                                    anthropicBudget int32?,
-                                   rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool]) : IDisposable {
+                                   rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool],
+                                   redaction RedactionFilter? = nil) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
     internal let Converter IProviderConverter = converter
     internal let Policy ResolvedModelPolicy = policy
     internal let HistoryOptions HistoryPreparationOptions = historyOptions
+    internal let Redaction RedactionFilter? = redaction
     internal prop Origin ProviderOrigin -> provider.Configuration.Origin
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
@@ -79,11 +87,11 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         PrepareHistory(request, conversation, nil)
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
-                                 reasoning ProviderReasoningOptions?) JsonElement {
+                                 reasoning ProviderReasoningOptions?, publishedPrompt string? = nil) JsonElement {
         if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.ValidateHistory(request, WireOptions(reasoning, true, true, nil))
         }
-        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions)
+        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, publishedPrompt)
     }
 
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
@@ -99,17 +107,16 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  reasoning ProviderReasoningOptions? = nil,
                                  mode ProviderAttemptMode = ProviderAttemptMode.Generation,
                                  verbosity string? = nil, hostedWebSearch bool = false,
-                                 allowInlineSystem bool = true, logicalCallId string? = nil) ProviderAttempt {
-        if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
+                                 allowInlineSystem bool = true, logicalCallId string? = nil,
+                                 observe Action[ModelRequestStep]? = nil, interceptDispatch bool = false,
+                                 turnOptions TurnLoopConfig? = nil) ProviderAttempt {
+        if replay && !interceptDispatch { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
         let messages = Route.ClientKind == ClientKind.Anthropic
-        let betas = if messages { List[string]() } else { nil }
-        let wire = ConvertRequest(canonicalRequest, allowedTools, verbosity, hostedWebSearch, reasoning, stream, allowInlineSystem, betas)
-        if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
-            !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
-            throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
-        }
+        let (request, forcedChoice) = BuildCanonicalRequest(canonicalRequest, allowedTools, observe, turnOptions)
+        let options = WireOptions(reasoning, stream, allowInlineSystem, nil)
+        observe?.Invoke(ModelRequestStep.Headers)
         let defaults = []FetchHeader{FetchHeader("Content-Type", "application/json"),
             FetchHeader("Accept", if stream { "text/event-stream" } else { "application/json" }),
             FetchHeader("User-Agent", userAgent.Format())}
@@ -117,25 +124,39 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let wireHeaders = List[FetchHeader]()
         if messages {
             wireHeaders.Add(FetchHeader("anthropic-version", "2023-06-01"))
-            if betas != nil && betas.Count != 0 {
-                wireHeaders.Add(FetchHeader("anthropic-beta", string.Join(",", betas)))
-            }
+            let betas = AnthropicRequest.ThinkingBetas(request, options)
+            if betas.Count != 0 { wireHeaders.Add(FetchHeader("anthropic-beta", string.Join(",", betas))) }
         }
         let target = endpoint.Resolve(provider.ResolveBaseUrl())
-        let headers = provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
-            defaults, wireHeaders.ToArray(), requestId, messages)
+        let headers = if replay { Array.Empty[FetchHeader]() } else {
+            provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
+                defaults, wireHeaders.ToArray(), requestId, messages)
+        }
+        observe?.Invoke(ModelRequestStep.Convert)
+        let wire = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+        if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
+            !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
+            throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
+        }
         let metadata = ProviderAttemptMetadata(logicalCallId ?? callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)
-        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, SendAsync, inlineSystem)
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
                                 verbosity string?, hostedWebSearch bool, reasoning ProviderReasoningOptions?,
                                 generation bool, allowInlineSystem bool = true,
                                 betas List[string]? = nil) JsonElement {
-        let chat = Route.ClientKind == ClientKind.Chat
+        let (request, forcedChoice) = BuildCanonicalRequest(canonicalRequest, allowedTools, nil, nil)
+        let options = WireOptions(reasoning, generation, allowInlineSystem, betas)
+        return ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+    }
+
+    private func BuildCanonicalRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
+                                       observe Action[ModelRequestStep]?, turnOptions TurnLoopConfig?) (JsonElement, ForcedToolChoice?) {
+        observe?.Invoke(ModelRequestStep.BuildTools)
         let tools = RequestToolOptions.Project(canonicalRequest, allowedTools)
         let forcedChoice = if canonicalRequest.ValueKind == JsonValueKind.Object &&
             canonicalRequest.TryGetProperty("tool_choice", out let choice) { RequestToolOptions.ReadForcedChoice(choice) } else { nil }
@@ -144,8 +165,15 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             RequestToolOptions.ValidateOffers(forcedChoice, tools, Route.ClientKind)
         }
         let filteredTools = if allowedTools != nil { tools } else { nil }
-        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, filteredTools)
-        let options = WireOptions(reasoning, generation, allowInlineSystem, betas)
+        observe?.Invoke(ModelRequestStep.CompletionOptions)
+        let request = ChatRequestOptions.Prepare(canonicalRequest, Route.ClientKind == ClientKind.Chat,
+            MaxOutputTokens, filteredTools, Model.WireModel, turnOptions)
+        return (request, forcedChoice)
+    }
+
+    private func ConvertBody(request JsonElement, options ProviderWireOptions, forcedChoice ForcedToolChoice?,
+                             verbosity string?, hostedWebSearch bool, reasoning ProviderReasoningOptions?) JsonElement {
+        let chat = Route.ClientKind == ClientKind.Chat
         let wire = Converter.ToWireRequest(request, options)
         let prepared = if chat {
                            ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId,
@@ -174,8 +202,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
                            token CancellationToken, registration FetchCancellation.Registration?,
-                           dispatch RequestWriteMarker?) Task[ProviderHttpResponse] ->
-        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration, dispatch)
+                           dispatchState ModelDispatchState?) Task[ProviderHttpResponse] ->
+        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration, dispatchState)
 
     private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
 

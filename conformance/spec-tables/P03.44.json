@@ -1,0 +1,11 @@
+{
+  "testCoverage": {
+    "06-1-U016": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.LiveAnthropicPipelinePersistsArgumentsBeforeToolDispatch"
+    ],
+    "06-1-U019": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FinalizedMissingToolIdFailsBeforeAppendOrDispatch",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.LiveAnthropicPipelinePersistsArgumentsBeforeToolDispatch"
+    ]
+  }
+}

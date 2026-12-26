@@ -48,9 +48,9 @@ internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerabl
     }
 
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
-                                   httpToken CancellationToken, dispatch RequestWriteMarker) Task[ModelAttemptResult] {
+                                   httpToken CancellationToken) Task[ModelAttemptResult] {
         httpToken.ThrowIfCancellationRequested()
-        if markDispatched { dispatch.MarkDispatched() }
+        if markDispatched { context.DispatchState?.Written.MarkDispatched() }
         dispatched.Enqueue(context)
         if !pending.TryDequeue(out let script) {
             throw InvalidOperationException("The scripted model has no remaining attempt.")

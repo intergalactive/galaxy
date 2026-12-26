@@ -51,13 +51,15 @@
       "propertyNames": {
         "enum": [
           "redaction_1mib_100", "redaction_1mib_shared_prefix_1024",
-          "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
+          "steady_state_turn", "request_build", "request_build.allocated_bytes", "request_build.cold_start",
+          "event_log_read", "session_event_log_load",
           "resume_hydrate", "resume_orphan_scan", "diff", "diff.allocated_bytes", "diff.cold_start", "image_stage",
           "oversized_request_recovery", "hook_start_retained_projection", "post_tool_use_result_ownership"
         ]
       },
       "properties": {
-        "diff.allocated_bytes": { "$ref": "#/$defs/memory" }
+        "diff.allocated_bytes": { "$ref": "#/$defs/memory" },
+        "request_build.allocated_bytes": { "$ref": "#/$defs/memory" }
       },
       "additionalProperties": { "$ref": "#/$defs/latency" }
     }

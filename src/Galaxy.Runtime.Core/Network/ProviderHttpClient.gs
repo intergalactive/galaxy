@@ -57,7 +57,7 @@ internal sealed class ProviderHttpClient {
     internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
                                            body ReadOnlyMemory[uint8]?, token CancellationToken,
                                            requestRegistration FetchCancellation.Registration? = nil,
-                                           dispatch RequestWriteMarker? = nil) Task[ProviderHttpResponse] {
+                                           dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         RequireLive()
         fetch.Admission.Demand(url)
@@ -70,7 +70,7 @@ internal sealed class ProviderHttpClient {
         }
         let registration = config.RegisterRequestCredentials(requestHeaders)
         try {
-            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatch)
+            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState)
             let response = await pending.ConfigureAwait(false)
             response.RetainCredentials(registration)
             return response
@@ -96,7 +96,7 @@ internal sealed class ProviderHttpClient {
     internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
                                   body ReadOnlyMemory[uint8]?, cancellation CancellationToken,
                                   registration FetchCancellation.Registration? = nil,
-                                  dispatch RequestWriteMarker? = nil) Task[ProviderHttpResponse] {
+                                  dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
         let normalized = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         ProviderHeaders.Apply(normalized, headers)
         let request = FetchRequest(url)
@@ -114,7 +114,7 @@ internal sealed class ProviderHttpClient {
         request.NetworkingId = NetworkingId
         request.ProxyEnv = proxy
         request.Registration = registration
-        request.Dispatch = dispatch
+        request.DispatchState = dispatchState
         try {
             let pending = fetch.OpenAsync(request, cancellation)
             let response = await pending.ConfigureAwait(false)
@@ -166,6 +166,25 @@ internal sealed class ProviderHttpClient {
 }
 
 internal sealed class ProviderHttpResponse : IDisposable {
+    shared {
+        internal func FromWire(url Uri, status System.Net.HttpStatusCode, headers IEnumerable[FetchHeader],
+                               body Stream) ProviderHttpResponse {
+            let message = HttpResponseMessage(status)
+            message.Content = StreamContent(body)
+            try {
+                for field in headers {
+                    if !message.Headers.TryAddWithoutValidation(field.Name, field.Value) {
+                        let _ = message.Content.Headers.TryAddWithoutValidation(field.Name, field.Value)
+                    }
+                }
+                return ProviderHttpResponse(FetchStream(url, message, body, nil))
+            } catch (Exception) {
+                message.Dispose()
+                rethrow
+            }
+        }
+    }
+
     private let stream FetchStream
     private var credentials IDisposable? = nil
     internal let Status int32
@@ -247,7 +266,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
     }
 
     internal async func ReadWireAsync(parser SseParser, onEvent Func[SseEvent, ValueTask],
-                                      cancellation CancellationToken) Task[ProviderWireRead] {
+                                      cancellation CancellationToken, isComplete Func[bool]? = nil) Task[ProviderWireRead] {
         let successful = Status >= 200 && Status < 300
         let contentType = if Headers.TryGetValue("content-type", out let field) { field[0] } else { nil }
         if !successful {
@@ -278,6 +297,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
                 }
                 let delivery = onEvent(frame)
                 await delivery.ConfigureAwait(false)
+                if isComplete?.Invoke() == true { return ProviderWireRead(nil, nil, SseCloseNotify.Unknown) }
             }
             if overflow != nil {
                 cancellation.ThrowIfCancellationRequested()

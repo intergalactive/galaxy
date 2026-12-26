@@ -61,7 +61,7 @@ internal sealed class SessionQueueDrainer {
                                  RateLimited bool = false, Declined bool = false, PauseBlocked bool = false)
     private data class CycleResult(Recheck bool = false, Restart bool = false,
                                    ClearedThrough int64? = nil, Failure Exception? = nil, ScanStopped bool = false,
-                                   Declined bool = false, PauseBlocked bool = false)
+                                   Declined bool = false, PauseBlocked bool = false, RestartSurvivors bool = false)
     private sealed class IdleProgress {
         internal var NeedsDetachedFlush bool = true
         internal var PolicyAttempted bool
@@ -99,6 +99,7 @@ internal sealed class SessionQueueDrainer {
     private var admittedOrder int64
     private var ignoreAdmissionsThrough int64
     private var resumePending bool
+    private var survivorRestartPending bool
     private var idleCheckPending bool
     private var backgroundReleased bool
     private var backgroundBlockedQueue bool
@@ -221,6 +222,18 @@ internal sealed class SessionQueueDrainer {
         catch (error Exception) { reportFault(error) }
     }
 
+    private func WakeSurvivors() {
+        try {
+            if !CanStart(false) { return }
+            lock gate {
+                // An existing reservation will recheck the intent when it completes.
+                if reservedUntil == nil && survivorRestartPending {
+                    let _ = Reserve(NewScheduled(nil, false, admittedOrder, true))
+                }
+            }
+        } catch (error Exception) { reportFault(error) }
+    }
+
     private func RememberWake(kind QueueWake, order int64) {
         if kind == QueueWake.IdleCheck { idleCheckPending = true }
         else {
@@ -248,7 +261,8 @@ internal sealed class SessionQueueDrainer {
             }
             if idleOnly && !idleOwed { return false }
             let carriedOrder = if idleOnly { 0L } else { admittedOrder }
-            work = NewScheduled(completion, idleOnly, Math.Max(order, carriedOrder), carriedOrder != 0L)
+            work = NewScheduled(completion, idleOnly, Math.Max(order, carriedOrder),
+                carriedOrder != 0L || (!idleOnly && survivorRestartPending))
             if !Reserve(work, inline) { return false }
         }
         if inline {
@@ -324,7 +338,7 @@ internal sealed class SessionQueueDrainer {
                         ran = true
                         result = await RunCycleAsync(hooks, work, token).ConfigureAwait(false)
                         failure = result.Failure
-                        if work.AdmissionOrder != 0L && (result.ScanStopped || result.PauseBlocked) &&
+                        if work.AdmissionOrder != 0L && ((result.ScanStopped && !result.Declined) || result.PauseBlocked) &&
                             await queue.HasQueuedFifoAsync(token).ConfigureAwait(false) {
                             lock gate { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
                         }
@@ -335,59 +349,73 @@ internal sealed class SessionQueueDrainer {
             if error is OperationCanceledException && token.IsCancellationRequested { ran = false }
             else { failure = CombineFailures(failure, error) }
         } finally {
-            var resume bool
-            var idleCheck bool
-            var order = 0L
-            lock gate {
-                reservedUntil = nil
-                retiring = false
-                if !idleOwed { state = SessionProcessingState.Idle }
-                // A direct clear in abort cleanup has the same ordering boundary as a stop result.
-                let fullClear = queue.LastFullClear
-                var clearedThrough = result.ClearedThrough
-                if fullClear.Generation != work.ClearGeneration {
-                    clearedThrough = Math.Max(clearedThrough ?? 0L, fullClear.ThroughOrder)
-                }
-                if let boundary = clearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
-                resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
-                idleCheck = idleOwed && (idleCheckPending ||
-                    (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
-                if restoreOrder { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
-                if admittedOrder <= ignoreAdmissionsThrough { admittedOrder = 0L }
-                if (ran && idleOwed) || (admittedOrder != 0L && !restoreOrder) {
-                    try {
-                        let stop = GetStop(hooks)
-                        if stop.IsPending {
-                            if ran && idleOwed && stop.AbortRequest != nil &&
-                                !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
-                                // Immediate work can block the idle claim without waking the drainer.
-                                idleCheck = true
-                            }
-                        } else if admittedOrder != 0L && !restoreOrder {
-                            if result.PauseBlocked {
-                                // The release wake may not have arrived yet, even if the pause is gone.
-                                if resume { order = admittedOrder }
-                            } else if result.Recheck || clearedThrough != nil { order = admittedOrder }
-                            else { admittedOrder = 0L }
-                        }
-                    } catch (error Exception) { failure = CombineFailures(failure, error) }
-                }
-                resumePending = false
-                idleCheckPending = false
-                backgroundReleased = false
-                if order != 0L || (resume && result.Declined) {
-                    if order != 0L || idleOwed { let _ = Reserve(NewScheduled(nil, false, order, true)) }
-                    resume = false
-                }
-            }
-            // Release observers only need completion; send receipts also read the outcome.
-            let _ = work.Reservation.TrySetResult(failure)
-            if failure != nil { reportFault(failure) }
-            if resume { Wake(QueueWake.Resume, 0L) }
-            if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
-            if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
-            else { let _ = work.Completion?.TrySetException(failure) }
+            CompleteCycle(work, hooks, result, ran, restoreOrder, failure)
         }
+    }
+
+    private func CompleteCycle(work Scheduled, hooks DrainHooks, result CycleResult, ran bool, restoreOrder bool,
+                               earlierFailure Exception?) {
+        var failure = earlierFailure
+        var resume bool
+        var replaySurvivors = false
+        var idleCheck bool
+        var order = 0L
+        lock gate {
+            reservedUntil = nil
+            retiring = false
+            if !idleOwed { state = SessionProcessingState.Idle }
+            // A direct clear in abort cleanup has the same ordering boundary as a stop result.
+            let fullClear = queue.LastFullClear
+            var clearedThrough = result.ClearedThrough
+            if fullClear.Generation != work.ClearGeneration {
+                clearedThrough = Math.Max(clearedThrough ?? 0L, fullClear.ThroughOrder)
+            }
+            if let boundary = clearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
+            // A partial-clear restart has no admission order; only a non-blocked FIFO scan consumes it.
+            if !work.IdleOnly && (ran || result.Recheck) && !result.ScanStopped && !result.PauseBlocked {
+                survivorRestartPending = false
+            }
+            if result.RestartSurvivors { survivorRestartPending = true }
+            resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
+            idleCheck = idleOwed && (idleCheckPending ||
+                (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
+            if restoreOrder { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
+            if admittedOrder <= ignoreAdmissionsThrough { admittedOrder = 0L }
+            if (ran && (idleOwed || survivorRestartPending)) || (admittedOrder != 0L && !restoreOrder) {
+                try {
+                    let stop = GetStop(hooks)
+                    replaySurvivors = !stop.IsPending && ran && survivorRestartPending && !result.PauseBlocked
+                    if stop.IsPending {
+                        if ran && idleOwed && stop.AbortRequest != nil &&
+                            !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
+                            // Immediate work can block the idle claim without waking the drainer.
+                            idleCheck = true
+                        }
+                    } else if admittedOrder != 0L && !restoreOrder {
+                        if result.PauseBlocked {
+                            // The release wake may not have arrived yet, even if the pause is gone.
+                            if resume { order = admittedOrder }
+                        } else if result.Recheck || clearedThrough != nil { order = admittedOrder }
+                        else { admittedOrder = 0L }
+                    }
+                } catch (error Exception) { failure = CombineFailures(failure, error) }
+            }
+            resumePending = false
+            idleCheckPending = false
+            backgroundReleased = false
+            if order != 0L || (resume && result.Declined) {
+                if order != 0L || idleOwed { let _ = Reserve(NewScheduled(nil, false, order, true)) }
+                resume = false
+            }
+        }
+        // Release observers only need completion; send receipts also read the outcome.
+        let _ = work.Reservation.TrySetResult(failure)
+        if failure != nil { reportFault(failure) }
+        if resume { Wake(QueueWake.Resume, 0L) }
+        if replaySurvivors { WakeSurvivors() }
+        if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
+        if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
+        else { let _ = work.Completion?.TrySetException(failure) }
     }
 
     private async func RunCycleAsync(hooks DrainHooks, work Scheduled, token CancellationToken) Task[CycleResult] {
@@ -459,15 +487,16 @@ internal sealed class SessionQueueDrainer {
             return CycleResult(Restart: true, Failure: failure)
         }
         let retirementFailure = await SettleEpochAsync(hooks, initialStop, failure, token).ConfigureAwait(false)
-        var restart = false
-        if !idleOnly && isCurrent() && (result.PartialClear || result.Failure != nil) &&
-            !queue.IsPaused && !GetStop(hooks).IsPending {
-            restart = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
+        var hasQueuedFifo = false
+        if !idleOnly && isCurrent() && (result.PartialClear ||
+            (result.Failure != nil && !queue.IsPaused && !GetStop(hooks).IsPending)) {
+            hasQueuedFifo = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
         }
         let recheck = !result.Halted || result.Declined || result.Failure != nil || (result.RateLimited && !queue.IsPaused)
-        return CycleResult(recheck, restart, result.ClearedThrough, retirementFailure,
-            ScanStopped: !idleOnly && result.Stop.IsPending && !result.Halted, Declined: result.Declined,
-            PauseBlocked: result.PauseBlocked)
+        let scanStopped = if result.Declined { initialStop.IsPending } else { result.Stop.IsPending && !result.Halted }
+        return CycleResult(recheck, hasQueuedFifo && !result.PartialClear, result.ClearedThrough, retirementFailure,
+            ScanStopped: !idleOnly && scanStopped, Declined: result.Declined,
+            PauseBlocked: result.PauseBlocked, RestartSurvivors: hasQueuedFifo && result.PartialClear)
     }
 
     private async func SettleEpochAsync(hooks DrainHooks, initialStop DrainStop, earlierFailure Exception?,

@@ -32,7 +32,7 @@ public class GoldenGateTests {
     @Fact
     public func TamperingMissingOrExtraGoldenFileCausesCheckToFail() {
         using let temp = TestTempDirectory("golden-tamper")
-        let schemaDir = Path.Combine(RepoPaths.FindRepoRoot(), "schema")
+        let schemaDir = GoldenFixtureSchema()
         let goldenDir = temp.ChildPath("golden")
 
         Assert.Empty(GoldenGate.Update(schemaDir, goldenDir))
@@ -77,19 +77,22 @@ public class GoldenGateTests {
 
     @Fact
     public func SchemaChangeWithoutGoldenUpdateFailsUntilUpdated() {
-        using let fixture = SchemaFixture()
+        using let fixture = SchemaFixture(sourceDirectory: GoldenFixtureSchema())
         using let temp = TestTempDirectory("golden-drift")
         let goldenDir = temp.ChildPath("golden")
 
         Assert.Empty(GoldenGate.Update(fixture.Dir, goldenDir))
         Assert.Empty(GoldenGate.Check(fixture.Dir, goldenDir))
 
-        // Add a new method to candidate schema without updating golden copy.
-        let _ = fixture.Leaf("server", "ping", "ping", "stable", "core")
+        // Rename a wire parameter on an existing method, leaving the golden copy unchanged.
+        let parameters = fixture.Api["server"]!!["settings.read"]!!["params"]!!["properties"]!!.AsObject()
+        let key = parameters["key"]!!.DeepClone()
+        Assert.True(parameters.Remove("key"))
+        parameters["settingKey"] = key
         fixture.Save()
 
         let driftErrors = GoldenGate.Check(fixture.Dir, goldenDir)
-        Assert.NotEmpty(driftErrors)
+        Assert.Contains(driftErrors, error -> error.StartsWith("GOLDEN mismatch 'RpcTypes.g.gs'", StringComparison.Ordinal))
 
         Assert.Empty(GoldenGate.Update(fixture.Dir, goldenDir))
         Assert.Empty(GoldenGate.Check(fixture.Dir, goldenDir))
@@ -97,7 +100,7 @@ public class GoldenGateTests {
 
     @Fact
     public func DeprecationMetadataLeavesBothWireFieldsGenerated() {
-        using let fixture = SchemaFixture()
+        using let fixture = SchemaFixture(sourceDirectory: GoldenFixtureSchema())
         using let temp = TestTempDirectory("golden-deprecation")
         let leaf = fixture.Leaf("server", "ping", "ping", "stable", "core")
         leaf["result"] = JsonNode.Parse(
@@ -160,4 +163,8 @@ public class GoldenGateTests {
         options.Timeout = TimeSpan.FromMinutes(2)
         return await ChildProcessRunner.RunAsync(options)
     }
+
+    // The repository and CLI checks above still generate and compare the full production corpus.
+    private func GoldenFixtureSchema() string ->
+        Path.Combine(RepoPaths.FindRepoRoot(), "test", "Fixtures", "GeneratedContracts", "schema")
 }

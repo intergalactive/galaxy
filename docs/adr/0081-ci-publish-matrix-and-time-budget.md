@@ -115,6 +115,40 @@ reaches the 30-minute ceiling during publish after its tests pass (for example
 [run 51658884329][linux-timeout]), so it joins the 45-minute group as a
 stopgap. Separating publish-form selection is tracked in #433.
 
+### Advisory timing and budgets
+
+Measure product phases and available test results on every running native
+leg before changing selection or setting enforcement thresholds. Publish
+attempt-specific timing artifacts, and keep reviewed aggregate history in
+the [CI budgets record](../ci-budgets.md). Group comparable first-attempt
+successes separately from cancellations, failures and retry work. Budgets
+are advisory; telemetry does not change `gate`, job ceilings, test selection
+or publish coverage.
+
+### Independent publish-form controls
+
+The Unix and Windows product helpers take independent `RUN_PUBLISH_AOT`
+and `RUN_PUBLISH_R2R` booleans. A missing form override falls back to the
+legacy `RUN_PUBLISH` setting (both by default). CI supplies both booleans
+from the existing policy, so this split does not yet defer any publish.
+The full-trim connection-token probe stays separately selected. If
+`RUN_CONNECTION_TOKEN_PROBE` is unset, it retains the legacy `RUN_PUBLISH`
+default, independent of the two product form overrides.
+
+`bin-<rid>` keeps its name and layout for consumers. Unix uploads
+`galaxy-<rid>-<form>.tar.gz`; Windows uploads the `<form>/` trees. Only
+selected forms appear. Each selected form still requires all three
+executables, identity and smoke checks, native signing-status checks where
+applicable, and notices. ReadyToRun still requires its regex sidecar.
+Selecting neither form produces no binary artifact. Timing and cohort
+evidence record the selected forms separately.
+
+Before any PR deferral, verify both forms on all seven real native RIDs
+and review the negative verification fixtures. Only a separate, reviewed
+policy change may defer redundant ReadyToRun on low-risk PRs; risky
+changes, main, and nightly retain their full coverage. Roll back form
+deferral by selecting both forms wherever publish applies.
+
 ### macOS ARM64 publish headroom
 
 Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
@@ -122,6 +156,13 @@ Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,
 minutes. In #504, 16 successful Mac PR legs took 20–29 minutes and six
 legs hit the 30-minute ceiling during ReadyToRun publishing. This is a
 stopgap to avoid reruns, not a budget target or a publish policy change.
+
+### Linux musl x64 headroom
+
+Raise `linux-musl-x64` to 45 minutes for product CI after repeated 30-minute
+timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/actions/runs/51892389837).
+The longer ceiling avoids reruns without changing test or publish selection.
+`linux-arm64` and `win-arm64` retain their 30-minute ceilings.
 
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493

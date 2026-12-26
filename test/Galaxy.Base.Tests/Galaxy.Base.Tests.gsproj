@@ -13,6 +13,7 @@
     <None Include="model-catalog.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="model-capabilities.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="model-policy.golden.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="builtin-tools.golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="provider-headers.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Fixtures\AnthropicStreams\*.sse" Link="AnthropicStreams\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="conversation-recording.jsonl" CopyToOutputDirectory="PreserveNewest" />
@@ -26,6 +27,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\conformance\patterns\Galaxy.Conformance.Patterns.gsproj" />
     <ProjectReference Include="..\Fixtures\ConnectionTokenProbe\ConnectionTokenProbe.gsproj" />
+    <ProjectReference Include="..\Fixtures\ToolSurfaceProbe\ToolSurfaceProbe.gsproj" />
     <ProjectReference Include="..\Fixtures\ContainmentFixture\ContainmentFixture.gsproj" />
     <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
     <ProjectReference Include="..\..\src\Galaxy.Cli\Galaxy.Cli.gsproj" />

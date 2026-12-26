@@ -22,6 +22,14 @@ and how maintainers can request extra targets.
 | `win-x64` | `native` | `windows-2025` | — | Native Windows x64 GitHub-hosted runner; runs full test suite, NativeAOT, ReadyToRun, `IdentityProbe`, and `NotSigned` Authenticode verification. |
 | `win-arm64` | `native` | `windows-11-arm` | — | Native Windows arm64 GitHub-hosted runner; runs full test suite, NativeAOT, ReadyToRun, `IdentityProbe`, and `NotSigned` Authenticode verification. |
 
+Product, benchmark, and spike jobs provision the Alpine SDK through
+[`install-musl-sdk.sh`](install-musl-sdk.sh). It downloads the official SDK
+archive with bounded HTTPS retries and verifies its pinned SHA-512 from
+[Microsoft's release metadata](https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json)
+before extraction. It never downloads or executes a bootstrap installer.
+Update both RID checksums when updating the SDK version. The installed SDK
+and native musl RID must match exactly before any build runs.
+
 ## Cross-Build-Only Policy
 
 A target marked `cross-build-only` compiles and links unsigned NativeAOT (`aot`)

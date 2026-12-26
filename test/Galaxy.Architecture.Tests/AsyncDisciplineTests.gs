@@ -47,6 +47,9 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         Assert.Contains("|JoinedLockTakenAcrossAwaitAsync(Boolean):System.Threading.Tasks.Task holds Monitor", report, StringComparison.Ordinal)
         Assert.Contains("|ReboundReceiverAcrossAwaitAsync(Boolean):System.Threading.Tasks.Task holds Monitor", report, StringComparison.Ordinal)
         Assert.DoesNotContain("|ReleasedLoopLockBeforeAwaitAsync(", report, StringComparison.Ordinal)
+        let scoped = AsyncDiscipline.CheckAsyncMethod(assembly, "Fixture.Async.AsyncViolationsFixture", "JoinedLockTakenAcrossAwaitAsync")
+        Assert.Equal(report.Split('\n').Where(v -> v.Contains("|JoinedLockTakenAcrossAwaitAsync(", StringComparison.Ordinal)),
+            scoped.Where(v -> v.StartsWith("SyncLockAcrossAwait:", StringComparison.Ordinal)))
     }
 
     @Fact
@@ -740,7 +743,8 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     public async func FlowOwnedP9GuardsCanBeHeldAcrossAwait() Task {
         await HoldP9GuardsAcrossAwaitAsync()
         using let assembly = ManagedAssembly(typeof(AsyncDisciplineTests).Assembly.Location)
-        let violations = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
+        let violations = AsyncDiscipline.CheckAsyncMethod(assembly, typeof(AsyncDisciplineTests).FullName!!,
+            nameof(HoldP9GuardsAcrossAwaitAsync))
             .Where(v -> v.StartsWith("SyncLockAcrossAwait:", StringComparison.Ordinal))
         Assert.DoesNotContain(violations, v -> v.Contains("HoldP9GuardsAcrossAwaitAsync", StringComparison.Ordinal))
     }

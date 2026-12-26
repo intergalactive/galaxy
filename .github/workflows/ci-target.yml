@@ -127,10 +127,9 @@ jobs:
           docker exec "$PRODUCT_CONTAINER" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
               git config --global --add safe.directory /work
-              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+              bash ci/install-musl-sdk.sh 11.0.101 "$TARGET_RID" /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="/usr/local/dotnet:$PATH"
-              dotnet --info
               rc=0
               bash ci/publish-and-verify.sh || rc=$?
               chown -R "$HOST_UID:$HOST_GID" artifacts test out 2>/dev/null || true

@@ -117,3 +117,16 @@ and scheduled failure reporting are unchanged.
 [ADR-0125](0125-shadow-affected-component-selection.md) compares shadow
 proposals against actual CI evidence after the run. Missing or invalid
 shadow evidence does not block `gate` and never authorizes a skip.
+
+Scheduled reporting treats an Actions job cancellation as a timeout only
+when the runner's job check annotation explicitly reports an execution
+limit. A runner queue timeout is tracked separately from an execution
+timeout. Elapsed time and log text are not proof. A default-branch
+completion watchdog reconciles red or timed-out product nightlies,
+benchmarks, and toolchain runs if the primary reporter did not succeed.
+It revalidates the repository, workflow, branch, event, and completed
+attempt before writing issues. Reporter jobs serialize their writes by
+source workflow. Attempt markers are checked before log-derived
+fingerprints so a retry cannot open a duplicate when logs become
+available. The required `gate` and product timeout ceilings
+are unchanged by this reporting update.

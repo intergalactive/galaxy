@@ -130,7 +130,7 @@ def toolchain_spikes(paths):
     for path in paths:
         if (path.startswith(("Directory.Build.", "tools/Galaxy.SpikeCheck/"))
             or path in {"global.json", "Directory.Packages.props", "version.props", "ci/runners.md",
-                        "ci/classify_changes.py", "ci/report_scheduled_failure.py",
+                        "ci/classify_changes.py", "ci/install-musl-sdk.sh", "ci/report_scheduled_failure.py",
                         ".github/workflows/toolchain-checks.yml", ".github/workflows/spike.yml",
                         ".github/workflows/spike-target.yml"}):
             return TOOLCHAIN_SPIKES

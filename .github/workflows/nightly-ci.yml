@@ -31,9 +31,14 @@ jobs:
     if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: scheduled-failure-product-nightly
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     steps:
       - uses: actions/checkout@v4
@@ -42,4 +47,5 @@ jobs:
       - name: Reconcile nightly issues
         env:
           GH_TOKEN: ${{ github.token }}
+          PRODUCT_RESULT: ${{ needs.ci.result }}
         run: python3 ci/report_scheduled_failure.py --product-nightly

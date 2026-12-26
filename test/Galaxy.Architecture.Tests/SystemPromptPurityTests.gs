@@ -11,6 +11,7 @@ import Xunit
 public class SystemPromptPurityTests {
     private const CoreNamespace string = "Galaxy.Runtime.Core.Prompts."
     private const WhitespaceType string = "Galaxy.Base.Strings.PromptWhitespace"
+    private const PromptStringsType string = "Galaxy.Base.Strings.PromptStrings"
 
     @Fact
     public func AssemblerAndSharedTrimHaveNoAmbientAccess() {
@@ -19,6 +20,7 @@ public class SystemPromptPurityTests {
         let violations = List[string]()
         Check(core, owner -> owner.StartsWith(CoreNamespace, StringComparison.Ordinal), violations)
         Check(strings, owner -> owner == WhitespaceType, violations)
+        Check(strings, owner -> owner == PromptStringsType, violations)
         Assert.True(violations.Count == 0, string.Join("\n", violations))
     }
 
@@ -50,6 +52,7 @@ public class SystemPromptPurityTests {
                         let target = call.Target
                         if !inScope(target.DeclaringType) &&
                             !(target.DeclaringType == WhitespaceType && target.MethodName == "Trim") &&
+                            !(target.DeclaringType == PromptStringsType && target.MethodName == "Get") &&
                             !PureFrameworkCall(target) {
                             violations.Add("$origin calls ${target.FullKey()}")
                         }
@@ -68,7 +71,8 @@ public class SystemPromptPurityTests {
             (owner is "System.Collections.Generic.List`1" or "System.Collections.Generic.List`1+Enumerator" or
                 "System.Collections.Generic.EqualityComparer`1" or "System.Object" or "System.String" or
                 "System.Nullable`1" or "System.Math" or "System.HashCode" or "System.IDisposable" or
-                "System.NotSupportedException" or "System.Text.StringBuilder" or "System.Text.Rune" or
+                "System.NotSupportedException" or "System.ArgumentOutOfRangeException" or
+                "System.Text.StringBuilder" or "System.Text.Rune" or
                 "System.Text.StringRuneEnumerator" or "System.Text.Json.JsonElement" or
                 "System.Text.Json.JsonElement+ArrayEnumerator" or "System.Text.Json.JsonException" or
                 "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler") ||

@@ -68,7 +68,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                 throw ProviderHttpConfigurationException("The provider turn does not match the run's bound model.")
             }
             observe?.Invoke(ModelRequestStep.PrepareHistory)
-            let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning)
+            let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
+                context.PreparedPrompt?.SystemMessage)
             let attempt = turn.PrepareAttempt(canonicalRequest, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
                 logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil, turnOptions: context.Config)
             let warmup = O200kTokenizer.WarmUp()
@@ -106,8 +107,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         hooks?.Observe?.Invoke(ModelRequestStep.Dispatch)
         hooks?.Guard?.Invoke(attempt.CanonicalBody, attempt.BodyLength)
         CheckBeforeDispatch(context, httpToken)
-        if let state = context.DispatchState { state.PreparingToDispatch = false }
-        let pendingResponse = if let dispatch = hooks?.Dispatch { dispatch(context, attempt, httpToken) } else { attempt.OpenAsync(httpToken) }
+        let pendingResponse = if let dispatch = hooks?.Dispatch {
+            context.DispatchState?.BeginDispatch(httpToken)
+            dispatch(context, attempt, httpToken)
+        } else { attempt.OpenAsync(httpToken, dispatchState: context.DispatchState) }
         using let response = await pendingResponse.ConfigureAwait(false)
         if response.Status < 200 || response.Status >= 300 {
             let pendingError = response.ReadWireErrorAsync(httpToken)
@@ -144,7 +147,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream",
                 "Anthropic stream produced no assistant message: missing message_stop."), context.Continuation)
         }
-        let completion = reducer.Finish()
+        let completion = FinishResponse(reducer)
         hooks?.Observe?.Invoke(ModelRequestStep.PostProcess)
         let processed = completion with { Completion = CompletionPostProcessing.MergeChoices(completion.Completion) }
         let ids = ImmutableArray.CreateBuilder[string]()
@@ -170,11 +173,21 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
 
     private func ReduceFrame(reducer AnthropicStreamReducer, frame SseEvent) IReadOnlyList[StreamingChunk] {
         try { return reducer.Push(frame) }
-        catch (error Exception) when (error is JsonException || error is InvalidOperationException ||
-                                        error is FormatException || error is KeyNotFoundException) {
+        catch (error Exception) when (IsInvalidProviderData(error)) {
             throw InvalidProviderStreamException()
         }
     }
+
+    private func FinishResponse(reducer AnthropicStreamReducer) AnthropicStreamResult {
+        try { return reducer.Finish() }
+        catch (error Exception) when (IsInvalidProviderData(error)) {
+            throw InvalidProviderStreamException()
+        }
+    }
+
+    private func IsInvalidProviderData(error Exception) bool ->
+        error is not MissingToolCallIdException && (error is JsonException || error is InvalidOperationException ||
+            error is FormatException || error is KeyNotFoundException)
 
     private sealed class InvalidProviderStreamException : Exception("Anthropic stream returned an invalid event.") {}
 

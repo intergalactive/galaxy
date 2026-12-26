@@ -325,9 +325,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let pending = PersistCompletionAsync(response, context, work, writer)
             await pending.ConfigureAwait(false)
         }
-        let result = if let finish = work.FinishAttempt {
-            await finish(context, attempt.Result).ConfigureAwait(false)
+        let handoff = if cancellation.MainToken.IsCancellationRequested &&
+            (attempt.Result.Response != nil || attempt.Result.Outcome is AttemptOutcome.ToolCallsReady) {
+            attempt.Result with { Outcome = Abort(context).Outcome, Response = nil }
         } else { attempt.Result }
+        let result = if let finish = work.FinishAttempt {
+            await finish(context, handoff).ConfigureAwait(false)
+        } else { handoff }
         return attempt with { Result = result, FailureReported = failure != nil }
     }
 

@@ -24,8 +24,9 @@ Tool execution must not race durable assistant-message metadata.
   rejected tool arguments as failed results before handing runnable calls to
   the existing finish-attempt seam. A failure-only response prompts a follow-up.
 - Measure request preparation through serialization without network, tokenizer
-  warmup or model inference. PR probes report only; matched pinned baselines
-  enable nightly enforcement.
+  warmup or model inference. PR probes report only. Nightly `request_build`
+  enforcement activates once [#214](https://github.com/intergalactive/galaxy/issues/214)
+  provisions pinned runners and records matching baselines.
 
 ## Limits
 

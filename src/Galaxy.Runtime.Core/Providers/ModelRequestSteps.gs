@@ -32,6 +32,11 @@ internal sealed class ModelDispatchState(main CancellationToken, interrupt Cance
         interrupt.ThrowIfCancellationRequested()
         token.ThrowIfCancellationRequested()
     }
+
+    internal func BeginDispatch(token CancellationToken) {
+        Check(token)
+        PreparingToDispatch = false
+    }
 }
 
 // Scoped to one turn, including its retries. The underlying engine owns the HTTP pool.

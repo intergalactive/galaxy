@@ -24,7 +24,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       headers []FetchHeader, body []uint8,
                                       canonicalBody JsonElement,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
-                                                FetchCancellation.Registration?,
+                                                FetchCancellation.Registration?, ModelDispatchState?,
                                                 Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
@@ -35,10 +35,11 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
     private var opened int32
 
-    internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
+    internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil,
+                            dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
         token.ThrowIfCancellationRequested()
         if Interlocked.Exchange(ref opened, 1) != 0 { throw InvalidOperationException("The provider attempt has already started.") }
-        return send(Url, Method, headers, body, token, registration)
+        return send(Url, Method, headers, body, token, registration, dispatchState)
     }
 }
 
@@ -86,11 +87,11 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         PrepareHistory(request, conversation, nil)
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
-                                 reasoning ProviderReasoningOptions?) JsonElement {
+                                 reasoning ProviderReasoningOptions?, publishedPrompt string? = nil) JsonElement {
         if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.ValidateHistory(request, WireOptions(reasoning, true, true, nil))
         }
-        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions)
+        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, publishedPrompt)
     }
 
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
@@ -200,8 +201,9 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
-                           token CancellationToken, registration FetchCancellation.Registration?) Task[ProviderHttpResponse] ->
-        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration)
+                           token CancellationToken, registration FetchCancellation.Registration?,
+                           dispatchState ModelDispatchState?) Task[ProviderHttpResponse] ->
+        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration, dispatchState)
 
     private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
 

@@ -45,25 +45,29 @@ public class ProviderDispatchTests {
             "{\"name\":\"override\",\"type\":\"anthropic\",\"baseUrl\":\"https://override.invalid\",\"apiKey\":\"override-fixture\"}]," +
             "\"models\":[{\"provider\":\"initial\",\"id\":\"default\",\"name\":\"Session default\",\"wireModel\":\"default-wire\"," +
             "\"systemMessage\":{\"content\":\"default prompt\"}},{\"provider\":\"override\",\"id\":\"run\",\"name\":\"Run offering\"," +
-            "\"wireModel\":\"run-wire\",\"systemMessage\":{\"content\":\"run prompt\"}}]}")
+            "\"wireModel\":\"run-wire\",\"systemMessage\":{\"content\":\"run prompt fixture-private-fragment\"}}]}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
         let config = TurnLoopConfig.ForTurn(session.TurnLoop, "override/run", "{}", ClientKind.Anthropic, []string{})
         let converter = AnthropicConverter(_ -> throw NotSupportedException())
         let client = ProviderModelClient(fetch, session.Providers, _ -> converter,
             _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader())
         let route = session.Route!!
+        using let secret = process.Redaction.Register("fixture-private-fragment")
         Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(config, client, ContinuationState())))
         let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
         Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
         let sent = Assert.Single(handler.Requests)
         Assert.Equal("https://override.invalid/v1/messages", sent.Url.AbsoluteUri)
-        Assert.Equal("run-wire", JsonElement.Parse(sent.Body).GetProperty("model").GetString())
+        let wire = JsonElement.Parse(sent.Body)
+        Assert.Equal("run-wire", wire.GetProperty("model").GetString())
         Assert.Equal("initial/default", session.ModelSelection.Model)
         let record = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "system.message")).Snapshot()
         let content = record.Data.GetProperty("content").GetString()!!
         Assert.Contains("name=\"Run offering\" id=\"override/run\"", content)
-        Assert.EndsWith("run prompt", content)
+        Assert.EndsWith("run prompt ******", content)
         Assert.DoesNotContain("default prompt", content)
+        Assert.Equal(content, wire.GetProperty("system")[0].GetProperty("text").GetString())
+        Assert.DoesNotContain("fixture-private-fragment", sent.Body)
     }
 
     @Theory
@@ -1887,6 +1891,37 @@ public class ProviderDispatchTests {
         await fixture.Router.CloseAsync()
     }
 
+    @Fact
+    public async func AbortWhileCredentialCommandIsBlockedDoesNotReportProviderFailure() Task {
+        let fixture = CommandFixture("hang-key")
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FixtureStreamReader())
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let clock = fixture.Clock
+        using let events = SessionEventCore(RegistryKey.Issue("credential-abort"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let delivery = events.SubscribeBroadcast()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
+        try {
+            await fixture.Target.WaitingForStdout.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await cancellation.AbortAsync()
+            let result = await pending.WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
+            Assert.Equal(0, handler.Attempts)
+            Assert.Equal(1, fixture.Target.Disposals)
+            let reported = List[string]()
+            while delivery.TryRead(out let record) { reported.Add(record.Type) }
+            Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+        } finally {
+            await cancellation.AbortAsync()
+            await fixture.Router.CloseAsync()
+        }
+    }
+
     private sealed class CommandFixture {
         internal let Clock ManualTimeProvider = ManualTimeProvider()
         internal let Executable string = Path.GetFullPath("fixture credential helper")
@@ -2057,8 +2092,7 @@ public class ProviderDispatchTests {
         let mixed = mode == "mixed"
         var response = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "thinking-tool.sse"))
         if invalid {
-            response = response.Replace("{\\\"path\\\":", "[", StringComparison.Ordinal)
-                .Replace("\\\"test\\\"}", "]", StringComparison.Ordinal)
+            response = response.Replace("\\\"test\\\"}", "}", StringComparison.Ordinal)
         } else if mixed {
             let marker = "event: content_block_start\ndata: {\"index\":2"
             response = response.Replace(marker,
@@ -2121,9 +2155,10 @@ public class ProviderDispatchTests {
             if invalid || mixed {
                 let metadata = published.GetProperty("toolRequestMetadata")
                 Assert.Equal(calls.Count, metadata.GetArrayLength())
-                Assert.Equal("[]", metadata[0].GetProperty("rawArguments").GetString())
+                Assert.Equal(if invalid { "{\"path\":}" } else { "[]" }, metadata[0].GetProperty("rawArguments").GetString())
                 Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete"))
             }
+
             if invalid {
                 Assert.IsType[AttemptOutcome.ContinuationAdded](result.Outcome)
                 Assert.Empty(final.RunnableTools)
@@ -2146,6 +2181,56 @@ public class ProviderDispatchTests {
             Assert.Equal(2, handler.Attempts)
             Assert.Contains("tool_result", handler.Requests[1].Body)
         } else { Assert.Equal(1, handler.Attempts) }
+    }
+
+    @Fact
+    public async func AbortDuringAssistantPublicationDoesNotHandOffRunnableTools() Task {
+        let body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "thinking-tool.sse"))
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("publication-abort"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let listener = events.Listen(record -> {
+            if record.Type == "assistant.message" { run.RequestCancellation() }
+        })
+        var settled = false
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) -> {
+                Assert.IsType[AttemptOutcome.UserAbort](result.Outcome)
+                Assert.Null(result.Response)
+                settled = true
+                return Task.FromResult(result)
+            })
+        let outcome = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
+        Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](outcome).Failure)
+        Assert.True(settled)
+        Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "assistant.message"))
+        Assert.Equal(1, handler.Attempts)
+    }
+
+    @Fact
+    public async func MalformedAnthropicFinalizationReturnsIncompleteStream() Task {
+        let body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "thinking-tool.sse"))
+            .Replace("\"stop_reason\":\"tool_use\"", "\"stop_reason\":42", StringComparison.Ordinal)
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("malformed-stream"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let outcome = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        Assert.Equal("incomplete_stream", Assert.IsType[AttemptOutcome.NonRetryableError](outcome.Failure.LastAttempt).ResultClass)
+        Assert.Empty(events.ReadConversation().ChatMessages)
+        Assert.Equal(1, handler.Attempts)
     }
 
     @Fact

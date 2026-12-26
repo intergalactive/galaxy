@@ -855,6 +855,8 @@ public class ProviderDispatchTests {
     @InlineData("missing")
     @InlineData("separated")
     @InlineData("duplicate")
+    @InlineData("changed-input")
+    @InlineData("dropped-call")
     public async func ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending(kind string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
@@ -864,13 +866,20 @@ public class ProviderDispatchTests {
         let suffix = switch kind {
             case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
             case "duplicate": ",$result,$result"
+            case "changed-input" or "dropped-call": ",$result"
             default: ""
+        }
+        let stale = kind is ("changed-input" or "dropped-call")
+        let thinking = "{\"type\":\"thinking\",\"thinking\":\"read first\",\"signature\":\"sig\"}"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{\"path\":\"old\"}}"
+        let ordered = if stale { ",\"orderedBlocks\":[$thinking,$tool]" } else { "" }
+        let args = if stale { "{\\\"path\\\":\\\"new\\\"}" } else { "{}" }
+        let calls = if kind == "dropped-call" { "" } else {
+            ",\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"$args\"}}]"
         }
         let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
             "{\"role\":\"user\",\"content\":\"read\"},{\"role\":\"assistant\",\"content\":null," +
-            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
-            "\"thinking\":\"read first\",\"signature\":\"sig\"}]},\"tool_calls\":[{\"type\":\"function\"," +
-            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}$suffix]," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[$thinking]$ordered}$calls}$suffix]," +
             "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
         let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
             "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
@@ -878,8 +887,12 @@ public class ProviderDispatchTests {
         let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
         let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
         Assert.Equal("configuration_failure", outcome.ResultClass)
-        Assert.Equal("Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.",
-            outcome.Message)
+        let expected = if stale {
+            "Anthropic manual thinking cannot continue: a signed tool turn no longer matches its recorded blocks."
+        } else {
+            "Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn."
+        }
+        Assert.Equal(expected, outcome.Message)
         Assert.Equal(0, handler.Attempts)
     }
 

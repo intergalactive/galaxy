@@ -7,7 +7,7 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal shared class AnthropicAssistant {
-    internal func Blocks(message JsonElement, text List[JsonElement]) (List[JsonElement], List[JsonElement]?) {
+    internal func Blocks(message JsonElement, text List[JsonElement]) (List[JsonElement], List[JsonElement]?, bool) {
         let calls = List[JsonElement]()
         var matchable = true
         for call in ProjectionField.Items(message, "tool_calls") {
@@ -16,15 +16,16 @@ internal shared class AnthropicAssistant {
             matchable = matchable && validInput
         }
         let blocks = List[JsonElement]()
+        var rebuiltSignedToolTurn = false
         let envelope = ProjectionField.Member(message, "reasoningBlocks")
         if ProjectionField.Text(envelope, "provider") == ReasoningFamily.AnthropicMessages {
             let ordered = ProjectionField.Member(envelope, "orderedBlocks")
             if matchable && ordered.ValueKind == JsonValueKind.Array && Matches(ordered, text, calls) {
                 blocks.AddRange(ordered.EnumerateArray())
                 for block in blocks {
-                    if ValidThinking(block) { return (blocks, CanonicalBlocks(text, calls)) }
+                    if ValidThinking(block) { return (blocks, CanonicalBlocks(text, calls), false) }
                 }
-                return (blocks, nil)
+                return (blocks, nil, false)
             }
             let thinking = if ordered.ValueKind == JsonValueKind.Array { ordered }
                            else { ProjectionField.Member(envelope, "blocks") }
@@ -34,11 +35,24 @@ internal shared class AnthropicAssistant {
                     blocks.Add(block)
                 }
             }
+            rebuiltSignedToolTurn = ordered.ValueKind == JsonValueKind.Array &&
+                ((blocks.Count != 0 && calls.Count != 0) || HasSignedToolTurn(ordered))
         }
         let canonical = CanonicalBlocks(text, calls)
-        if blocks.Count == 0 { return (canonical, nil) }
+        if blocks.Count == 0 { return (canonical, nil, rebuiltSignedToolTurn) }
         blocks.AddRange(canonical)
-        return (blocks, canonical)
+        return (blocks, canonical, rebuiltSignedToolTurn)
+    }
+
+    private func HasSignedToolTurn(ordered JsonElement) bool {
+        var thinking = false
+        var tool = false
+        for block in ordered.EnumerateArray() {
+            thinking = thinking || ValidThinking(block)
+            tool = tool || ProjectionField.Text(block, "type") == "tool_use"
+            if thinking && tool { return true }
+        }
+        return false
     }
 
     private func CanonicalBlocks(text List[JsonElement], calls List[JsonElement]) List[JsonElement] {

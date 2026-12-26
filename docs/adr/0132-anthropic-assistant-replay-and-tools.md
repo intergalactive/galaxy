@@ -8,16 +8,18 @@
 Anthropic Messages reuses signed thinking blocks on later calls, including calls
 after a tool result. The durable assistant event retains a provider-tagged
 envelope, but ordered replay is only safe when the recorded blocks still match
-the projected message. The request mapping does not define that comparison.
+the projected message.
 
 ## Decision
 
 - Replay native `orderedBlocks` verbatim only if their text and client tool-use
   blocks match the canonical sequence: text in order, then calls in order.
-  Compare untrimmed text, tool IDs, names, and JSON inputs. Native thinking and
-  server blocks do not count as canonical text or calls. An empty canonical
-  content string is equivalent to null. If the projection loses a text
-  boundary or an interleaving, do not guess it.
+  Compare untrimmed text and exact tool IDs and names. Compare inputs as JSON
+  values: object key order and formatting do not matter; array order, types,
+  and values do. For matching only, skip thinking and server blocks. Empty
+  canonical text, including an empty text part, is absent. Lost boundaries,
+  changed interleaving, or dropped or remapped client calls invalidate the
+  entire match.
 - On a mismatch, retain only the valid leading run of thinking blocks from
   the ordered sequence, or from `blocks` when there is no ordered sequence.
   Then write canonical text with trailing whitespace removed and canonical
@@ -39,7 +41,9 @@ the projected message. The request mapping does not define that comparison.
   disable manual thinking to make the request sendable.
 - Validate explicit manual-thinking history before general tool-pair repair
   so it cannot move a signed tool result across user text, insert a missing
-  result or discard a duplicate. Validate the final wire turns as well: each
+  result or discard a duplicate. Reject a required signed tool turn if its
+  ordered blocks no longer match, even if the result IDs still match.
+  Validate the final wire turns as well: each
   signed client tool call needs exactly one result in the leading result
   blocks of the immediately following user turn.
 - Convert canonical client tools to Messages definitions. A free-form tool
@@ -60,7 +64,6 @@ Changes to canonical text or tool inputs cannot silently reintroduce stale
 client content. An explicit false parallel-tool hint applies only to `auto`,
 `any`, or a named `tool`, and only when the wire body has tools.
 
-## Open questions
+## References
 
-- [#510](https://github.com/intergalactive/galaxy/issues/510) tracks defining
-  when `orderedBlocks` still matches the canonical message.
+- [Ordered replay matching decision](https://github.com/intergalactive/galaxy/issues/510).

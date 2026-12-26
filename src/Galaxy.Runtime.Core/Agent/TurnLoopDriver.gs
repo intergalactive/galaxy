@@ -177,8 +177,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
         await EmitAsync(writer, start, work.AgentId).ConfigureAwait(false)
         try {
-            let publish Func[EventEmission, Task] = emission -> writer.EmitAsync(emission)
-            let pending = RetryLoopAsync(work, context with { ModelTurn = modelTurn, PublishUsage = publish }, cancellation, writer)
+            let pending = RetryLoopAsync(work, context with { ModelTurn = modelTurn, UsageWriter = writer }, cancellation, writer)
             return await pending.ConfigureAwait(false)
         } finally {
             let end = AssistantTurnEndEventBuilder(context.TurnId).WithModel(work.Config.Model)

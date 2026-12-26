@@ -2193,6 +2193,8 @@ public class ProviderDispatchTests {
     @InlineData("body-500")
     @InlineData("cancelled")
     @InlineData("redacted")
+    @InlineData("numeric-secret")
+    @InlineData("failed-publication")
     @InlineData("undecodable-finish")
     public async func UsageFollowsDeltasAndRequiresAResponseBody(mode string) Task {
         let failed = mode is ("empty-500" or "body-500" or "cancelled" or "undecodable-finish")
@@ -2200,6 +2202,9 @@ public class ProviderDispatchTests {
         body = body.Replace("\"input_tokens\":11,\"output_tokens\":1",
             "\"input_tokens\":11,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3", StringComparison.Ordinal)
             .Replace("\"output_tokens\":4,\"input_tokens\":null", "\"output_tokens\":0", StringComparison.Ordinal)
+        if mode == "numeric-secret" {
+            body = body.Replace("\"input_tokens\":11", "\"input_tokens\":91022", StringComparison.Ordinal)
+        }
         if mode == "unreported" {
             body = body.Replace(",\"usage\":{\"input_tokens\":11,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3}",
                 "", StringComparison.Ordinal).Replace(",\"usage\":{\"output_tokens\":0}", "", StringComparison.Ordinal)
@@ -2229,9 +2234,17 @@ public class ProviderDispatchTests {
         let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
         let clock = ManualTimeProvider()
         let redaction = RedactionFilter(clock)
-        using let secret = if mode == "redacted" { redaction.Register("messages") } else { nil }
+        using let secret = if mode == "redacted" { redaction.Register("messages") }
+            else if mode == "numeric-secret" { redaction.Register("91027") } else { nil }
+        let diagnostics = List[Exception]()
         using let events = SessionEventCore(RegistryKey.Issue("usage"), RecursiveReadWriteLock.CreateSessionLock(clock), clock,
-            () -> true, redaction: redaction)
+            () -> true, reportFault: diagnostics.Add, redaction: redaction,
+            stamp: emission -> {
+                if mode == "failed-publication" && emission.Type == "assistant.usage" {
+                    throw InvalidOperationException("Unexpected private diagnostic from the event writer.")
+                }
+                return emission.Data
+            })
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
         let order = List[string]()
@@ -2264,6 +2277,16 @@ public class ProviderDispatchTests {
             Assert.Empty(order)
             return
         }
+        if mode == "failed-publication" {
+            Assert.Equal[string]([]string{"delta", "delta", "assistant.message"}, order)
+            Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
+            let diagnostic = Assert.Single(diagnostics)
+            Assert.Equal("UsagePublicationDroppedException", diagnostic.GetType().Name)
+            Assert.Equal("Assistant usage event was dropped.", diagnostic.Message)
+            Assert.Null(diagnostic.InnerException)
+            return
+        }
+        Assert.Empty(diagnostics)
         if mode == "body-500" { Assert.Equal[string]([]string{"assistant.usage"}, order) }
         else if mode == "cancelled" {
             Assert.Equal("delta", order[0])
@@ -2284,8 +2307,11 @@ public class ProviderDispatchTests {
         if mode is ("cancelled" or "undecodable-finish") { Assert.False(data.TryGetProperty("finishReason", out _)) }
         Assert.False(data.TryGetProperty("timings", out _))
         Assert.False(data.TryGetProperty("reasoningTokens", out _))
-        if mode is ("reported" or "redacted" or "cancelled" or "undecodable-finish") {
-            Assert.Equal(16L, data.GetProperty("inputTokens").GetInt64())
+        if mode is ("reported" or "redacted" or "numeric-secret" or "cancelled" or "undecodable-finish") {
+            if mode == "numeric-secret" {
+                Assert.False(data.TryGetProperty("inputTokens", out _))
+                Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
+            } else { Assert.Equal(16L, data.GetProperty("inputTokens").GetInt64()) }
             Assert.Equal(2L, data.GetProperty("cacheReadTokens").GetInt64())
             Assert.Equal(3L, data.GetProperty("cacheWriteTokens").GetInt64())
         } else {
@@ -2293,7 +2319,9 @@ public class ProviderDispatchTests {
                 Assert.False(data.TryGetProperty(name, out _))
             }
         }
-        if mode is ("reported" or "redacted" or "undecodable-finish") { Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64()) }
+        if mode is ("reported" or "redacted" or "numeric-secret" or "undecodable-finish") {
+            Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64())
+        }
         else { Assert.False(data.TryGetProperty("outputTokens", out _)) }
         if !failed {
             Assert.Equal(data.GetProperty("apiCallId").GetString(), answers[1].Snapshot().Data.GetProperty("apiCallId").GetString())

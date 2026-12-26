@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
@@ -112,16 +113,31 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
     }
 
     shared {
-        internal func OmitRedactedEnums(original JsonElement, redacted JsonElement) JsonElement {
-            var safe = redacted
-            for name in []string{"providerOrigin", "phase", "apiEndpoint"} {
-                if original.TryGetProperty(name, out let before) && redacted.TryGetProperty(name, out let after) &&
-                    !JsonElement.DeepEquals(before, after) {
-                    safe = ContractWire.RemoveEventProperty(safe, name)
+        private let emptyPayload JsonElement = JsonElement.Parse("{}")
+
+        internal func RedactPayload(payload JsonElement, filter RedactionFilter, matcher MatcherSnapshot) JsonElement {
+            try {
+                let redacted = filter.RedactJsonValues(payload, matcher, nil)
+                if SessionEventRecordValidator.ValidatePayload("assistant.usage", redacted).IsValid { return redacted }
+            } catch (JsonException) {}
+
+            // Preserve required data; a failure here drops the event at its publication boundary.
+            var safe = RedactField(filter, matcher, "model", payload.GetProperty("model"))
+            for field in payload.EnumerateObject() {
+                if field.NameEquals("model") { continue }
+                try {
+                    let redacted = RedactField(filter, matcher, field.Name, field.Value)
+                    let candidate = ContractWire.ReplacePropertyRaw(safe, field.Name, redacted.GetProperty(field.Name))
+                    if SessionEventRecordValidator.ValidatePayload("assistant.usage", candidate).IsValid { safe = candidate }
+                } catch (JsonException) {
+                    // This optional field cannot be redacted without changing its JSON structure.
                 }
             }
             return safe
         }
+
+        private func RedactField(filter RedactionFilter, matcher MatcherSnapshot, name string, value JsonElement) JsonElement ->
+            filter.RedactJsonValues(ContractWire.ReplacePropertyRaw(emptyPayload, name, value), matcher, nil)
     }
 }
 

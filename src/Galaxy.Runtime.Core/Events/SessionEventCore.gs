@@ -16,6 +16,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class SessionEventCore : IDisposable {
+    private sealed class UsagePublicationDroppedException : Exception("Assistant usage event was dropped.") {}
+
     private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
     private data class InlineSkillBody(Ordinal int64, Content string, OriginalLength int32)
     shared {
@@ -202,6 +204,18 @@ internal class SessionEventCore : IDisposable {
         internal func EmitAsync(emission EventEmission) Task[RecordedSessionEvent?] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAdmittedAsync(emission, CancellationToken.None, nil)
+        }
+
+        internal async func PublishUsageAsync(build Func[EventEmission?]) Task {
+            try {
+                if let usage = build() {
+                    let pending = EmitAsync(usage)
+                    let _ = await pending.ConfigureAwait(false)
+                }
+            } catch (Exception) {
+                // The exception and payload can contain registered secrets.
+                core.Report(UsagePublicationDroppedException())
+            }
         }
 
         internal async func EmitPromptAsync(prompt PromptPublication, agentId string?) Task[RecordedSessionEvent] {
@@ -541,11 +555,11 @@ internal class SessionEventCore : IDisposable {
             }
             if matcher != nil {
                 let original = envelope.Data
-                let redacted = redaction!!.RedactJsonValues(original, matcher, if prompt != nil { "role" } else { nil })
-                envelope.Data = switch input.Type {
-                    case "assistant.message": AnthropicResponse.KeepSafeReplay(original, redacted)
-                    case "assistant.usage": ModelUsageObservation.OmitRedactedEnums(original, redacted)
-                    default: redacted
+                if input.Type == "assistant.usage" {
+                    envelope.Data = ModelUsageObservation.RedactPayload(original, redaction!!, matcher)
+                } else {
+                    let redacted = redaction!!.RedactJsonValues(original, matcher, if prompt != nil { "role" } else { nil })
+                    envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
                 }
             }
             if matcher != nil || prompt != nil { EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data") }

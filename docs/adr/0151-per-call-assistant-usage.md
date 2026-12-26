@@ -18,6 +18,7 @@ counts or local-server processing times from client observations. Client
 latencies measure the reducer's token events; they are separate from server
 prefill and decode timings.
 
-At publication, omit optional enum members whose values were changed by
-redaction. Omit an undecodable provider finish reason without discarding
-reported counts or changing the call's outcome.
+At publication, omit optional fields that cannot be safely redacted and
+still meet the contract. If usage creation or publication fails, record a
+fixed diagnostic and continue with the original call outcome. Omit an
+undecodable provider finish reason without discarding reported counts.

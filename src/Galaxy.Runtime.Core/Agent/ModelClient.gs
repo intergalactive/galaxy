@@ -21,7 +21,7 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        BoundModel ModelIdentity? = nil, ModelTurn ModelTurnScope? = nil,
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
                                        Origin ModelCallOrigin? = nil, UserInitiated bool = true,
-                                       PublishUsage Func[EventEmission, Task]? = nil) {
+                                       UsageWriter SessionEventCore.RunWriter? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -114,8 +114,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             result = received
             return received
         } finally {
-            if let publish = context.PublishUsage, let usage = observation.Build(result) {
-                let delivery = publish(usage)
+            if let writer = context.UsageWriter {
+                let delivery = writer.PublishUsageAsync(() -> observation.Build(result))
                 await delivery.ConfigureAwait(false)
             }
         }

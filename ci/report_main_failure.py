@@ -19,6 +19,7 @@ ISSUE = "<!-- galaxy-main-ci -->"
 EVENT = re.compile(r"<!-- galaxy-main-ci-(bad|clean):(\d+):(\d+) -->")
 CI_PATH = ".github/workflows/ci.yml"
 READ_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
+RUN_FAILURES = {"failure", "timed_out"}
 DECISION_SECONDS = 240
 EVIDENCE_SECONDS = 120
 
@@ -73,49 +74,59 @@ def attempt_details(repo, latest, attempt, deadline):
     return None
 
 
-def newer_attempt_is_green(repo, latest, after, deadline):
+def newer_attempts(repo, latest, after, deadline, *, best_effort=False):
     for attempt in range(latest["run_attempt"], after, -1):
-        if time.monotonic() >= deadline:
-            break
         try:
             run = attempt_details(repo, latest, attempt, deadline)
         except READ_ERRORS:
+            if not best_effort:
+                raise
             continue
-        if run and run["conclusion"] == "success":
-            return True
-    return False
+        if run:
+            yield run
+
+
+def newer_push_attempts(repo, run, path, deadline, *, best_effort=False):
+    page = 1
+    while True:
+        history = json.loads(gh(repo, f"{path}&per_page=100&page={page}", deadline=deadline))["workflow_runs"]
+        for other in history:
+            if other["run_number"] <= run["run_number"]:
+                return
+            if trusted(repo, other, completed=False):
+                yield from newer_attempts(repo, other, 0, deadline, best_effort=best_effort)
+        if len(history) < 100:
+            return
+        page += 1
+
+
+def push_history_path(run):
+    return f"actions/workflows/{run['workflow_id']}/runs?branch=main&event=push"
 
 
 def superseded(repo, run, latest, deadline):
-    if newer_attempt_is_green(repo, latest, run["run_attempt"], deadline):
+    if any(other["conclusion"] == "success" for other in
+           newer_attempts(repo, latest, run["run_attempt"], deadline, best_effort=True)):
         return True
-    path = f"actions/workflows/{run['workflow_id']}/runs?branch=main&event=push"
+    path = push_history_path(run)
     # Common case: a newer push's latest attempt passed. Only inspect attempt
     # history when the filtered list cannot see a previous green.
     green = json.loads(gh(repo, f"{path}&status=success&per_page=1", deadline=deadline))["workflow_runs"]
     if any(trusted(repo, other) and other["conclusion"] == "success" and position(other) > position(run)
            for other in green):
         return True
-    page = 1
-    while True:
-        history = json.loads(gh(repo, f"{path}&per_page=100&page={page}", deadline=deadline))["workflow_runs"]
-        for other in history:
-            if other["run_number"] <= run["run_number"]:
-                return False
-            if (trusted(repo, other, completed=False)
-                    and newer_attempt_is_green(repo, other, 0, deadline)):
-                return True
-        if len(history) < 100:
-            return False
-        page += 1
+    return any(other["conclusion"] == "success" for other in
+               newer_push_attempts(repo, run, path, deadline, best_effort=True))
 
 
-def newer_failure(repo, run, deadline):
-    path = (f"actions/workflows/{run['workflow_id']}/runs"
-            "?branch=main&event=push&status=failure&per_page=1")
-    history = json.loads(gh(repo, path, deadline=deadline))["workflow_runs"]
-    return any(trusted(repo, other) and other["conclusion"] == "failure" and position(other) > position(run)
-               for other in history)
+def newer_failure(repo, run, latest, deadline):
+    def red(other):
+        return (other["conclusion"] in RUN_FAILURES
+                or other["conclusion"] == "cancelled" and bool(failed_jobs(repo, other, deadline)))
+
+    # Unlike a failure alert, a recovery comment needs verified evidence.
+    return (any(map(red, newer_attempts(repo, latest, run["run_attempt"], deadline)))
+            or any(map(red, newer_push_attempts(repo, run, push_history_path(run), deadline))))
 
 
 def associated_pr(repo, sha, deadline):
@@ -209,7 +220,7 @@ def plan(repo, run_id, attempt, ref):
     if latest["id"] != run_id or not trusted(repo, latest, completed=False) or latest["run_attempt"] < attempt:
         return "Not a trusted completed CI push to main.", []
     run = attempt_details(repo, latest, attempt, decision_deadline)
-    if not run or run["conclusion"] not in {"failure", "success", "timed_out", "cancelled"}:
+    if not run or run["conclusion"] not in RUN_FAILURES | {"success", "cancelled"}:
         return "Not a failure or a recovery; no issue update.", []
     cancelled = run["conclusion"] == "cancelled"
     if cancelled:
@@ -229,8 +240,8 @@ def plan(repo, run_id, attempt, ref):
     if recovery:
         if not bad or current <= max(bad | clean) or (clean and max(clean) > max(bad)):
             return "No outstanding main CI incident to recover.", []
-        if newer_failure(repo, run, decision_deadline):
-            return "A newer main push already failed; this green attempt cannot confirm recovery.", []
+        if newer_failure(repo, run, latest, decision_deadline):
+            return "A newer main CI attempt already failed; this green attempt cannot confirm recovery.", []
         body = (f"{event('clean', run)}\nMain is green at {commit} in the [successful CI attempt]({link}). "
                 "Leaving this issue open for human triage or the fix PR.")
         return "Record main CI recovery.", [(target, {"body": body})]

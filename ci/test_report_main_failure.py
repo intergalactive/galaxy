@@ -24,6 +24,7 @@ class MainFailureTests(unittest.TestCase):
         self.latest = self.run
         self.history = []
         self.attempts = {}
+        self.jobs_by_attempt = {}
         self.annotations = []
         self.unavailable = set()
         self.prs = [{"number": 27, "merged_at": "2026-12-26T00:00:00Z",
@@ -77,6 +78,8 @@ class MainFailureTests(unittest.TestCase):
             return iter(self.comments)
         if path.startswith("commits/"):
             return iter(self.prs)
+        if path in self.jobs_by_attempt:
+            return iter(self.jobs_by_attempt[path])
         if path == f"actions/runs/42/attempts/{self.run['run_attempt']}/jobs?per_page=100":
             return iter(self.jobs)
         if path == "check-runs/18/annotations?per_page=100":
@@ -230,3 +233,41 @@ class MainFailureTests(unittest.TestCase):
         self.assertEqual([], self.writes())
         self.run["run_number"] = 83
         self.assertIn("Main is green", self.writes()[0][1]["body"])
+
+    def test_delayed_green_cannot_recover_a_newer_timeout(self):
+        self.incident(self.run)
+        self.run.update(conclusion="success", run_number=81)
+        newer = {**self.run, "id": 43, "run_number": 82, "conclusion": "timed_out"}
+        self.history = [newer]
+        self.assertEqual([], self.writes())
+
+        newer["conclusion"] = "cancelled"
+        self.jobs_by_attempt["actions/runs/43/attempts/1/jobs?per_page=100"] = [
+            {**self.jobs[1], "conclusion": "cancelled",
+             "check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/18"}
+        ]
+        self.annotations = [{"annotation_level": "failure", "path": ".github", "start_line": 1, "title": None,
+                             "message": "The job has exceeded the maximum execution time of 30m0s"}]
+        self.assertEqual([], self.writes())
+        self.annotations.clear()
+        self.assertIn("Main is green", self.writes()[0][1]["body"])
+
+    def test_cancelled_retry_does_not_erase_a_newer_failure(self):
+        self.incident(self.run)
+        self.run.update(conclusion="success", run_number=81)
+        for run_id, run_number, cancelled_attempt in ((43, 82, 2), (42, 81, 3)):
+            with self.subTest(same_push=run_id == self.run["id"]):
+                self.latest = self.run
+                self.history = []
+                cancelled = {**self.run, "id": run_id, "run_number": run_number,
+                             "run_attempt": cancelled_attempt, "conclusion": "cancelled"}
+                if run_id == self.run["id"]:
+                    self.latest = cancelled
+                else:
+                    self.history = [cancelled]
+                self.jobs_by_attempt[f"actions/runs/{run_id}/attempts/{cancelled_attempt}/jobs?per_page=100"] = []
+                earlier = cancelled_attempt - 1
+                self.attempts[f"actions/runs/{run_id}/attempts/{earlier}"] = {
+                    **cancelled, "run_attempt": earlier, "conclusion": "failure",
+                }
+                self.assertEqual([], self.writes())

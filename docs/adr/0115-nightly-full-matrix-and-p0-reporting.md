@@ -104,6 +104,7 @@ attempt, not by webhook delivery time. A later cancelled or in-progress
 retry does not erase an intervening success.
 If newer green evidence is unavailable, report the failure rather than
 silently dropping it. The first newer green attempt after the latest
-reported failure leaves a recovery comment unless a newer failure is
-already visible. It does not close the issue; a human or the fix PR does
+reported failure leaves a recovery comment unless a newer failed attempt
+is visible, including a confirmed timeout or a failure followed by a
+cancelled retry. It does not close the issue; a human or the fix PR does
 that. This does not change required checks.

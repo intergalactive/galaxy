@@ -97,7 +97,8 @@ internal sealed class SessionCreatePlan(
                     else { model }
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = if bound != nil && bound.Provider != nil {
-            providers.Resolve(bound.Provider).Configuration.ResolvePolicy(bound.BehaviorId, nil).Policy
+            let provider = providers.Resolve(bound.Provider)
+            provider.Configuration.ResolvePolicy(bound.BehaviorId, nil, provider.FindRow(bound)).Policy
         } else { policies.ResolveProfile("default") }
         let variant = policies.ToolVariantFor(policy)
         let builtins = BuiltinToolPlan.Assemble(BuiltinToolFacts(OperatingSystem.IsWindows(),
@@ -110,9 +111,7 @@ internal sealed class SessionCreatePlan(
                 handlers.BuildSessionToolSurface(Id, Tools.Available, Tools.Excluded, ExternalTools))
         }
         let selected = route.Model.SelectedModel
-        let providerId = if selected == nil { nil } else {
-            route.Model.Providers.ResolveModel(selected)?.Entry.ModelProviderId
-        }
+        let providerId = session.ModelSelection.Identity?.Provider?.Id
         route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
             Effort, Summary, Verbosity, Tier)
         Descriptor = Describe(route, features.Ambient, features.Capabilities, CallbackFlags.Contains("requestElicitation"))

@@ -56,8 +56,10 @@ internal sealed class AttemptOutcome {
         internal let LastErrorMessage string = lastErrorMessage
     }
 
-    internal class NonRetryableError(resultClass string?, message string) : AttemptOutcome(resultClass) {
+    internal class NonRetryableError(resultClass string?, message string, transport TransportFailure? = nil)
+        : AttemptOutcome(resultClass) {
         internal let Message string = message
+        internal let Transport TransportFailure? = transport
     }
 }
 

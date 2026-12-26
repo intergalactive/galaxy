@@ -40,9 +40,9 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
+    timeout-minutes: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
+      CI_JOB_TIMEOUT_MINUTES: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
       CI_METRICS: "1"
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
       # Product packages use a representative per OS/libc family on PRs.
@@ -199,6 +199,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 14
+
+      - name: Require exactly the selected publish forms
+        if: ${{ env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true' }}
+        shell: bash
+        env:
+          TARGET_RID: ${{ fromJSON(inputs.target).rid }}
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: "$PYTHON ci/verify_publish_artifacts.py"
 
       - name: Upload published executables (Unix tar.gz preserving +x mode)
         if: ${{ (env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true') && fromJSON(inputs.target).os_family != 'windows' }}

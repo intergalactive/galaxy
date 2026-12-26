@@ -3,11 +3,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
 from ci_metrics import phase_sequence, read_phases
+from checkpoint_p02 import RIDS
+from classify_changes import select_rids
+from verify_publish_artifacts import verify
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -175,6 +179,70 @@ class PublishTests(unittest.TestCase):
         self.check_package("linux-x64", ("aot",), forms=("aot",))
         self.assertEqual("artifacts/bin/linux-x64/aot/galaxy-runtime-linux-x64-aot",
                          (self.work / "product-smoke.log").read_text())
+
+    def test_macos_aot_only_preserves_the_full_trim_probe(self):
+        rid = "osx-arm64"
+        result = self.run_publish(rid, forms=("aot",), probe="true")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        marker = "fixture connection probe: "
+        self.assertEqual(["cold", "warm", "warm-managed-only"],
+                         [line.removeprefix(marker) for line in result.stdout.splitlines()
+                          if line.startswith(marker)])
+        self.assertEqual([f"galaxy-{rid}-aot.tar.gz"],
+                         [p.name for p in (self.work / "artifacts/bin" / rid).glob("*.tar.gz")])
+        phases = read_phases(self.work / "artifacts/ci-metrics/phases.jsonl",
+                             phase_sequence(rid, True, ("aot",), True))
+        self.assertTrue(phases["complete"], phases)
+
+    def test_archive_inventory_rejects_missing_or_unselected_forms(self):
+        rid = "osx-arm64"
+        self.check_package(rid, ("aot",), forms=("aot",))
+        root = self.work / "artifacts/bin" / rid
+        verify(root, rid, ("aot",))
+        with self.assertRaisesRegex(ValueError, "missing"):
+            verify(root, rid, ("aot", "r2r"))
+        self.check_package(rid, ("aot", "r2r"))
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify(root, rid, ("aot",))
+
+    def test_windows_inventory_rejects_empty_or_unselected_form_directory(self):
+        rid = "win-arm64"
+        root = self.work / "artifacts/bin" / rid
+        (root / "aot").mkdir(parents=True)
+        for binary in BINARIES:
+            (root / "aot" / f"{binary}-{rid}-aot.exe").touch()
+        verify(root, rid, ("aot",))
+        (root / "r2r").mkdir()
+        with self.assertRaisesRegex(ValueError, "missing executables"):
+            verify(root, rid, ("aot", "r2r"))
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify(root, rid, ("aot",))
+
+    def test_workflow_macos_policy_keeps_both_forms_except_eligible_prs(self):
+        risky_rids = select_rids(["ci/publish-and-verify.sh"], [])
+        self.assertEqual(RIDS, risky_rids)
+        risk_reason = "pr-verified-full" if risky_rids == RIDS else "pr-verified-reduced"
+        for event, rid, reason, enabled, deferred in (
+            ("pull_request", "osx-arm64", "pr-verified-reduced", "true", True),
+            ("pull_request", "osx-arm64", "pr-verified-reduced", "", False),
+            ("pull_request", "osx-arm64", "pr-verified-reduced", "false", False),
+            ("pull_request", "osx-arm64", "pr-verified-full", "true", False),
+            ("pull_request", "osx-arm64", "pr-fallback", "true", False),
+            ("pull_request", "osx-arm64", risk_reason, "true", False),
+            ("push", "osx-arm64", "push", "true", False),
+            ("schedule", "osx-arm64", "schedule", "true", False),
+            ("merge_group", "osx-arm64", "merge_group", "true", False),
+            ("pull_request", "linux-x64", "pr-verified-reduced", "true", False),
+            ("pull_request", "win-x64", "pr-verified-reduced", "true", False),
+        ):
+            with self.subTest(event=event, rid=rid, reason=reason, enabled=enabled):
+                output = self.work / "github-output"
+                output.write_text("")
+                subprocess.run([sys.executable, ROOT / "ci/publish_policy.py"], check=True, env={
+                    **os.environ, "GITHUB_EVENT_NAME": event, "SELECTED_RIDS": json.dumps([rid]), "PLAN_REASON": reason,
+                    "ALLOW_MACOS_R2R_DEFERRAL": enabled, "GITHUB_OUTPUT": str(output),
+                }, timeout=10)
+                self.assertEqual("deferred_rid=osx-arm64\n" if deferred else "deferred_rid=\n", output.read_text())
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
     def test_windows_selection_stages_and_sign_checks_only_selected_executables(self):

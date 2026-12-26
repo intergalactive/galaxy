@@ -256,7 +256,7 @@ class RidJobGateTests(unittest.TestCase):
             gh() {
                 [[ "$1" == api && "$2" == --paginate &&
                    "$3" == 'repos/example/product/actions/runs/42/attempts/3/jobs?per_page=100' ]] || return 65
-                jq -c '.[]' <<< "$JOB_FIXTURE"
+                jq -c '{jobs: .}' <<< "$JOB_FIXTURE" | jq -c "$5"
             }
             """
             result = subprocess.run(["bash", "-eo", "pipefail", "-c", dedent(stubs) + ci_step(name)],
@@ -283,7 +283,8 @@ class RidJobGateTests(unittest.TestCase):
                              JOB_FIXTURE=json.dumps(jobs), GITHUB_EVENT_NAME=event)
 
         def job(rid, status="success", prefix=""):
-            return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status}
+            return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status,
+                    "steps": [{"name": "CI cohort (full-requested, 45 min, aot=true, r2r=true) and advisory cutoffs"}]}
 
         selected = [job(rid) for rid in DEFAULT_PR_RIDS]
         result, output = verify(selected + [job("osx-arm64", "skipped")])
@@ -301,6 +302,22 @@ class RidJobGateTests(unittest.TestCase):
         result, output = verify([job(rid, prefix="CI / ") for rid in RIDS], event="workflow_dispatch")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(list(RIDS), json.loads(output.split("=", 1)[1]))
+
+    def test_gate_marks_macos_deferral_and_rejects_reuse_after_rollback(self):
+        jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                 "steps": [{"name": "CI cohort (pr-verified-reduced, 45 min, aot=true, r2r=false) and advisory cutoffs"}]}
+                for rid in (*DEFAULT_PR_RIDS, "osx-arm64")]
+        env = dict(SELECTED_RIDS=json.dumps([*DEFAULT_PR_RIDS, "osx-arm64"]), JOB_FIXTURE=json.dumps(jobs),
+                   GITHUB_EVENT_NAME="pull_request", PLAN_REASON="pr-verified-reduced")
+        result, output = self.step("Require each expected RID job to succeed", **env,
+                                   ALLOW_MACOS_R2R_DEFERRAL="true")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("macos_r2r_deferred=true", output)
+        result, output = self.step("Require each expected RID job to succeed", **env,
+                                   ALLOW_MACOS_R2R_DEFERRAL="false")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Start a fresh full PR run", result.stdout)
+        self.assertEqual("", output)
 
 
 class SchemaWaiverTests(unittest.TestCase):

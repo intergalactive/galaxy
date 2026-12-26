@@ -1,0 +1,100 @@
+name: CI pilot validation
+run-name: Pilot validation PR ${{ inputs.pr_number }} at ${{ inputs.expected_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Same-repository draft PR number
+        required: true
+        type: string
+      expected_sha:
+        description: Exact 40-character PR head SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pilot-validation-${{ inputs.pr_number }}-${{ inputs.expected_sha }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate pilot sample
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.sample.outputs.sha }}
+      modes: ${{ steps.sample.outputs.modes }}
+      comparison_run: ${{ steps.sample.outputs.comparison_run }}
+    steps:
+      - name: Require a first-attempt main dispatch
+        shell: bash
+        run: test "$GITHUB_EVENT_NAME:$GITHUB_REF:$GITHUB_RUN_ATTEMPT" = workflow_dispatch:refs/heads/main:1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify draft PR and select a comparison
+        id: sample
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: python3 -EsB ci/prepare_pilot_sample.py
+
+  product:
+    name: Validation ${{ matrix.mode }} ${{ matrix.target.rid }}
+    needs: prepare
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(needs.prepare.outputs.modes) }}
+        target:
+          - {rid: linux-x64, os_family: linux, runner: ubuntu-24.04, runner_mode: native, alpine: false, container_image: ""}
+          - {rid: linux-musl-arm64, os_family: linux-musl, runner: ubuntu-24.04-arm, runner_mode: native, alpine: true, container_image: "alpine:3.21"}
+          - {rid: win-x64, os_family: windows, runner: windows-2025, runner_mode: native, alpine: false, container_image: ""}
+          - {rid: osx-arm64, os_family: macos, runner: macos-15, runner_mode: native, alpine: false, container_image: ""}
+    uses: ./.github/workflows/ci-target.yml
+    with:
+      enabled: true
+      target: ${{ toJSON(matrix.target) }}
+      validation_mode: ${{ matrix.mode }}
+      validation_sha: ${{ needs.prepare.outputs.sha }}
+      plan_reason: validation-${{ matrix.mode }}
+      run_publish_aot: true
+      run_publish_r2r: ${{ matrix.mode == 'comparison' || matrix.target.rid != 'osx-arm64' }}
+      run_connection_token_probe: true
+      run_wire: false
+
+  result:
+    name: Pilot validation outcome
+    needs: [prepare, product]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      SAMPLE_SHA: ${{ needs.prepare.outputs.sha }}
+      COMPARISON_RUN: ${{ needs.prepare.outputs.comparison_run }}
+      PRODUCT_RESULT: ${{ needs.product.result }}
+    steps:
+      - name: Require all validation product jobs to pass
+        shell: bash
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$PRODUCT_RESULT" = success
+          {
+            echo "Validated head SHA: $SAMPLE_SHA"
+            echo "Comparison run: ${COMPARISON_RUN:-$GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -242,6 +242,7 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
     public func MapAsyncStateMachines(signatures SignatureNames) Dictionary[string, MethodOrigin] {
         let reader = assembly.Metadata
         let origins = Dictionary[string, MethodOrigin](StringComparer.Ordinal)
+        let ambiguous = HashSet[string](StringComparer.Ordinal)
         for typeHandle in reader.TypeDefinitions {
             let typeDef = reader.GetTypeDefinition(typeHandle)
             let ownerType = assembly.TypeName(typeDef)
@@ -258,13 +259,17 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
                     }
                     if let rawName = blob.ReadSerializedString() {
                         let normalized = NormalizeSerializedTypeName(rawName)
-                        if normalized.Length > 0 {
-                            origins[normalized] = MethodOrigin(
+                        if normalized.Length > 0 && !ambiguous.Contains(normalized) {
+                            let origin = MethodOrigin(
                                 ownerType,
                                 reader.GetString(method.Name),
                                 FormatMethodSignature(method),
                                 signatures.FullMethod(method)
                             )
+                            if !origins.TryAdd(normalized, origin) {
+                                let _ = origins.Remove(normalized)
+                                let _ = ambiguous.Add(normalized)
+                            }
                         }
                     }
                 }

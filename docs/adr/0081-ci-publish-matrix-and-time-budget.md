@@ -164,6 +164,23 @@ timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/a
 The longer ceiling avoids reruns without changing test or publish selection.
 `linux-arm64` and `win-arm64` retain their 30-minute ceilings.
 
+## Update (2026-12-26): macOS ReadyToRun deferral
+
+For #504, opt in by setting the repository Actions variable
+`CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
+and reviewing the negative verification fixtures. With the variable set,
+when the trusted base policy classifies a pull request as reduced and its
+selected RIDs include `osx-arm64`, a publish on that leg produces only the
+NativeAOT archive. The connection-token full-trim probe still runs when
+publishing is selected. No test, other RID, or ceiling changes.
+
+Full and unclassified PRs, main, scheduled runs, manual runs, and merge
+groups keep their existing publish coverage. Use `ci:full` on a PR to
+request the existing full plan. Unset `CI_DEFER_MACOS_R2R` or set it to
+`false` to restore both forms on every Mac publish.
+The `bin-osx-arm64` artifact keeps its name; consumers must not assume
+an R2R archive is present in reduced PR artifacts.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

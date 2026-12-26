@@ -266,7 +266,11 @@ jobs:
       target: ${{ toJSON(matrix) }}
       plan_reason: ${{ needs.changes.outputs.plan_reason || (github.event_name == 'pull_request' && 'pr-fallback') || (inputs.full && 'full-requested') || github.event_name }}
       run_publish_aot: ${{ needs.changes.outputs.run_publish == 'true' }}
-      run_publish_r2r: ${{ needs.changes.outputs.run_publish == 'true' }}
+      run_publish_r2r: >-
+        ${{ needs.changes.outputs.run_publish == 'true' &&
+        !(github.event_name == 'pull_request' && matrix.rid == 'osx-arm64' &&
+          needs.changes.outputs.plan_reason == 'pr-verified-reduced' &&
+          !inputs.full && vars.CI_DEFER_MACOS_R2R == 'true') }}
       run_connection_token_probe: ${{ needs.changes.outputs.run_publish == 'true' }}
       run_wire: ${{ needs.changes.outputs.run_wire == 'true' }}
 

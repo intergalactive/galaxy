@@ -170,6 +170,20 @@ class PublishTests(unittest.TestCase):
                 self.assertFalse((self.work / "published.log").exists())
                 self.assertFalse((self.work / "artifacts/bin/linux-x64").exists())
 
+    def test_macos_aot_only_preserves_the_full_trim_probe(self):
+        rid = "osx-arm64"
+        result = self.run_publish(rid, forms=("aot",), probe="true")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        marker = "fixture connection probe: "
+        self.assertEqual(["cold", "warm", "warm-managed-only"],
+                         [line.removeprefix(marker) for line in result.stdout.splitlines()
+                          if line.startswith(marker)])
+        self.assertEqual([f"galaxy-{rid}-aot.tar.gz"],
+                         [p.name for p in (self.work / "artifacts/bin" / rid).glob("*.tar.gz")])
+        phases = read_phases(self.work / "artifacts/ci-metrics/phases.jsonl",
+                             phase_sequence(rid, True, ("aot",), True))
+        self.assertTrue(phases["complete"], phases)
+
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
     def test_windows_selection_stages_and_sign_checks_only_selected_executables(self):
         for rid in ("win-x64", "win-arm64"):

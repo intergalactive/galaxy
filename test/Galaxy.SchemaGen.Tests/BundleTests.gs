@@ -179,6 +179,7 @@ public class BundleTests {
     }
 
     @Fact
+    @Trait("Cost", "CleanBuild")
     public async func CleanReleaseBuildsHaveIdenticalAssembliesAndEmbeddedBundles() Task {
         using let temp = TestTempDirectory("contract-builds")
         let artifacts = temp.ChildPath("artifacts")

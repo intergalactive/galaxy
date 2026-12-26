@@ -99,6 +99,11 @@ internal class ConversationReducer {
                     ProjectionField.Text(data, "reasoningEffort"), ProjectionField.Text(data, "reasoningEffortModel"),
                     ProjectionField.Flag(data, "reasoningEffortManaged"), ProjectionField.Text(data, "reasoningSummary"),
                     ProjectionField.Get(data, "contextTier"), ProjectionField.Flag(data, "contextTierManaged")) }
+                case "session.model_change" when ProjectionField.Flag(data, "reasoningInvalidated") == true:
+                    state with { ChatMessages = state.ChatMessages.ConvertAll(message ->
+                        if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
+                            message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
+                        } else { message }) }
                 case "user.message": User(state, data, rejectRenderedAttachments)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start":

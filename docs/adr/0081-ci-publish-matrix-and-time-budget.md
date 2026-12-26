@@ -164,6 +164,125 @@ timeouts, including [run 51892389837](https://github.com/intergalactive/galaxy/a
 The longer ceiling avoids reruns without changing test or publish selection.
 `linux-arm64` and `win-arm64` retain their 30-minute ceilings.
 
+## Update (2026-12-26): ARM64 job headroom
+
+Raise `win-arm64` to 45 minutes and `linux-arm64` to 35 minutes. In a
+sample of 30 completed main-push and nightly runs, Windows ARM64 had eight
+annotation-confirmed 30-minute timeouts (including
+[a nightly](https://github.com/intergalactive/galaxy/actions/runs/51739647396/job/159947364942));
+seven successful legs took a median of 28:00 and a maximum of 29:53.
+Linux ARM64 had [one confirmed timeout](https://github.com/intergalactive/galaxy/actions/runs/51880793787/job/160413450460);
+14 successful legs took a median of 27:04 and a maximum of 29:42. Give Linux
+five more minutes rather than matching the Windows ceiling. These limits
+avoid reruns; neither changes the selected checks or publish forms.
+
+## Update (2026-12-26): macOS ReadyToRun deferral
+
+For #504, opt in by setting the repository Actions variable
+`CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
+and reviewing the negative verification fixtures. With the variable set,
+when the trusted base policy classifies a pull request as reduced and its
+selected RIDs include `osx-arm64`, a publish on that leg produces only the
+NativeAOT archive. The connection-token full-trim probe still runs when
+publishing is selected. The deferral itself does not change tests or
+publish selection on any other RID.
+
+Full and unclassified PRs, main, scheduled runs, manual runs, and merge
+groups keep their existing publish coverage. Use `ci:full` on a PR to
+request the existing full plan. The upload step requires exactly the
+selected archives or Windows form directories (including the expected
+executables). One form cannot mask the other being missing.
+The `bin-osx-arm64` artifact keeps its name; consumers must not assume
+an R2R archive is present in reduced PR artifacts.
+
+### Rollback
+
+1. Pause merging and disable auto-merge for affected open PRs. Unset
+   `CI_DEFER_MACOS_R2R` or set it to `false`. Changing the variable neither
+   starts CI nor invalidates old successful checks.
+2. Include PRs with prior deferred gates and PRs with queued or running
+   runs or retries that could have evaluated the old switch. Disable
+   auto-merge for any newly identified PRs and cancel those attempts;
+   treat any that finish during rollback as stale.
+3. For each affected open PR, apply `ci:full` to trigger a fresh full run.
+   If the label is already present, remove and reapply it. Do not reuse
+   or retry a pre-rollback run.
+4. Before resuming merges or auto-merge on affected PRs, verify each
+   fresh run is for the current PR head, was
+   triggered after rollback, and has a green `gate`. Verify the Mac
+   cohort shows both forms and its upload succeeded. A gate whose
+   **macOS ReadyToRun was deferred** step ran is stale evidence, even if
+   GitHub still accepts it for branch protection. The gate also rejects
+   reused AOT-only Mac evidence when deferral is no longer permitted.
+
+## Update (2026-12-26): Test cost inventory
+
+Tag the 14 xUnit cases that took more than 30 seconds on at least one native
+leg in the [sample PR](https://github.com/intergalactive/galaxy/actions/runs/51908952608),
+[second PR](https://github.com/intergalactive/galaxy/actions/runs/51908735101),
+or [main sample](https://github.com/intergalactive/galaxy/actions/runs/51907762026).
+The `Cost` trait is metadata, not a requirement for discovery. Tests
+without a trait still run. Keep existing test names and evidence mappings.
+
+| Cost | Meaning |
+| --- | --- |
+| `CleanBuild` | Independent, two-clean-build determinism proofs for product assemblies and schema bundles. |
+| `NativeParity` | A real native or full-trim fixture compared with managed behavior, including catalog, replay, YAML, contracts, and lifecycle. |
+| `BuildContract` | Build identity, analyzer, compiler, and generator checks that retain their current per-leg coverage. |
+| `Process` | An end-to-end process check, including a Release executable rejecting test-only hooks. |
+
+This inventory does not filter tests. Before allowing the clean-build tier
+to move to Linux x64 on a reduced PR, prove that the complementary selections
+cover the full discovered test IDs and keep the other tiers on their
+original legs. After building `Galaxy.slnx` in Release, run
+`python3 ci/verify_test_tiers.py` to compare VSTest case IDs, including theory
+rows. The verifier only permits the two reviewed determinism proofs to move;
+new tests remain on secondary legs even if tagged `CleanBuild`.
+The [#433 research](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8043188721)
+estimates a pilot target of 4–10 runner-minutes per eligible PR; test case
+durations can overlap and are not measured runner savings.
+
+## Update (2026-12-26): Opt-in Linux-once clean-build proofs
+
+`CI_LINUX_ONCE_CLEAN_BUILD` must be explicitly `true`. Only a base-verified,
+low-risk PR with the default three selected RIDs and no `ci:` override is
+eligible. An absent or unrecognized base policy never opts in. Platform,
+toolchain, workflow, and other full/fallback plans run all tests, as do
+full or forced PRs, main, merge queue, nightly, and manual runs. Release
+workflows retain their existing coverage.
+
+Linux x64 runs the entire suite, including both independent CleanBuild
+proofs. The secondary legs still build the entire solution. They exclude
+only the two reviewed names when those cases carry `Cost=CleanBuild`.
+Native parity, all other tiers, untagged cases, and new tests stay in
+their existing leg. Before filtering, each pilot leg validates that the
+VSTest-discovered ID multisets are disjoint and their union equals full
+discovery. Linux x64 must report both proofs as passing in TRX. Each
+secondary leg must report the exact verified selection in its fresh TRX,
+including explicit skips with reasons. Execution-enumerated theories may
+report multiple results for their single discovered ID, but never zero.
+A discovery or execution mismatch fails the leg.
+Checkpoint evidence requirements and publish selection do not change.
+
+The required `gate` summary identifies Linux-once deferral and checks
+that each expected RID has a successful matching tier record in the
+current attempt. Leave the switch off until full and tiered evidence has
+been compared on the pilot RIDs, including the same mandatory TRX and
+checkpoint reports. Compare matched first attempts with full builds, and
+record net runner-minutes including discovery overhead. The 4–10 minute
+target is not an observed saving.
+
+For rollback, pause merges, disable auto-merge on affected open PRs, and
+turn the variable off. Include PRs with a prior deferred gate and those
+with any queued or running run or retry that could have evaluated the old
+switch. Cancel those attempts and treat any that finish during rollback
+as stale. Variable changes do not invalidate existing green checks.
+Apply `ci:full` (remove and reapply it if already present) to trigger
+a fresh full run for each affected PR. Before resuming merges or
+auto-merge, require a green `gate` with deferral `false` on each current
+head from a run triggered after rollback. Do not reuse or retry a
+pre-rollback run.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

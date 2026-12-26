@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Smoke-test the shipped Linux NativeAOT wrapper and its test-hook build."""
+"""Smoke-test the shipped Linux NativeAOT wrapper or its test-hook build."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,6 @@ import shutil
 import signal
 import stat
 import subprocess
-import sys
 import time
 
 
@@ -136,9 +136,8 @@ def verify(executable, shim, root, smoke=None):
         cleanup(child, pid_file)
 
 
-if __name__ == "__main__":
-    binary = Path(sys.argv[1]).resolve(strict=True)
-    probe = Path(sys.argv[2]).resolve(strict=True)
+def run_smoke(mode, binary):
+    binary = Path(binary).resolve(strict=True)
     scratch = Path("out") / f"startup-environment-canary-{os.getpid()}"
     scratch.mkdir(mode=0o700, parents=True)
     try:
@@ -148,14 +147,25 @@ if __name__ == "__main__":
              "ci/fixtures/startup-environment-canary.c", "-o", str(shim), "-ldl"],
             check=True,
         )
-        verify(binary, shim, scratch.resolve() / "product")
-        verify(probe, shim, scratch.resolve() / "cold", smoke="cold")
+        if mode == "product":
+            verify(binary, shim, scratch.resolve() / "product")
+            print("Shipped NativeAOT startup passed.")
+            return
+        verify(binary, shim, scratch.resolve() / "cold", smoke="cold")
         print("NativeAOT startup and real supervisor handoff passed.")
         try:
-            verify(probe, shim, scratch.resolve() / "warm", smoke="warm")
+            verify(binary, shim, scratch.resolve() / "warm", smoke="warm")
         except WarmCache:
             print("NativeAOT negative control rejected the post-host warm cache.")
         else:
             raise RuntimeError("The post-host warm-cache negative control unexpectedly passed.")
     finally:
         shutil.rmtree(scratch)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("product", "hook"))
+    parser.add_argument("binary")
+    args = parser.parse_args()
+    run_smoke(args.mode, args.binary)

@@ -1,0 +1,22 @@
+{
+  "testCoverage": {
+    "06-1-U018": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SupportedToolChoicesKeepWireMapping",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UnavailableForcedToolFailsBeforeOmission",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UnsupportedForcedChoiceFailsLocallyWithoutSending"
+    ],
+    "06-1-U044": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AssistantReplayRequiresMatchingOrderedContent",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.MergedAssistantTurnsRebuildWithoutMessageBoundThinking",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolOnlyReplayPreservesHostedBlocksWithEmptyOrNullText",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.RebuiltAssistantMessageReplaysRecordedThinkingOnLaterRequests",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FilteredMessagesAttemptReplaysNativeThinkingBytes",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending"
+    ],
+    "06-1-U046": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.GoldenBodyBuildsOnlyCanonicalClientTools",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SupportedToolChoicesKeepWireMapping"
+    ]
+  }
+}

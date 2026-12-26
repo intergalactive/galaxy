@@ -279,7 +279,7 @@ public class WireTierIntegrationTests {
         for id, _ in suite.Scenarios {
             Assert.False(id.StartsWith("selftest-", StringComparison.Ordinal), "Self-test scenario '$id' leaked into SDK suite")
         }
-        let coverageText = File.ReadAllText(Path.Combine(conformanceRoot, "coverage.json"))
+        let coverageText = Encoding.UTF8.GetString(suite.Coverage())
         Assert.DoesNotContain("selftest", coverageText, StringComparison.OrdinalIgnoreCase)
     }
 
@@ -386,7 +386,7 @@ public class WireTierIntegrationTests {
         // 2. Runner CLI without --peer must reject running an unskipped wire scenario with a peer script.
         using let fixture = SuiteFixture()
         fixture.Scenario("{\"op\":\"client.new\"}", ",\"peer\":[{\"expect\":{\"method\":\"ping\"}}]")
-        ConformanceSuite(fixture.Root).CheckCoverage(true, false)
+        ConformanceSuite(fixture.Root).CheckCoverage(true, false, "fixture.json")
         let driver = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
         let report = Path.Combine(fixture.Root, "report.xml")
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())

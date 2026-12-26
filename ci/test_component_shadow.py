@@ -196,6 +196,25 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual([], row["gaps"])
         self.assertEqual(1, summarize([plan], [row])["missed_failures"])
 
+    def test_incomplete_omitted_suite_still_records_confirmed_failure(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[0]
+        tests = reports[(55, 1, rid)]["tests"]
+        tests["assemblies"][1].update(cases=2, passed=0, failed=1, other=1)
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([f"{rid}/OnFullOnly.Tests: 1 failed"], row["missed"])
+        self.assertTrue(row["gaps"])
+
+    def test_missing_mandatory_uploads_on_omitted_rid_disqualify_attempt(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[-1]
+        jobs[len(RIDS) - 1]["steps"] = []
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertTrue(row["full_matrix"])
+        self.assertIn(f"trx-{rid}", " ".join(row["gaps"]))
+        self.assertIn(f"checkpoint-p02-{rid}", " ".join(row["gaps"]))
+        self.assertEqual(0, summarize([plan], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
+
     def test_zero_cases_stale_missing_reports_and_reused_jobs_are_not_complete(self):
         run, plan, jobs, reports = self.fixture()
         reports[(55, 1, RIDS[0])]["tests"]["assemblies"][0].update(cases=0, passed=0)

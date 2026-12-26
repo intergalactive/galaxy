@@ -9,7 +9,7 @@ import subprocess
 
 from checkpoint_p02 import RIDS
 from ci_history import BAD, PRODUCT_JOB, PUBLISH_STEPS, REPO, api, load_reports
-from component_shadow import SHA
+from component_shadow import SHA, expected_reports
 
 
 REPORT_STEPS = {"trx": "Upload TRX and test hang diagnostics",
@@ -104,20 +104,23 @@ def compare(run, attempt, plan, jobs, reports):
         tests = report["tests"]
         if tests["malformed"] != 0:
             gaps.append(f"{rid}: malformed TRX")
-        observed = set()
+        observed, identified = set(), set()
         for suite in tests["assemblies"]:
             suffix = f"-results-{rid}"
             name = suite["report"].removesuffix(suffix)
-            if (not suite["report"].endswith(suffix) or name in observed or name not in inventory
-                    or suite["cases"] < 1 or suite["other"] or suite["passed"] + suite["failed"] == 0):
+            if not suite["report"].endswith(suffix) or name in identified or name not in inventory:
+                gaps.append(f"{rid}: empty, duplicate or unrecognized suite evidence")
+                continue
+            identified.add(name)
+            if suite["failed"] and (rid not in chosen_rids or name not in chosen_suites):
+                missed.add(f"{rid}/{name}: {suite['failed']} failed")
+            if suite["cases"] < 1 or suite["other"] or suite["passed"] + suite["failed"] == 0:
                 gaps.append(f"{rid}: empty, duplicate or unrecognized suite evidence")
                 continue
             observed.add(name)
             suite_hits[name] += 1
             if rid in baseline_rids:
                 baseline_suites.add(name)
-            if suite["failed"] and (rid not in chosen_rids or name not in chosen_suites):
-                missed.add(f"{rid}/{name}: {suite['failed']} failed")
         if absent := inventory - observed:
             gaps.append(f"{rid}: missing suites {', '.join(sorted(absent))}")
         if red and tests["failed"] == 0 and rid in chosen_rids:
@@ -128,7 +131,7 @@ def compare(run, attempt, plan, jobs, reports):
                 seen_reports.add("junit-conformance-wire")
             elif job["conclusion"] in BAD and not plan["wire"]:
                 missed.add(f"Wire: {job['conclusion']}")
-    if missing := set(plan["reports"]) - seen_reports:
+    if missing := (set(plan["reports"]) | set(expected_reports(RIDS, False))) - seen_reports:
         gaps.append(f"missing expected reports: {', '.join(sorted(missing))}")
     if missing := set(plan["publish"]) - set(published):
         gaps.append(f"publish not observed on {', '.join(sorted(missing))}")

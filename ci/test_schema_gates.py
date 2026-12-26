@@ -123,7 +123,8 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
                    DOCS_ONLY="", PR_BASE_SHA=BASE_SHA, PLAN_BASE_SHA="",
                    CHANGES_RESULT="success", BUILD_RESULT="success",
                    SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true", OS_RESULT="success",
-                   VERDICTS_RESULT="success", WIRE_RESULT="success", RUN_WIRE="true",
+                   VERDICTS_RESULT="success", SPIKE_COMPILE_RESULT="success",
+                   WIRE_RESULT="success", RUN_WIRE="true",
                    RELEASE_TAG="false", SCHEMA_CHECKPOINT_VERIFIED="true")
         return subprocess.run(["bash", "-e", "-c", script], env=env | overrides, timeout=30,
                               capture_output=True).returncode == 0
@@ -134,7 +135,8 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
                 self.assertEqual(verified == "true", self.require_results(SCHEMA_CHECKPOINT_VERIFIED=verified))
 
     def test_gate_requires_each_selected_job_even_when_skipped_or_cancelled(self):
-        for job in ("CHANGES_RESULT", "BUILD_RESULT", "OS_RESULT", "SCHEMA_RESULT", "WIRE_RESULT", "VERDICTS_RESULT"):
+        for job in ("CHANGES_RESULT", "BUILD_RESULT", "OS_RESULT", "SCHEMA_RESULT", "WIRE_RESULT",
+                    "VERDICTS_RESULT", "SPIKE_COMPILE_RESULT"):
             for result in ("failure", "cancelled", "skipped"):
                 with self.subTest(job=job, result=result):
                     self.assertFalse(self.require_results(**{job: result}))
@@ -142,13 +144,22 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
     def test_gate_allows_classified_docs_only_skips_but_requires_verdicts(self):
         docs = dict(SELECTED_RIDS="[]", RUN_PRODUCT_MATRIX="false", BUILD_RESULT="skipped", OS_RESULT="skipped",
                     PLAN_BASE_SHA=BASE_SHA, DOCS_ONLY="true", SCHEMA_RESULT="skipped",
-                    RUN_WIRE="false", WIRE_RESULT="skipped")
+                    RUN_WIRE="false", WIRE_RESULT="skipped", SPIKE_COMPILE_RESULT="skipped")
         self.assertTrue(self.require_results(**docs))
         self.assertFalse(self.require_results(**docs, VERDICTS_RESULT="failure"))
+        self.assertFalse(self.require_results(**(docs | {"SPIKE_COMPILE_RESULT": "success"})))
         for invalid in ({"SELECTED_RIDS": ""}, {"PLAN_BASE_SHA": ""}, {"PLAN_BASE_SHA": "2" * 40},
                         {"DOCS_ONLY": "false"}):
             self.assertFalse(self.require_results(**(docs | invalid)))
         self.assertFalse(self.require_results(**docs, GITHUB_EVENT_NAME="merge_group"))
+
+    def test_release_tag_skips_spike_compilation_but_requires_schema(self):
+        release = dict(GITHUB_EVENT_NAME="push", RELEASE_TAG="true", BUILD_RESULT="skipped",
+                       SPIKE_COMPILE_RESULT="skipped", OS_RESULT="skipped",
+                       VERDICTS_RESULT="skipped", RUN_WIRE="false", WIRE_RESULT="skipped")
+        self.assertTrue(self.require_results(**release))
+        self.assertFalse(self.require_results(**(release | {"SPIKE_COMPILE_RESULT": "success"})))
+        self.assertFalse(self.require_results(**release, SCHEMA_RESULT="skipped"))
 
     def test_merge_group_requires_wire_independently_of_the_path_plan(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -157,6 +168,48 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
         self.assertTrue(self.require_results(GITHUB_EVENT_NAME="merge_group"))
         self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="false", WIRE_RESULT="skipped"))
         self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="true", WIRE_RESULT="skipped"))
+
+
+class SpikeCompileTests(unittest.TestCase):
+    def test_spike_compile_uses_product_selection_and_runs_independently(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        target = (ROOT / ".github/workflows/ci-target.yml").read_text()
+        product = workflow.split("\n  build-and-test:\n", 1)[1].split("\n  os-coverage:", 1)[0]
+        spike = workflow.split("\n  spike-compile:\n", 1)[1].split("\n  wire:", 1)[0]
+        product_condition = next(line for line in product.splitlines() if line.startswith("    if: "))
+        self.assertIn(product_condition, spike.splitlines())
+        self.assertIn("    needs: changes", spike.splitlines())
+        self.assertIn("run: bash ci/build-spikes.sh", spike)
+        self.assertNotIn("ci/build-spikes.sh", target)
+
+    @unittest.skipUnless(os.environ.get("GALAXY_TEST_SPIKE_COMPILE") == "1",
+                         "requires .NET; opt in without adding a build to docs-only CI")
+    def test_broken_spike_source_fails_compile_check(self):
+        artifacts = ROOT / "artifacts"
+        artifacts.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix="spike-compile-test-", dir=artifacts) as directory:
+            checkout = Path(directory)
+            (checkout / "global.json").write_bytes((ROOT / "global.json").read_bytes())
+            project = checkout / "spikes" / "Broken"
+            project.mkdir(parents=True)
+            (project / "Broken.gsproj").write_text(dedent("""\
+                <Project Sdk="Gsharp.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <OutputType>Exe</OutputType>
+                  </PropertyGroup>
+                </Project>
+                """))
+            source = project / "Program.gs"
+            env = dict(os.environ, MSBUILDDISABLENODEREUSE="1", NuGetAudit="false")
+            for body, success in (("return 0", True), ("return MissingSpikeSymbol", False)):
+                source.write_text(f"package Broken\nfunc Main() int32 {{ {body} }}\n")
+                result = subprocess.run(["bash", ROOT / "ci/build-spikes.sh"], cwd=checkout,
+                                        env=env, capture_output=True, text=True, timeout=180)
+                log = result.stdout + result.stderr
+                self.assertEqual(success, result.returncode == 0, log)
+                if not success:
+                    self.assertRegex(log, r"(?m)error .*MissingSpikeSymbol")
 
 
 class RidJobGateTests(unittest.TestCase):

@@ -10,11 +10,20 @@ on:
         description: One JSON-encoded row from the product RID catalog.
         type: string
         required: true
-      run_publish:
+      run_publish_aot:
+        type: boolean
+        required: true
+      run_publish_r2r:
+        type: boolean
+        required: true
+      run_connection_token_probe:
         type: boolean
         required: true
       run_wire:
         type: boolean
+        required: true
+      plan_reason:
+        type: string
         required: true
 
 permissions:
@@ -31,25 +40,28 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ contains(fromJSON('["linux-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
+    timeout-minutes: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ contains(fromJSON('["linux-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
+      CI_JOB_TIMEOUT_MINUTES: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","linux-musl-arm64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 45 || 30 }}
+      CI_METRICS: "1"
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
       # Product packages use a representative per OS/libc family on PRs.
       # The separate full-trim probe keeps its existing RID coverage.
-      RUN_PUBLISH: ${{ inputs.run_publish && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
-      RUN_CONNECTION_TOKEN_PROBE: ${{ inputs.run_publish }}
+      RUN_PUBLISH_AOT: ${{ inputs.run_publish_aot && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
+      RUN_PUBLISH_R2R: ${{ inputs.run_publish_r2r && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
+      RUN_CONNECTION_TOKEN_PROBE: ${{ inputs.run_connection_token_probe }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
       GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     steps:
-      - name: Set advisory startup probe cutoff
-        if: ${{ github.event_name == 'pull_request' }}
+      - name: CI cohort (${{ inputs.plan_reason }}, ${{ env.CI_JOB_TIMEOUT_MINUTES }} min, aot=${{ env.RUN_PUBLISH_AOT }}, r2r=${{ env.RUN_PUBLISH_R2R }}) and advisory cutoffs
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
         run: |
-          echo "STARTUP_PROBE_CUTOFF=$(( $(date +%s) + (CI_JOB_TIMEOUT_MINUTES - 7) * 60 ))" >> "$GITHUB_ENV"
+          now=$(date +%s)
+          echo "STARTUP_PROBE_CUTOFF=$((now + (CI_JOB_TIMEOUT_MINUTES - 7) * 60))" >> "$GITHUB_ENV"
+          echo "CI_METRICS_CUTOFF=$((now + (CI_JOB_TIMEOUT_MINUTES - 3) * 60))" >> "$GITHUB_ENV"
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -106,8 +118,10 @@ jobs:
             -e GITHUB_RUN_ID="$CI_RUN_ID" \
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
-            -e RUN_PUBLISH \
+            -e RUN_PUBLISH_AOT \
+            -e RUN_PUBLISH_R2R \
             -e RUN_CONNECTION_TOKEN_PROBE \
+            -e CI_METRICS \
             -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
@@ -121,10 +135,9 @@ jobs:
           docker exec "$PRODUCT_CONTAINER" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
               git config --global --add safe.directory /work
-              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
+              bash ci/install-musl-sdk.sh 11.0.101 "$TARGET_RID" /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="/usr/local/dotnet:$PATH"
-              dotnet --info
               rc=0
               bash ci/publish-and-verify.sh || rc=$?
               chown -R "$HOST_UID:$HOST_GID" artifacts test out 2>/dev/null || true
@@ -175,11 +188,6 @@ jobs:
           overwrite: true
           retention-days: 14
 
-      - name: Compile spike projects (compile only)
-        if: ${{ fromJSON(inputs.target).rid == 'linux-x64' }}
-        shell: bash
-        run: bash ci/build-spikes.sh
-
       - name: Upload TRX and test hang diagnostics
         if: ${{ always() && fromJSON(inputs.target).runner_mode == 'native' }}
         uses: actions/upload-artifact@v4
@@ -193,7 +201,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Unix tar.gz preserving +x mode)
-        if: ${{ env.RUN_PUBLISH == 'true' && fromJSON(inputs.target).os_family != 'windows' }}
+        if: ${{ (env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true') && fromJSON(inputs.target).os_family != 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ fromJSON(inputs.target).rid }}
@@ -203,7 +211,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Windows)
-        if: ${{ env.RUN_PUBLISH == 'true' && fromJSON(inputs.target).os_family == 'windows' }}
+        if: ${{ (env.RUN_PUBLISH_AOT == 'true' || env.RUN_PUBLISH_R2R == 'true') && fromJSON(inputs.target).os_family == 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ fromJSON(inputs.target).rid }}
@@ -283,4 +291,37 @@ jobs:
             artifacts/checkpoint-p02/wire.xml
           if-no-files-found: error
           overwrite: true
+          retention-days: 14
+
+      - name: Summarize advisory CI metrics
+        id: ci-metrics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          RID: ${{ fromJSON(inputs.target).rid }}
+          RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
+          PLAN_REASON: ${{ inputs.plan_reason }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cutoff="${CI_METRICS_CUTOFF:-0}"
+          if [[ ! "$cutoff" =~ ^[0-9]+$ ]] || (( $(date +%s) >= cutoff )); then
+            echo "Skipping telemetry upload to leave headroom before the product job deadline."
+            exit 0
+          fi
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" ci/ci_metrics.py "$RID"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload advisory CI metrics
+        if: ${{ !cancelled() && steps.ci-metrics.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-timing-${{ fromJSON(inputs.target).rid }}-attempt-${{ github.run_attempt }}
+          path: artifacts/ci-metrics/report.json
+          if-no-files-found: ignore
           retention-days: 14

@@ -34,6 +34,36 @@ public class SdkCreateSessionTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NestedExperimentalProviderFieldsDoNotStartOrSend(inherit bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let options = Options(data)
+        let providers = []NamedProvider{
+            NamedProvider{Name: "first", ModelId: "first-model", WireModel: "stable"},
+            NamedProvider{Name: "second", ModelId: "second-model", SlotAffinity: false}
+        }
+        let config = Config("known")
+        if inherit { options.Providers = providers }
+        else { config.Providers = providers }
+        var launches = 0
+        let client = GalaxyClient(options, TimeProvider.System, spawn: () -> {
+            launches++
+            return peer
+        })
+        try {
+            let error = await Assert.ThrowsAsync[ExperimentalNotEnabledException](() -> client.CreateSessionAsync(config).WaitAsync(timeout))
+            Assert.Equal("Experimental surfaces need the client option experimental: providers.modelId, providers.slotAffinity",
+                error.Message)
+            Assert.Equal(0, launches)
+        } finally {
+            await client.ForceStopAsync()
+            peer.Dispose()
+        }
+    }
+
     @Fact
     public async func ReceivesStartAfterTheReplyAndExposesCreationResult() Task {
         using let data = SdkPrivateDirectory()
@@ -77,26 +107,42 @@ public class SdkCreateSessionTests {
     @Theory
     @InlineData("{\"sessionId\":\"different\"}", "different")
     @InlineData("{}", "missing")
-    public async func InvalidReplyRestoresPriorSessionObject(result string, reason string) Task {
+    @InlineData(nil, "test error")
+    public async func FailedReplyRestoresPriorSessionBeforeFollowingEvent(result string?, reason string) Task {
         using let data = SdkPrivateDirectory()
+        using let clock = ReplyDisposalClock(timeout)
         let peer = LifecyclePeer()
-        let client = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        let fence = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let client = GalaxyClient(Options(data), clock, spawn: () -> peer, notify: (method, _) -> {
+            if method == "fixture.fence" { let _ = fence.TrySetResult(true) }
+        })
         try {
             let first = client.CreateSessionAsync(Config("known"))
             await HandshakeAsync(peer)
             await ReplyAsync(peer, await ReadAsync(peer, "session.create"), "{\"sessionId\":\"known\",\"sessionConfiguration\":{}}")
             let prior = await first.WaitAsync(timeout)
-            let seen = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-            using let subscription = prior.On[SessionEvent](_ -> { let _ = seen.TrySetResult(true) })
+            var seen = false
+            prior.RegisterBroadcast("session.start", (_, _) -> Task.FromResult(true), _ -> { seen = true })
 
+            // Stall the call continuation after its reply, but let the reader reach the fence.
+            clock.HoldNextDisposal()
             let replacement = client.CreateSessionAsync(Config("known"))
             let request = await ReadAsync(peer, "session.create")
-            await ReplyAsync(peer, request, result)
-            let error = await Assert.ThrowsAsync[GalaxyProtocolException](() -> replacement.WaitAsync(timeout))
-            Assert.Contains(reason, error.Message, StringComparison.Ordinal)
+            if result != nil { await ReplyAsync(peer, request, result) }
+            else { await peer.ErrorAsync(request.GetProperty("id").GetInt32(), -32602, "{}") }
             await StartEventAsync(peer, "known")
-            Assert.True(await seen.Task.WaitAsync(timeout))
-        } finally { await client.ForceStopAsync() }
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.fence\"}")
+            Assert.True(await clock.Disposing.Task.WaitAsync(timeout))
+            Assert.True(await fence.Task.WaitAsync(timeout))
+            Assert.False(replacement.IsCompleted)
+            Assert.True(seen)
+            clock.Release.Set()
+            let error = await Assert.ThrowsAnyAsync[GalaxyError](() -> replacement.WaitAsync(timeout))
+            Assert.Contains(reason, error.Message, StringComparison.Ordinal)
+        } finally {
+            clock.Release.Set()
+            await client.ForceStopAsync()
+        }
     }
 
     @Fact
@@ -118,10 +164,15 @@ public class SdkCreateSessionTests {
         } finally { let _ = release.TrySetResult(true) }
     }
 
-    @Fact
-    public async func CallbackCannotReenterCreateForItsInitializingSession() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CallbackCannotReenterCreateThatDependsOnItsInitialization(indirect bool) Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
+        let firstId = "abcdef01-1111-4111-8111-111111111111"
+        let target = indirect ? "abcdef02-2222-4222-8222-222222222222" : firstId
+        let prefix = "abcdef0"
         var client GalaxyClient? = nil
         let seen = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
         let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -130,23 +181,28 @@ public class SdkCreateSessionTests {
             dispatch: async (_, _, _) -> {
                 entered.SetResult(true)
                 let _ = await callbackGate.Task
-                let error = await Assert.ThrowsAsync[GalaxyError](() -> client!!.CreateSessionAsync(Config("known")))
+                let error = await Assert.ThrowsAsync[GalaxyError](() -> client!!.CreateSessionAsync(Config(target)))
                 let _ = seen.TrySetResult(error.Message)
                 return JsonElement.Parse("true")
             })
         client = sdk
         try {
-            let create = sdk.CreateSessionAsync(Config("known"))
+            let create = sdk.CreateSessionAsync(Config(firstId))
             await HandshakeAsync(peer)
             let request = await ReadAsync(peer, "session.create")
-            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"fixture.callback\",\"params\":{\"sessionId\":\"known\"}}")
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"fixture.callback\",\"params\":{\"sessionId\":\"$firstId\"}}")
             let _ = await entered.Task.WaitAsync(timeout)
+            let middle = indirect ? sdk.CreateSessionAsync(Config(prefix)) : nil
             callbackGate.SetResult(true)
             let response = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
             Assert.True(response.GetProperty("result").GetBoolean())
-            Assert.Equal("Cannot re-enter session initialization for known from its callback", await seen.Task.WaitAsync(timeout))
-            await ReplyAsync(peer, request, "{\"sessionId\":\"known\",\"sessionConfiguration\":{}}")
-            Assert.Equal("known", (await create.WaitAsync(timeout)).Id)
+            Assert.Equal("Cannot re-enter session initialization for $target from its callback", await seen.Task.WaitAsync(timeout))
+            await ReplyAsync(peer, request, "{\"sessionId\":\"$firstId\",\"sessionConfiguration\":{}}")
+            Assert.Equal(firstId, (await create.WaitAsync(timeout)).Id)
+            if middle != nil {
+                await ReplyAsync(peer, await ReadAsync(peer, "session.create"), "{\"sessionId\":\"$prefix\",\"sessionConfiguration\":{}}")
+                Assert.Equal(prefix, (await middle.WaitAsync(timeout)).Id)
+            }
         } finally {
             let _ = callbackGate.TrySetResult(true)
             await sdk.ForceStopAsync()
@@ -176,4 +232,37 @@ public class SdkCreateSessionTests {
         peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"$id\"," +
             "\"event\":{\"id\":\"e\",\"type\":\"session.start\",\"timestamp\":\"2026-01-01T00:00:00Z\"," +
             "\"data\":{\"sessionId\":\"$id\",\"version\":1,\"producer\":\"fixture\",\"galaxyVersion\":\"1\"}}}}")
+
+    private sealed class ReplyDisposalClock(timeout TimeSpan) : TimeProvider, IDisposable {
+        private var holdNext int32
+        private let disposalTimeout TimeSpan = timeout
+        internal let Disposing TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Release ManualResetEventSlim = ManualResetEventSlim()
+
+        internal func HoldNextDisposal() { Volatile.Write(ref holdNext, 1) }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = TimeProvider.System.CreateTimer(callback, state, dueTime, period)
+            if dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds) &&
+                Interlocked.Exchange(ref holdNext, 0) != 0 {
+                return HeldTimer(timer, this)
+            }
+            return timer
+        }
+
+        public func Dispose() { Release.Dispose() }
+
+        private sealed class HeldTimer(timer ITimer, clock ReplyDisposalClock) : ITimer {
+            public func Change(dueTime TimeSpan, period TimeSpan) bool -> timer.Change(dueTime, period)
+            public func Dispose() {
+                timer.Dispose()
+                let _ = clock.Disposing.TrySetResult(true)
+                Assert.True(clock.Release.Wait(clock.disposalTimeout))
+            }
+            public func DisposeAsync() ValueTask {
+                Dispose()
+                return default(ValueTask)
+            }
+        }
+    }
 }

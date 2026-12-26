@@ -14,7 +14,6 @@ public partial class GalaxyClient {
                                         cancellationToken CancellationToken = default(CancellationToken)) Task[GalaxySession] {
         let supplied = SdkSessionConfiguration(config, configuration.Options)
         let requested = supplied.RequestedId
-        if requested != nil { sessionInitialization.CheckReentry(requested) }
         await StartAsync(cancellationToken, out let initialization).ConfigureAwait(false)
         let (generation, lifetime) = initialization
         let id = requested ?? Guid.NewGuid().ToString("D")
@@ -43,25 +42,38 @@ public partial class GalaxyClient {
             if let subscriber = supplied.OnEvent { let _ = session.On[SessionEvent](subscriber) }
             sessions[id] = session
         }
+        var restoredOnReply bool? = nil
         try {
-            let reply = await rpc.CallAsync("session.create", parameters, token).ConfigureAwait(false)
-            let created = reply.Deserialize(RpcJsonContext.Default.SessionCreateResult)
-            if created == nil || string.IsNullOrEmpty(created.SessionId) {
-                throw GalaxyProtocolException("The session.create response is missing sessionId.")
-            }
-            if !string.Equals(id, created.SessionId, StringComparison.Ordinal) {
-                throw GalaxyProtocolException("The session.create response returned a different sessionId.")
-            }
-            lock gate {
-                let _ = InitializationRpc(expectedGeneration)
-                session.StoreCreation(created)
-            }
+            let _ = await rpc.CallWithResponseAsync("session.create", parameters, token, reply -> {
+                // Update routing before the reader handles the next frame. Session cleanup stays off the reader.
+                if let result = reply {
+                    StoreCreation(session, result, expectedGeneration)
+                } else {
+                    restoredOnReply = RestoreSessionMapping(session, prior)
+                }
+            }).ConfigureAwait(false)
         } catch (Exception) {
-            RollBackCreation(session, prior)
+            let restored = restoredOnReply ?? RestoreSessionMapping(session, prior)
+            session.MarkDisconnected()
+            if !restored { prior?.MarkDisconnected() }
             rethrow
         }
         prior?.MarkDisconnected()
         return session
+    }
+
+    private func StoreCreation(session GalaxySession, reply JsonElement, expectedGeneration int64) {
+        let created = reply.Deserialize(RpcJsonContext.Default.SessionCreateResult)
+        if created == nil || string.IsNullOrEmpty(created.SessionId) {
+            throw GalaxyProtocolException("The session.create response is missing sessionId.")
+        }
+        if !string.Equals(session.Id, created.SessionId, StringComparison.Ordinal) {
+            throw GalaxyProtocolException("The session.create response returned a different sessionId.")
+        }
+        lock gate {
+            let _ = InitializationRpc(expectedGeneration)
+            session.StoreCreation(created)
+        }
     }
 
     private func InitializationRpc(expectedGeneration int64) SdkRpcRequests {
@@ -72,20 +84,18 @@ public partial class GalaxyClient {
         return connected!!.Rpc
     }
 
-    private func RollBackCreation(session GalaxySession, prior GalaxySession?) {
-        var restored = false
+    private func RestoreSessionMapping(session GalaxySession, prior GalaxySession?) bool {
         lock gate {
             if sessions.TryGetValue(session.Id, out let current) && Object.ReferenceEquals(current, session) {
                 if prior != nil && activeEpoch != 0 {
                     sessions[session.Id] = prior
-                    restored = true
+                    return true
                 } else {
                     let _ = sessions.Remove(session.Id)
                 }
             }
         }
-        session.MarkDisconnected()
-        if !restored { prior?.MarkDisconnected() }
+        return false
     }
 
     public func GetStatusAsync(cancellationToken CancellationToken = default(CancellationToken)) Task[StatusGetResult] ->

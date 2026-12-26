@@ -9,7 +9,7 @@ import System.Text.Json.Nodes
 
 internal sealed class SdkSessionConfiguration {
     private let supplied JsonElement
-    private let defaults GalaxyClientOptions?
+    private let effective JsonElement
     internal let RequestedId string?
     internal let OnEvent Action[SessionEvent]?
 
@@ -43,26 +43,29 @@ internal sealed class SdkSessionConfiguration {
             EnableEnvironmentContext: config.EnableEnvironmentContext
         }
         supplied = JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams)
-        this.defaults = defaults
+        ApplyDefaults(wire, defaults)
+        effective = JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams)
         RequestedId = config.WireSessionId.Value
         if let client = defaults {
-            if !client.Experimental { RequireStable(UseProviderDefaults(wire) && client.Models != nil) }
+            if !client.Experimental { RequireStable() }
         }
         OnEvent = config.OnEvent
     }
 
-    private func RequireStable(defaultModels bool) {
+    private func RequireStable() {
         let fields = List[string]()
         if let experimental = ContractExperimentalFieldsTable.LookupIncoming("session.create") {
-            for name in experimental {
-                if supplied.TryGetProperty(name, out let _) || (name == "models" && defaultModels) { fields.Add(name) }
+            for path in experimental {
+                if ContainsPath(effective, path, 0) { fields.Add(path) }
             }
         }
         if fields.Count != 0 { throw ExperimentalNotEnabledException("session.create", fields) }
     }
 
-    internal func CreateParameters() SessionCreateParams {
-        let wire = ReadSupplied()
+    internal func CreateParameters() SessionCreateParams ->
+        JsonSerializer.Deserialize(effective, RpcJsonContext.Default.SessionCreateParams)!!
+
+    private func ApplyDefaults(wire SessionCreateParams, defaults GalaxyClientOptions?) {
         if wire.AvailableTools == nil {
             if let available = defaults?.DefaultAvailableTools { wire.AvailableTools = List[string](available) }
         }
@@ -72,7 +75,6 @@ internal sealed class SdkSessionConfiguration {
         }
         wire.IncludeSubAgentStreamingEvents = wire.IncludeSubAgentStreamingEvents ?? true
         wire.EnvValueMode = SdkSessionWire.DirectEnvValueMode
-        return wire
     }
 
     internal func CreatePayload(id string) JsonElement {
@@ -97,6 +99,22 @@ internal sealed class SdkSessionConfiguration {
         JsonSerializer.Deserialize(supplied, RpcJsonContext.Default.SessionCreateParams)!!
 
     shared {
+        private func ContainsPath(value JsonElement, path string, index int32) bool {
+            if value.ValueKind == JsonValueKind.Array {
+                for item in value.EnumerateArray() {
+                    if ContainsPath(item, path, index) { return true }
+                }
+                return false
+            }
+            if value.ValueKind != JsonValueKind.Object { return false }
+            let separator = path.IndexOf('.', index)
+            if separator < 0 {
+                return value.TryGetProperty(index == 0 ? path : path.Substring(index), out let _)
+            }
+            return value.TryGetProperty(path.Substring(index, separator - index), out let child) &&
+                ContainsPath(child, path, separator + 1)
+        }
+
         private func UseProviderDefaults(wire SessionCreateParams) bool ->
             wire.Provider.ValueKind == JsonValueKind.Undefined && wire.Providers == nil && wire.Models == nil
 

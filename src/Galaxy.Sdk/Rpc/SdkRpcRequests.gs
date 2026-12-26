@@ -109,9 +109,18 @@ internal class SdkRpcRequests {
         return Task.WhenAll(reader, writer)
     }
 
-    internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken,
-                                  timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
-                                  handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) Task[JsonElement] {
+    internal func CallAsync(method string, parameters JsonElement?, token CancellationToken,
+                            timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
+                            handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil)
+
+    internal func CallWithResponseAsync(method string, parameters JsonElement, token CancellationToken,
+                                        onResponse Action[JsonElement?]) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, onResponse)
+
+    private async func CallCoreAsync(method string, parameters JsonElement?, token CancellationToken, timeoutMilliseconds int32,
+                                     handshake SdkConnectDeadline?, escalation SdkStopEscalation?,
+                                     onResponse Action[JsonElement?]?) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -124,7 +133,7 @@ internal class SdkRpcRequests {
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
             let id = nextId
-            call = PendingSdkRequest(id, token, handshake, escalation)
+            call = PendingSdkRequest(id, token, handshake, escalation, onResponse)
             pending.Add(id, call)
             call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
         }
@@ -610,20 +619,29 @@ internal class PendingSdkRequest {
     internal var CancelQueued bool
     internal let Handshake SdkConnectDeadline?
     internal let Escalation SdkStopEscalation?
+    private let onResponse Action[JsonElement?]?
     internal var HandshakeTimer ITimer?
 
-    internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) {
+    internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil,
+                  onResponse Action[JsonElement?]? = nil) {
         Id = id
         Token = token
         Handshake = handshake
         Escalation = escalation
+        this.onResponse = onResponse
     }
 
     internal class SdkHandshakeTimeoutException : TimeoutException { }
 
     internal func Settle(read Func[JsonElement]) {
-        try { let _ = Completion.TrySetResult(read.Invoke()) }
-        catch (ex Exception) { let _ = Completion.TrySetException(ex) }
+        try {
+            let reply = read.Invoke()
+            onResponse?.Invoke(reply)
+            let _ = Completion.TrySetResult(reply)
+        } catch (ex Exception) {
+            onResponse?.Invoke(nil)
+            let _ = Completion.TrySetException(ex)
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package Galaxy.Sdk
 
 import System
 import System.Collections.Generic
+import System.Linq
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -11,28 +12,27 @@ internal sealed class SdkSessionInitialization {
     private let pending List[Entry] = List[Entry]()
     private let callback AsyncLocal[CallbackContext?] = AsyncLocal[CallbackContext?]()
 
-    internal func CheckReentry(id string) {
-        if let context = callback.Value {
-            if context.Blocks(id) { throw SdkErrorMessages.InitializationReentry(id) }
-        }
-    }
-
     internal async func RunAsync[T](id string, token CancellationToken, initialize Func[Task[T]]) Task[T] {
-        CheckReentry(id)
         token.ThrowIfCancellationRequested()
         var entry Entry
         lock gate {
-            let predecessors = List[Task]()
+            let predecessors = List[Entry]()
             for prior in pending {
-                if Overlaps(prior.Id, id) { predecessors.Add(prior.Completion.Task) }
+                if Overlaps(prior.Id, id) { predecessors.Add(prior) }
             }
-            entry = Entry(id, Task.WhenAll(predecessors))
+            if callback.Value?.Blocks(predecessors) == true {
+                throw SdkErrorMessages.InitializationReentry(id)
+            }
+            entry = Entry(id, predecessors)
             pending.Add(entry)
         }
         try {
-            await entry.Predecessors.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token).ConfigureAwait(false)
+            await entry.Ready.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token).ConfigureAwait(false)
             token.ThrowIfCancellationRequested()
-            lock gate { entry.Running = true }
+            lock gate {
+                entry.Predecessors.Clear()
+                entry.Running = true
+            }
             return await initialize.Invoke().ConfigureAwait(false)
         } finally {
             // Cancellation returns to the caller immediately but leaves this link in the chain.
@@ -41,8 +41,10 @@ internal sealed class SdkSessionInitialization {
     }
 
     private async func ReleaseAsync(entry Entry) Task {
-        await entry.Predecessors.ConfigureAwait(false)
+        await entry.Ready.ConfigureAwait(false)
         lock gate {
+            entry.Predecessors.Clear()
+            entry.Running = false
             let _ = pending.Remove(entry)
             let _ = entry.Completion.TrySetResult(true)
         }
@@ -55,10 +57,10 @@ internal sealed class SdkSessionInitialization {
         try { id = rawId.GetString() }
         catch (InvalidOperationException) { return nil }
         if id == nil { return nil }
-        let dependencies = List[Entry]()
+        let dependencies = HashSet[Entry]()
         lock gate {
             for entry in pending {
-                if entry.Running && Overlaps(entry.Id, id) { dependencies.Add(entry) }
+                if entry.Running && Overlaps(entry.Id, id) { let _ = dependencies.Add(entry) }
             }
         }
         return CallbackContext(callback, dependencies)
@@ -82,12 +84,21 @@ internal sealed class SdkSessionInitialization {
         }
     }
 
-    internal sealed class Entry(Id string, Predecessors Task) {
+    internal sealed class Entry {
+        internal let Id string
+        internal let Predecessors List[Entry]
+        internal let Ready Task
         internal let Completion TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Running bool
+
+        internal init(id string, predecessors List[Entry]) {
+            Id = id
+            Predecessors = predecessors
+            Ready = Task.WhenAll(predecessors.Select(entry -> entry.Completion.Task))
+        }
     }
 
-    internal sealed class CallbackContext(local AsyncLocal[CallbackContext?], dependencies IReadOnlyList[Entry]) : IDisposable {
+    internal sealed class CallbackContext(local AsyncLocal[CallbackContext?], dependencies HashSet[Entry]) : IDisposable {
         private var ended int32
 
         internal func Enter() IDisposable {
@@ -96,10 +107,16 @@ internal sealed class SdkSessionInitialization {
             return RestoreContext(local, previous)
         }
 
-        internal func Blocks(id string) bool {
-            if Interlocked.CompareExchange(ref ended, 0, 0) != 0 { return false }
-            for dependency in dependencies {
-                if !dependency.Completion.Task.IsCompleted && Overlaps(dependency.Id, id) { return true }
+        internal func Blocks(predecessors IReadOnlyList[Entry]) bool {
+            if predecessors.Count == 0 || dependencies.Count == 0 || Interlocked.CompareExchange(ref ended, 0, 0) != 0 { return false }
+            // Prefix overlap is not transitive, but waiting on a predecessor is.
+            let todo = Stack[Entry](predecessors)
+            let visited = HashSet[Entry]()
+            while todo.Count != 0 {
+                let prior = todo.Pop()
+                if !visited.Add(prior) { continue }
+                if prior.Running && dependencies.Contains(prior) { return true }
+                for dependency in prior.Predecessors { todo.Push(dependency) }
             }
             return false
         }

@@ -37,3 +37,6 @@ session configuration, permission-mode result, model state, and optional
 working directory. Named providers and models may be set on the client as
 defaults; setting `Provider`, `Providers`, or `Models` on the session
 suppresses both defaults.
+Without `GalaxyClientOptions.Experimental`, the SDK rejects experimental
+fields before starting the runtime, including nested fields such as
+`providers.modelId` inherited from client defaults.

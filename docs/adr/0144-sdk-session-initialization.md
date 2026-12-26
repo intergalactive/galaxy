@@ -12,19 +12,23 @@ registered under the same ID.
 
 ## Decision
 
-Validate the tool policy and experimental options before starting the
-runtime. Reserve a caller-supplied ID or a client-generated UUIDv4,
-apply the client defaults, and register the new session and its event
+Validate the tool policy and all schema-marked experimental options in
+the effective configuration, including inherited defaults and nested
+provider fields, before starting the runtime. Reserve a caller-supplied
+ID or a client-generated UUIDv4, and register the new session and its event
 subscriber before sending the request. Publish the response fields on
 that session only after verifying its ID. Restore the prior session
-after a failed create unless the connection has already ended.
+after a failed create unless the connection has already ended. On
+receipt of the create reply, the RPC reader settles the mapping before
+routing the next frame.
 
 Keep initialization ordering per client, not per connection or workspace.
 Each queued entry depends on all earlier overlapping entries. Cancelling
 a waiter completes the caller's wait but does not release its entry until
 its predecessors finish. A session-scoped callback carries async-local
 context through its response write and cannot re-enter initialization
-that it is blocking (spec 16 §8.5 and spec 19 S16-011).
+that it is blocking directly or through another queued entry
+(spec 16 §8.5 and spec 19 S16-011).
 
 ## Consequences
 

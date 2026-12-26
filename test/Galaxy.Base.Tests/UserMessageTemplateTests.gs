@@ -60,9 +60,35 @@ public class UserMessageTemplateTests {
         Assert.Equal("prompt", UserMessageTemplate.Steering("prompt", attachments, nil))
         if OperatingSystem.IsWindows() {
             let otherDrive = Selection("D:\\other\\a.txt", "first", 2, 2)
-            Assert.Contains("\nFile: D:/other/a.txt (line 3)\n",
+            Assert.Contains("\nFile: D:\\other\\a.txt (line 3)\n",
                 UserMessageTemplate.Steering("prompt", otherDrive, cwd))
         }
+    }
+
+    @OsFact(TestOs.Windows, "Extended UNC paths use Windows path semantics.")
+    public func CrossShareSelectionPreservesExtendedUncPath() {
+        let path = "\\\\?\\UNC\\server\\other\\test.cs"
+        let text = UserMessageTemplate.Steering("prompt", Selection(path, "selected", 0, 0),
+            "\\\\?\\UNC\\server\\workspace\\Repo")
+        Assert.Contains("\nFile: $path (line 1)\n", text)
+    }
+
+    @Fact
+    public func UnixSelectionDoesNotTreatDifferentCaseAsTheSameDirectory() {
+        let directory = "/Users/dev/Repo"
+        let path = "/Users/dev/repo/src/test.cs"
+        Assert.Equal("../repo/src/test.cs", UserMessageTemplate.UnixRelativePath(directory, path))
+        if !OperatingSystem.IsWindows() {
+            let text = UserMessageTemplate.Steering("prompt", Selection(path, "selected", 0, 0), directory)
+            Assert.Contains("\nFile: ../repo/src/test.cs (line 1)\n", text)
+        }
+    }
+
+    @OsFact(TestOs.Windows, "Windows path normalization rejects paths larger than its native limit.")
+    public func OverlongSelectionPathDoesNotAbortThePrompt() {
+        let path = Path.Combine(cwd, String('x', 33000))
+        let _ = Assert.Throws[PathTooLongException](() -> { let _ = Path.GetFullPath(path, cwd) })
+        Assert.Equal("prompt", UserMessageTemplate.Steering("prompt", Selection(path, "selected", 0, 0), cwd))
     }
 
     @Fact

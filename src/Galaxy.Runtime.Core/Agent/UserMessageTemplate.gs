@@ -87,11 +87,17 @@ internal shared class UserMessageTemplate {
         let start = Line(bounds, "start")
         let end = Line(bounds, "end")
         if string.IsNullOrEmpty(path) || start == nil || end == nil { return nil }
-        var relative string
+        var displayPath string
         try {
-            relative = Path.GetRelativePath(cwd, Path.GetFullPath(path, cwd))
+            let full = Path.GetFullPath(path, cwd)
+            if OperatingSystem.IsWindows() {
+                let relative = Path.GetRelativePath(cwd, full)
+                displayPath = if Path.IsPathFullyQualified(relative) { relative } else { relative.Replace('\\', '/') }
+            } else {
+                displayPath = UnixRelativePath(Path.GetFullPath(cwd), full)
+            }
         } catch (ArgumentException) { return nil }
-        if Path.DirectorySeparatorChar == '\\' { relative = relative.Replace('\\', '/') }
+        catch (IOException) { return nil }
 
         let first = start.Value.ToString(CultureInfo.InvariantCulture)
         let last = end.Value.ToString(CultureInfo.InvariantCulture)
@@ -101,7 +107,22 @@ internal shared class UserMessageTemplate {
         let snippet = if truncated { text.Substring(0, SelectionLimit) + "..." } else { text }
         let note = if truncated { "\n" + InterfaceStrings.Format(StringKeys.S18_008) } else { "" }
         return "<ide_selection>\n" + InterfaceStrings.Format(StringKeys.S18_007) +
-            "\nFile: $relative ($lines)\n```\n$snippet\n```$note\n</ide_selection>"
+            "\nFile: $displayPath ($lines)\n```\n$snippet\n```$note\n</ide_selection>"
+    }
+
+    // Inputs are normalized absolute paths. macOS volumes can distinguish component case.
+    internal func UnixRelativePath(cwd string, path string) string {
+        let source = cwd.Split('/', StringSplitOptions.RemoveEmptyEntries)
+        let target = path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+        var common = 0
+        while common < source.Length && common < target.Length &&
+            string.Equals(source[common], target[common], StringComparison.Ordinal) { common++ }
+
+        if common == source.Length && common == target.Length { return "." }
+        let relative = List[string]()
+        for i in common ... source.Length { relative.Add("..") }
+        for i in common ... target.Length { relative.Add(target[i]) }
+        return string.Join("/", relative) + (if common < target.Length && path.EndsWith('/') { "/" } else { "" })
     }
 
     private func Line(bounds JsonElement, name string) uint64? {

@@ -206,7 +206,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func BroadcastLifecycleLocked(route LiveSession, type string, modifiedTime string) {
-        if route.Scope.IsClosing || Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
+        if route.Scope.CreateGenerationLocked == CreateGeneration.Aborted ||
+            Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
         if let pending = route.Scope.PendingCreateLifecycleLocked {
             let body = SessionLifecycleNotification.Encode(route, type, modifiedTime)
             if !pending.TryAdd(body) {
@@ -226,11 +227,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func CommitCreateLifecycleLocked(session SessionScope, creator ConnectionScope) {
-        if let pending = session.PendingCreateLifecycleLocked {
-            session.PendingCreateLifecycleLocked = nil
-            for connection in Connections.Snapshot() {
-                if !Object.ReferenceEquals(connection, creator) { connection.CommitObservedLifecycleLocked(session, pending) }
-            }
+        if session.CreateGenerationLocked != CreateGeneration.AwaitingReply { return }
+        session.CreateGenerationLocked = CreateGeneration.Committed
+        let pending = session.PendingCreateLifecycleLocked!!
+        session.PendingCreateLifecycleLocked = nil
+        for connection in Connections.Snapshot() {
+            if !Object.ReferenceEquals(connection, creator) { connection.CommitObservedLifecycleLocked(session, pending) }
         }
     }
 
@@ -425,8 +427,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                         creatingClientName, streaming: construction?.Streaming ?? true)
                     staged.Route = route
                     if construction != nil && owner != nil && !owner.IsDirect {
-                        staged.AwaitingFirstCreateReplyLocked = dispatch != nil
-                        if dispatch != nil { staged.PendingCreateLifecycleLocked = CreateEventGate() }
+                        if dispatch != nil {
+                            staged.CreateGenerationLocked = CreateGeneration.AwaitingReply
+                            staged.PendingCreateLifecycleLocked = CreateEventGate()
+                        }
                         owner.AddCreatedAttachmentLocked(staged, sessionOptions, dispatch, constructing: true,
                             callbackFlags: construction.CallbackFlags)
                     }

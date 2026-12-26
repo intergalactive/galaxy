@@ -52,6 +52,8 @@ internal class SessionAttachment : IDisposable {
     internal let CallbackFlags ImmutableHashSet[string]
     internal var LastDeliveredSequence int64
     private var pendingClaims Dictionary[RequestDispatch, CreateEventGate]?
+    // The reply batch preserves interleaving; this copy survives a rejected claim as observer traffic.
+    private var committedLifecycle CreateEventGate?
     internal prop IsProvisional bool -> pendingClaims != nil
 
     internal init(connection ConnectionScope, session SessionScope, borrowed bool,
@@ -98,7 +100,7 @@ internal class SessionAttachment : IDisposable {
         if !IsAttached { return false }
         Session.PendingCreateClaimsLocked -= pendingClaims!!.Count
         pendingClaims = nil
-        if !Borrowed { Session.AwaitingFirstCreateReplyLocked = false }
+        committedLifecycle = nil
         Session.EventDelivery.RoutingChangedLocked()
         return true
     }
@@ -107,6 +109,22 @@ internal class SessionAttachment : IDisposable {
         if pendingClaims?.Remove(dispatch) != true { return false }
         Session.PendingCreateClaimsLocked--
         return pendingClaims!!.Count == 0
+    }
+
+    internal func KeepCommittedLifecycleLocked(pending CreateEventGate) {
+        committedLifecycle = pending.Copy()
+    }
+
+    internal func TryGateCommittedLifecycleLocked(body ReadOnlyMemory[uint8]) bool {
+        if !IsProvisional { return false }
+        let notices = committedLifecycle ??= CreateEventGate()
+        if !notices.TryAdd(body) { Session.EventDelivery.FailCreateGateLocked() }
+        return TryGateLocked(body)
+    }
+
+    internal func ReleaseCommittedLifecycleLocked(output OutboundFrameWriter?) {
+        if output != nil { committedLifecycle?.EnqueueTo(output) }
+        committedLifecycle = nil
     }
 
     internal prop IsAttached bool -> Connection.IsAttached(this)
@@ -660,7 +678,6 @@ internal class ConnectionScope : IDisposable {
         session.Attachments.Add(this, reference)
         if owns {
             session.OwnerAttachedLocked()
-            if dispatch == nil { session.AwaitingFirstCreateReplyLocked = false }
         }
         session.HostEvents.RoutingChanged()
         return handle
@@ -680,7 +697,7 @@ internal class ConnectionScope : IDisposable {
         let dispatch = settings.Dispatch
         if !attachments.TryGetValue(session, out let current) {
             AddCreatedAttachmentLocked(session, settings.Options, dispatch, callbackFlags: settings.CallbackFlags)
-        } else if dispatch != nil && current.IsProvisional {
+        } else if dispatch != nil && (current.IsProvisional || session.CreateGenerationLocked == CreateGeneration.AwaitingReply) {
             current.ClaimLocked(dispatch)
         }
     }
@@ -721,14 +738,18 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func DiscardAttachmentClaimAsync(attachment SessionAttachment, dispatch RequestDispatch) Task ->
-        if DetachSessionCore(attachment.Session, attachment, dispatch) { attachment.Session.RollbackCreateAsync() }
+        if DetachSessionCore(attachment.Session, attachment, dispatch) { attachment.Session.CloseAfterRejectedCreateAsync() }
         else { Task.CompletedTask }
 
     private func DetachSessionCore(session SessionScope, expected SessionAttachment?, failedClaim RequestDispatch?) bool {
         var orphaned = false
         var retireCreate = false
         lock Engine.SessionGate {
-            if failedClaim != nil && !expected!!.ReleaseClaimLocked(failedClaim) { return false }
+            if failedClaim != nil {
+                let claimed = expected!!
+                if !claimed.ReleaseClaimLocked(failedClaim) { return false }
+                claimed.ReleaseCommittedLifecycleLocked(if ReceivesLifecycleLocked { writer } else { nil })
+            }
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 if attachments.Remove(session, out let removed) {
                     WithdrawSessionEventsLocked(removed)
@@ -821,15 +842,16 @@ internal class ConnectionScope : IDisposable {
 
     internal func HandoffLifecycleLocked(session SessionScope, body ReadOnlyMemory[uint8]) {
         if !ReceivesLifecycleLocked { return }
-        if attachments.TryGetValue(session, out let target) && target.TryGateLocked(body) { return }
+        if attachments.TryGetValue(session, out let target) && target.TryGateCommittedLifecycleLocked(body) { return }
         if let output = writer { let _ = output.TryEnqueue(body) }
     }
 
     internal func CommitObservedLifecycleLocked(session SessionScope, pending CreateEventGate) {
-        // Provisional attachments already have their own copies in wire order.
-        if ReceivesLifecycleLocked && attachments.GetValueOrDefault(session)?.IsProvisional != true {
-            if let output = writer { pending.EnqueueTo(output) }
-        }
+        if !ReceivesLifecycleLocked { return }
+        let attachment = attachments.GetValueOrDefault(session)
+        if attachment?.IsProvisional == true {
+            attachment.KeepCommittedLifecycleLocked(pending)
+        } else if let output = writer { pending.EnqueueTo(output) }
     }
 
     // Producers hold the bus lock, so these checks must not take SessionGate.
@@ -990,7 +1012,8 @@ internal class ConnectionScope : IDisposable {
 
     private func ReleaseOwnerLocked(session SessionScope) bool {
         if !session.Attachments.ReleaseReference(this) { return false }
-        let orphaned = !session.AwaitingFirstCreateReplyLocked && Engine.IsSessionLiveLocked(session) && !session.Attachments.HasOwners
+        let orphaned = session.CreateGenerationLocked == CreateGeneration.Committed &&
+            Engine.IsSessionLiveLocked(session) && !session.Attachments.HasOwners
         if closeReason != nil {
             closingOwners[session] = if orphaned { session.ClaimOrphanRetirementLocked() } else { nil }
         }
@@ -998,7 +1021,7 @@ internal class ConnectionScope : IDisposable {
     }
 
     private func IsOrphanedLocked(session SessionScope) bool {
-        if session.AwaitingFirstCreateReplyLocked || !Engine.IsSessionLiveLocked(session) { return false }
+        if session.CreateGenerationLocked != CreateGeneration.Committed || !Engine.IsSessionLiveLocked(session) { return false }
         session.Attachments.PruneCollected()
         return !session.Attachments.HasOwners
     }

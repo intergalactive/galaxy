@@ -36,8 +36,12 @@ that record's timestamp. The first successful create reply accepted by its
 writer commits the generation's staged notices. The creator receives them
 after its reply in the same batch; other authenticated connections receive
 them at commit, subject to their own gate for that generation. Rollback
-discards the notices. After commit, forward updates directly unless the
-recipient has a gate for the same generation. A creation with no wire
+discards uncommitted notices. A connection whose last claim fails still
+receives committed notices as an observer if it stays open; request-local
+events are discarded. After commit, forward updates through the final
+delivery drain, gated only by a recipient's own outstanding create. The
+close transition marks an unaccepted generation for destruction under the
+routing lock, regardless of who started teardown. A creation with no wire
 dispatch has no reply to await and announces successful activation directly.
 
 ## Consequences

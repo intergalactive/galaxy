@@ -686,6 +686,138 @@ public class SessionKernelTests {
         await AssertCreateBoundaryAsync(excludedOutput, excluded)
     }
 
+    @Fact
+    public async func CancelledAdoptionReceivesCommittedLifecycleAsAnObserver() Task {
+        let firstReady = CreateSignal()
+        let secondReady = CreateSignal()
+        let releaseFirst = CreateSignal()
+        let releaseSecond = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (request, token) -> {
+            if request.Message.Id.GetInt32() == 1 {
+                firstReady.SetResult()
+                return releaseFirst.Task
+            }
+            secondReady.SetResult()
+            return releaseSecond.Task.WaitAsync(token)
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        using let cancel = CancellationTokenSource()
+        let name = "cancelled-adoption"
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let notices = Channel.CreateUnbounded[JsonElement]()
+        let codec = NdjsonCodec(Pipe().Reader)
+        let firstWriter = first.StartWriter(codec, CaptureFrames(replies, lifecycle: true), UnexpectedWriterFailure)
+        let secondWriter = second.StartWriter(codec, CaptureFrames(notices, lifecycle: true), UnexpectedWriterFailure)
+        let creating = engine.Requests.Start(first,
+            Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name))), firstWriter)
+        try {
+            await firstReady.Task.WaitAsync(watchdog)
+            let adopting = engine.Requests.Start(second,
+                Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name, id: 2))), secondWriter, cancel.Token)
+            await secondReady.Task.WaitAsync(watchdog)
+            releaseFirst.SetResult()
+            await creating.Completion.WaitAsync(watchdog)
+            AssertCreateReply(await ReadCreateFrameAsync(replies))
+            let session = engine.FindSession(name)!!
+            let core = session.Route!!.Events
+            let record = await core.EmitAsync(name, FixtureEmission("fixture.committed"), CancellationToken.None)
+            await core.DrainAsync().WaitAsync(watchdog)
+            await session.EventDelivery.DrainForCreateAsync().WaitAsync(watchdog)
+            await AssertCreateBoundaryAsync(secondWriter, notices)
+            cancel.Cancel()
+            await adopting.Completion.WaitAsync(watchdog)
+            let reply = await ReadCreateFrameAsync(notices)
+            Assert.Equal(2, reply.GetProperty("id").GetInt32())
+            Assert.Equal(RequestErrorCode.RequestCancelled, reply.GetProperty("error").GetProperty("code").GetInt32())
+            AssertLifecycle(await ReadCreateFrameAsync(notices), name, "session.created")
+            AssertLifecycle(await ReadCreateFrameAsync(notices), name, "session.updated")
+            let updated = AssertLifecycle(await ReadCreateFrameAsync(notices), name, "session.updated")
+            Assert.Equal(record.Timestamp, updated.GetProperty("modifiedTime").GetString())
+            await AssertCreateBoundaryAsync(secondWriter, notices)
+            Assert.True(second.IsOpen())
+            Assert.False(second.HasOwningAttachment(session))
+        } finally {
+            releaseFirst.TrySetResult()
+            releaseSecond.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func CommittedCreatePublishesDurableUpdatesDuringClose() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let creator = engine.OpenConnection(authenticated: true)
+        using let observer = engine.OpenConnection(authenticated: true)
+        let codec = NdjsonCodec(Pipe().Reader)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let notices = Channel.CreateUnbounded[JsonElement]()
+        let output = creator.StartWriter(codec, CaptureFrames(replies), UnexpectedWriterFailure)
+        let observing = observer.StartWriter(codec, CaptureFrames(notices, lifecycle: true), UnexpectedWriterFailure)
+        let name = "close-drain"
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name)))
+        await engine.Requests.Start(creator, request, output).Completion.WaitAsync(watchdog)
+        AssertCreateReply(await ReadCreateFrameAsync(replies))
+        AssertLifecycle(await ReadCreateFrameAsync(notices), name, "session.created")
+        AssertLifecycle(await ReadCreateFrameAsync(notices), name, "session.updated")
+        let session = engine.FindSession(name)!!
+        let selecting = CreateSignal()
+        let release = CreateSignal()
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            selecting.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        try {
+            let record = await session.Route!!.Events.EmitAsync(name, FixtureEmission("fixture.before_close"), CancellationToken.None)
+            await selecting.Task.WaitAsync(watchdog)
+            session.Dispose()
+            Assert.True(session.IsClosing)
+            release.SetResult()
+            await session.CloseCompletion.WaitAsync(watchdog)
+            let updated = AssertLifecycle(await ReadCreateFrameAsync(notices), name, "session.updated")
+            Assert.Equal(record.Timestamp, updated.GetProperty("modifiedTime").GetString())
+            await AssertCreateBoundaryAsync(observing, notices)
+        } finally {
+            release.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func GateFailureWorkerDestroysUnacceptedCreateExactlyOnce() Task {
+        let beforeReply = CreateSignal()
+        let releaseReply = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        using let host = GatedConstructionHost(false)
+        host.Release.SetResult()
+        await using let engine = OpenTestEngine(host, requestHooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies, lifecycle: true), UnexpectedWriterFailure)
+        let name = "failed-create-gate"
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name)))
+        let pending = engine.Requests.Start(connection, request, output)
+        try {
+            await beforeReply.Task.WaitAsync(watchdog)
+            let session = engine.FindSession(name)!!
+            lock engine.SessionGate { session.EventDelivery.FailCreateGateLocked() }
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.False(pending.IsCompleted)
+            Assert.Equal(1, host.DestroyCount)
+            releaseReply.SetResult()
+            await pending.Completion.WaitAsync(watchdog)
+            let reply = await ReadCreateFrameAsync(replies)
+            Assert.Equal(RequestErrorCode.InternalError, reply.GetProperty("error").GetProperty("code").GetInt32())
+            await AssertCreateBoundaryAsync(output, replies)
+            Assert.Equal(1, host.DestroyCount)
+            Assert.Null(engine.FindSession(name))
+        } finally {
+            releaseReply.TrySetResult()
+        }
+    }
+
     private func CreateSignal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     private func ReadCreateFrameAsync(frames Channel[JsonElement]) Task[JsonElement] ->

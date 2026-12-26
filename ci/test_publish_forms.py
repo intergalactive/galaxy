@@ -1,0 +1,202 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+
+from ci_metrics import phase_sequence, read_phases
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARIES = ("galaxy-runtime", "galaxy", "IdentityProbe")
+DOTNET = r"""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+cmd, *args = sys.argv[1:]
+if cmd == "msbuild":
+    print(os.environ["TARGET_RID"] if "-getProperty:NETCoreSdkRuntimeIdentifier" in args else "1.0.0")
+elif cmd == "test":
+    result = Path("test/Fake/TestResults/report.trx")
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text("<TestRun/>")
+elif cmd == "publish":
+    rid = os.environ["TARGET_RID"]
+    form = "aot" if "-p:PublishAot=true" in args else "r2r"
+    assert (form == "r2r") == ("-p:PublishReadyToRun=true" in args)
+    binary = Path(args[0].replace("\\", "/")).stem
+    binary = "galaxy" if binary == "Galaxy.Cli" else binary
+    dest = Path(args[args.index("-o") + 1])
+    dest.mkdir(parents=True, exist_ok=True)
+    if binary == "ConnectionTokenProbe":
+        assert form == "aot" and "-p:TrimMode=full" in args
+        probe = dest / binary
+        probe.write_text('#!/bin/sh\nprintf "fixture connection probe: %s\\n" "$1"\n')
+        probe.chmod(0o755)
+        sys.exit(0)
+    if "-p:GalaxyTestHooks=true" not in args:
+        with open("published.log", "a") as log:
+            print(f"{binary}/{form}", file=log)
+    expected = {"organizationName": "intergalactive", "packageName": "Galaxy", "versionPrefix": "1.0.0",
+                "version": "1.0.0", "commit": os.environ["EXPECTED_SHA"], "rid": rid, "buildForm": form,
+                "ciRunId": "fixture"}
+    if os.environ.get("BAD_IDENTITY") == form and binary == "IdentityProbe":
+        expected["buildForm"] = "jit"
+    exe = dest / (binary + (".exe" if rid.startswith("win-") else ""))
+    exe.write_text("#!/usr/bin/env python3\nimport sys\n"
+                   f"if '--build-identity' in sys.argv or ({binary!r} == 'IdentityProbe' and len(sys.argv) == 1):\n"
+                   f"    print({json.dumps(json.dumps(expected))})\n"
+                   f"elif {binary!r} == 'galaxy-runtime':\n"
+                   "    print('galaxy-runtime: --data-dir is required', file=sys.stderr)\n"
+                   "    sys.exit(1)\n")
+    exe.chmod(0o755)
+    if binary == "galaxy-runtime":
+        sidecar = ("galaxy_ecma_regex.dll" if rid.startswith("win-") else
+                   "libgalaxy_ecma_regex.dylib" if rid.startswith("osx-") else "libgalaxy_ecma_regex.so")
+        for name in ("QuickJS-LICENSE.txt", "UNICODE-LICENSE.txt"):
+            (dest / name).write_text(name)
+        if form == "r2r" and not os.environ.get("MISSING_SIDECAR"):
+            (dest / sidecar).write_text(sidecar)
+"""
+
+PS_AUTH = """$PSStyle.OutputRendering = 'PlainText'
+function Get-AuthenticodeSignature([string]$FilePath) {
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { throw "missing signature input" }
+    return [pscustomobject]@{ Status = $(if ($env:BAD_SIGNATURE) { 'Valid' } else { 'NotSigned' }) }
+}
+& $env:PRODUCT_PUBLISH_SCRIPT
+"""
+
+
+@unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix command fixtures unavailable")
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        area = ROOT / "artifacts"
+        area.mkdir(exist_ok=True)
+        self.work = Path(self.enterContext(TemporaryDirectory(prefix="publish-fixture-", dir=area)))
+        self.tool("dotnet", DOTNET)
+        self.tool("uname", '#!/bin/sh\nprintf "%s\\n" "$FIXTURE_OS"\n')
+        self.tool("codesign", '#!/bin/sh\nif [ -n "$BAD_SIGNATURE" ]; then echo Authority=fixture; fi\n'
+                             'echo Signature=adhoc\necho "TeamIdentifier=not set"\n')
+        (self.work / "version.props").write_text("<Project>\n<PropertyGroup>\n"
+                                                "<VersionPrefix>1.0.0</VersionPrefix>\n"
+                                                "</PropertyGroup>\n</Project>\n")
+        (self.work / "NOTICE").write_text("fixture notices")
+        (self.work / "test/Fake").mkdir(parents=True)
+        (self.work / "docs/licenses").mkdir(parents=True)
+        (self.work / "docs/licenses/dependency.txt").write_text("fixture license")
+        (self.work / "ci").mkdir()
+        (self.work / "ci/verify-startup-environment.py").write_text(
+            "from pathlib import Path\nimport sys\n"
+            "assert len(sys.argv) == 3 and all(Path(path).is_file() for path in sys.argv[1:])\n")
+
+    def tool(self, name, content):
+        tool = self.work / name
+        tool.write_text(content)
+        tool.chmod(0o755)
+
+    def run_publish(self, rid, forms=None, probe="false", **options):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("RUN_PUBLISH_AOT", "RUN_PUBLISH_R2R", "RUN_PUBLISH", "RUN_CONNECTION_TOKEN_PROBE",
+                              "Version", "GalaxyVersionSuffix")}
+        env.update(TARGET_RID=rid, RUNNER_MODE="native", CI_RUN_ID="fixture", CI_METRICS="1",
+                   EXPECTED_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+                   PATH=f"{self.work}{os.pathsep}{os.environ['PATH']}",
+                   FIXTURE_OS="Darwin" if rid.startswith("osx-") else "Linux", **options)
+        if probe is not None:
+            env["RUN_CONNECTION_TOKEN_PROBE"] = probe
+        if forms is not None:
+            for form in ("aot", "r2r"):
+                env[f"RUN_PUBLISH_{form.upper()}"] = str(form in forms).lower()
+        if rid.startswith("win-"):
+            runner = "pwsh"
+            wrapper = self.work / "publish-fixture.ps1"
+            wrapper.write_text(PS_AUTH)
+            env["PRODUCT_PUBLISH_SCRIPT"] = str(ROOT / "ci/publish-and-verify.ps1")
+            command = [runner, "-NoProfile", "-File", wrapper]
+        else:
+            command = ["bash", ROOT / "ci/publish-and-verify.sh"]
+        (self.work / "published.log").unlink(missing_ok=True)
+        return subprocess.run(command, cwd=self.work, env=env, text=True, capture_output=True, timeout=30)
+
+    def check_package(self, rid, expected_forms, **options):
+        result = self.run_publish(rid, **options)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        log = self.work / "published.log"
+        self.assertEqual([f"{binary}/{form}" for binary in BINARIES for form in expected_forms],
+                         log.read_text().splitlines() if log.exists() else [])
+        output = self.work / "artifacts/bin" / rid
+        if not expected_forms:
+            self.assertFalse(output.exists())
+        else:
+            self.assertEqual(set(expected_forms), {p.name for p in output.iterdir() if p.is_dir()})
+        for form in expected_forms:
+            notices = {"NOTICE", "QuickJS-LICENSE.txt", "UNICODE-LICENSE.txt", "docs/licenses/dependency.txt"}
+            self.assertTrue(all((output / form / notice).is_file() for notice in notices))
+            if not rid.startswith("win-"):
+                with tarfile.open(output / f"galaxy-{rid}-{form}.tar.gz") as tar:
+                    self.assertTrue(tar.getmember(f"./galaxy-{rid}-{form}").mode & 0o111)
+            else:
+                self.assertIn(f"galaxy-{rid}-{form}.exe -> NotSigned", result.stdout)
+        if not rid.startswith("win-") and output.exists():
+            self.assertEqual(set(expected_forms), {p.name.removesuffix(".tar.gz").rsplit("-", 1)[1]
+                                                   for p in output.glob("*.tar.gz")})
+        report = read_phases(self.work / "artifacts/ci-metrics/phases.jsonl",
+                             phase_sequence(rid, True, expected_forms, False))
+        self.assertTrue(report["complete"], report)
+
+    def test_unix_selection_stages_only_selected_verified_archives(self):
+        for rid in ("linux-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64", "osx-arm64"):
+            with self.subTest(rid=rid):
+                self.check_package(rid, ("aot", "r2r"))
+                for selected in (("aot",), ("r2r",), ()):
+                    self.check_package(rid, selected, forms=selected)
+
+    def test_unset_probe_flag_follows_legacy_publish_setting_not_form_overrides(self):
+        for legacy in (None, "true", "false"):
+            with self.subTest(legacy=legacy):
+                options = {} if legacy is None else {"RUN_PUBLISH": legacy}
+                result = self.run_publish("linux-x64", forms=(), probe=None, **options)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                marker = "fixture connection probe: "
+                expected = [] if legacy == "false" else ["cold", "warm", "warm-managed-only"]
+                self.assertEqual(expected, [line.removeprefix(marker) for line in result.stdout.splitlines()
+                                            if line.startswith(marker)])
+                self.assertFalse((self.work / "published.log").exists())
+                self.assertFalse((self.work / "artifacts/bin/linux-x64").exists())
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_windows_selection_stages_and_sign_checks_only_selected_executables(self):
+        for rid in ("win-x64", "win-arm64"):
+            with self.subTest(rid=rid):
+                self.check_package(rid, ("aot", "r2r"))
+                for selected in (("aot",), ("r2r",), ()):
+                    self.check_package(rid, selected, forms=selected)
+
+    def test_selected_identity_sidecar_or_macos_signature_failure_is_fatal(self):
+        for rid, selected, options, diagnostic in (
+            ("linux-x64", ("aot",), {"BAD_IDENTITY": "aot"}, "identity mismatch"),
+            ("linux-musl-arm64", ("r2r",), {"MISSING_SIDECAR": "true"}, "libgalaxy_ecma_regex.so"),
+            ("osx-arm64", ("aot",), {"BAD_SIGNATURE": "true"}, "must not carry an OS/Developer Authority"),
+        ):
+            with self.subTest(rid=rid, options=options):
+                result = self.run_publish(rid, selected, **options)
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertFalse(list((self.work / "artifacts/bin" / rid).glob("*.tar.gz")))
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_selected_windows_signature_or_identity_failure_is_fatal(self):
+        for form, options, diagnostic in (
+            ("aot", {"BAD_SIGNATURE": "true"}, "Expected Authenticode status NotSigned"),
+            ("r2r", {"BAD_IDENTITY": "r2r"}, "buildForm mismatch"),
+        ):
+            with self.subTest(form=form):
+                result = self.run_publish("win-arm64", (form,), **options)
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn(diagnostic, result.stderr)

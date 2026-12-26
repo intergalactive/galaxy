@@ -32,12 +32,29 @@ class ProductTimingTests(unittest.TestCase):
         artifacts.mkdir(exist_ok=True)
         self.directory = Path(self.enterContext(TemporaryDirectory(prefix="ci-metrics-test-", dir=artifacts)))
 
+    def test_metrics_match_partial_publish_overrides_and_default_probe(self):
+        output = self.directory / "artifacts/ci-metrics"
+        output.mkdir(parents=True)
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("RUN_PUBLISH") and key != "RUN_CONNECTION_TOKEN_PROBE"}
+        for rid, probe in (("linux-x64", True), ("linux-arm64", False)):
+            with self.subTest(rid=rid):
+                phases = phase_sequence(rid, True, ("r2r",), probe)
+                (output / "phases.jsonl").write_text("".join(
+                    json.dumps({"phase": phase, "at": index}) + "\n" for index, phase in enumerate(phases, 1)))
+                subprocess.run(["python3", str(ROOT / "ci/ci_metrics.py"), rid], cwd=self.directory,
+                               env={**env, "RUN_PUBLISH_AOT": "false", "RUNNER_MODE": "native"},
+                               check=True, capture_output=True)
+                report = json.loads((output / "report.json").read_text())
+                self.assertEqual(["r2r"], report["publish_forms"])
+                self.assertTrue(report["complete"], report)
+
     def test_phase_journal_does_not_invent_duration_for_interrupted_phase(self):
         path = self.directory / "phases.jsonl"
         path.write_text('{"cache":"warm"}\n{"phase":"identity","at":1}\n'
                         '{"phase":"build","at":6}\n{"phase":"aot:galaxy-runtime","at":9}\n'
                         '{"phase":"r2r:')
-        report = read_phases(path, phase_sequence("linux-x64", True, True, True))
+        report = read_phases(path, phase_sequence("linux-x64", True, ("aot", "r2r"), True))
         self.assertEqual(["identity", "build", "aot:galaxy-runtime"], [p["name"] for p in report["phases"]])
         self.assertEqual([5, None, None], [p["seconds"] for p in report["phases"]])
         self.assertEqual("aot:galaxy-runtime", report["unfinished_phase"])
@@ -49,7 +66,7 @@ class ProductTimingTests(unittest.TestCase):
         path = self.directory / "phases.jsonl"
         markers = (("identity", 1), ("build", 6), ("test", 90), ("test_evidence", 120), ("done", 122))
         path.write_text("".join(json.dumps({"phase": phase, "at": at}) + "\n" for phase, at in markers))
-        report = read_phases(path, phase_sequence("linux-x64", True, False, False))
+        report = read_phases(path, phase_sequence("linux-x64", True, (), False))
         self.assertFalse(report["complete"])
         self.assertEqual(["catalog"], report["missing_phases"])
         self.assertEqual({"identity": 5, "build": None, "test": 30, "test_evidence": 2},
@@ -133,7 +150,7 @@ esac
                     self.assertEqual(return_code, result.returncode, result.stderr)
                 self.assertIn("ci-phase: test ", result.stdout)
                 report = read_phases(work / "artifacts/ci-metrics/phases.jsonl",
-                                     phase_sequence("linux-x64", True, False, False))
+                                     phase_sequence("linux-x64", True, (), False))
                 self.assertEqual(not return_code, report["complete"])
                 self.assertEqual("test" if return_code else None, report["failed_phase"])
                 self.assertIsNotNone(next(p["seconds"] for p in report["phases"] if p["name"] == "test"))
@@ -294,6 +311,19 @@ class HistoryTests(unittest.TestCase):
                          {row["wire_selected"]: row["gate_wall_seconds"]["p90"]
                           for row in data["comparable_cohorts"]})
         self.assertEqual([3, 3, 3], [row["runner_seconds"]["n"] for row in data["per_rid"]])
+
+    def test_artifact_independent_publish_form_cohorts_do_not_pool_different_work(self):
+        baseline = self.product_job("linux-x64", "pr-verified-reduced")
+        subset = {**baseline, "steps": [
+            {**step, "name": step["name"].replace("30 min)", "30 min, aot=true, r2r=false)")}
+            for step in baseline["steps"]
+        ]}
+        rows = [observe(self.run_info, 1, [job, self.job("gate", end=end)], {}, set())
+                for job, end in ((baseline, "2026-12-24T05:30:00Z"), (subset, "2026-12-24T05:24:00Z"))]
+        data = aggregate(rows, BUDGETS)
+        self.assertEqual({("aot", "r2r"): 1800, ("aot",): 1440},
+                         {row["publish_forms"]["linux-x64"]: row["gate_wall_seconds"]["p90"]
+                          for row in data["comparable_cohorts"]})
 
 
 if __name__ == "__main__":

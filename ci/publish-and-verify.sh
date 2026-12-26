@@ -2,9 +2,26 @@
 set -euo pipefail
 
 : "${TARGET_RID:?TARGET_RID is required}"
+[[ "$TARGET_RID" =~ ^[a-z0-9]+(-[a-z0-9]+)+$ ]] || { echo "ERROR: Invalid TARGET_RID." >&2; exit 1; }
 RUNNER_MODE="${RUNNER_MODE:-native}"
 CI_RUN_ID="${CI_RUN_ID:-${GITHUB_RUN_ID:-local}}"
 EXPECTED_SHA="${EXPECTED_SHA:-${GITHUB_SHA:-}}"
+PUBLISH_FORMS=()
+for form in aot r2r; do
+  case "$form" in
+    aot) selected="${RUN_PUBLISH_AOT-${RUN_PUBLISH-true}}" ;;
+    r2r) selected="${RUN_PUBLISH_R2R-${RUN_PUBLISH-true}}" ;;
+  esac
+  case "$selected" in
+    true) PUBLISH_FORMS+=("$form") ;;
+    false) ;;
+    *) echo "ERROR: Publish selection for $form must be true or false." >&2; exit 1 ;;
+  esac
+done
+publish_any=false
+if [ -n "${PUBLISH_FORMS[*]-}" ]; then publish_any=true; fi
+RUN_CONNECTION_TOKEN_PROBE="${RUN_CONNECTION_TOKEN_PROBE:-${RUN_PUBLISH:-true}}"
+bin_root="artifacts/bin/${TARGET_RID}"
 
 metrics_path=""
 if [ "${CI_METRICS:-}" = "1" ]; then
@@ -29,7 +46,7 @@ phase() {
 }
 
 phase identity
-if [ "${RUN_PUBLISH:-true}" != "false" ] || [ "${RUN_CONNECTION_TOKEN_PROBE:-false}" = "true" ]; then
+if [ "$publish_any" = "true" ] || [ "$RUN_CONNECTION_TOKEN_PROBE" = "true" ]; then
   host_rid="$(dotnet msbuild src/galaxy-runtime/galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | tr -d '\r\n')"
   if [ "$TARGET_RID" != "$host_rid" ]; then
     echo "ERROR: Cannot publish for $TARGET_RID from $host_rid: the ECMAScript regex engine requires a native runner." >&2
@@ -120,7 +137,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   echo "==> Collected $trx_count TRX file(s) into artifacts/trx/${TARGET_RID}"
 fi
 
-case "${RUN_CONNECTION_TOKEN_PROBE:-${RUN_PUBLISH:-true}}:$TARGET_RID" in
+case "$RUN_CONNECTION_TOKEN_PROBE:$TARGET_RID" in
   true:linux-x64|true:linux-musl-x64|true:osx-arm64)
     phase connection_probe
     probe_root="$PWD/out/connection-token-probe-${TARGET_RID}"
@@ -138,98 +155,73 @@ case "${RUN_CONNECTION_TOKEN_PROBE:-${RUN_PUBLISH:-true}}:$TARGET_RID" in
     ;;
 esac
 
-if [ "${RUN_PUBLISH:-true}" = "false" ]; then
+rm -rf -- "$bin_root"
+if [ "$publish_any" = "false" ]; then
   echo "==> Skipping executable publish and verification for ${TARGET_RID}."
   phase done
   exit 0
 fi
 
-mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
+for form in "${PUBLISH_FORMS[@]}"; do
+  rm -rf -- "$PWD/out/publish-${form}-${TARGET_RID}"
+  mkdir -p "$bin_root/$form"
+done
 
 publish_one() {
   local project_path="$1"
-  local project_dir_name="$2"
-  local assembly_name="$3"
-
-  local aot_root="$PWD/out/publish-aot-${TARGET_RID}"
-  local r2r_root="$PWD/out/publish-r2r-${TARGET_RID}"
-  local aot_out="${aot_root}/out/${assembly_name}"
-  local r2r_out="${r2r_root}/out/${assembly_name}"
-
-  phase "aot:$assembly_name"
-  echo "==> Publishing ${assembly_name} (${TARGET_RID}, aot)"
-  dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
-    ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
-    -p:PublishAot=true \
-    -p:GalaxyBuildRid="$TARGET_RID" \
-    -p:GalaxyGitCommit="$COMMIT_SHA" \
-    -p:GalaxyCiRunId="$CI_RUN_ID" \
-    -p:UseArtifactsOutput=true \
-    -p:ArtifactsPath="$aot_root" \
-    -o "$aot_out" \
-    --nologo
-
-  local aot_src="${aot_out}/${assembly_name}"
-  local aot_dst="artifacts/bin/${TARGET_RID}/aot/${assembly_name}-${TARGET_RID}-aot"
-  if [ ! -f "$aot_src" ]; then
-    echo "ERROR: Expected NativeAOT executable at $aot_src" >&2
-    exit 1
-  fi
-  cp -p "$aot_src" "$aot_dst"
-  chmod +x "$aot_dst"
-
-  phase "r2r:$assembly_name"
-  echo "==> Publishing ${assembly_name} (${TARGET_RID}, r2r)"
-  dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
-    ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
-    --self-contained true \
-    -p:PublishReadyToRun=true \
-    -p:PublishSingleFile=true \
-    -p:IncludeNativeLibrariesForSelfExtract=true \
-    -p:EnableCompressionInSingleFile=true \
-    -p:GalaxyBuildRid="$TARGET_RID" \
-    -p:GalaxyGitCommit="$COMMIT_SHA" \
-    -p:GalaxyCiRunId="$CI_RUN_ID" \
-    -p:UseArtifactsOutput=true \
-    -p:ArtifactsPath="$r2r_root" \
-    -o "$r2r_out" \
-    --nologo
-
-  local r2r_src="${r2r_out}/${assembly_name}"
-  local r2r_dst="artifacts/bin/${TARGET_RID}/r2r/${assembly_name}-${TARGET_RID}-r2r"
-  if [ ! -f "$r2r_src" ]; then
-    echo "ERROR: Expected ReadyToRun executable at $r2r_src" >&2
-    exit 1
-  fi
-  cp -p "$r2r_src" "$r2r_dst"
-  chmod +x "$r2r_dst"
-
-  if [ "$assembly_name" = "galaxy-runtime" ]; then
-    local regex_sidecar="libgalaxy_ecma_regex.so"
-    if [ "$(uname -s)" = "Darwin" ]; then
-      regex_sidecar="libgalaxy_ecma_regex.dylib"
+  local assembly_name="$2"
+  local form root output destination executable regex_sidecar
+  local form_args
+  for form in "${PUBLISH_FORMS[@]}"; do
+    root="$PWD/out/publish-${form}-${TARGET_RID}"
+    output="${root}/out/${assembly_name}"
+    destination="$bin_root/$form"
+    executable="$destination/${assembly_name}-${TARGET_RID}-${form}"
+    if [ "$form" = aot ]; then
+      form_args=(-p:PublishAot=true)
+    else
+      form_args=(--self-contained true -p:PublishReadyToRun=true -p:PublishSingleFile=true
+                 -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true)
     fi
-    cp -p "$aot_out/QuickJS-LICENSE.txt" "$aot_out/UNICODE-LICENSE.txt" "artifacts/bin/${TARGET_RID}/aot/"
-    cp -p "$r2r_out/QuickJS-LICENSE.txt" "$r2r_out/UNICODE-LICENSE.txt" \
-      "$r2r_out/$regex_sidecar" "artifacts/bin/${TARGET_RID}/r2r/"
-  fi
+    phase "$form:$assembly_name"
+    echo "==> Publishing ${assembly_name} (${TARGET_RID}, ${form})"
+    dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
+      ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
+      "${form_args[@]}" -p:GalaxyBuildRid="$TARGET_RID" -p:GalaxyGitCommit="$COMMIT_SHA" \
+      -p:GalaxyCiRunId="$CI_RUN_ID" -p:UseArtifactsOutput=true -p:ArtifactsPath="$root" -o "$output" --nologo
+
+    if [ ! -f "$output/$assembly_name" ]; then
+      echo "ERROR: Expected $form executable at $output/$assembly_name" >&2
+      exit 1
+    fi
+    cp -p "$output/$assembly_name" "$executable"
+    chmod +x "$executable"
+    if [ "$assembly_name" = "galaxy-runtime" ]; then
+      cp -p "$output/QuickJS-LICENSE.txt" "$output/UNICODE-LICENSE.txt" "$destination/"
+      if [ "$form" = r2r ]; then
+        regex_sidecar="libgalaxy_ecma_regex.so"
+        if [ "$(uname -s)" = "Darwin" ]; then regex_sidecar="libgalaxy_ecma_regex.dylib"; fi
+        cp -p "$output/$regex_sidecar" "$destination/"
+      fi
+    fi
+  done
 }
 
-publish_one "src/galaxy-runtime/galaxy-runtime.gsproj" "galaxy-runtime" "galaxy-runtime"
-publish_one "src/Galaxy.Cli/Galaxy.Cli.gsproj" "Galaxy.Cli" "galaxy"
-publish_one "tools/IdentityProbe/IdentityProbe.gsproj" "IdentityProbe" "IdentityProbe"
+publish_one "src/galaxy-runtime/galaxy-runtime.gsproj" "galaxy-runtime"
+publish_one "src/Galaxy.Cli/Galaxy.Cli.gsproj" "galaxy"
+publish_one "tools/IdentityProbe/IdentityProbe.gsproj" "IdentityProbe"
 
 phase verify
 rm -rf "$PWD/out/publish-aot-${TARGET_RID}" "$PWD/out/publish-r2r-${TARGET_RID}"
 
-echo "==> Staging third-party notices for both published forms"
+echo "==> Staging third-party notices for selected publish forms"
 notice_files=(NOTICE)
 for license in docs/licenses/*; do
   if [ -f "$license" ]; then
     notice_files+=("$license")
   fi
 done
-for form in aot r2r; do
+for form in "${PUBLISH_FORMS[@]}"; do
   for notice in "${notice_files[@]}"; do
     destination="artifacts/bin/${TARGET_RID}/${form}/${notice}"
     mkdir -p "$(dirname "$destination")"
@@ -237,8 +229,8 @@ for form in aot r2r; do
   done
 done
 
-echo "==> Verifying third-party notices in both published forms"
-for form in aot r2r; do
+echo "==> Verifying third-party notices in selected publish forms"
+for form in "${PUBLISH_FORMS[@]}"; do
   for notice in "${notice_files[@]}"; do
     destination="artifacts/bin/${TARGET_RID}/${form}/${notice}"
     if [ ! -f "$destination" ]; then
@@ -250,13 +242,13 @@ done
 
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "==> Verifying macOS codesign status (not OS-signed)"
-  for exe in \
-    "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot" \
-    "artifacts/bin/${TARGET_RID}/aot/galaxy-${TARGET_RID}-aot" \
-    "artifacts/bin/${TARGET_RID}/aot/IdentityProbe-${TARGET_RID}-aot" \
-    "artifacts/bin/${TARGET_RID}/r2r/galaxy-runtime-${TARGET_RID}-r2r" \
-    "artifacts/bin/${TARGET_RID}/r2r/galaxy-${TARGET_RID}-r2r" \
-    "artifacts/bin/${TARGET_RID}/r2r/IdentityProbe-${TARGET_RID}-r2r"; do
+  published_exes=()
+  for form in "${PUBLISH_FORMS[@]}"; do
+    for binary in galaxy-runtime galaxy IdentityProbe; do
+      published_exes+=("$bin_root/${form}/${binary}-${TARGET_RID}-${form}")
+    done
+  done
+  for exe in "${published_exes[@]}"; do
     codesign_out="$(codesign -dv "$exe" 2>&1 || true)"
     echo "--- codesign -dv $exe ---"
     echo "$codesign_out"
@@ -374,7 +366,7 @@ verify_wrapper_diagnostic() {
 }
 
 if [ "$RUNNER_MODE" = "native" ]; then
-  for form in aot r2r; do
+  for form in "${PUBLISH_FORMS[@]}"; do
     verify_binary_identity "$form" "IdentityProbe"
     verify_binary_identity "$form" "galaxy" --build-identity
     verify_binary_identity "$form" "galaxy-runtime" --build-identity
@@ -382,11 +374,11 @@ if [ "$RUNNER_MODE" = "native" ]; then
   done
 
   echo "==> Smoke-running published galaxy-runtime and galaxy executables"
-  for form in aot r2r; do
+  for form in "${PUBLISH_FORMS[@]}"; do
     verify_wrapper_diagnostic "$form"
     "artifacts/bin/${TARGET_RID}/${form}/galaxy-${TARGET_RID}-${form}"
   done
-  if [ "$TARGET_RID" = "linux-x64" ]; then
+  if [ "$TARGET_RID" = "linux-x64" ] && [[ " ${PUBLISH_FORMS[*]} " == *" aot "* ]]; then
     (
       echo "==> Verifying cold startup and supervisor inheritance in NativeAOT"
       smoke_root="$PWD/out/startup-environment-publish-${TARGET_RID}"
@@ -403,8 +395,9 @@ fi
 
 phase package
 echo "==> Packaging tar.gz archives preserving Unix executable permissions"
-tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-aot.tar.gz" -C "artifacts/bin/${TARGET_RID}/aot" .
-tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-r2r.tar.gz" -C "artifacts/bin/${TARGET_RID}/r2r" .
+for form in "${PUBLISH_FORMS[@]}"; do
+  tar -czf "$bin_root/galaxy-${TARGET_RID}-${form}.tar.gz" -C "$bin_root/$form" .
+done
 
 echo "==> Completed ${TARGET_RID} (${RUNNER_MODE}) successfully."
 phase done

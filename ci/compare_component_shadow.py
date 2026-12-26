@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from checkpoint_p02 import RIDS
-from ci_history import BAD, PRODUCT_JOB, PUBLISH_STEPS, REPO, api, load_reports
+from ci_history import BAD, PRODUCT_JOB, REPO, api, cohort_metadata, load_reports
 from component_shadow import SHA, expected_reports
 
 
@@ -82,15 +82,16 @@ def compare(run, attempt, plan, jobs, reports):
     gate = [job for job in jobs if job["name"] == "gate"]
     if len(gate) != 1 or gate[0]["conclusion"] not in ("success", "failure"):
         gaps.append("missing or incomplete gate result")
-    seen_reports, published = set(), []
+    seen_reports, published = set(), {}
     chosen_rids, chosen_suites, inventory = map(set, (plan["rids"], plan["suites"], plan["catalog_suites"]))
     baseline_rids = executed if existing is None else executed & set(existing["rids"])
     baseline_suites = set()
     for rid in sorted(executed & set(RIDS)):
         job = native[rid]
         steps = {step["name"]: step["conclusion"] for step in job["steps"]}
-        if any(steps.get(name) == "success" for name in PUBLISH_STEPS):
-            published.append(rid)
+        _, _, forms = cohort_metadata(job, None, None)
+        if forms:
+            published[rid] = forms
         red = job["conclusion"] in BAD
         if red and rid not in chosen_rids:
             missed.add(f"{rid}: {job['conclusion']}")
@@ -133,24 +134,29 @@ def compare(run, attempt, plan, jobs, reports):
                 missed.add(f"Wire: {job['conclusion']}")
     if missing := (set(plan["reports"]) | set(expected_reports(RIDS, False))) - seen_reports:
         gaps.append(f"missing expected reports: {', '.join(sorted(missing))}")
-    if missing := set(plan["publish"]) - set(published):
+    desired_forms = {(rid, form) for rid, forms in plan["publish"].items() for form in forms}
+    observed_forms = {(rid, form) for rid, forms in published.items() for form in forms}
+    if missing := {f"{rid}/{form}" for rid, form in desired_forms - observed_forms}:
         gaps.append(f"publish not observed on {', '.join(sorted(missing))}")
     failed_jobs = {job["name"] for job in jobs if job["conclusion"] in BAD}
     if any(not PRODUCT_JOB.fullmatch(name) and name not in ("gate", "Wire conformance")
            for name in failed_jobs) or failed_jobs == {"gate"}:
         gaps.append("failed non-product check requires review")
+    baseline_forms = observed_forms if existing is None else observed_forms & {
+        (rid, form) for rid, forms in existing["publish"].items() for form in forms
+    }
     omissions = {
         "rids": sorted(baseline_rids - chosen_rids),
         "suites": sorted(baseline_suites - chosen_suites),
-        "publish": sorted((set(published) if existing is None else set(published) & existing["publish"].keys())
-                          - plan["publish"].keys()),
+        "publish": sorted(f"{rid}/{form}" for rid, form in baseline_forms - desired_forms),
         "wire": (existing is None or existing["wire"]) and "junit-conformance-wire" in seen_reports and not plan["wire"],
     }
     return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "policy": plan["policy"], "reason": plan["reason"],
             "counterfactual_full_label": under_override,
             "existing_without_full_label": existing,
             "full_matrix": full_matrix, "candidate_rids": plan["rids"], "actual_rids": sorted(executed),
-            "candidate_publish": plan["publish"], "actual_publish_uploads": published,
+            "candidate_publish": plan["publish"], "actual_publish_uploads": sorted(published),
+            "actual_publish_forms": published,
             "candidate_suites": plan["suites"], "observed_suite_hits": dict(suite_hits),
             "expected_reports": plan["reports"], "observed_reports": sorted(seen_reports),
             "omissions": omissions, "missed": sorted(missed), "gaps": sorted(set(gaps))}

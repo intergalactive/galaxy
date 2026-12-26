@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parent
 REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 PRODUCT_JOB = re.compile(r"(?:Full product CI / )?Build and test ([\w-]+) / \1 \(native\)")
 WIRE_JOBS = {"Wire conformance", "Full product CI / Wire conformance"}
-COHORT_STEP = re.compile(r"CI cohort \(([a-z_-]+), ([1-9]\d*) min\) and advisory cutoffs")
+COHORT_STEP = re.compile(r"CI cohort \(([a-z_-]+), ([1-9]\d*) min"
+                         r"(?:, aot=(true|false), r2r=(true|false))?\) and advisory cutoffs")
 PUBLISH_STEPS = {"Upload published executables (Unix tar.gz preserving +x mode)",
                  "Upload published executables (Windows)"}
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -50,8 +51,17 @@ def cohort_metadata(job, legacy_plan, legacy_ceiling):
     matches = [match for step in steps if (match := COHORT_STEP.fullmatch(step["name"]))]
     plan, ceiling = (matches[0][1], int(matches[0][2]) * 60) if len(matches) == 1 else (legacy_plan, legacy_ceiling)
     uploads = [step["conclusion"] for step in steps if step["name"] in PUBLISH_STEPS]
-    publish = True if "success" in uploads else False if uploads and set(uploads) == {"skipped"} else None
-    return plan, ceiling, publish
+    forms = None
+    if "success" in uploads:
+        if len(matches) == 1 and matches[0][3] is not None:
+            forms = tuple(form for form, selected in zip(("aot", "r2r"), matches[0].groups()[2:])
+                          if selected == "true") or None
+        else:
+            forms = ("aot", "r2r")
+    elif uploads and set(uploads) == {"skipped"}:
+        if len(matches) != 1 or matches[0].groups()[2:] in ((None, None), ("false", "false")):
+            forms = ()
+    return plan, ceiling, forms
 
 
 def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
@@ -91,7 +101,7 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
         if report and report["head_sha"] != run["head_sha"]:
             report = None
         legacy_plan = "pr-legacy" if run["event"] == "pull_request" else run["event"]
-        plan, ceiling, publish = cohort_metadata(job, legacy_plan, legacy_ceiling)
+        plan, ceiling, forms = cohort_metadata(job, legacy_plan, legacy_ceiling)
         key = (rid, start, end)
         inherited = key in seen
         if started and start is not None and end is not None:
@@ -101,7 +111,8 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
             "runner_seconds": elapsed(start, end) if started and not inherited else None,
             "plan": plan,
             "cache": report["cache"] if report else "unknown",
-            "publish": publish,
+            "publish": bool(forms) if forms is not None else None,
+            "publish_forms": forms,
             "ceiling_seconds": ceiling,
             "phases": {phase["name"]: phase["seconds"] for phase in report["phases"]}
             if report else {},
@@ -146,10 +157,10 @@ def aggregate(attempts, budgets):
         legs = row["native"]
         plans = tuple(sorted({leg["plan"] for leg in legs.values()}))
         cohort = tuple(sorted(legs))
-        published = tuple(sorted(rid for rid, leg in legs.items() if leg["publish"])) if all(
+        published_forms = tuple(sorted((rid, leg["publish_forms"]) for rid, leg in legs.items() if leg["publish"])) if all(
             leg["publish"] is not None for leg in legs.values()
         ) else None
-        key = (row["event"], plans, cohort, published)
+        key = (row["event"], plans, cohort, published_forms)
         groups[(*key, tuple(row["executed_rids"]), row["wire_selected"])].append(row)
         for rid, leg in legs.items():
             rid_key = (key, rid, leg["ceiling_seconds"])
@@ -158,7 +169,9 @@ def aggregate(attempts, budgets):
                 rid_budget_samples[rid_key].append(leg["runner_seconds"])
     return {
         "comparable_cohorts": [
-            {"event": event, "plan": plans, "rids": cohort, "executed_rids": executed, "published": published,
+            {"event": event, "plan": plans, "rids": cohort, "executed_rids": executed,
+             "published": tuple(rid for rid, _ in forms) if forms is not None else None,
+             "publish_forms": dict(forms) if forms is not None else None,
              "wire_selected": wire_selected,
              "gate_wall_seconds": distributions(row["gate_wall_seconds"] for row in rows),
              "native_seconds": distributions(row["native_seconds"] for row in rows),
@@ -167,13 +180,15 @@ def aggregate(attempts, budgets):
                                      budgets["reduced_publish_pr"]["p90_gate_seconds"], budgets),
                   "p50_native": assess((row["native_seconds"] for row in rows if not row["classification_issues"]), "p50",
                                        budgets["reduced_publish_pr"]["p50_native_seconds"], budgets)}
-                 if event == "pull_request" and len(cohort) == len(executed) == 3 and published else None
+                 if event == "pull_request" and len(cohort) == len(executed) == 3 and forms else None
              )}
-            for (event, plans, cohort, published, executed, wire_selected), rows
+            for (event, plans, cohort, forms, executed, wire_selected), rows
             in sorted(groups.items(), key=lambda item: repr(item[0]))
         ],
         "per_rid": [
-            {"event": key[0], "plan": key[1], "rids": key[2], "published": key[3], "rid": rid,
+            {"event": key[0], "plan": key[1], "rids": key[2],
+             "published": tuple(published_rid for published_rid, _ in key[3]) if key[3] is not None else None,
+             "publish_forms": dict(key[3]) if key[3] is not None else None, "rid": rid,
              "queue_seconds": distributions(leg["queue_seconds"] for leg in legs),
              "runner_seconds": distributions(leg["runner_seconds"] for leg in legs),
              "phase_seconds": {

@@ -21,6 +21,7 @@ import System.IO
 import System.Linq
 import System.Net
 import System.Net.Http
+import System.Net.Http.Headers
 import System.Net.Sockets
 import System.Text
 import System.Text.Json
@@ -2234,15 +2235,44 @@ public class ProviderDispatchTests {
     }
 
     @Fact
-    public async func CancellationAtPreSendGuardSkipsProviderFailure() Task {
-        let handler = CaptureHandler()
+    public async func AnthropicCompletesWithoutWaitingForHttpEof() Task {
+        let bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        var readPastTerminal = false
+        let handler = CaptureHandler(responseContent: () -> {
+            let content = StreamContent(EndlessPipe(bytes, (_ bool) -> {}, () -> { readPastTerminal = true }))
+            content.Headers.ContentType = MediaTypeHeaderValue("text/event-stream")
+            return content
+        })
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, deadline.Token)
+        Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+        let content = Assert.Single(result.Response!!.Completion.Choices).Message.Content
+        Assert.Equal("Hello world!", Assert.IsType[TextContent](content).Value)
+        Assert.False(readPastTerminal)
+        Assert.Equal(1, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CancellationBeforeHttpSendSkipsProviderFailure(duringTransportSetup bool) Task {
+        let handler = CaptureHandler()
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
-        var aborted Task? = nil
-        let hooks = ModelRequestHooks(Guard: (_ JsonElement, _ int32) -> { aborted = cancellation.AbortAsync() })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> {
+                if duringTransportSetup { run.RequestCancellation() }
+                return HttpMessageInvoker(handler)
+            })
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let hooks = ModelRequestHooks(Guard: (_ JsonElement, _ int32) -> {
+            if !duringTransportSetup { run.RequestCancellation() }
+        })
         let client = ProviderModelClient((_ TurnAttemptContext) -> Turn(fetch, registry, key, fixtureAgent),
             (_ TurnAttemptContext) -> JsonElement.Parse("{}"), nil, hooks)
         let clock = ManualTimeProvider()
@@ -2250,7 +2280,6 @@ public class ProviderDispatchTests {
         using let delivery = events.SubscribeBroadcast()
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
         let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
-        await aborted!!
         Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
         Assert.Equal(0, handler.Attempts)
         let reported = List[string]()

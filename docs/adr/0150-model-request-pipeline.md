@@ -18,8 +18,11 @@ Tool execution must not race durable assistant-message metadata.
   Resolve headers before converting, and pass the canonical body and wire byte
   count to a pre-send guard. A dispatch interceptor can return the same wire
   response abstraction as live HTTP; reduction does not know its source.
+  Live dispatch starts at the first HTTP send, after credential and transport
+  setup.
 - Feed live Messages SSE through the Anthropic reducer. Pass canonical completion,
   provider-reported usage, runnable tools and live chunks to the turn loop.
+  Stop reading once the reducer accepts `message_stop`; HTTP EOF is not required.
   Append the assistant event, including positional metadata, and publish
   rejected tool arguments as failed results before handing runnable calls to
   the existing finish-attempt seam. A failure-only response prompts a follow-up.

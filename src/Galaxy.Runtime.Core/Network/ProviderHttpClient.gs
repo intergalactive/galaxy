@@ -114,8 +114,8 @@ internal sealed class ProviderHttpClient {
         request.NetworkingId = NetworkingId
         request.ProxyEnv = proxy
         request.Registration = registration
+        request.DispatchState = dispatchState
         try {
-            dispatchState?.BeginDispatch(cancellation)
             let pending = fetch.OpenAsync(request, cancellation)
             let response = await pending.ConfigureAwait(false)
             try { return ProviderHttpResponse(response) }
@@ -266,7 +266,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
     }
 
     internal async func ReadWireAsync(parser SseParser, onEvent Func[SseEvent, ValueTask],
-                                      cancellation CancellationToken) Task[ProviderWireRead] {
+                                      cancellation CancellationToken, isComplete Func[bool]? = nil) Task[ProviderWireRead] {
         let successful = Status >= 200 && Status < 300
         let contentType = if Headers.TryGetValue("content-type", out let field) { field[0] } else { nil }
         if !successful {
@@ -297,6 +297,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
                 }
                 let delivery = onEvent(frame)
                 await delivery.ConfigureAwait(false)
+                if isComplete?.Invoke() == true { return ProviderWireRead(nil, nil, SseCloseNotify.Unknown) }
             }
             if overflow != nil {
                 cancellation.ThrowIfCancellationRequested()

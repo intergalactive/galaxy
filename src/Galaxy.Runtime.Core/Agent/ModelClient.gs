@@ -139,7 +139,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                          token CancellationToken) Task[ModelAttemptResult] {
         using let parser = SseParser()
         let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction)
-        let pending = response.ReadWireAsync(parser, frame -> PublishChunksAsync(reducer, frame, onChunk), token)
+        let pending = response.ReadWireAsync(parser, frame -> PublishChunksAsync(reducer, frame, onChunk), token,
+            () -> reducer.IsStopped)
         let wire = await pending.ConfigureAwait(false)
         if let error = wire.Error { return ApiFailure(error, attempt, context, response.Status) }
         token.ThrowIfCancellationRequested()

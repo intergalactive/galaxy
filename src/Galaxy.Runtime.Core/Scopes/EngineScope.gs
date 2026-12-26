@@ -292,22 +292,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let warnings = if provider == nil { nil } else { List[string]() }
         try {
             if provider != nil && warnings != nil {
-                try {
-                    plan = ProviderConfiguration.Validate(provider.Config, Process.Redaction, warnings.Add,
-                        warnRequest: SessionProviderWarnings(this, id).Write, modelFamily: resolved.ModelFamily,
-                        flags: flags, singleProvider: true)
-                } catch (error ProviderHttpConfigurationException) {
-                    throw SessionProviderOptions.Invalid(error.Message)
-                }
+                plan = ValidateSessionProvider(provider, id, resolved, flags, warnings.Add)
             }
             let requested = provider?.Model ?? SessionProviderOptions.ExplicitModel(sessionOptions) ?? construction?.Model
             SessionProviderOptions.RequireTopLevelModel(requested, plan, Process.Catalog)
             let selection = ModelSelection.Resolve(Process.Catalog, plan != nil, sessionModel: requested,
-                singleProvider: plan, configModel: settingsResolution.NamedModel)
+                singleProvider: if plan == nil { nil } else { ProviderInstance.Single(plan) },
+                configModel: settingsResolution.NamedModel)
             if selection.Model != requested {
                 SessionProviderOptions.RequireTopLevelModel(selection.Model, plan, Process.Catalog)
             }
-            let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
+            let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi, construction?.RetryCodes)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
                 flags, resolved, repo, loop, selection, cwd, creatingClientName, suppressStart,
@@ -326,6 +321,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func WriteProviderWarnings(warnings List[string]?, sessionId string?) {
         if warnings == nil || warnings.Count == 0 { return }
         for warning in warnings { WriteProviderWarning(warning, sessionId) }
+    }
+
+    private func ValidateSessionProvider(provider SessionProviderOptions, id string, settings SettingsSnapshot,
+                                         flags SessionFeatureFlags, warn Action[string]) ProviderConfiguration {
+        try {
+            return ProviderConfiguration.Validate(provider.Config, Process.Redaction, warn,
+                warnRequest: SessionProviderWarnings(this, id).Write, modelFamily: settings.ModelFamily,
+                flags: flags, singleProvider: true)
+        } catch (error ProviderHttpConfigurationException) {
+            throw SessionProviderOptions.Invalid(error.Message)
+        }
     }
 
     private func WriteProviderWarning(warning string, sessionId string?) ->
@@ -376,10 +382,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     plan = nil
                     let staged = session
                     operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
-                        dispatch, sessionOptions))
+                        dispatch, sessionOptions, operation))
                     let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd,
                         creatingClientName)
                     staged.Route = route
+                    if construction != nil && owner != nil && !owner.IsDirect {
+                        staged.AwaitingFirstCreateReplyLocked = dispatch != nil
+                        owner.AddCreatedAttachmentLocked(staged, sessionOptions, dispatch, constructing: true,
+                            callbackFlags: construction.CallbackFlags)
+                    }
                     preparation = route.Lifetime.TryAdmit()!!
                     operation?.HoldPreparation(preparation)
                 }
@@ -406,7 +417,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private func ActivateConstructed(staged SessionScope, owner ConnectionScope?, caller CancellationToken,
                                      startedAt DateTimeOffset, suppressStart bool, construction SessionCreatePlan?,
-                                     dispatch RequestDispatch?, sessionOptions JsonElement?) {
+                                     dispatch RequestDispatch?, sessionOptions JsonElement?,
+                                     operation SessionConstructionOperation? = nil) {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, caller)
             if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }
@@ -416,10 +428,18 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     startedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
             }
             if start != nil && construction != nil { construction.ConfigureStart(start) }
-            if owner != nil && !owner.IsDirect {
+            if construction == nil && owner != nil && !owner.IsDirect {
                 owner.AddCreatedAttachmentLocked(staged, sessionOptions, dispatch, constructing: true)
             }
             Routes.Activate(route.Key, start, caller)
+            if construction != nil {
+                try { Process.SessionHost.SessionCreated(staged) }
+                catch (Exception) {
+                    // Hide the activated route before releasing the gate. The lifecycle operation runs cleanup after releasing its writer.
+                    let _ = operation?.ClaimRollback()
+                    rethrow
+                }
+            }
         }
     }
 
@@ -440,21 +460,27 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
-                                     ceiling SessionToolPolicy?, options JsonElement, dispatch RequestDispatch?) JsonElement? {
+                                     ceiling SessionToolPolicy?, settings SessionCreatePlan) JsonElement? {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)
             if session != nil && trust {
                 throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.")
             }
-            SessionProviderOptions.RequireExplicitModel(options)
-            if session == nil { return nil }
+            if session == nil {
+                SessionProviderOptions.RequireExplicitModel(settings.Options)
+                return nil
+            }
+            if let provider = SessionProviderOptions.Read(settings.Options) {
+                using let validated = ValidateSessionProvider(provider, id, session.Settings, session.FeatureFlags, _ -> {})
+                SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
+            }
             let route = session.Route!!
             if ceiling != nil && !route.Tools.Policy.IsWithin(ceiling) {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
             }
             let descriptor = route.Metadata.Descriptor
-            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, options, dispatch) }
+            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, settings) }
             return if descriptor.ValueKind == JsonValueKind.Undefined { SessionCreatePlan.Describe(route) } else { descriptor }
         }
     }

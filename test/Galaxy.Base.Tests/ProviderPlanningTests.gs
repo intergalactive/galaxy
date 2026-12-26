@@ -107,10 +107,10 @@ public class ProviderPlanningTests {
     @InlineData("fixture", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
     @InlineData("fixture", 0.0, 0.0, "{\"model\":\"fixture\"}")
     @InlineData("fixture", float64.PositiveInfinity, nil, "{\"model\":\"fixture\"}")
-    @InlineData("claude-opus-5.5", nil, 48000.0, "{\"model\":\"fixture\",\"max_tokens\":48000}")
-    @InlineData("claude-opus-5.5", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    @InlineData("claude-opus-5.5", nil, 48000.0, "{\"model\":\"claude-opus-5.5\",\"max_tokens\":48000}")
+    @InlineData("claude-opus-5.5", 42.0, 42.0, "{\"model\":\"claude-opus-5.5\",\"max_tokens\":42}")
     public func SerializesPlannedOutputTokenLimit(id string, limit float64?, expectedLimit float64?, expected string) {
-        using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid"}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let key = ProviderKey("provider", config.Binding.Kind)
         using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
@@ -122,14 +122,14 @@ public class ProviderPlanningTests {
 
     @Fact
     public func PreservesTheConvertersWireBody() {
-        using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid"}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let wire = "{ \"max_tokens\": 128, \"temperature\": 1.0 }"
         let key = ProviderKey("provider", config.Binding.Kind)
         using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
         using let turn = fetch.CreateProviderTurn(providers, key, "provider/fixture", "fixture", "fixture", 42.0,
             _ -> TestWireConverter(wire))
-        Assert.Equal("{\"max_tokens\":128,\"temperature\":1}",
+        Assert.Equal("{\"max_tokens\":128,\"temperature\":1,\"model\":\"fixture\"}",
             Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
     }
 
@@ -138,7 +138,7 @@ public class ProviderPlanningTests {
     @InlineData("claude-opus-5-5", 48000.0, nil)
     @InlineData("claude-haiku-4.5", nil, 1024)
     public func AnthropicTurnPassesOnlyItsTypedPolicyOptions(id string, limit float64?, thinkingBudget int32?) {
-        let config = ProviderConfig{Type: ProviderConfigType("anthropic")}
+        let config = ProviderConfig{Type: ProviderConfigType("anthropic"), BaseUrl: "https://provider.invalid"}
         using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let key = ProviderKey("provider", binding.Binding.Kind)
@@ -146,14 +146,14 @@ public class ProviderPlanningTests {
         using let turn = fetch.CreateProviderTurn(providers, key, "provider/" + id, id, id, nil,
             _ -> TestWireConverter("{}", limit, thinkingBudget))
         Assert.Equal("anthropic", turn.Route.ClientKind)
-        Assert.Equal("{}", Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
+        Assert.Equal("{\"model\":\"$id\"}", Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
         let _ = turn.PrepareAttempt(JsonElement.Parse("{}"))
     }
 
     @Fact
     public func ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients() {
         let config = ProviderConfig{
-            Type: ProviderConfigType("openai"), WireApi: ProviderConfigWireApi("completions"),
+            Type: ProviderConfigType("openai"), BaseUrl: "https://provider.invalid", WireApi: ProviderConfigWireApi("completions"),
             ModelId: "claude-sonnet", WireModel: "deployment",
             MaxOutputTokens: 42L
         }
@@ -164,7 +164,7 @@ public class ProviderPlanningTests {
         using let first = fetch.CreateProviderTurn(providers, key, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
         using let second = fetch.CreateProviderTurn(providers, key, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
         Assert.Equal("chat", first.Route.ClientKind)
-        Assert.Equal(ModelIdentity("provider/claude-sonnet", "claude-sonnet", "deployment"), first.Model)
+        Assert.Equal(ModelIdentity("provider/claude-sonnet", "claude-sonnet", "deployment", key), first.Model)
         Assert.NotSame(first.Client, second.Client)
         Assert.NotSame(first.Converter, second.Converter)
     }

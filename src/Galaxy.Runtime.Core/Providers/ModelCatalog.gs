@@ -83,6 +83,9 @@ internal sealed class ModelCatalog {
     internal func FindExactOrAlias(id string) CatalogRow? ->
         FindExact(id) ?? FindLegacyAlias(id)
 
+    internal func CanonicalSelectionId(id string) string ->
+        FindExactOrAlias(id)?.Id ?? FindClaudeAlias(id)?.Id ?? id
+
     internal func InferVendor(id string) CatalogVendor {
         for rule in VendorRules {
             if id.StartsWith(rule.Prefix, StringComparison.Ordinal) { return rule.Vendor }

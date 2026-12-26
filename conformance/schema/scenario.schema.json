@@ -71,7 +71,7 @@
             "required": ["args"],
             "properties": {
               "args": { "required": ["mode"], "additionalProperties": false,
-                "properties": { "mode": { "enum": ["fixture", "tcp", "features"] } } }
+                "properties": { "mode": { "enum": ["fixture", "tcp", "features", "runtime"] } } }
             }
           }
         },

@@ -1,0 +1,41 @@
+{
+  "id": "sessions-002",
+  "title": "Connect and create reply before the first session event, with ambient features off",
+  "tier": "wire",
+  "covers": ["02-U015", "02-U028", "03-U040"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "runtime" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{\"supportedTaskKinds\":[\"agent\"]}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "ok": true, "protocolVersion": 1 } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session.create\",\"params\":{\"sessionId\":\"startup\",\"availableTools\":[]}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "result": {
+      "sessionId": "startup",
+      "sessionConfiguration": {
+        "availableTools": [],
+        "excludedTools": [],
+        "activeTools": [],
+        "sessionCapabilities": [],
+        "ambientFeatures": {
+          "$exact": true,
+          "enableConfigDiscovery": false,
+          "enableInstalledPlugins": false,
+          "skipCustomInstructions": true,
+          "enableOnDemandInstructionDiscovery": false,
+          "enableEnvironmentContext": false,
+          "enableSkills": false,
+          "enableFileHooks": false,
+          "memory": { "enabled": false },
+          "enableSessionStore": false,
+          "skipEmbeddingRetrieval": true,
+          "embeddingCacheStorage": "in-memory",
+          "enableHostGitOperations": false,
+          "mcpOAuthTokenStorage": "in-memory",
+          "enableOnDeviceMcpRegistry": false
+        }
+      }
+    } } } },
+    { "op": "wire.read", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "startup", "event": { "type": "session.start" }
+    } } } }
+  ]
+}

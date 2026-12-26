@@ -102,7 +102,7 @@ public class ConformanceSuite {
 
     public init(directory string) {
         root = Path.GetFullPath(directory)
-        tables = SuiteJson.Read(Path.Combine(root, "spec-tables.json"))
+        tables = ManifestFragments.SpecTables(Path.Combine(root, "spec-tables"))
         for area in tables.GetProperty("areas").EnumerateObject() {
             AddSections(area.Value)
         }
@@ -295,22 +295,21 @@ public class ConformanceSuite {
 
     private func ReadUnitCoverage() {
         // Unit-only evidence is maintained in the index; other entries are derived from scenarios.
-        let path = Path.Combine(root, "coverage.json")
-        if !File.Exists(path) { return }
-        for entry in SuiteJson.Read(path).EnumerateObject() {
-            if !Regex.IsMatch(entry.Name, "^[0-9]{2}(?:-[0-9]+)?-U[0-9]{3}\\z") || sections.ContainsKey(entry.Name) {
+        let coverage = ManifestFragments.Coverage(ManifestFragments.Files(Path.Combine(root, "coverage")))
+        for key, value in coverage.Values {
+            if !Regex.IsMatch(key, "^[0-9]{2}(?:-[0-9]+)?-U[0-9]{3}\\z") || sections.ContainsKey(key) {
                 continue
             }
             let tests = SortedSet[string](StringComparer.Ordinal)
-            for value in entry.Value.EnumerateArray() {
-                let test = value.GetString()!!
+            for reference in value.EnumerateArray() {
+                let test = reference.GetString()!!
                 if !Regex.IsMatch(test, "^xunit:(?:[A-Za-z_][A-Za-z0-9_]*\\.)+[A-Za-z_][A-Za-z0-9_]*\\z") ||
                     !tests.Add(test) {
-                    throw InvalidDataException("Invalid or duplicate unit coverage reference for ${entry.Name}: $test")
+                    throw InvalidDataException("${coverage.Sources[key]}: invalid or duplicate unit coverage reference for $key: $test")
                 }
             }
-            if tests.Count == 0 { throw InvalidDataException("Missing unit coverage reference for ${entry.Name}") }
-            sections.Add(entry.Name, tests)
+            if tests.Count == 0 { throw InvalidDataException("${coverage.Sources[key]}: missing unit coverage reference for $key") }
+            sections.Add(key, tests)
         }
     }
 
@@ -329,15 +328,17 @@ public class ConformanceSuite {
         }
     }
 
-    public func Coverage() []uint8 {
+    public func Coverage() []uint8 -> SerializeCoverage(sections.Keys)
+
+    private func SerializeCoverage(keys IEnumerable[string]) []uint8 {
         using let bytes = MemoryStream()
         using let writer = Utf8JsonWriter(bytes, JsonWriterOptions{
             Indented: true, NewLine: "\n", Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         })
         writer.WriteStartObject()
-        for section, ids in sections {
+        for section in keys {
             writer.WriteStartArray(section)
-            for id in ids {
+            for id in sections[section] {
                 writer.WriteStringValue(id)
             }
             writer.WriteEndArray()
@@ -348,13 +349,41 @@ public class ConformanceSuite {
         return bytes.ToArray()
     }
 
-    public func CheckCoverage(write bool, strict bool) {
-        let path = Path.Combine(root, "coverage.json")
-        let data = Coverage()
-        if write {
+    public func CheckCoverage(write bool, strict bool, fragment string? = nil) {
+        let dir = Path.Combine(root, "coverage")
+        let files = ManifestFragments.Files(dir)
+        let coverage = ManifestFragments.Coverage(files)
+        let byFile = SortedDictionary[string, List[string]](StringComparer.Ordinal)
+        for file in files { byFile.Add(file, List[string]()) }
+        var destination string? = nil
+        if let name = fragment {
+            if !write || !Regex.IsMatch(name, "^[A-Za-z0-9][A-Za-z0-9._-]*\\.json\\z") {
+                throw InvalidDataException("--coverage-fragment requires --write-coverage and a JSON filename")
+            }
+            let path = Path.Combine(dir, name)
+            if !byFile.ContainsKey(path) && File.Exists(path) {
+                throw InvalidDataException("Use the existing spelling of coverage fragment '$name'")
+            }
+            destination = path
+        }
+        for key in sections.Keys {
+            if coverage.Sources.TryGetValue(key, out let file) {
+                byFile[file].Add(key)
+            } else if let path = destination {
+                if !byFile.ContainsKey(path) { byFile.Add(path, List[string]()) }
+                byFile[path].Add(key)
+            } else {
+                throw InvalidDataException("Coverage key '$key' has no fragment; regenerate with --write-coverage --coverage-fragment <slice>.json")
+            }
+        }
+        for path, keys in byFile {
+            let data = SerializeCoverage(keys)
+            if File.Exists(path) && data.SequenceEqual(File.ReadAllBytes(path)) { continue }
+            if !write {
+                throw InvalidDataException("$path differs; regenerate with --write-coverage")
+            }
+            let _ = Directory.CreateDirectory(dir)
             File.WriteAllBytes(path, data)
-        } else if !File.Exists(path) || !data.SequenceEqual(File.ReadAllBytes(path)) {
-            throw InvalidDataException("coverage.json differs; regenerate with --write-coverage")
         }
         if strict && Missing.Count > 0 {
             throw InvalidDataException("Uncovered required sections: " + string.Join(", ", Missing))

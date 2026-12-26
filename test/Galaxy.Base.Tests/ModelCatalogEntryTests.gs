@@ -134,7 +134,7 @@ public class ModelCatalogEntryTests {
         let catalog = ModelCatalog(builtIn.Rows.SetItem(row.Id, fixture), builtIn.EffortSets, builtIn.EndpointSets,
             builtIn.Lists, builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
         using let config = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "chat-latest", ModelCapabilities: LongContextCapabilities(value)
+            BaseUrl: "https://provider.invalid", ModelId: "chat-latest", ModelCapabilities: LongContextCapabilities(value)
         }, RedactionFilter(TimeProvider.System), _ -> {})
         let entry = config.CatalogModel("fixture", "chat-latest", 0, true, catalog, nil).Entry
         Assert.Equal(expected, entry.Capabilities!!.Limits!!.LongContextPromptTokens)
@@ -166,7 +166,7 @@ public class ModelCatalogEntryTests {
     @InlineData(true, nil, nil)
     public func ConfiguredTierLookupSkipsUndecodableSiblingNames(inLimits bool, value string?, expected int64?) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "fixture",
+            BaseUrl: "https://provider.invalid", ModelId: "fixture",
             ModelCapabilities: JsonElement.Parse(CapabilitiesWithUndecodableSibling(inLimits, value))
         }, RedactionFilter(TimeProvider.System), _ -> {})
         let entry = config.CatalogModel("fixture", "fixture", 0, true, ModelCatalog.BuiltIn, nil).Entry
@@ -188,11 +188,11 @@ public class ModelCatalogEntryTests {
     public func ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata() {
         let redaction = RedactionFilter(TimeProvider.System)
         let claude = ProviderConfiguration.Validate(ProviderConfig{
-            Type: ProviderConfigType("anthropic"), ModelId: "claude-sonnet-5-5",
+            Type: ProviderConfigType("anthropic"), BaseUrl: "https://api.anthropic.com", ModelId: "claude-sonnet-5-5",
             ModelCapabilities: JsonElement.Parse("{\"limits\":{\"max_output_tokens\":97},\"supports\":{\"reasoning_effort\":[]}}")
         }, redaction, _ -> {})
         let openai = ProviderConfiguration.Validate(ProviderConfig{
-            ModelId: "chat-latest"
+            BaseUrl: "https://api.openai.com/v1", ModelId: "chat-latest"
         }, redaction, _ -> {})
         using let registry = ProviderRegistry([]ProviderInstance{
             ProviderInstance("z-first", claude), ProviderInstance("a-second", openai)
@@ -244,7 +244,7 @@ public class ModelCatalogEntryTests {
             "[{\"id\":\"" + listedId + "\",\"name\":\"Claude\",\"capabilities\":" + caps + "}]"), listProvider)
         let config = ProviderConfiguration.Validate(ProviderConfig{
             Type: ProviderConfigType(if gateway { ProviderType.Anthropic } else { ProviderType.OpenAi }),
-            BaseUrl: if gateway { nil } else { "http://localhost:11434/v1" },
+            BaseUrl: if gateway { "https://api.anthropic.com" } else { "http://localhost:11434/v1" },
             ServerKind: if gateway { nil } else { ProviderConfigServerKind("ollama") },
             ModelCapabilities: JsonElement.Parse(caps)
         }, RedactionFilter(TimeProvider.System), _ -> {})
@@ -274,13 +274,16 @@ public class ModelCatalogEntryTests {
             ModelCatalogEntry(id, id, ModelProviderId: "unnamed", ModelProviderOrdering: 0), "local")
         let target = Candidate("b", native, 1)
         let named = HashSet[string]([]string{"b"}, StringComparer.Ordinal)
-        Assert.Same(target, ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed, target}, id, named))
-        Assert.Null(ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed}, id, named))
+        Assert.Same(target, ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed, target}, id, named, ModelCatalog.BuiltIn))
+        Assert.Null(ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed}, id, named, ModelCatalog.BuiltIn))
     }
 
     @Theory
     @InlineData("openai/gpt-oss-20b", "first/openai/gpt-oss-20b")
     @InlineData("second/openai/gpt-oss-20b", "second/openai/gpt-oss-20b")
+    @InlineData("second/claude-sonnet-5.5", "second/claude-sonnet-5-5")
+    @InlineData("first/claude-sonnet-5.5", nil)
+    @InlineData("claude-sonnet-5.7", nil)
     @InlineData("first/missing", nil)
     public func SelectionUsesProviderOrderUnlessProviderIsExplicit(id string, expected string?) {
         let named = HashSet[string](StringComparer.Ordinal)
@@ -288,8 +291,9 @@ public class ModelCatalogEntryTests {
         named.Add("second")
         let native = "openai/gpt-oss-20b"
         let models = []CataloguedProviderModel{Candidate("second", native, 9), Candidate("first", native, 3),
-            Candidate("second", "first/missing", 0)}
-        Assert.Equal(expected, ModelCatalogSynthesis.Select(models, id, named)?.Entry.Id)
+            Candidate("second", "first/missing", 0), Candidate("second", "claude-sonnet-5-5", 9),
+            Candidate("first", "claude-sonnet-5.6", 3)}
+        Assert.Equal(expected, ModelCatalogSynthesis.Select(models, id, named, ModelCatalog.BuiltIn)?.Entry.Id)
     }
 
     private func Candidate(provider string, native string, order int32) CataloguedProviderModel {

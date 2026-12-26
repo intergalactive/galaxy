@@ -30,8 +30,8 @@ public class ProviderContextTests {
     }
 
     @Theory
-    @InlineData("{\"providers\":[]}", "providers")
-    @InlineData("{\"models\":[]}", "models")
+    @InlineData("{\"providers\":null}", "providers")
+    @InlineData("{\"models\":null}", "models")
     @InlineData("{\"provider\":{},\"model\":\"explicit\",\"providers\":null}", "providers")
     @InlineData("{\"provider\":{},\"model\":\"explicit\",\"models\":null}", "models")
     @InlineData("{\"provider\":null,\"model\":\"explicit\"}", "provider")
@@ -53,6 +53,10 @@ public class ProviderContextTests {
         Assert.Equal("explicit", selected.SessionModel)
         Assert.Equal("behavior", selected.Configuration.DeclaredModelId)
         Assert.Equal("settings-model", configured.Settings.Get("model")!!.GetString())
+        let error = Assert.Throws[StructuredRequestException](() ->
+            engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}")))
+        Assert.Equal(-32602, error.Error.Code)
+        File.Delete(directory.ChildPath("providers.json"))
         using let unconfigured = engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}"))
         AssertNoProvider(unconfigured)
     }

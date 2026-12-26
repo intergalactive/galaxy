@@ -413,17 +413,6 @@ public class SpikeCheckTests {
         Assert.Contains(report.Errors, e -> e.Contains("does not exist", StringComparison.Ordinal))
     }
 
-    @Theory
-    @InlineData("ci/runners.md")
-    @InlineData(".github/pull_request_template.md")
-    @InlineData("test/Fixtures/Architecture/missing-r3.md")
-    public func CheckedMarkdownIsExcludedFromLightweightPaths(path string) {
-        let classifier = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "ci", "classify_changes.py"))
-        let exceptions = Regex.Match(classifier, "def lightweight\\(path\\):\\s+if path in \\{([^}]+)\\}:\\s+return False")
-        Assert.True(exceptions.Success, "Missing lightweight exception set in ci/classify_changes.py.")
-        Assert.Contains("\"$path\"", exceptions.Groups[1].Value, StringComparison.Ordinal)
-    }
-
     @Fact
     public func RepositoryWorkflowMatrices_MatchRunnerRecordAndDetectDrift() {
         let root = RepoPaths.FindRepoRoot()

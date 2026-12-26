@@ -14,8 +14,9 @@
   signals only for their respective bindings.
 - Keep the provider code, optional billing link, and parsed `Retry-After` on
   the internal result. Publish only recognized signal codes in the structured
-  diagnostic field; map the rest to `other`. Use the configured provider base
-  URL in user-facing rewrites.
+  diagnostic field; map the rest to `other`. User-facing rewrites use the
+  configured base URL without userinfo or query parameters. Show a redacted
+  extracted message or a status-only fallback, never the raw response body.
 - Carry the retry veto into the existing retry policy. Preserve the separate
   inline-system recovery and do not change rate-limit scheduling.
 - Translate the network gate's typed offline refusal into a terminal

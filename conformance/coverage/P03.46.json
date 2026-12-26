@@ -12,6 +12,6 @@
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ProviderErrorSignalsAreScoped"
   ],
   "06-4-U026": [
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ErrorSummaryOutOfCreditsIsNeverRetried"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ImplementedErrorSummaryRowsMatchSpec"
   ]
 }

@@ -63,13 +63,14 @@ public sealed class WireError {
     public let StructuredMessage string?
     public let TopLevelMessage string?
     public let DetailsCode string?
+    internal let UnstructuredBody string?
 
     public init(status int32?, headers IReadOnlyDictionary[string, []string]?, body string?, cause WireCause? = nil,
                 midStream bool = false, transport TransportFailure? = nil, githubCopilot bool = false) {
         let root = Parse(body)
         let embedded = FindEmbedded(root, body)
-        let nested = ReadEnvelopes(root, embedded.Source)
-        let recovered = ReadEnvelopes(embedded.Body, nil)
+        let nested = ReadEnvelopes(root)
+        let recovered = ReadEnvelopes(embedded.Body)
         let reportedStatus = ReadStatus(root) ?? embedded.Status ?? ReadStatus(embedded.Body)
         let responseStatus = if status == 0 { nil } else { status }
         Status = if responseStatus == nil || (midStream && status >= 200 && status < 300) {
@@ -91,15 +92,15 @@ public sealed class WireError {
         DetailsCode = nested.DetailsCode ?? recovered.DetailsCode
         StructuredMessage = nested.Message ?? recovered.Message
         let top = Field(root, "message")
-        TopLevelMessage = (if top == embedded.Source { nil } else { top }) ?? Field(embedded.Body, "message") ??
-            (if root.ValueKind == JsonValueKind.Undefined && embedded.Status == nil && !string.IsNullOrWhiteSpace(body) { body } else { nil })
-        let detail = StructuredMessage ?? TopLevelMessage ?? Field(envelope, "message") ?? top ?? body
+        TopLevelMessage = ExtractMessage(top) ?? ExtractMessage(Field(embedded.Body, "message"))
+        let detail = StructuredMessage ?? TopLevelMessage
         let prefix = Status?.ToString(CultureInfo.InvariantCulture)
+        UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Status == nil { body } else { nil }
         let message = if Category == "user_abort" { InterfaceStrings.Format(StringKeys.S05_006) }
             else if string.IsNullOrWhiteSpace(detail) {
                 if prefix == nil { InterfaceStrings.Format(StringKeys.S06_087, 1) }
                 else { InterfaceStrings.Format(StringKeys.S06_087, []StringSlot{StringSlot("status", prefix)}) }
-            } else if prefix == nil || detail == embedded.Source { detail } else { "$prefix $detail" }
+            } else if prefix == nil { detail } else { "$prefix $detail" }
         let suffix = "(Request ID: $RequestId)"
         Message = if Category == "user_abort" || RequestId == nil || message.IndexOf(suffix, StringComparison.Ordinal) >= 0 {
             message
@@ -122,7 +123,7 @@ public sealed class WireError {
     }
     }
 
-    private func ReadEnvelopes(root JsonElement, embeddedSource string?) EnvelopeFields {
+    private func ReadEnvelopes(root JsonElement) EnvelopeFields {
         var message string? = nil
         var code string? = nil
         var param string? = nil
@@ -131,8 +132,7 @@ public sealed class WireError {
         var current = Member(root, "error")
         for depth in 0 ... 4 {
             if current.ValueKind != JsonValueKind.Object { break }
-            let text = Field(current, "message")
-            if text != embeddedSource { message = text ?? message }
+            message = ExtractMessage(Field(current, "message")) ?? message
             code = Field(current, "code") ?? code
             param = Field(current, "param") ?? param
             kind = Field(current, "type") ?? kind
@@ -158,8 +158,23 @@ public sealed class WireError {
             !int32.TryParse(message.AsSpan(0, 3), NumberStyles.None, CultureInfo.InvariantCulture, out let status) ||
             status < 100 || status > 599 { return default(EmbeddedError) }
         let json = Parse(message.Substring(4), 16)
-        return if json.ValueKind == JsonValueKind.Object { EmbeddedError(status, json, message) } else { default(EmbeddedError) }
+        return if json.ValueKind == JsonValueKind.Object { EmbeddedError(status, json) } else { default(EmbeddedError) }
     }
+
+    private func ExtractMessage(message string?) string? {
+        if message == nil { return nil }
+        let text = message.TrimStart()
+        // A serialized envelope is not a display message, even if it was malformed or too large to reconstruct.
+        if IsJsonContainer(text) ||
+            (text.Length > 4 && char.IsAsciiDigit(text[0]) && char.IsAsciiDigit(text[1]) && char.IsAsciiDigit(text[2]) &&
+                char.IsWhiteSpace(text[3]) && IsJsonContainer(text.Substring(4).TrimStart())) {
+            return nil
+        }
+        return message
+    }
+
+    private func IsJsonContainer(text string) bool ->
+        text.StartsWith("{", StringComparison.Ordinal) || text.StartsWith("[", StringComparison.Ordinal)
 
     private func Parse(text string?, maxDepth int32 = 0) JsonElement {
         if string.IsNullOrWhiteSpace(text) || !text.TrimStart().StartsWith("{", StringComparison.Ordinal) {
@@ -186,7 +201,7 @@ public sealed class WireError {
         return if string.IsNullOrWhiteSpace(text) { nil } else { text }
     }
 
-    private data struct EmbeddedError(Status int32?, Body JsonElement, Source string?)
+    private data struct EmbeddedError(Status int32?, Body JsonElement)
     private data struct EnvelopeFields(Message string?, Code string?, Param string?, Type string?, DetailsCode string?)
 }
 

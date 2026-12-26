@@ -211,15 +211,18 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
 
     private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext, status int32,
                             placement ([]int32)? = nil) ModelAttemptResult {
-        let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System)
+        let redaction = turn.ErrorRedaction
+        let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System,
+            redaction)
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         if let effectiveStatus = failure.Status { fields.Add("status", JsonElement.Parse(effectiveStatus.ToString(CultureInfo.InvariantCulture))) }
-        fields.Add("message", EventEmissionFields.StringValue(error.Message))
+        fields.Add("message", EventEmissionFields.StringValue(redaction.RedactLogText(error.Message)))
         if let code = failure.Code { fields.Add("code", EventEmissionFields.StringValue(code)) }
         if let details = error.Error { fields.Add("error", details) }
         let payload = EventEmissionFields.Payload(fields)
+        let requestId = error.RequestId ?? attempt.Metadata.RequestId
         return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload, nil, nil, false, false, false,
-            error.RequestId ?? attempt.Metadata.RequestId, failure.Message, wire: error, rejectedInlineIndices: placement,
+            redaction.RedactLogText(requestId), failure.Message, wire: error, rejectedInlineIndices: placement,
             providerFailure: failure, responseStatus: status),
             context.Continuation)
     }

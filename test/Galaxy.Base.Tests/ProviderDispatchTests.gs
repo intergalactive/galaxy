@@ -464,22 +464,23 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("claude-fable-5.1")
-    @InlineData("claude-fable-5-1")
-    @InlineData("claude-fable-5.2")
-    @InlineData("claude-fable-5-2")
-    @InlineData("claude-fable-5-2-20261130")
-    @InlineData("claude-opus-5.5")
-    @InlineData("claude-opus-5-5")
-    @InlineData("claude-opus-5.5-20261130")
-    @InlineData("claude-sonnet-5.5")
-    @InlineData("claude-sonnet-5-5")
-    public async func UnsupportedClaudeForcedChoicesFailBeforeConversion(model string) Task {
+    @InlineData("claude-fable-5.1", "fixture-deployment")
+    @InlineData("claude-fable-5-1", "fixture-deployment")
+    @InlineData("claude-fable-5.2", "fixture-deployment")
+    @InlineData("claude-fable-5-2", "fixture-deployment")
+    @InlineData("claude-fable-5-2-20261130", "fixture-deployment")
+    @InlineData("claude-opus-5.5", "fixture-deployment")
+    @InlineData("claude-opus-5-5", "fixture-deployment")
+    @InlineData("claude-opus-5.5-20261130", "fixture-deployment")
+    @InlineData("claude-sonnet-5.5", "fixture-deployment")
+    @InlineData("claude-sonnet-5-5", "fixture-deployment")
+    @InlineData("claude-sonnet-4.6", "claude-sonnet-5-5")
+    public async func UnsupportedForcedChoiceFailsLocallyWithoutSending(model string, wireModel string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
-            ModelId: model, WireModel: "fixture-deployment"})
+            ModelId: model, WireModel: wireModel})
         let converter = RecordingConverter()
         let expected = InterfaceStrings.Format(StringKeys.S06_093)
         for choice in []string{"\"required\"", "{\"type\":\"any\"}", "{\"type\":\"tool\",\"name\":\"read\"}"} {
@@ -496,20 +497,30 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("claude-opus-5.6", "{\"type\":\"any\"}")
-    @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}")
-    @InlineData("claude-opus-5.5", "{\"type\":\"auto\"}")
-    public async func ClaudePreservesSupportedToolChoices(model string, choice string) Task {
+    @InlineData("claude-opus-5.6", "\"required\"", "{\"type\":\"any\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "{\"type\":\"tool\",\"name\":\"read\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}", "{\"type\":\"tool\",\"name\":\"render\"}")
+    @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}", "{\"type\":\"tool\",\"name\":\"read\"}")
+    @InlineData("claude-opus-5.5", "\"auto\"", "{\"type\":\"auto\"}")
+    @InlineData("claude-sonnet-5.5", "\"none\"", "{\"type\":\"none\"}")
+    public async func SupportedToolChoicesKeepWireMapping(model string, choice string, expected string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
-        using let turn = Turn(fetch, registry, key, fixtureAgent, model)
-        let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"}],\"tool_choice\":" + choice + "}")
-        let attempt = turn.PrepareAttempt(request)
-        using let response = await attempt.OpenAsync(CancellationToken.None)
-        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
-        Assert.Equal(choice, body.GetProperty("tool_choice").GetRawText())
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        for hint in []string{"", ",\"parallel_tool_calls\":true", ",\"parallel_tool_calls\":false"} {
+            let request = JsonElement.Parse("{\"tools\":[{\"name\":\"read\"},{\"type\":\"custom\",\"name\":\"render\"}]," +
+                "\"tool_choice\":$choice$hint}")
+            let attempt = turn.PrepareAttempt(request)
+            using let response = await attempt.OpenAsync(CancellationToken.None)
+            let body = JsonElement.Parse(handler.Requests[handler.Requests.Count - 1].Body)
+            let shape = if hint.EndsWith(":false", StringComparison.Ordinal) && choice != "\"none\"" {
+                expected.Substring(0, expected.Length - 1) + ",\"disable_parallel_tool_use\":true}"
+            } else { expected }
+            Assert.Equal(shape, body.GetProperty("tool_choice").GetRawText())
+        }
     }
 
     @Theory
@@ -695,25 +706,8 @@ public class ProviderDispatchTests {
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
             ModelCapabilities: JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[\"none\",\"low\"]}}")})
-        let converter = RecordingConverter((request JsonElement) -> {
-            let assistant = CanonicalMessageJson.Read(request.GetProperty("messages")[0])
-            using let buffer = MemoryStream()
-            using let writer = Utf8JsonWriter(buffer)
-            writer.WriteStartObject()
-            writer.WritePropertyName("tools")
-            request.GetProperty("tools").WriteTo(writer)
-            writer.WriteStartArray("messages")
-            writer.WriteStartObject()
-            writer.WriteString("role", "assistant")
-            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, assistant))
-            writer.WriteEndObject()
-            writer.WriteEndArray()
-            writer.WriteEndObject()
-            writer.Flush()
-            return JsonElement.Parse(buffer.ToArray())
-        })
         using let turn = fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2",
-            "gpt-5.2", 42.0, _ -> converter, userAgent: fixtureAgent)
+            "gpt-5.2", 42.0, _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
         let block = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
         let request = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"reasoningBlocks\":" +
             "{\"provider\":\"anthropic-messages\",\"blocks\":[],\"orderedBlocks\":[" + block + "]}}]," +
@@ -724,8 +718,89 @@ public class ProviderDispatchTests {
         using let response = await attempt.OpenAsync(CancellationToken.None)
         let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
         Assert.Equal("disabled", sent.GetProperty("thinking").GetProperty("type").GetString())
-        Assert.Equal("keep", Assert.Single(sent.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+        Assert.Equal("keep", Assert.Single(sent.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
         Assert.Equal(block, sent.GetProperty("messages")[0].GetProperty("content")[0].GetRawText())
+    }
+
+    @Theory
+    @InlineData(true, true)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally(signedFirst bool, nextUser bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let signed = "{\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+            "\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let plain = "{\"role\":\"assistant\",\"content\":\"plain reply\"}"
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let history = if signedFirst { "$signed,$plain,$result" } else { "$plain,$signed,$result" }
+        let next = if nextUser { ",{\"role\":\"user\",\"content\":\"continue\"}" } else { "" }
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"read\"},$history$next],\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let makeTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if !signedFirst || !nextUser {
+            let client = ProviderModelClient(_ -> makeTurn(), _ -> request, FailingReader())
+            let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            let expected = if signedFirst {
+                "Anthropic manual thinking cannot continue: plain assistant text after a signed tool result would prefill the response."
+            } else {
+                "Anthropic manual thinking cannot continue: adjacent assistant messages would merge a signed tool turn and invalidate its thinking replay."
+            }
+            Assert.Equal(expected, outcome.Message)
+            Assert.Equal(0, handler.Attempts)
+            return
+        }
+        using let turn = makeTurn()
+        using let response = await turn.PrepareAttempt(turn.PrepareHistory(request, nil)).OpenAsync(CancellationToken.None)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        let messages = sent.GetProperty("messages")
+        Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        Assert.Equal(5, messages.GetArrayLength())
+        Assert.Equal("[$thinking,$tool]", messages[1].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", messages[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+        Assert.Equal("plain reply", messages[3].GetProperty("content")[0].GetProperty("text").GetString())
+        Assert.Equal("user", messages[4].GetProperty("role").GetString())
+    }
+
+    @Theory
+    @InlineData("missing")
+    @InlineData("separated")
+    @InlineData("duplicate")
+    public async func ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending(kind string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let suffix = switch kind {
+            case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
+            case "duplicate": ",$result,$result"
+            default: ""
+        }
+        let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"read\"},{\"role\":\"assistant\",\"content\":null," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
+            "\"thinking\":\"read first\",\"signature\":\"sig\"}]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}$suffix]," +
+            "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent), _ -> request, FailingReader())
+        let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
+        Assert.Equal("configuration_failure", outcome.ResultClass)
+        Assert.Equal("Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.",
+            outcome.Message)
+        Assert.Equal(0, handler.Attempts)
     }
 
     @Fact

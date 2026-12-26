@@ -127,6 +127,7 @@ public class BuildIdentityTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func IdentityProbe_EmbedsOverriddenVersionSuffixRidFormCommitAndRunId() Task {
         let root = RepoPaths.FindRepoRoot()
         let probeProject = Path.Combine(root, "tools", "IdentityProbe", "IdentityProbe.gsproj")
@@ -179,6 +180,7 @@ public class BuildIdentityTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func IdentityProbe_EmbedsExplicitVersionOverride() Task {
         let root = RepoPaths.FindRepoRoot()
         let probeProject = Path.Combine(root, "tools", "IdentityProbe", "IdentityProbe.gsproj")
@@ -240,6 +242,7 @@ public class BuildIdentityTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func GalaxyBase_PartitionsIntermediateAndOutputPathsByBuildIdentity() Task {
         let root = RepoPaths.FindRepoRoot()
         let baseProject = Path.Combine(root, "src", "Galaxy.Base", "Galaxy.Base.gsproj")

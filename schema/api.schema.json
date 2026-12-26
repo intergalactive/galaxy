@@ -51,7 +51,30 @@
           "clientName": { "type": "string" },
           "availableTools": { "type": "array", "items": { "type": "string" } },
           "excludedTools": { "type": "array", "items": { "type": "string" } },
+          "requestedTools": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental", "description": "Narrow built-in eligibility; * selects the standard set and does not select literal-only tools." },
           "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } },
+          "shellInitProfile": { "type": "string", "enum": ["none", "non-interactive"], "default": "none", "x-stability": "experimental" },
+          "shellProcessFlags": { "x-raw-json": true, "x-stability": "experimental", "description": "Optional shell process flags. When omitted, the platform defaults apply." },
+          "shellToolProcessFlags": { "x-raw-json": true, "x-stability": "experimental", "description": "Optional tool shell process flags. When omitted, the platform defaults apply." },
+          "logInteractiveShells": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "interactiveShellInput": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "secretEnvVarNames": { "type": "array", "items": { "type": "string" }, "default": [], "x-stability": "experimental" },
+          "largeOutput": {
+            "type": "object", "x-stability": "experimental",
+            "properties": {
+              "enabled": { "type": "boolean", "default": true },
+              "maxSizeBytes": { "type": "integer", "default": 20480 },
+              "outputDir": { "type": "string" },
+              "pathSeparator": { "type": "string" }
+            }
+          },
+          "edit": {
+            "type": "object", "x-stability": "experimental",
+            "properties": {
+              "maxFuzzyLevel": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "missFeedback": { "type": "boolean" }
+            }
+          },
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },

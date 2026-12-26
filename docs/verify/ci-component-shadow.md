@@ -33,10 +33,32 @@ there is no trait or shard filtering in this step.
 
 ## Compare with product runs
 
-For already completed PR CI runs, collect the existing timing artifacts
-and the shadow plan, keeping runs and attempts separate. Use authenticated
-`gh` with `actions:read` access. Do not dispatch extra jobs just to fill the
-sample. For example, with `run` set to a completed full CI run ID:
+Use authenticated `gh` with `actions:read` access. Collect a bounded sample
+without starting CI or staging artifacts on disk:
+
+```bash
+python3 ci/compare_component_shadow.py --repo intergalactive/galaxy \
+  --since 2026-12-26 --recent 60
+```
+
+The date is inclusive in UTC. The collector takes the newest completed
+PR CI runs within the bound (maximum 100), including red and cancelled runs.
+It compares their **first attempts**, so a successful retry does not erase
+a missed failure. Runs missing their first-attempt plan are reported as
+unclassifiable; expired or unusable timing artifacts cannot qualify.
+Check `sample.matching_runs` versus `sample.runs` for window truncation.
+The report uses existing job metadata, timeout annotations and small JSON
+artifacts only. It neither starts CI nor changes selection. Component hit
+rates divide selection counts by non-cancelled full first attempts whose
+plans name that component; the separate qualifying count counts distinct
+PRs within each policy digest. Cancelled attempts and explicit retries are
+diagnostic only for sample counts. Confirmed first-attempt misses (even
+when the job is later cancelled) remain in `missed_failures`; retry misses
+are reported separately under `retry_missed_failures`.
+
+To inspect a specific run or retry, collect the existing timing artifacts
+and shadow plan, keeping runs and attempts separate. For example, with
+`run` set to a completed full CI run ID:
 
 ```bash
 gh run download "$run" -R intergalactive/galaxy \
@@ -57,6 +79,12 @@ coverage. Older combined uploads represent both forms. A failed
 leg without usable suite evidence, stale or missing telemetry, an empty
 suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.
+Failed upload or verification steps can be missed even on a retained RID
+if the candidate skips the entire affected publish. Matching phase evidence
+can identify a specific failed or timed-out form. For a confirmed product-step
+failure, the collector falls back to job-log phase markers when timing JSON
+is missing or unusable. Ambiguous failures are gaps; cancellation alone is
+not a missed failure.
 
 The rollout threshold is **at least 30 distinct, gap-free full PRs for
 one reviewed policy where the candidate omits work the deployed policy

@@ -9,6 +9,7 @@ import Xunit
 
 public class NativeReplayTrimTests {
     @Fact
+    @Trait("Cost", "NativeParity")
     public async func FullyTrimmedNativeAotReplayHostMatchesJitWithZeroTrimOrAotWarnings() Task {
         let root = RepoPaths.FindRepoRoot()
         let fixture = Path.Combine(root, "test", "Fixtures", "ReplayAotHost", "ReplayAotHost.gsproj")

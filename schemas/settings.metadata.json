@@ -157,5 +157,32 @@
     "default": 900000,
     "clampMin": 60000,
     "clampMax": 86400000
+  },
+  {
+    "path": "tools.largeOutput.enabled",
+    "kind": "boolean",
+    "description": "Allow large tool output to spill to a file.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": true
+  },
+  {
+    "path": "tools.largeOutput.maxSizeBytes",
+    "kind": "integer",
+    "description": "Tool output threshold in bytes.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": 20480
+  },
+  {
+    "path": "tools.largeOutput.outputDir",
+    "kind": "string",
+    "description": "Directory for spilled tool output.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
   }
 ]

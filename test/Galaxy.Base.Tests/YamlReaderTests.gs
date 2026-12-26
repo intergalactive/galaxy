@@ -92,6 +92,7 @@ public class YamlReaderTests {
     }
 
     @SkippableFact
+    @Trait("Cost", "NativeParity")
     public async func FullyTrimmedNativeAotYamlProbeMatchesJit() Task {
         let ciRid = Environment.GetEnvironmentVariable("TARGET_RID")
         Skip.If(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" && ciRid != "linux-x64",

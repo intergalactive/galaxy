@@ -3,11 +3,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
 from ci_metrics import phase_sequence, read_phases
+from checkpoint_p02 import RIDS
+from classify_changes import select_rids
+from verify_publish_artifacts import verify
+from verify_test_tiers import SECONDARY_FILTER
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +27,7 @@ cmd, *args = sys.argv[1:]
 if cmd == "msbuild":
     print(os.environ["TARGET_RID"] if "-getProperty:NETCoreSdkRuntimeIdentifier" in args else "1.0.0")
 elif cmd == "test":
+    Path("test-args.json").write_text(json.dumps(args))
     result = Path("test/Fake/TestResults/report.trx")
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text("<TestRun/>")
@@ -39,9 +45,9 @@ elif cmd == "publish":
         probe.write_text('#!/bin/sh\nprintf "fixture connection probe: %s\\n" "$1"\n')
         probe.chmod(0o755)
         sys.exit(0)
-    if "-p:GalaxyTestHooks=true" not in args:
-        with open("published.log", "a") as log:
-            print(f"{binary}/{form}", file=log)
+    assert "-p:GalaxyTestHooks=true" not in args, "The product leg must not build the test-hook binary"
+    with open("published.log", "a") as log:
+        print(f"{binary}/{form}", file=log)
     expected = {"organizationName": "intergalactive", "packageName": "Galaxy", "versionPrefix": "1.0.0",
                 "version": "1.0.0", "commit": os.environ["EXPECTED_SHA"], "rid": rid, "buildForm": form,
                 "ciRunId": "fixture"}
@@ -93,7 +99,16 @@ class PublishTests(unittest.TestCase):
         (self.work / "ci").mkdir()
         (self.work / "ci/verify-startup-environment.py").write_text(
             "from pathlib import Path\nimport sys\n"
-            "assert len(sys.argv) == 3 and all(Path(path).is_file() for path in sys.argv[1:])\n")
+            "assert len(sys.argv) == 3 and sys.argv[1] == 'product' and Path(sys.argv[2]).is_file()\n"
+            "Path('product-smoke.log').write_text(sys.argv[2])\n")
+        (self.work / "ci/verify_test_tiers.py").write_text(
+            "import os\nfrom pathlib import Path\nimport sys\n"
+            "if os.environ.get('BAD_TIER_PARITY'):\n"
+            "    sys.exit('unmatched discovery')\n"
+            "if '--secondary-filter' in sys.argv:\n"
+            f"    print({SECONDARY_FILTER!r})\n"
+            "else:\n"
+            "    Path('tier-parity.log').write_text('checked')\n")
 
     def tool(self, name, content):
         tool = self.work / name
@@ -103,7 +118,7 @@ class PublishTests(unittest.TestCase):
     def run_publish(self, rid, forms=None, probe="false", **options):
         env = {key: value for key, value in os.environ.items()
                if key not in ("RUN_PUBLISH_AOT", "RUN_PUBLISH_R2R", "RUN_PUBLISH", "RUN_CONNECTION_TOKEN_PROBE",
-                              "Version", "GalaxyVersionSuffix")}
+                              "CI_CLEAN_BUILD_TIER", "Version", "GalaxyVersionSuffix")}
         env.update(TARGET_RID=rid, RUNNER_MODE="native", CI_RUN_ID="fixture", CI_METRICS="1",
                    EXPECTED_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                    PATH=f"{self.work}{os.pathsep}{os.environ['PATH']}",
@@ -169,6 +184,108 @@ class PublishTests(unittest.TestCase):
                                             if line.startswith(marker)])
                 self.assertFalse((self.work / "published.log").exists())
                 self.assertFalse((self.work / "artifacts/bin/linux-x64").exists())
+
+    def test_linux_aot_keeps_the_shipped_binary_smoke(self):
+        self.check_package("linux-x64", ("aot",), forms=("aot",))
+        self.assertEqual("artifacts/bin/linux-x64/aot/galaxy-runtime-linux-x64-aot",
+                         (self.work / "product-smoke.log").read_text())
+
+    def test_macos_aot_only_preserves_the_full_trim_probe(self):
+        rid = "osx-arm64"
+        result = self.run_publish(rid, forms=("aot",), probe="true")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        marker = "fixture connection probe: "
+        self.assertEqual(["cold", "warm", "warm-managed-only"],
+                         [line.removeprefix(marker) for line in result.stdout.splitlines()
+                          if line.startswith(marker)])
+        self.assertEqual([f"galaxy-{rid}-aot.tar.gz"],
+                         [p.name for p in (self.work / "artifacts/bin" / rid).glob("*.tar.gz")])
+        phases = read_phases(self.work / "artifacts/ci-metrics/phases.jsonl",
+                             phase_sequence(rid, True, ("aot",), True))
+        self.assertTrue(phases["complete"], phases)
+
+    def test_archive_inventory_rejects_missing_or_unselected_forms(self):
+        rid = "osx-arm64"
+        self.check_package(rid, ("aot",), forms=("aot",))
+        root = self.work / "artifacts/bin" / rid
+        verify(root, rid, ("aot",))
+        with self.assertRaisesRegex(ValueError, "missing"):
+            verify(root, rid, ("aot", "r2r"))
+        self.check_package(rid, ("aot", "r2r"))
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify(root, rid, ("aot",))
+
+    def test_windows_inventory_rejects_empty_or_unselected_form_directory(self):
+        rid = "win-arm64"
+        root = self.work / "artifacts/bin" / rid
+        (root / "aot").mkdir(parents=True)
+        for binary in BINARIES:
+            (root / "aot" / f"{binary}-{rid}-aot.exe").touch()
+        verify(root, rid, ("aot",))
+        (root / "r2r").mkdir()
+        with self.assertRaisesRegex(ValueError, "missing executables"):
+            verify(root, rid, ("aot", "r2r"))
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            verify(root, rid, ("aot",))
+
+    def test_workflow_macos_policy_keeps_both_forms_except_eligible_prs(self):
+        risky_rids = select_rids(["ci/publish-and-verify.sh"], [])
+        self.assertEqual(RIDS, risky_rids)
+        risk_reason = "pr-verified-full" if risky_rids == RIDS else "pr-verified-reduced"
+        for event, rid, reason, enabled, deferred in (
+            ("pull_request", "osx-arm64", "pr-verified-reduced", "true", True),
+            ("pull_request", "osx-arm64", "pr-verified-reduced", "", False),
+            ("pull_request", "osx-arm64", "pr-verified-reduced", "false", False),
+            ("pull_request", "osx-arm64", "pr-verified-full", "true", False),
+            ("pull_request", "osx-arm64", "pr-fallback", "true", False),
+            ("pull_request", "osx-arm64", risk_reason, "true", False),
+            ("push", "osx-arm64", "push", "true", False),
+            ("schedule", "osx-arm64", "schedule", "true", False),
+            ("merge_group", "osx-arm64", "merge_group", "true", False),
+            ("pull_request", "linux-x64", "pr-verified-reduced", "true", False),
+            ("pull_request", "win-x64", "pr-verified-reduced", "true", False),
+        ):
+            with self.subTest(event=event, rid=rid, reason=reason, enabled=enabled):
+                output = self.work / "github-output"
+                output.write_text("")
+                subprocess.run([sys.executable, ROOT / "ci/publish_policy.py"], check=True, env={
+                    **os.environ, "GITHUB_EVENT_NAME": event, "SELECTED_RIDS": json.dumps([rid]), "PLAN_REASON": reason,
+                    "ALLOW_MACOS_R2R_DEFERRAL": enabled, "GITHUB_OUTPUT": str(output),
+                }, timeout=10)
+                self.assertEqual("deferred_rid=osx-arm64\n" if deferred else "deferred_rid=\n", output.read_text())
+
+    def check_clean_build_test_selection(self, rid, tier, filtered):
+        parity = self.work / "tier-parity.log"
+        parity.unlink(missing_ok=True)
+        options = {} if tier is None else {"CI_CLEAN_BUILD_TIER": tier}
+        self.check_package(rid, (), forms=(), **options)
+        args = json.loads((self.work / "test-args.json").read_text())
+        self.assertEqual(filtered, "--filter" in args)
+        if filtered:
+            self.assertEqual(SECONDARY_FILTER, args[args.index("--filter") + 1])
+        self.assertEqual(tier in ("linux-proof", "secondary"), parity.exists())
+
+    def test_unix_linux_proof_runs_all_tests_but_secondary_applies_reviewed_filter(self):
+        for rid, tier in (("linux-x64", "full"), ("linux-x64", "linux-proof"),
+                          ("linux-musl-arm64", "secondary")):
+            with self.subTest(rid=rid, tier=tier):
+                self.check_clean_build_test_selection(rid, tier, tier == "secondary")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_windows_runs_full_by_default_and_applies_reviewed_filter_on_secondary(self):
+        self.check_clean_build_test_selection("win-x64", None, False)
+        self.check_clean_build_test_selection("win-x64", "secondary", True)
+
+    def test_failed_parity_stops_secondary_before_test_execution(self):
+        rids = ["linux-musl-arm64"]
+        if shutil.which("pwsh"):
+            rids.append("win-x64")
+        for rid in rids:
+            with self.subTest(rid=rid):
+                result = self.run_publish(rid, forms=(), CI_CLEAN_BUILD_TIER="secondary", BAD_TIER_PARITY="1")
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("unmatched discovery", result.stderr)
+                self.assertFalse((self.work / "test-args.json").exists())
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
     def test_windows_selection_stages_and_sign_checks_only_selected_executables(self):

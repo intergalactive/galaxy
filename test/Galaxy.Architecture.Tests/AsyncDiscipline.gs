@@ -114,6 +114,7 @@ internal class AsyncDiscipline {
     private let typeNames UninstantiatedTypeNames
     private let signatures SignatureNames
     private let stateMachines Dictionary[string, MethodOrigin]
+    private let closures ClosureSuppressionKeys
     private let allowlist BlockingAllowlist
     private let matchedAllowlistKeys HashSet[string]
 
@@ -123,6 +124,7 @@ internal class AsyncDiscipline {
         typeNames = UninstantiatedTypeNames(assembly)
         signatures = SignatureNames(assembly, true)
         stateMachines = typeNames.MapAsyncStateMachines(signatures)
+        closures = ClosureSuppressionKeys(assembly, signatures, stateMachines)
         this.allowlist = allowlist
         this.matchedAllowlistKeys = matchedAllowlistKeys
     }
@@ -177,7 +179,7 @@ internal class AsyncDiscipline {
                     lockAnalyzer.Analyze(body, flow, violations)
                 }
                 if violations.Count > 0 {
-                    AddDiagnostics(violations, findings, site, methodDef, isMoveNext)
+                    AddDiagnostics(violations, findings, site, methodDef, body, isMoveNext)
                 }
             }
         }
@@ -188,9 +190,15 @@ internal class AsyncDiscipline {
     }
 
     private func AddDiagnostics(
-        violations List[string], findings List[AsyncDiagnostic], site MethodOrigin, method MethodDefinition, isMoveNext bool
+        violations List[string], findings List[AsyncDiagnostic], site MethodOrigin, method MethodDefinition,
+        decoded DecodedMethodBody, isMoveNext bool
     ) {
         let signature = site.FullSignature ?? signatures.FullMethod(method)
+        let origin = if ClosureSuppressionKeys.IsLambda(site) {
+            closures.TryCreate(MethodOrigin(site.TypeName, site.MethodName, site.Signature, signature), method, decoded)
+        } else {
+            "${site.TypeName}|${site.MethodName}$signature"
+        }
         let body = if isMoveNext { "async" } else { "body" }
         let discriminator = Dictionary[string, int32](StringComparer.Ordinal)
         // Ordinals only disambiguate findings of the same kind at the same site.
@@ -203,7 +211,7 @@ internal class AsyncDiscipline {
             let _ = discriminator.TryGetValue(diagnosticSite, out let previous)
             let ordinal = previous + 1
             discriminator[diagnosticSite] = ordinal
-            let key = "$id|${assembly.Name}|${site.TypeName}|${site.MethodName}$signature|$body:$location:$ordinal"
+            let key = if origin == nil { nil } else { "$id|${assembly.Name}|$origin|$body:$location:$ordinal" }
             findings.Add(AsyncDiagnostic(violation, key))
         }
     }

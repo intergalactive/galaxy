@@ -1,0 +1,41 @@
+# ADR-0149: Stable Async-Discipline Closure Suppressions
+
+- **Status:** Accepted
+- **Date:** 2026-12-26
+
+## Context
+
+[ADR-0008](0008-executors-owned-tasks-and-async-discipline.md) requires
+exact, justified async-discipline suppressions. The old closure key
+included a generated type name whose suffix is numbered across the
+assembly. An unrelated landing renumbered the `SessionQueue` closure and
+broke main ([#552](https://github.com/intergalactive/galaxy/issues/552),
+[#553](https://github.com/intergalactive/galaxy/issues/553)).
+
+## Decision
+
+Anchor a G# closure suppression to the declaring type and full signature
+of the named member that creates its delegate. Identify the lambda by
+its function-pointer instruction's ordinal among lambda creation
+instructions in that member's IL body. Map async state-machine bodies
+back to their named members and keep body and async ordinals separate.
+For a nested closure, keep the path of ordinals from the named member.
+
+The key still includes the diagnostic kind, IL offset, and same-site
+diagnostic ordinal. It also includes a SHA-256 fingerprint of the
+closure body (or its async state-machine body). Hash instruction
+operands, locals and exception regions, resolving metadata tokens to
+names. Replace closure and capture box type names with local identities
+based on their creation sites. Changing the suppressed body invalidates
+the key even if its diagnostic stays at the same IL offset.
+
+## Consequences
+
+Unrelated closure renumbering and token movement no longer require
+re-keying the existing `SessionQueue` suppression. If the scanner cannot
+identify a unique creation site or resolve the body, the finding is not
+suppressible by a generated name. Moving or adding lambda creation
+sites in the same member can still invalidate a key. The fingerprint
+tracks emitted IL, not source text or the contents of called methods.
+Named-method keys and the separate blocking/polling allowlist are
+unchanged.

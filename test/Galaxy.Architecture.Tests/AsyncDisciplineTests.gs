@@ -230,6 +230,50 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         Assert.Empty(AsyncSuppressions.Apply(after, lines))
     }
 
+    @Fact
+    public async func ClosureSuppressionSurvivesRenumberingButNotAnEditAtTheSameIlOffset() Task {
+        using let artifacts = TestTempDirectory("closure-suppression")
+        let original = await CompileClosureFinding(artifacts.ChildPath("original"), false, 1)
+        let renumbered = await CompileClosureFinding(artifacts.ChildPath("renumbered"), true, 1)
+        let changed = await CompileClosureFinding(artifacts.ChildPath("changed"), true, 2)
+
+        Assert.NotEqual(original.Text, renumbered.Text)
+        let key = original.Key!!
+        Assert.Contains("|Fixture.ClosureProbe|Create[", key, StringComparison.Ordinal)
+        Assert.Contains("|lambda:body.1/body.1:", key, StringComparison.Ordinal)
+        Assert.Equal(key, renumbered.Key)
+        let suppression = []string{"$key | Fixture: same closure and IL."}
+        Assert.Empty(AsyncSuppressions.Apply([]AsyncDiagnostic{renumbered}, suppression))
+        Assert.Equal(renumbered.Text, changed.Text)
+        let stale = AsyncSuppressions.Apply([]AsyncDiagnostic{changed}, suppression)
+        Assert.Contains("StaleAsyncSuppression: $key", stale)
+        Assert.Contains(changed.Report(), stale)
+    }
+
+    private async func CompileClosureFinding(directory string, insertUnrelated bool, adjustment int32) Task[AsyncDiagnostic] {
+        let _ = Directory.CreateDirectory(directory)
+        let project = Path.Combine(directory, "ClosureProbe.gsproj")
+        File.WriteAllText(project, "<Project Sdk=\"Gsharp.NET.Sdk\"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>")
+        let unrelated = if insertUnrelated { "    public func Earlier(value int32) Action -> () -> GC.KeepAlive(value)" } else { "" }
+        File.WriteAllLines(Path.Combine(directory, "ClosureProbe.gs"), []string{
+            "package Fixture",
+            "import System",
+            "import System.Threading.Tasks",
+            "public class ClosureProbe {",
+            unrelated,
+            "    public func Create(value int32) Func[Action] -> () -> {",
+            "        return () -> { let _ = Task.Delay(value + $adjustment) }",
+            "    }",
+            "}"
+        })
+        let output = Path.Combine(directory, "output")
+        let _ = await FixtureTools.Run(RepoPaths.ResolveDotnetPath(), []string{
+            "build", project, "-c", "Release", "-nr:false", "-o", output
+        })
+        using let assembly = ManagedAssembly(Path.Combine(output, "ClosureProbe.dll"))
+        return Assert.Single(AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty()))
+    }
+
     private func InsertionFixtureDiagnostics(assembly ManagedAssembly) []AsyncDiagnostic {
         return AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
             .Where(v -> v.Text.StartsWith("DiscardedTask:", StringComparison.Ordinal) &&

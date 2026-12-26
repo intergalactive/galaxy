@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Events
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -198,6 +199,13 @@ internal class SessionEventCore : IDisposable {
             return core.EmitAdmittedAsync(emission, CancellationToken.None, nil)
         }
 
+        internal func EmitPromptAsync(prompt PromptPublication, agentId string?) Task[RecordedSessionEvent] {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            let builder = prompt.Draft()
+            return core.EmitAdmittedAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId),
+                CancellationToken.None, nil, prompt)
+        }
+
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }
         }
@@ -224,7 +232,7 @@ internal class SessionEventCore : IDisposable {
     }
 
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
-                                         receipt EventEmission?) Task[RecordedSessionEvent] {
+                                         receipt EventEmission?, prompt PromptPublication? = nil) Task[RecordedSessionEvent] {
         RejectListenerReentry()
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
@@ -232,7 +240,7 @@ internal class SessionEventCore : IDisposable {
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
         try {
-            let (record, batch) = RecordAndRelease(write, emission, receipt, token, ref reservation)
+            let (record, batch) = RecordAndRelease(write, emission, receipt, token, ref reservation, prompt)
             reservation?.Release(batch)
             return record
         } finally {
@@ -247,10 +255,10 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordAndRelease(write WriteLockGuard, emission EventEmission, receipt EventEmission?,
-                                  token CancellationToken, ref reservation PublicationTicket?)
+                                  token CancellationToken, ref reservation PublicationTicket?, prompt PromptPublication?)
                                   (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
-        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation)
+        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation, prompt: prompt)
         return (record!!, batch)
     }
 
@@ -293,12 +301,13 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
-                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[Func[bool], bool]? = nil)
+                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[Func[bool], bool]? = nil,
+                                  prompt PromptPublication? = nil)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
             if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
-            let trigger = Prepare(emission)
+            let trigger = Prepare(emission, prompt)
             let envelope = trigger.Envelope
             let existing = FindRecorded(envelope.Id)
             let parent = envelopes.LiveParent()
@@ -496,7 +505,7 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
-    private func Prepare(emission EventEmission) Prepared {
+    private func Prepare(emission EventEmission, prompt PromptPublication? = nil) Prepared {
         if String.IsNullOrEmpty(emission.Type) || emission.Data.ValueKind != JsonValueKind.Object {
             throw EventEmissionException("Expected a non-empty event type and object data.")
         }
@@ -506,16 +515,22 @@ internal class SessionEventCore : IDisposable {
                 throw EventEmissionException("Duplicate object member in event payload.")
             }
             let (processed, controls) = Preprocess(emission)
-            let input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
+            var input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
             if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
             let ephemeral = EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral)
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
-            if let filter = redaction {
-                let original = envelope.Data
-                let redacted = filter.RedactJsonValues(original)
-                envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
-                EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data")
+            let matcher = redaction?.Snapshot()
+            if prompt != nil {
+                // Render from unescaped inputs at the same boundary and with the same matcher as event filtering.
+                envelope.Data = prompt.Render(envelope.Data, matcher)
+                input = input with { Data = envelope.Data }
             }
+            if matcher != nil {
+                let original = envelope.Data
+                let redacted = redaction!!.RedactJsonValues(original, matcher, if prompt != nil { "role" } else { nil })
+                envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
+            }
+            if matcher != nil || prompt != nil { EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data") }
             return Prepared(input, envelope, controls)
         } catch (error ArgumentException) {
             if error is EventEmissionException { rethrow }

@@ -23,7 +23,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
     internal func Capture(work TurnRunWork) PromptCapture {
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
-        let effective = if selected != nil { owner.Providers.BindModel(selected) } else { nil }
+        let effective = owner.Providers.BindRunModel(selected, work.Config.Model)
         let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
         let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
         let providerConfig = model?.SystemMessage ?? default(JsonElement)
@@ -98,7 +98,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document.WriteTo(writer)
         writer.Flush()
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
-            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), owner.Engine.Process.Redaction.Snapshot())
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective)
     }
 
     shared {

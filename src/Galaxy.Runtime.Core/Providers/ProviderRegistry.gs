@@ -149,6 +149,13 @@ internal sealed class ProviderRegistry : IDisposable {
         }
     }
 
+    internal func BindRunModel(selected ModelIdentity?, requested string?) ModelIdentity? {
+        if requested == nil || requested == selected?.SelectionId {
+            return if selected != nil { BindModel(selected) } else { nil }
+        }
+        return BindModel(ModelIdentity(requested, requested, requested))
+    }
+
     internal func BoundCatalogModel(selection ModelIdentity) CataloguedProviderModel? {
         guard let key = selection.Provider else { return nil }
         let provider = Resolve(key)

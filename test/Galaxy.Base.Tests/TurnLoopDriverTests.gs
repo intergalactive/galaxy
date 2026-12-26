@@ -3,10 +3,12 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Base.Redaction
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -115,6 +117,47 @@ public class TurnLoopDriverTests {
         Assert.Equal(second.SystemMessage, published.GetProperty("content").GetString())
         Assert.False(published.GetProperty("metadata").GetProperty("variables").GetProperty("gitCommitTrailer")
             .TryGetProperty("coauthor", out _))
+    }
+
+    @Theory
+    @InlineData("system")
+    @InlineData("developer")
+    public async func PreparedPromptUsesPublicationMatcherWithoutRedactingTheFixedRole(role string) Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let roleLease = filter.Register(role)
+        var captured = false
+        var registered = false
+        let inputs = PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"," +
+            "\"modelId\":\"fixture\",\"modelDisplayName\":\"late<&secret\",\"systemMessageContent\":\"host $role\"}," +
+            "\"variables\":{\"gitCommitTrailer\":{\"sessionId\":\"session\",\"clientName\":\"client $role\"}}}"))
+        using let events = SessionEventCore(RegistryKey("fixture", 1), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter, stamp: emission -> {
+                if emission.Type == "system.message" {
+                    Assert.True(captured)
+                    registered = filter.AddClientValues([]string{"late<&secret"})
+                }
+                return emission.Data
+            })
+        using let cancellation = SessionTurnCancellation()
+        let driver = TurnLoopDriver(events, cancellation, clock, _ -> {
+            captured = true
+            return inputs
+        })
+        let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(driver.TryEnqueue(Work(model)))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.True(registered)
+        let content = model.Calls[0].PreparedPrompt!!.SystemMessage
+        Assert.Contains("name=\"******\"", content)
+        Assert.DoesNotContain("late&lt;&amp;secret", content)
+        Assert.EndsWith("host ******", content)
+        let data = Assert.Single(events.Read(nil, 100).Where(record -> record.Type == "system.message")).Snapshot().Data
+        Assert.Equal("system", data.GetProperty("role").GetString())
+        Assert.Equal(content, data.GetProperty("content").GetString())
+        Assert.Equal("client ******", data.GetProperty("metadata").GetProperty("variables")
+            .GetProperty("gitCommitTrailer").GetProperty("clientName").GetString())
     }
 
     @Fact

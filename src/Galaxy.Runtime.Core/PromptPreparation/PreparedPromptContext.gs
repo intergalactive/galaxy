@@ -3,7 +3,9 @@ package Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Prompts
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -14,21 +16,35 @@ import System.Security.Cryptography
 import System.Text.Json
 
 internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement,
-                                          Variables JsonElement) {
-    internal func Event(interactionId string?) SystemMessageEventBuilder ->
-        SystemMessageEventBuilder(SystemMessage, "system")
-            .WithInteractionId(interactionId).WithMetadata(SystemMessageMetadataBuilder().WithVariables(Variables))
-}
+                                          Variables JsonElement)
 
-internal data class PromptCapture(Document JsonElement, Redaction MatcherSnapshot? = nil)
+internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil)
+
+internal sealed class PromptPublication(cache PreparedPromptCache, capture PromptCapture, interactionId string?) {
+    internal prop Prepared PreparedPromptContext? { get; private set; }
+
+    internal func Draft() SystemMessageEventBuilder ->
+        SystemMessageEventBuilder("", "system").WithInteractionId(interactionId)
+            .WithMetadata(SystemMessageMetadataBuilder().WithVariables(capture.Document.GetProperty("variables")))
+
+    internal func Render(data JsonElement, redaction MatcherSnapshot?) JsonElement {
+        let prompt = cache.Prepare(capture, redaction)
+        Prepared = prompt
+        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        for field in data.EnumerateObject() { fields[field.Name] = field.Value }
+        fields["content"] = EventEmissionFields.StringValue(prompt.SystemMessage)
+        // Only this typed publisher may exempt the fixed, runtime-authored role from redaction.
+        fields["role"] = EventEmissionFields.StringValue("system")
+        return EventEmissionFields.Payload(fields)
+    }
+}
 
 internal sealed class PreparedPromptCache {
     private let gate object = Object()
     private var prepared PreparedPromptContext? = nil
 
-    internal func Prepare(capture PromptCapture) PreparedPromptContext {
+    internal func Prepare(capture PromptCapture, redaction MatcherSnapshot? = nil) PreparedPromptContext {
         let inputs = capture.Document
-        let redaction = capture.Redaction
         let fingerprint = Fingerprint(inputs, redaction)
         lock gate {
             if let previous = prepared {

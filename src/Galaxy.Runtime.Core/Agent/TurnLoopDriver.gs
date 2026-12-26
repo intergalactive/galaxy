@@ -130,17 +130,19 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var number = work.Config.FirstTurn
         var state = work.Continuation
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
-        var prompt = if let capture = promptInputs { promptCache.Prepare(capture(work)) } else { nil }
-        if prompt != nil {
-            let recorded = await EmitAsync(writer, prompt.Event(work.InteractionId), work.AgentId).ConfigureAwait(false)
+        let captured = promptInputs?.Invoke(work)
+        var prompt PreparedPromptContext? = nil
+        if captured != nil {
+            let publication = PromptPublication(promptCache, captured, work.InteractionId)
+            let recorded = await writer.EmitPromptAsync(publication, work.AgentId).ConfigureAwait(false)
+            let prepared = publication.Prepared!!
             let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
-            // Event filtering may have observed a newer registration than preparation did.
-            if published != prompt.SystemMessage { prompt = prompt with { SystemMessage = published } }
+            prompt = if published == prepared.SystemMessage { prepared } else { prepared with { SystemMessage = published } }
         }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
             let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
-                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt)
+                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

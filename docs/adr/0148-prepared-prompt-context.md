@@ -19,11 +19,14 @@ context once per run, not once per model attempt or turn.
   retained, number spellings are normalized without rounding, and values retain
   the runtime JSON depth limit. The cache belongs to the session's turn driver.
 - Fingerprint the effective model family and both session and per-model prompt
-  configuration. Resolve the same provider offering as inference. Its config
+  configuration. Bind the run's requested model (or the session default) once
+  and share that provider offering with inference. Its config
   takes precedence for append text (spec 07 §4.8.2). Ordered append blocks are
   joined with blank lines; cache layout and replace mode remain deferred.
-- Fingerprint the registered redaction set's revision. Redact dynamic values
-  before rendering and use the same safe content for the model and event.
+- Fingerprint the registered redaction set's revision. At publication, use one
+  snapshot to redact dynamic values before rendering and to filter the event.
+  The model receives the recorded content. Only the runtime-authored event
+  role is exempt; content and metadata are filtered.
 - Cache the assembled message, empty tool list and recorded variables together.
   Emit a fresh `system.message` after the primary message and before the first
   assistant turn, even on a cache hit. The existing generated event contract

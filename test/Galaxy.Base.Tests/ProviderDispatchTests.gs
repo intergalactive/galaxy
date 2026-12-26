@@ -32,6 +32,40 @@ import Xunit
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
+    @Fact
+    public async func ExplicitRunModelBindsBothInferenceAndPreparedPrompt() Task {
+        let clock = ManualTimeProvider()
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: knobs)
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let options = JsonElement.Parse("{\"model\":\"initial/default\",\"providers\":[" +
+            "{\"name\":\"initial\",\"type\":\"anthropic\",\"baseUrl\":\"https://initial.invalid\",\"apiKey\":\"initial-fixture\"}," +
+            "{\"name\":\"override\",\"type\":\"anthropic\",\"baseUrl\":\"https://override.invalid\",\"apiKey\":\"override-fixture\"}]," +
+            "\"models\":[{\"provider\":\"initial\",\"id\":\"default\",\"name\":\"Session default\",\"wireModel\":\"default-wire\"," +
+            "\"systemMessage\":{\"content\":\"default prompt\"}},{\"provider\":\"override\",\"id\":\"run\",\"name\":\"Run offering\"," +
+            "\"wireModel\":\"run-wire\",\"systemMessage\":{\"content\":\"run prompt\"}}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let config = TurnLoopConfig.ForTurn(session.TurnLoop, "override/run", "{}", ClientKind.Anthropic, []string{})
+        let converter = AnthropicConverter(_ -> throw NotSupportedException())
+        let client = ProviderModelClient(fetch, session.Providers, _ -> converter,
+            _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader())
+        let route = session.Route!!
+        Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(config, client, ContinuationState())))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        let sent = Assert.Single(handler.Requests)
+        Assert.Equal("https://override.invalid/v1/messages", sent.Url.AbsoluteUri)
+        Assert.Equal("run-wire", JsonElement.Parse(sent.Body).GetProperty("model").GetString())
+        Assert.Equal("initial/default", session.ModelSelection.Model)
+        let record = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "system.message")).Snapshot()
+        let content = record.Data.GetProperty("content").GetString()!!
+        Assert.Contains("name=\"Run offering\" id=\"override/run\"", content)
+        Assert.EndsWith("run prompt", content)
+        Assert.DoesNotContain("default prompt", content)
+    }
+
     @Theory
     @InlineData(false, nil)
     @InlineData(true, nil)

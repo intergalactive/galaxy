@@ -53,7 +53,8 @@ The separate `prompt-rid-pilot` list in `ci/component-map.json` proposes
 requires a change to one of the named Runtime.Core prompt files. Its
 companions are exact test, golden, whitespace helper, and conformance
 metadata paths. The planner checks regular, bounded files on both sides
-of the diff. It rejects platform markers except for the exact existing
+of the diff. It rejects platform markers and host API references (such as
+OS, architecture and path-separator APIs), except for the exact existing
 test-fixture lines, and rejects prompt metadata not confined to the
 original spec IDs and the two named test classes.
 
@@ -95,7 +96,9 @@ plans name that component; the separate qualifying count counts distinct
 PRs within each policy digest. Cancelled attempts and explicit retries are
 diagnostic only for sample counts. Confirmed first-attempt misses (even
 when the job is later cancelled) remain in `missed_failures`; retry misses
-are reported separately under `retry_missed_failures`.
+are reported separately under `retry_missed_failures`. Each omitted RID
+counts at most once per attempt; its failed suites are listed separately
+in the row's `missed_details`.
 
 To inspect a specific run or retry, collect the existing timing artifacts
 and shadow plan, keeping runs and attempts separate. For example, with

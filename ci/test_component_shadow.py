@@ -324,6 +324,28 @@ class PromptRidShadowTests(unittest.TestCase):
             (root / PROMPT_ASSEMBLER).unlink()
             self.assertFalse(prompt_inputs_safe(root, base, fixture_commit(root), [PROMPT_ASSEMBLER]))
 
+    def test_prompt_policy_rejects_host_api_edits_in_source_and_test_fixtures(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            for path in (PROMPT_ASSEMBLER, PROMPT_TEST):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes((ROOT / path).read_bytes())
+            base = fixture_commit(root)
+            for path, api in (
+                (PROMPT_ASSEMBLER, "RuntimeInformation.OSDescription"),
+                (PROMPT_ASSEMBLER, "RuntimeInformation.ProcessArchitecture"),
+                (PROMPT_ASSEMBLER, "OperatingSystem . IsBrowser()"),
+                (PROMPT_TEST, "Environment.OSVersion"),
+                (PROMPT_TEST, "Environment.\n    NewLine"),
+                (PROMPT_TEST, "Path.DirectorySeparatorChar"),
+            ):
+                with self.subTest(api=api):
+                    (root / path).write_text((ROOT / path).read_text() + f"\nlet host = {api}\n")
+                    self.assertFalse(prompt_inputs_safe(root, base, fixture_commit(root), [path]))
+                    (root / path).write_bytes((ROOT / path).read_bytes())
+
     def test_artifact_records_omissions_separately_from_full_label_plan(self):
         (ROOT / "artifacts").mkdir(exist_ok=True)
         with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
@@ -454,6 +476,27 @@ class ComparisonTests(unittest.TestCase):
         stats = summarize([plan], [failure])
         self.assertEqual(1, stats["missed_failures"])
         self.assertEqual(1, stats["per_policy"][plan["policy"]]["by_candidate"][PROMPT_RID_REASON]["missed_failures"])
+
+    def test_omitted_rid_counts_once_with_suite_failure_details(self):
+        run, plan, jobs, reports = self.fixture()
+        plan.update(reason=PROMPT_RID_REASON, suites=plan["catalog_suites"])
+        rid = "win-arm64"
+        job = next(job for job in jobs if job["name"] == f"Build and test {rid} / {rid} (native)")
+        tests = reports[(55, 1, rid)]["tests"]
+        tests["failed"] = 2
+        for suite in tests["assemblies"]:
+            suite.update(passed=0, failed=1)
+        for conclusion, evidence in (("failure", "failure"), ("success", "suite failure")):
+            with self.subTest(conclusion=conclusion):
+                job["conclusion"] = conclusion
+                row = compare(run, 1, plan, jobs, reports)
+                self.assertEqual([f"{rid}: {evidence}"], row["missed"])
+                self.assertEqual([f"{rid}/Chosen.Tests: 1 failed", f"{rid}/OnFullOnly.Tests: 1 failed"],
+                                 row["missed_details"])
+                stats = summarize([plan], [row])
+                self.assertEqual(1, stats["missed_failures"])
+                self.assertEqual(
+                    1, stats["per_policy"][plan["policy"]]["by_candidate"][PROMPT_RID_REASON]["missed_failures"])
 
     def test_automatic_sampling_reads_original_failed_attempt_and_preserves_gaps(self):
         run, plan, jobs, reports = self.fixture()

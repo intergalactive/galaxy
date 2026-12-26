@@ -31,6 +31,15 @@ EXTRA_PLATFORM = (
     r"(^|[^[:alnum:]_])(windows|linux|macos|osx|win32|darwin|freebsd|android|"
     r"x64|x86|arm64|musl|glibc|libc)([^[:alnum:]_]|$)"
 )
+PROMPT_HOST_API = (
+    r"(^|[^[:alnum:]_])(RuntimeInformation|OperatingSystem|OSPlatform|OSVersion|OSDescription|"
+    r"OSArchitecture|ProcessArchitecture|RuntimeIdentifier|FrameworkDescription|"
+    r"Is64BitOperatingSystem|Is64BitProcess|ProcessorCount|MachineName|SystemDirectory|"
+    r"GetEnvironmentVariable|GetEnvironmentVariables|GetFolderPath|UserName|UserDomainName|"
+    r"CurrentDirectory|NewLine|IsLittleEndian|"
+    r"DirectorySeparatorChar|AltDirectorySeparatorChar|PathSeparator|VolumeSeparatorChar)"
+    r"([^[:alnum:]_]|$)"
+)
 PROMPT_RID_REASON = "reviewed-prompt-rids"
 PROMPT_COVERAGE = "conformance/coverage/P03.49.json"
 PROMPT_SPEC_TABLE = "conformance/spec-tables/P03.49.json"
@@ -176,10 +185,10 @@ def closure(graph, initial):
     return found
 
 
-def platform_risk(workspace, merge_base, head, paths):
+def platform_risk(workspace, merge_base, head, paths, *extra_patterns):
+    patterns = [arg for pattern in (PLATFORM_SOURCE, EXTRA_PLATFORM, *extra_patterns) for arg in ("-e", pattern)]
     result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-qaiE",
-                             "-e", PLATFORM_SOURCE, "-e", EXTRA_PLATFORM,
-                             merge_base, head, "--", *paths], timeout=15)
+                             *patterns, merge_base, head, "--", *paths], timeout=15)
     if result.returncode not in (0, 1):
         result.check_returncode()
     return result.returncode == 0
@@ -225,12 +234,13 @@ def prompt_inputs_safe(workspace, merge_base, head, paths):
         except (TypeError, ValueError):
             return False
     ordinary = sorted(set(paths) - PROMPT_FIXTURE_LINES.keys())
-    if ordinary and platform_risk(workspace, merge_base, head, ordinary):
+    if ordinary and platform_risk(workspace, merge_base, head, ordinary, PROMPT_HOST_API):
         return False
     for path in set(paths) & PROMPT_FIXTURE_LINES.keys():
         for revision in (merge_base, head):
             result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-ahiE",
-                                     "-e", PLATFORM_SOURCE, "-e", EXTRA_PLATFORM, revision, "--", path],
+                                     "-e", PLATFORM_SOURCE, "-e", EXTRA_PLATFORM, "-e", PROMPT_HOST_API,
+                                     revision, "--", path],
                                     capture_output=True, timeout=15)
             if result.returncode not in (0, 1):
                 result.check_returncode()

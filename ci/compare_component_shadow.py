@@ -147,6 +147,7 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 and (job["conclusion"] != "cancelled" or any(
                     step.get("started_at") and step["conclusion"] != "skipped" for step in job["steps"]))}
     gaps, missed, suite_hits = [], set(), Counter()
+    missed_details = set()
     if plan["reason"] in UNUSABLE_POLICIES:
         gaps.append(f"shadow policy: {plan['reason']}")
     conclusion = run["conclusion"]
@@ -173,7 +174,8 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
             gaps.append(f"{rid}: job cancelled without a confirmed timeout")
             if any(steps.get(name) == "failure" for name in PRODUCT_STEPS | PUBLISH_ARTIFACT_STEPS):
                 confirmed = "failure"
-        if confirmed and rid not in chosen_rids:
+        omitted_rid = rid not in chosen_rids
+        if confirmed and omitted_rid:
             missed.add(f"{rid}: {confirmed}")
         for prefix, step in REPORT_STEPS.items():
             if steps.get(step) == "success":
@@ -198,8 +200,13 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 gaps.append(f"{rid}: empty, duplicate or unrecognized suite evidence")
                 continue
             identified.add(name)
-            if suite["failed"] and (rid not in chosen_rids or name not in chosen_suites):
-                missed.add(f"{rid}/{name}: {suite['failed']} failed")
+            if suite["failed"]:
+                detail = f"{rid}/{name}: {suite['failed']} failed"
+                if omitted_rid:
+                    missed.add(f"{rid}: {confirmed or 'suite failure'}")
+                    missed_details.add(detail)
+                elif name not in chosen_suites:
+                    missed.add(detail)
             if suite["cases"] < 1 or suite["other"] or suite["passed"] + suite["failed"] == 0:
                 gaps.append(f"{rid}: empty, duplicate or unrecognized suite evidence")
                 continue
@@ -252,7 +259,8 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
             "actual_publish_forms": published,
             "candidate_suites": plan["suites"], "observed_suite_hits": dict(suite_hits),
             "expected_reports": plan["reports"], "observed_reports": sorted(seen_reports),
-            "omissions": omissions, "missed": sorted(missed), "gaps": sorted(set(gaps))}
+            "omissions": omissions, "missed": sorted(missed), "missed_details": sorted(missed_details),
+            "gaps": sorted(set(gaps))}
 
 
 def summarize(plans, rows):

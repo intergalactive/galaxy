@@ -9,6 +9,7 @@ import Xunit
 
 public class BuildAndAnalyzerTests {
     @Fact
+    @Trait("Cost", "CleanBuild")
     public async func TwoCleanBuilds_ProduceByteIdenticalAssemblies() Task {
         let root = RepoPaths.FindRepoRoot()
         let hostProject = Path.Combine(root, "src", "galaxy-runtime", "galaxy-runtime.gsproj")
@@ -82,6 +83,7 @@ public class BuildAndAnalyzerTests {
     }
 
     @Fact
+    @Trait("Cost", "BuildContract")
     public async func ReflectionJsonFixture_FailsTrimAndAotAnalysisWithIL2026AndIL3050() Task {
         let root = RepoPaths.FindRepoRoot()
         let fixtureProject = Path.Combine(

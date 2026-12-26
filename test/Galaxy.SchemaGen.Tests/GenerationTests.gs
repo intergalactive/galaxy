@@ -554,6 +554,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("Cost", "NativeParity")
     public async func GeneratedContractsPassUnsuppressedCompilerProbeAndMatchNativeAot() Task {
         let root = Path.Combine(RepoPaths.FindRepoRoot(), "artifacts", "contract-test-${Guid.NewGuid():N}")
         let project = Path.Combine(root, "project")

@@ -63,6 +63,7 @@ public sealed class WireError {
     public let StructuredMessage string?
     public let TopLevelMessage string?
     public let DetailsCode string?
+    internal let EmbeddedMessage string?
     internal let UnstructuredBody string?
     internal prop EnvelopeMessage string? -> if let envelope = Error { Field(envelope, "message") } else { nil }
 
@@ -91,9 +92,9 @@ public sealed class WireError {
         Param = nested.Param ?? Field(root, "param") ?? recovered.Param ?? Field(embedded.Body, "param")
         Type = nested.Type ?? recovered.Type ?? Field(embedded.Body, "type") ?? Field(root, "type")
         DetailsCode = nested.DetailsCode ?? recovered.DetailsCode
-        StructuredMessage = nested.Message ?? recovered.Message
-        let top = Field(root, "message")
-        TopLevelMessage = ExtractMessage(top) ?? ExtractMessage(Field(embedded.Body, "message"))
+        StructuredMessage = nested.Message
+        TopLevelMessage = ExtractMessage(Field(root, "message"))
+        EmbeddedMessage = recovered.Message ?? ExtractMessage(Field(embedded.Body, "message"))
         let detail = StructuredMessage ?? TopLevelMessage
         let prefix = Status?.ToString(CultureInfo.InvariantCulture)
         UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Body.ValueKind == JsonValueKind.Undefined {
@@ -158,6 +159,10 @@ public sealed class WireError {
 
     private func Embedded(message string?) EmbeddedError {
         if message == nil || message.Length > 16 * 1024 { return default(EmbeddedError) }
+        let remainder = WrappedRemainder(message.TrimStart())
+        if remainder == nil || remainder.StartsWith("\"", StringComparison.Ordinal) || remainder.StartsWith("[", StringComparison.Ordinal) {
+            return default(EmbeddedError)
+        }
         let start = ContainerStart(message)
         if start < 0 || message[start] != '{' { return default(EmbeddedError) }
         let json = Parse(message.Substring(start), 16)
@@ -170,8 +175,44 @@ public sealed class WireError {
     }
 
     private func ExtractMessage(message string?) string? {
-        // Never display a serialized container, even if its wrapper could not be reconstructed.
-        return if message == nil || ContainerStart(message) >= 0 { nil } else { message }
+        if message == nil || ContainerStart(message) >= 0 { return nil }
+        let remainder = WrappedRemainder(message.TrimStart())
+        return if remainder == nil || IsSerializedValue(remainder) { nil } else { message }
+    }
+
+    private func WrappedRemainder(text string) string? {
+        var remainder = text
+        for depth in 0 ... 4 {
+            if IsSerializedValue(remainder) { return remainder }
+            guard let body = AfterWrapper(remainder) else { return remainder }
+            remainder = body.TrimStart()
+        }
+        return nil
+    }
+
+    private func AfterWrapper(text string) string? {
+        let statusOffset = if text.StartsWith("HTTP ", StringComparison.OrdinalIgnoreCase) { 5 } else { 0 }
+        let end = statusOffset + 3
+        if text.Length > end && char.IsAsciiDigit(text[statusOffset]) && char.IsAsciiDigit(text[statusOffset + 1]) &&
+            char.IsAsciiDigit(text[statusOffset + 2]) && (text[end] == ':' || char.IsWhiteSpace(text[end])) {
+            let afterStatus = text.Substring(end).TrimStart()
+            if afterStatus.StartsWith(":", StringComparison.Ordinal) { return afterStatus.Substring(1) }
+            return afterStatus
+        }
+        let colon = text.IndexOf(':')
+        return if colon < 0 || text.AsSpan(0, colon).IndexOfAny('"', '{', '[') >= 0 ||
+            text.AsSpan(colon).StartsWith("://".AsSpan(), StringComparison.Ordinal) { nil } else { text.Substring(colon + 1) }
+    }
+
+    private func IsSerializedValue(text string) bool {
+        if text.Length == 0 { return false }
+        let first = text[0]
+        if first is ('{' or '[' or '"') { return true }
+        if first != '-' && !char.IsAsciiDigit(first) { return text.TrimEnd() is ("true" or "false" or "null") }
+        try {
+            using let _ = JsonDocument.Parse(text)
+            return true
+        } catch (JsonException) { return false }
     }
 
     private func ContainerStart(text string) int32 {

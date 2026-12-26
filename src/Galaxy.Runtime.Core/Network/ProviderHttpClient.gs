@@ -68,7 +68,7 @@ internal sealed class ProviderHttpClient {
             updated[acquired.Header.Name] = acquired.Header
             updated.Values.ToArray()
         }
-        let registration = config.RegisterRequestCredentials(requestHeaders, url)
+        let registration = config.RegisterRequestCredentials(requestHeaders)
         try {
             let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState)
             let response = await pending.ConfigureAwait(false)
@@ -115,10 +115,12 @@ internal sealed class ProviderHttpClient {
         request.ProxyEnv = proxy
         request.Registration = registration
         request.DispatchState = dispatchState
+        let sanitizer = ProviderErrorSanitizer()
+        request.ObserveHop = sanitizer.Observe
         try {
             let pending = fetch.OpenAsync(request, cancellation)
             let response = await pending.ConfigureAwait(false)
-            try { return ProviderHttpResponse(response) }
+            try { return ProviderHttpResponse(response, sanitizer) }
             catch (Exception) {
                 response.Dispose()
                 rethrow
@@ -186,17 +188,19 @@ internal sealed class ProviderHttpResponse : IDisposable {
     }
 
     private let stream FetchStream
+    private let sanitizer ProviderErrorSanitizer?
     private var credentials IDisposable? = nil
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
     internal prop RequestId int64 -> stream.RequestId
     internal prop Metadata ResponseMetadata -> ResponseMetadata(Headers)
 
-    internal init(stream FetchStream) {
+    internal init(stream FetchStream, sanitizer ProviderErrorSanitizer? = nil) {
         if stream.HasContentEncoding {
             throw ProviderHttpConfigurationException("Provider response has an unsupported or stacked content encoding.")
         }
         this.stream = stream
+        this.sanitizer = sanitizer
         Status = stream.Status
         let grouped = Dictionary[string, List[string]](StringComparer.Ordinal)
         for header in stream.Headers {
@@ -214,6 +218,8 @@ internal sealed class ProviderHttpResponse : IDisposable {
         }
         Headers = normalized
     }
+
+    internal func SanitizeError(text string) string -> sanitizer?.Redact(text) ?? text
 
     internal async func ReadAsync(buffer Memory[uint8], cancellation CancellationToken) ValueTask[int32] {
         try { return await stream.ReadAsync(buffer, cancellation).ConfigureAwait(false) }

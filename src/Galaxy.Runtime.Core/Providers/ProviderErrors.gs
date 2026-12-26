@@ -1,7 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Network
-import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import System
@@ -17,7 +16,7 @@ internal shared class ProviderErrors {
         RegexOptions.NonBacktracking)
 
     internal func Classify(error WireError, provider ProviderKind, baseUrl string, wireModel string?,
-                           clock TimeProvider, redaction RedactionFilter? = nil) ProviderFailure {
+                           clock TimeProvider, sanitize Func[string, string]? = nil) ProviderFailure {
         let status = error.Status
         let headers = if let raw = error.Headers { ResponseMetadata(raw) } else { nil }
         let retryAfter = headers?.Get("retry-after")
@@ -27,10 +26,11 @@ internal shared class ProviderErrors {
         let code = signal ?? error.Code ?? error.Type
         let anthropicCreditMessage = provider == ProviderKind.Anthropic && status == 400 &&
             (HasAnthropicCreditMessage(error.StructuredMessage) || HasAnthropicCreditMessage(error.TopLevelMessage) ||
-                HasAnthropicCreditMessage(error.UnstructuredBody))
+                HasAnthropicCreditMessage(error.EmbeddedMessage) || HasAnthropicCreditMessage(error.UnstructuredBody))
         if status == 402 || anthropicCreditMessage || (status == 429 &&
             (IsOpenAiCredit(signal) || (signal == "enforced_spend_limit_reached" && !hasRetryHint))) {
-            let message = Redact(error.StructuredMessage ?? error.TopLevelMessage ?? InterfaceStrings.Format(StringKeys.SX_020), redaction)
+            let detail = error.StructuredMessage ?? error.TopLevelMessage
+            let message = if detail == nil { InterfaceStrings.Format(StringKeys.SX_020) } else { sanitize?.Invoke(detail) ?? detail }
             let url = urlPattern.Match(message)
             return ProviderFailure("out_of_credits", message, status, code, diagnostic,
                 if url.Success { url.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') } else { nil }, NeverRetry: true)
@@ -44,7 +44,7 @@ internal shared class ProviderErrors {
             let url = DisplayUrl(Uri(baseUrl))
             if string.IsNullOrWhiteSpace(wireModel) { At(5, url) }
             else { InterfaceStrings.Format(StringKeys.S06_088, 4, []StringSlot{StringSlot("model", wireModel), StringSlot("url", url)}) }
-        } else { PassThrough(Redact(error.Message, redaction)) }
+        } else { PassThrough(sanitize?.Invoke(error.Message) ?? error.Message) }
         if IsContentPolicy(signal) {
             return ProviderFailure("content_policy", message, status, code, diagnostic, NeverRetry: true)
         }
@@ -75,8 +75,6 @@ internal shared class ProviderErrors {
 
     private func DisplayUrl(uri Uri) string ->
         uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped).TrimEnd('/')
-
-    private func Redact(message string, filter RedactionFilter?) string -> filter?.RedactLogText(message) ?? message
 
     private func At(variant int32, url string) string ->
         InterfaceStrings.Format(StringKeys.S06_088, variant, []StringSlot{StringSlot("url", url)})

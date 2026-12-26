@@ -1614,20 +1614,27 @@ public class ProviderDispatchTests {
         let wrapped = WireError(nil, nil, "{\"message\":\"402 {\\\"error\\\":{\\\"code\\\":\\\"billing_error\\\",\\\"message\\\":\\\"Buy credits\\\"}}\"}")
         Assert.Equal(402, wrapped.Status)
         Assert.Equal("billing_error", wrapped.Code)
-        Assert.Equal("402 Buy credits", wrapped.Message)
+        Assert.Equal("Buy credits", wrapped.EmbeddedMessage)
+        Assert.Equal("402 status code (no body)", wrapped.Message)
         Assert.Equal("billing_error", wrapped.Error?.GetProperty("code").GetString())
         let stream = WireError(200, nil, "402 {\"message\":\"Buy credits\"}", midStream: true)
         Assert.Equal(402, stream.Status)
     }
 
     @Theory
-    @InlineData("HTTP 502: {\"error\":{\"message\":\"Upstream unavailable\",\"metadata\":\"opaque-body-fixture\"}}", "502 Upstream unavailable")
-    @InlineData("{\"error\":{\"message\":\"HTTP 502: {\\\"message\\\":\\\"Upstream unavailable\\\",\\\"body\\\":\\\"opaque-body-fixture\\\"}\"}}", "502 Upstream unavailable")
+    @InlineData("HTTP 502: {\"error\":{\"message\":\"Upstream unavailable\",\"metadata\":\"opaque-body-fixture\"}}", "502 status code (no body)")
+    @InlineData("{\"error\":{\"message\":\"HTTP 502: {\\\"message\\\":\\\"Upstream unavailable\\\",\\\"body\\\":\\\"opaque-body-fixture\\\"}\"}}", "502 status code (no body)")
     @InlineData("{\"error\":{\"message\":\"Gateway: {\\\"metadata\\\":\\\"opaque-body-fixture\\\"}\"}}", "502 status code (no body)")
     @InlineData("{\"error\":{\"message\":\"Gateway: [\\\"opaque-body-fixture\\\"]\"}}", "502 status code (no body)")
     @InlineData("{\"error\":{\"message\":\"Gateway: {opaque-body-fixture\"}}", "502 status code (no body)")
     @InlineData("{\"message\":\"See https://[2001:db8::1]/status\"}", "502 See https://[2001:db8::1]/status")
-    public func GatewayWrappedErrorsDisplayOnlyAnExtractedMessage(body string, expected string) {
+    @InlineData("{\"error\":{\"message\":\"HTTP 502:  \\\"opaque-body-fixture\\\"\"}}", "502 status code (no body)")
+    @InlineData("{\"message\":\"Gateway: \\\"opaque-body-fixture\\\"\"}", "502 status code (no body)")
+    @InlineData("{\"message\":\"Gateway: HTTP 502: \\\"opaque-body-fixture\\\"\"}", "502 status code (no body)")
+    @InlineData("{\"message\":\"502 \\\"opaque-body-fixture\\\"\"}", "502 status code (no body)")
+    @InlineData("{\"message\":\"Gateway: 1234\"}", "502 status code (no body)")
+    @InlineData("{\"message\":\"HTTP 502: Upstream unavailable\"}", "502 HTTP 502: Upstream unavailable")
+    public func GatewayWrappedErrorsAcceptOnlyPlainText(body string, expected string) {
         Assert.Equal(expected, WireError(502, nil, body).Message)
     }
 
@@ -1912,6 +1919,77 @@ public class ProviderDispatchTests {
         let diagnostic = Assert.Single(events.TailEphemeral().Where(item -> item.Type == "model.call_failure")).Snapshot().Data
         Assert.Equal(result.Message, diagnostic.GetProperty("errorMessage").GetString())
         Assert.Equal("decoded/fixture+token", filter.RedactLogText("decoded/fixture+token"))
+    }
+
+    @Fact
+    public async func RedirectEchoCannotPublishQueryValuesFromAnyFollowedHop() Task {
+        let handler = CaptureHandler(echoRequest: (url Uri) -> {
+            if url.AbsolutePath != "/final" {
+                let redirect = HttpResponseMessage(HttpStatusCode.TemporaryRedirect)
+                redirect.Headers.Location = Uri(if url.AbsolutePath == "/middle" { "/final?key=final-fixture-key" }
+                    else { "/middle?key=middle-fixture-key" }, UriKind.Relative)
+                redirect.Content = StringContent("")
+                return redirect
+            }
+            let response = HttpResponseMessage(HttpStatusCode.PaymentRequired)
+            let message = "Billing: " + url.AbsoluteUri + " (previous keys: initial-fixture-key, middle-fixture-key)"
+            response.Content = StringContent("{\"message\":" + JsonSerializer.Serialize(message) + "}")
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "https://provider.invalid/v1?key=initial-fixture-key"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("redirect-echo"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        let api = Assert.IsType[AttemptOutcome.ApiError](result.Failure.LastAttempt)
+        let url = "https://provider.invalid/final?key=******"
+        Assert.Equal("Billing: " + url + " (previous keys: ******, ******)", result.Message)
+        Assert.Equal(url, api.ProviderFailure?.Url)
+        let diagnostic = Assert.Single(events.TailEphemeral().Where(item -> item.Type == "model.call_failure")).Snapshot().Data
+        Assert.Equal(result.Message, diagnostic.GetProperty("errorMessage").GetString())
+        Assert.Equal([]string{"?key=initial-fixture-key", "?key=middle-fixture-key", "?key=final-fixture-key"},
+            handler.Requests.Select(item -> item.Url.Query).ToArray())
+    }
+
+    @Fact
+    public async func InFlightEndpointQueryDoesNotRedactAnotherSessionsAssistantMessage() Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let sent = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let limit = TimeSpan.FromSeconds(15)
+        let handler = CaptureHandler(beforeResponse: () -> { let _ = sent.TrySetResult() },
+            waitForResponse: () -> release.Task.WaitAsync(limit), status: HttpStatusCode.PaymentRequired,
+            responseContent: () -> StringContent("{\"message\":\"Mode: on\"}"))
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, redaction: filter,
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("openai")
+        let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "https://provider.invalid/v1?stream=on"}, filter, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let sending = RegistryKey.Issue("sending")
+        let unrelated = RegistryKey.Issue("unrelated")
+        using let events = SessionEventCore(sending, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: filter)
+        using let other = SessionEventCore(unrelated, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: filter)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        try {
+            await sent.Task.WaitAsync(limit)
+            let reply = JsonElement.Parse("{\"messageId\":\"reply\",\"content\":\"Carry on\"}")
+            let recorded = await other.EmitAsync(unrelated.Id, EventEmission("assistant.message", reply), CancellationToken.None)
+            Assert.Equal("Carry on", recorded.Snapshot().Data.GetProperty("content").GetString())
+        } finally {
+            let _ = release.TrySetResult()
+        }
+        let result = Assert.IsType[RunResult.Failed](await pending.WaitAsync(limit))
+        Assert.Equal("Mode: ******", result.Message)
     }
 
     @Fact
@@ -2889,7 +2967,8 @@ public class ProviderDispatchTests {
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
                                         responseContent Func[HttpContent]? = nil, responseRequestId string? = nil,
                                         script Func[int32, HttpResponseMessage]? = nil,
-                                        echoRequest Func[Uri, HttpResponseMessage]? = nil) : HttpMessageHandler {
+                                        echoRequest Func[Uri, HttpResponseMessage]? = nil,
+                                        waitForResponse Func[Task]? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
         private var attempts int32
         internal prop Attempts int32 -> Volatile.Read(in attempts)
@@ -2903,6 +2982,7 @@ public class ProviderDispatchTests {
             let body = await content.ReadAsByteArrayAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
+            if let wait = waitForResponse { await wait() }
             if let echo = echoRequest { return echo(message.RequestUri!!) }
             if let send = script { return send(attempt) }
             let response = HttpResponseMessage(status)

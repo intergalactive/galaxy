@@ -130,7 +130,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             // A repeated rejection can still refer to the indexes of the original inline request.
             let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
             let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
-            return ApiFailure(error, turn, attempt, context, response.Status, placement)
+            return ApiFailure(error, turn, attempt, context, response, placement)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
         let pendingResult = if let custom = reader { custom.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken) }
@@ -159,7 +159,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         let pending = response.ReadWireAsync(parser, frame -> PublishChunksAsync(reducer, frame, onChunk), token,
             () -> reducer.IsStopped)
         let wire = await pending.ConfigureAwait(false)
-        if let error = wire.Error { return ApiFailure(error, turn, attempt, context, response.Status) }
+        if let error = wire.Error { return ApiFailure(error, turn, attempt, context, response) }
         token.ThrowIfCancellationRequested()
         if !reducer.IsStopped {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream",
@@ -209,21 +209,22 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
 
     private sealed class InvalidProviderStreamException : Exception("Anthropic stream returned an invalid event.") {}
 
-    private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext, status int32,
+    private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
+                            response ProviderHttpResponse,
                             placement ([]int32)? = nil) ModelAttemptResult {
-        let redaction = turn.ErrorRedaction
+        let sanitize Func[string, string] = text -> turn.ErrorRedaction.RedactLogText(response.SanitizeError(text))
         let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System,
-            redaction)
+            sanitize)
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         if let effectiveStatus = failure.Status { fields.Add("status", JsonElement.Parse(effectiveStatus.ToString(CultureInfo.InvariantCulture))) }
-        fields.Add("message", EventEmissionFields.StringValue(redaction.RedactLogText(error.Message)))
+        fields.Add("message", EventEmissionFields.StringValue(sanitize(error.Message)))
         if let code = failure.Code { fields.Add("code", EventEmissionFields.StringValue(code)) }
         if let details = error.Error { fields.Add("error", details) }
         let payload = EventEmissionFields.Payload(fields)
         let requestId = error.RequestId ?? attempt.Metadata.RequestId
         return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload, nil, nil, false, false, false,
-            redaction.RedactLogText(requestId), failure.Message, wire: error, rejectedInlineIndices: placement,
-            providerFailure: failure, responseStatus: status),
+            sanitize(requestId), failure.Message, wire: error, rejectedInlineIndices: placement,
+            providerFailure: failure, responseStatus: response.Status),
             context.Continuation)
     }
 

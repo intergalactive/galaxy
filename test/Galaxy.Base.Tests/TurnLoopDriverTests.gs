@@ -14,11 +14,58 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO.Pipelines
 import System.Linq
+import System.Text
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Fact
+    public async func ReusesPreparedPromptAndToolsAcrossRunsAtDifferentTimes() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
+        let options = JsonElement.Parse("{\"clientName\":\"test\",\"model\":\"x/sonnet\",\"systemMessage\":{\"content\":\"host content\"}," +
+            "\"providers\":[{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"sonnet\",\"systemMessage\":{\"content\":\"model content\"}}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        let driver = route.TurnDriver
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let work = Work(model)
+        Assert.True(driver.TryEnqueue(work with { InteractionId = "first" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        clock.Advance(TimeSpan.FromDays(1))
+        Assert.True(driver.TryEnqueue(work with { InteractionId = "second" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+
+        let first = model.Calls[0].PreparedPrompt!!
+        let second = model.Calls[1].PreparedPrompt!!
+        Assert.Same(first, second)
+        Assert.EndsWith("model content", first.SystemMessage)
+        Assert.DoesNotContain("host content", first.SystemMessage)
+        Assert.Empty(first.Tools.EnumerateArray())
+        Assert.Equal(Encoding.UTF8.GetBytes(first.Tools.GetRawText()), Encoding.UTF8.GetBytes(second.Tools.GetRawText()))
+        let prompts = route.Events.Read(nil, 100).Where(record -> record.Type == "system.message").ToArray()
+        Assert.Equal(2, prompts.Length)
+        let left = prompts[0].Snapshot()
+        let right = prompts[1].Snapshot()
+        Assert.NotEqual(left.Timestamp, right.Timestamp)
+        Assert.Equal(Encoding.UTF8.GetBytes(left.Data.GetProperty("content").GetString()!!),
+            Encoding.UTF8.GetBytes(right.Data.GetProperty("content").GetString()!!))
+        Assert.Equal("first", left.Data.GetProperty("interactionId").GetString())
+        Assert.Equal("second", right.Data.GetProperty("interactionId").GetString())
+        let projection = route.Events.ReadConversation()
+        Assert.Empty(projection.ChatMessages)
+        let projected = Assert.Single(projection.SystemContextMessages).Value
+        Assert.Equal("second", projected.InteractionId)
+        Assert.Equal("test", projected.Metadata.GetValueOrDefault().GetProperty("variables").GetProperty("gitCommitTrailer")
+            .GetProperty("clientName").GetString())
+    }
+
     @Fact
     public async func CancelledBeforeAttemptDoesNotDispatch() Task {
         using let rig = Rig()
@@ -147,7 +194,7 @@ public class TurnLoopDriverTests {
     public async func ClosingSessionKeepsTheAdmittedTurnWriterUntilTurnEnd(disconnectOwner bool, retain bool) Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let clock = ManualTimeProvider()
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
         using let connection = engine.OpenConnection(authenticated: true)
         if !disconnectOwner {
             let _ = connection.StartWriter(FramingSelector.Create(FramingKind.Ndjson, Pipe().Reader),
@@ -194,14 +241,14 @@ public class TurnLoopDriverTests {
         admission.Dispose()
         await session.CloseCompletion.WaitAsync(TimeSpan.FromSeconds(15))
         Assert.False(engine.Routes.IsRegistered(route.Key))
-        AssertPairs(route.Events, []string{"0"})
+        AssertPairs(route.Events, []string{"0"}, prepared: true)
     }
 
     @Fact
     public async func AwaitedCloseFromTurnCallbacksIsRejectedWithoutClosingTheSession() Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let clock = ManualTimeProvider()
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: EmptyKnobs(clock))
         using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
         let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
@@ -227,7 +274,7 @@ public class TurnLoopDriverTests {
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await route.TurnDriver.DrainQueueAsync())
         Assert.IsType[RunResult.Completed](Assert.Single(aborted.Runs))
         await session.CloseCompletion
-        AssertPairs(route.Events, []string{"0"})
+        AssertPairs(route.Events, []string{"0"}, prepared: true)
     }
 
     @Fact
@@ -443,12 +490,14 @@ public class TurnLoopDriverTests {
 
     private func AssertPairs(rig Rig, ids []string) -> AssertPairs(rig.Events, ids)
 
-    private func AssertPairs(events SessionEventCore, ids []string) {
+    private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false) {
         let records = events.Read(nil, 1000)
-        Assert.Equal(ids.Length * 2, records.Length)
+        let offset = if prepared { 1 } else { 0 }
+        Assert.Equal(ids.Length * 2 + offset, records.Length)
+        if prepared { Assert.Equal("system.message", records[0].Type) }
         for i in Enumerable.Range(0, ids.Length) {
-            let start = records[2 * i]
-            let end = records[2 * i + 1]
+            let start = records[2 * i + offset]
+            let end = records[2 * i + offset + 1]
             Assert.Equal("assistant.turn_start", start.Type)
             Assert.Equal("assistant.turn_end", end.Type)
             Assert.Equal(ids[i], start.Snapshot().Data.GetProperty("turnId").GetString())
@@ -458,6 +507,9 @@ public class TurnLoopDriverTests {
 
     private func Work(model ScriptedModelClient) TurnRunWork ->
         TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+
+    private func EmptyKnobs(clock TimeProvider) EnvironmentKnobRegistry ->
+        EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
 
     private sealed class Rig : IDisposable {
         internal let Clock ManualTimeProvider = ManualTimeProvider()

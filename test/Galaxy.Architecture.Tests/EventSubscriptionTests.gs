@@ -244,12 +244,17 @@ public class EventSubscriptionTests {
         using let lifetime = feed
         let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             using let cancellation = SessionTurnCancellation()
-            let driver = TurnLoopDriver(core, cancellation, clock)
+            let inputs = JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"}," +
+                "\"variables\":{\"gitCommitTrailer\":" +
+                "{\"sessionId\":\"subscriptions\",\"clientName\":\"test\"}}}")
+            let driver = TurnLoopDriver(core, cancellation, clock, _ -> inputs)
             let model = ScriptedModelClient(clock, []ModelScript{
                 ModelScript(AttemptOutcome.ContinuationAdded(nil)),
                 ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))
             })
-            Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())))
+            let _ = await core.EmitAsync(key.Id, EventEmission("user.message",
+                JsonElement.Parse("{\"content\":\"example\",\"interactionId\":\"run\"}")), CancellationToken.None)
+            Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), InteractionId: "run")))
             await using let tasks = OwnedTaskScope(clock)
             let queue = SessionQueue(core, stateLock)
             let _ = await queue.EnqueueResumePendingAsync()

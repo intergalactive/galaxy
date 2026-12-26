@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Immutable
@@ -190,7 +191,7 @@ internal sealed class LiveSession : IDisposable {
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
-                  cwd string?, creatingClientName string?) {
+                  cwd string?, creatingClientName string?, options JsonElement) {
         Scope = session
         this.lifecycle = lifecycle
         let engine = session.Engine
@@ -226,7 +227,8 @@ internal sealed class LiveSession : IDisposable {
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing,
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock), queue, drainer, admission)
+            TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
+                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

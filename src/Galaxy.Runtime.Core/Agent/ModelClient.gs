@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Network
 import Galaxy.Base.Tokens
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Globalization
@@ -14,7 +15,7 @@ import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
                                        Conversation SessionEventCore.RunConversation? = nil, HoistedInlineIndices ([]int32)? = nil,
-                                       CallId string? = nil) {
+                                       CallId string? = nil, PreparedPrompt PreparedPromptContext? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,

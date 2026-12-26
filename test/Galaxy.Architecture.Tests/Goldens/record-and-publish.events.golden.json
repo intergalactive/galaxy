@@ -9,39 +9,53 @@
     "type": "session.info"
   },
   {
-    "data": {},
-    "ephemeral": true,
-    "id": "__id_2__",
-    "parentId": "__id_1__",
-    "type": "pending_messages.modified"
-  },
-  {
-    "data": {},
-    "ephemeral": true,
+    "data": {
+      "content": "example",
+      "interactionId": "__id_2__",
+      "nativeDocumentPathFallbackPaths": [],
+      "supportedNativeDocumentMimeTypes": [],
+      "transformedContent": "example"
+    },
     "id": "__id_3__",
     "parentId": "__id_1__",
+    "type": "user.message"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_4__",
+    "parentId": "__id_3__",
+    "type": "pending_messages.modified"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_5__",
+    "parentId": "__id_3__",
     "type": "pending_messages.modified"
   },
   {
     "data": {
-      "phase": "turnStart",
-      "turnId": "__id_4__"
-    },
-    "id": "__id_5__",
-    "parentId": "__id_1__",
-    "type": "assistant.turn_start"
-  },
-  {
-    "data": {
-      "turnId": "__id_4__"
+      "content": "You are Galaxy, an AI agent that works on code. You have no channel for communicating with the user. Do not stop until you have completed the entire task. Do not pause to ask questions or request confirmation. Where details are missing, you should make reasonable assumptions and continue the work on your own.\n\nYour job is to carry out the user\u0027s request.",
+      "interactionId": "__id_2__",
+      "metadata": {
+        "variables": {
+          "gitCommitTrailer": {
+            "sessionId": "subscriptions",
+            "clientName": "test"
+          }
+        }
+      },
+      "role": "system"
     },
     "id": "__id_6__",
-    "parentId": "__id_5__",
-    "type": "assistant.turn_end"
+    "parentId": "__id_3__",
+    "type": "system.message"
   },
   {
     "data": {
-      "phase": "toolFollowUp",
+      "interactionId": "__id_2__",
+      "phase": "turnStart",
       "turnId": "__id_7__"
     },
     "id": "__id_8__",
@@ -50,20 +64,38 @@
   },
   {
     "data": {
+      "turnId": "__id_7__"
+    },
+    "id": "__id_9__",
+    "parentId": "__id_8__",
+    "type": "assistant.turn_end"
+  },
+  {
+    "data": {
+      "interactionId": "__id_2__",
+      "phase": "toolFollowUp",
+      "turnId": "__id_10__"
+    },
+    "id": "__id_11__",
+    "parentId": "__id_9__",
+    "type": "assistant.turn_start"
+  },
+  {
+    "data": {
       "errorMessage": "scripted failure",
       "source": "top_level"
     },
     "ephemeral": true,
-    "id": "__id_9__",
-    "parentId": "__id_8__",
+    "id": "__id_12__",
+    "parentId": "__id_11__",
     "type": "model.call_failure"
   },
   {
     "data": {
-      "turnId": "__id_7__"
+      "turnId": "__id_10__"
     },
-    "id": "__id_10__",
-    "parentId": "__id_8__",
+    "id": "__id_13__",
+    "parentId": "__id_11__",
     "type": "assistant.turn_end"
   },
   {
@@ -72,15 +104,15 @@
       "message": "publication"
     },
     "ephemeral": true,
-    "id": "__id_11__",
-    "parentId": "__id_10__",
+    "id": "__id_14__",
+    "parentId": "__id_13__",
     "type": "session.info"
   },
   {
     "data": {},
     "ephemeral": true,
-    "id": "__id_12__",
-    "parentId": "__id_10__",
+    "id": "__id_15__",
+    "parentId": "__id_13__",
     "type": "assistant.idle"
   },
   {
@@ -88,8 +120,8 @@
       "mode": "interactive"
     },
     "ephemeral": true,
-    "id": "__id_13__",
-    "parentId": "__id_10__",
+    "id": "__id_16__",
+    "parentId": "__id_13__",
     "type": "session.idle"
   },
   {
@@ -97,8 +129,8 @@
       "mode": "interactive"
     },
     "ephemeral": false,
-    "id": "__id_14__",
-    "parentId": "__id_10__",
+    "id": "__id_17__",
+    "parentId": "__id_13__",
     "type": "session.run_settled"
   }
 ]

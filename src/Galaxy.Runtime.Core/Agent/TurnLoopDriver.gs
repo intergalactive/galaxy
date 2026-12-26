@@ -4,6 +4,7 @@ import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -43,7 +44,8 @@ internal abstract class QueueDrainResult {
     }
 }
 
-internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider) {
+internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
+                                    promptInputs Func[TurnRunWork, JsonElement]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -62,6 +64,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         SingleReader: true, AllowSynchronousContinuations: false
     })
     private var draining int32
+    private let promptCache PreparedPromptCache = PreparedPromptCache()
 
     internal func TryEnqueue(work TurnRunWork) bool -> queue.Writer.TryWrite(work)
     internal func StopAccepting() { let _ = queue.Writer.TryComplete() }
@@ -127,9 +130,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var number = work.Config.FirstTurn
         var state = work.Continuation
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
+        let prompt = if let capture = promptInputs { promptCache.Prepare(capture(work)) } else { nil }
+        if prompt != nil { await EmitAsync(writer, prompt.Event(work.InteractionId), work.AgentId).ConfigureAwait(false) }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
-            let context = TurnAttemptContext(id, work.Config, state, phase, conversation, CallId: Guid.NewGuid().ToString("N"))
+            let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
+                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

@@ -26,8 +26,11 @@ import sys
 cmd, *args = sys.argv[1:]
 if cmd == "msbuild":
     print(os.environ["TARGET_RID"] if "-getProperty:NETCoreSdkRuntimeIdentifier" in args else "1.0.0")
+elif cmd == "build":
+    Path("build-commit.txt").write_text(next(a.split("=", 1)[1] for a in args if a.startswith("-p:GalaxyGitCommit=")))
 elif cmd == "test":
     Path("test-args.json").write_text(json.dumps(args))
+    Path("test-commit.txt").write_text(os.environ.get("GalaxyGitCommit") or os.environ.get("GITHUB_SHA") or "")
     result = Path("test/Fake/TestResults/report.trx")
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text("<TestRun/>")
@@ -138,6 +141,20 @@ class PublishTests(unittest.TestCase):
             command = ["bash", ROOT / "ci/publish-and-verify.sh"]
         (self.work / "published.log").unlink(missing_ok=True)
         return subprocess.run(command, cwd=self.work, env=env, text=True, capture_output=True, timeout=30)
+
+    def test_dispatch_build_and_test_use_checkout_sha_not_dispatch_sha(self):
+        sample = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        rids = ["linux-x64", "osx-arm64"]
+        if shutil.which("pwsh"):
+            rids.append("win-x64")
+        for rid in rids:
+            with self.subTest(rid=rid):
+                for name in ("build-commit.txt", "test-commit.txt"):
+                    (self.work / name).unlink(missing_ok=True)
+                result = self.run_publish(rid, forms=(), GITHUB_SHA="0" * 40)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(sample, (self.work / "build-commit.txt").read_text())
+                self.assertEqual(sample, (self.work / "test-commit.txt").read_text())
 
     def check_package(self, rid, expected_forms, **options):
         result = self.run_publish(rid, **options)

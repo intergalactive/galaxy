@@ -113,6 +113,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   esac
   rm -rf test/*/TestResults
   set +e
+  GalaxyGitCommit="$COMMIT_SHA" \
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
   dotnet test Galaxy.slnx -c Release --no-build -m:1 \

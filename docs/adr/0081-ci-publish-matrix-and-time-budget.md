@@ -283,6 +283,40 @@ auto-merge, require a green `gate` with deferral `false` on each current
 head from a run triggered after rollback. Do not reuse or retry a
 pre-rollback run.
 
+### One-run pilot validation
+
+Keep both repository switches off. Once the workflow is on `main`, open a
+same-repository draft PR based on current `main` with a docs-only change
+so opening it does not start ordinary product jobs. A maintainer with
+write access dispatches `pilot-validation.yml` **from `main`** once,
+passing the draft's number and exact head SHA. The trusted workflow checks
+that the SHA is the draft's head and that the sample is low risk. Each
+product job verifies its checkout and first attempt before building,
+with only read access, no inherited secrets, and no persisted credentials.
+No validation job reports the required `gate` context.
+This is a maintainer-operated tool. GitHub permits dispatch by anyone
+with repository write access; there is no additional actor allowlist.
+A fresh dispatch can repeat a pilot, so do not re-dispatch for a SHA
+whose validation evidence already exists.
+
+The comparison runs all tests and both forms on Linux x64, Linux musl
+ARM64, Windows x64, and macOS ARM64. In the pilot, Linux x64 runs all
+tests and verifies both passing clean-build proofs; Linux musl ARM64 and
+Windows x64 verify the secondary TRX results. The Mac runs all tests and
+publishes only NativeAOT. The workflow reuses a recent successful
+first-attempt comparison only if it used the same PR head, trusted
+workflow revision, four-RID cohort and still has the required artifacts.
+Ordinary PR checks use a merge commit, not the dispatched head SHA.
+
+Use the `Pilot validation outcome` check and each job's checkout SHA to
+verify the pair. Compare per-RID job durations (excluding queue) and sum
+runner-minutes for the same four jobs. Use TRX to confirm proof and
+secondary coverage, and the Mac artifacts to confirm both forms in the
+comparison and only NativeAOT in the pilot. Use offline negative
+fixtures; do not rerun or dispatch a second pilot if evidence is missing.
+Close the draft without merging. Approval to validate does not authorize
+enabling either repository switch.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

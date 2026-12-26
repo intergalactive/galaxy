@@ -12,8 +12,9 @@ from unittest.mock import patch
 from checkpoint_p02 import RIDS
 from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, collect_attempt,
                                       compare, recent_evidence, summarize)
-from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, RID_DEFINITION, ROOT, candidate,
-                              existing_coverage, expected_reports, fingerprint, full, graph_changed, plan, platform_risk)
+from component_shadow import (GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, RID_DEFINITION, ROOT,
+                              candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
+                              graph_changed, main, plan, platform_risk, recorded_imports)
 
 
 GRAPH = json.loads((ROOT / "ci/project-graph.json").read_text())
@@ -76,6 +77,7 @@ class SelectionTests(unittest.TestCase):
             rid = path / RID_DEFINITION
             rid.parent.mkdir()
             rid.write_text('RIDS = ("linux-x64",)\n')
+            (path / PROJECT_GRAPH).write_text('{"imports": []}\n')
             base = fixture_commit(path)
             snapshot = fingerprint(path)
             (path / "README.md").write_text("ordinary docs\n")
@@ -114,22 +116,170 @@ class SelectionTests(unittest.TestCase):
             changed = git("diff", "--name-only", "--no-renames", head, commit()).splitlines()
             self.assertEqual(list(RIDS), self.select(changed)["rids"])
 
-    def test_stale_graph_returns_full_without_reading_pr_diff(self):
+    def test_stale_graph_records_merge_base_without_reading_pr_diff(self):
         base = "1" * 40
-        with patch("component_shadow.git", return_value=(base + "\n").encode()) as git, \
+        merge_base = "4" * 40
+        with patch("component_shadow.git", side_effect=[merge_base.encode(), base.encode()]) as git, \
              patch("component_shadow.fingerprint", return_value="outdated"):
-            result = plan(ROOT, base, "2" * 40, "3" * 40, "pull_request", [])
+            result = plan(ROOT, base, "2" * 40, "3" * 40, "pull_request", ["ci:full"])
         self.assertEqual("stale-graph", result["reason"])
+        self.assertEqual(merge_base, result["merge_base"])
+        self.assertEqual(["ci:full"], result["labels"])
         self.assertEqual(list(RIDS), result["rids"])
-        self.assertEqual(1, git.call_count)
+        self.assertEqual(2, git.call_count)
+
+    def test_missing_git_identity_is_explicit(self):
+        with patch("component_shadow.git", side_effect=subprocess.CalledProcessError(1, "git merge-base")):
+            result = plan(ROOT, "1" * 40, "2" * 40, "3" * 40, "pull_request", [])
+        self.assertEqual("invalid-or-unavailable-policy", result["reason"])
+        self.assertIsNone(result["merge_base"])
+        self.assertEqual(list(RIDS), result["rids"])
+
+
+class GraphFreshnessTests(unittest.TestCase):
+    def test_changed_project_reference_requires_regenerated_edges(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            project = root / "App.gsproj"
+            project.write_text("<Project />")
+            (root / "Lib.gsproj").write_text("<Project />")
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            original = {"version": GRAPH_VERSION, "inputs": fingerprint(root), "imports": [],
+                        "projects": {"App.gsproj": [], "Lib.gsproj": []}, "suites": []}
+            snapshot.write_text(json.dumps(original, indent=2, sort_keys=True) + "\n")
+            base = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            project.write_text('<Project><ItemGroup><ProjectReference Include="Lib.gsproj" /></ItemGroup></Project>')
+            changed = fixture_commit(root)
+            self.assertTrue(graph_changed(root, base, changed))
+            self.assertFalse(check_fingerprint(root))
+
+            updated = {**original, "inputs": fingerprint(root)}
+            snapshot.write_text(json.dumps(updated, indent=2, sort_keys=True) + "\n")
+            self.assertTrue(check_fingerprint(root))
+            regenerated = {**updated, "projects": {"App.gsproj": ["Lib.gsproj"], "Lib.gsproj": []}}
+            with patch("component_shadow.ROOT", root), patch("sys.argv", ["component_shadow.py", "check"]), \
+                    patch("component_shadow.generate", return_value=regenerated), patch("sys.stderr") as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(1, error.exception.code)
+                self.assertIn("component_shadow.py generate", stderr.write.call_args.args[0])
+                snapshot.write_text(json.dumps(regenerated, indent=2, sort_keys=True) + "\n")
+                main()
+
+    def test_adding_and_removing_project_requires_fresh_snapshot(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            original = root / "App.gsproj"
+            original.write_text("<Project />")
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            snapshot.write_text(json.dumps({"version": GRAPH_VERSION, "imports": [], "inputs": fingerprint(root)}))
+            base = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            added = root / "Lib.gsproj"
+            added.write_text("<Project />")
+            addition = fixture_commit(root)
+            self.assertTrue(graph_changed(root, base, addition))
+            self.assertFalse(check_fingerprint(root))
+            added.unlink()
+            original.unlink()
+            removal = fixture_commit(root)
+            self.assertTrue(graph_changed(root, addition, removal))
+            self.assertFalse(check_fingerprint(root))
+
+    def test_tracked_import_and_new_optional_import_trigger_graph_check(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            imports = ["cfg/ProjectReferences.inc"]
+            optional = root / "cfg/OptionalReferences.inc"
+            imported = root / imports[0]
+            imported.parent.mkdir()
+            imported.write_text("<Project />")
+            (root / "App.gsproj").write_text('<Project><Import Project="cfg/*.inc" /></Project>')
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            snapshot.write_text(json.dumps({"version": GRAPH_VERSION, "imports": imports,
+                                            "inputs": fingerprint(root, imports)}))
+            base = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            optional.write_text('<?xml version="1.0"?>\n<Project />', encoding="utf-16")
+            addition = fixture_commit(root)
+            self.assertTrue(check_fingerprint(root))
+            self.assertTrue(graph_changed(root, base, addition))
+            imported.write_text('<Project><ItemGroup><ProjectReference Include="Lib.gsproj" /></ItemGroup></Project>')
+            changed = fixture_commit(root)
+            self.assertTrue(graph_changed(root, addition, changed))
+            self.assertFalse(check_fingerprint(root))
+
+    def test_unrelated_xml_and_build_directory_files_do_not_stale_the_graph(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            (root / "App.gsproj").write_text("<Project />")
+            fixture_commit(root)
+            snapshot = root / PROJECT_GRAPH
+            snapshot.parent.mkdir()
+            snapshot.write_text(json.dumps({"version": GRAPH_VERSION, "imports": [], "inputs": fingerprint(root)}))
+            base = fixture_commit(root)
+            for name, content in (("docs/examples/config.xml", "<config />"), ("build/notes.txt", "Notes")):
+                path = root / name
+                path.parent.mkdir(parents=True)
+                path.write_text(content)
+            self.assertFalse(graph_changed(root, base, fixture_commit(root)))
+            self.assertTrue(check_fingerprint(root))
+
+    def test_restore_outputs_are_not_recorded_as_repository_imports(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            (root / ".gitignore").write_text("obj/\n")
+            (root / "App.gsproj").write_text("<Project />")
+            authored = "build/App.gsproj.nuget.g.props"
+            (root / authored).parent.mkdir()
+            (root / authored).write_text("<Project />")
+            fixture_commit(root)
+            before = fingerprint(root, [authored])
+            generated = ("obj/App.gsproj.nuget.g.props", "local-output/App.gsproj.nuget.g.targets")
+            for name in generated:
+                path = root / name
+                path.parent.mkdir()
+                path.write_text("<Project />")
+            evaluated = recorded_imports(root, {authored, *generated}, ["App.gsproj"])
+            self.assertEqual([authored], evaluated)
+            self.assertEqual(before, fingerprint(root, evaluated))
 
 
 class WorkflowIsolationTests(unittest.TestCase):
+    def test_only_gate_requires_the_isolated_graph_job(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        classifier = workflow.split("\n  changes:\n", 1)[1].split("\n  project-graph:\n", 1)[0]
+        graph_job = workflow.split("\n  project-graph:\n", 1)[1].split("\n  component-shadow:\n", 1)[0]
+        gate, jobs = workflow.split("\n  gate:\n", 1)[1], workflow.split("\n  gate:\n", 1)[0]
+        self.assertNotIn("component_shadow.py", classifier)
+        self.assertNotIn("needs:", graph_job)
+        self.assertIn("component_shadow.py check-fingerprint", graph_job)
+        self.assertNotIn("needs.project-graph", jobs)
+        self.assertFalse(any("project-graph" in line for line in jobs.splitlines()
+                             if line.startswith("    needs:")))
+        self.assertIn("GRAPH_RESULT: ${{ needs.project-graph.result }}", gate)
+
     def test_shadow_is_not_required_and_only_runs_the_verified_base_worktree(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         shadow = workflow.split("\n  component-shadow:\n", 1)[1].split("\n  build-and-test:", 1)[0]
         authoritative = workflow.replace("\n  component-shadow:\n" + shadow, "")
-        self.assertNotIn("ci/component_shadow.py", authoritative)
         for line in authoritative.splitlines():
             if line.lstrip().startswith("needs:"):
                 self.assertNotIn("component-shadow", line)
@@ -185,6 +335,20 @@ class ComparisonTests(unittest.TestCase):
                     for suite in plan["catalog_suites"]]}}
         jobs.append({"name": "gate", "conclusion": "success"})
         return run, plan, jobs, reports
+
+    def test_stale_plan_remains_diagnostic_but_not_policy_evidence(self):
+        run, plan, jobs, reports = self.fixture()
+        suites = [f"test/{name}/{name}.gsproj" for name in plan["catalog_suites"]]
+        stale = {**plan, **full("stale-graph", projects=["one", "two"], suites=suites)}
+        row = compare(run, 1, stale, jobs, reports)
+        self.assertEqual("stale-graph", row["reason"])
+        self.assertEqual(stale["merge_base"], row["merge_base"])
+        self.assertIn("shadow policy: stale-graph", row["gaps"])
+        cohort = summarize([stale], [row])["per_policy"][plan["policy"]]
+        self.assertEqual({}, cohort["component_hits"])
+        self.assertEqual(0, cohort["qualifying_full_prs"])
+        with self.assertRaisesRegex(ValueError, "stale-graph: missing usable plan identity"):
+            compare(run, 1, {**stale, "merge_base": None}, jobs, reports)
 
     def test_automatic_sampling_reads_original_failed_attempt_and_preserves_gaps(self):
         run, plan, jobs, reports = self.fixture()

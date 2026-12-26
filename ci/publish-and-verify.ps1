@@ -130,8 +130,10 @@ if ($RunnerMode -eq "native") {
         if (Test-Path $tr) { Remove-Item -Recurse -Force $tr }
     }
 
+    $prevGitCommit = $env:GalaxyGitCommit
     $prevExpectedRunId = $env:GALAXY_EXPECTED_CI_RUN_ID
     $prevExpectedVersion = $env:GALAXY_EXPECTED_VERSION
+    $env:GalaxyGitCommit = $CommitSha
     $env:GALAXY_EXPECTED_CI_RUN_ID = $CiRunId
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
@@ -142,6 +144,7 @@ if ($RunnerMode -eq "native") {
             --nologo
         $testExitCode = $LASTEXITCODE
     } finally {
+        $env:GalaxyGitCommit = $prevGitCommit
         $env:GALAXY_EXPECTED_CI_RUN_ID = $prevExpectedRunId
         $env:GALAXY_EXPECTED_VERSION = $prevExpectedVersion
     }

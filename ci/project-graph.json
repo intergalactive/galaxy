@@ -1,5 +1,16 @@
 {
-  "inputs": "3b3e73847b7366bd64d8de96148d3f9c2c636582eb050d5087a57deb3c74e533",
+  "imports": [
+    "Directory.Build.props",
+    "Directory.Build.targets",
+    "Directory.Packages.props",
+    "spikes/S11-sqlite-yaml/Directory.Packages.props",
+    "spikes/S7-build-form/Directory.Packages.props",
+    "spikes/S8-tree-sitter/Spike.S8.TreeSitter/native/Native.targets",
+    "spikes/S9-quickjs/native/QuickJs.targets",
+    "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
+    "version.props"
+  ],
+  "inputs": "c9136780a48acc990d1947c7cb1d0817eb81dabf87904212f134ee6344fab217",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -287,6 +298,10 @@
       "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
       "src/Galaxy.Base/Galaxy.Base.gsproj"
     ],
+    "test/Fixtures/ToolSurfaceProbe/ToolSurfaceProbe.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
     "test/Fixtures/ZeroTestsFixture/ZeroTestsFixture.gsproj": [],
     "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj": [],
     "test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj": [
@@ -326,6 +341,7 @@
       "src/galaxy-runtime/galaxy-runtime.gsproj",
       "test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj",
       "test/Fixtures/ContainmentFixture/ContainmentFixture.gsproj",
+      "test/Fixtures/ToolSurfaceProbe/ToolSurfaceProbe.gsproj",
       "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
     ],
@@ -443,5 +459,5 @@
     "test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj",
     "test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj"
   ],
-  "version": 1
+  "version": 2
 }

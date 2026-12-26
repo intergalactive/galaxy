@@ -16,7 +16,11 @@ even when the user should not see the thinking text.
   `message_start` and `message_stop`, and resolve deltas against open provider
   block indexes. Block starts must be in ascending index order; gaps are
   allowed. Merge reported usage separately from canonical token arithmetic.
-- Buffer tool input until block stop and use the shared argument checker.
+- Buffer tool input until block stop. After `message_stop`, check every
+  assembled client tool call ID before running the shared argument checker.
+  If any ID is missing or empty, fail the attempt without retry, appending
+  the message, or dispatching siblings. A stream that never finalizes still
+  follows incomplete-stream recovery.
   Keep failed calls in the assistant history with cleared arguments and a
   precomputed tool result; only the separately returned runnable calls can be
   dispatched. A missing or empty tool name with a valid ID becomes

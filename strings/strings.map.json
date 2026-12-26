@@ -479,6 +479,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
+  "S05-034": {
+    "sliceId": "P03.42",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "FinalizedMissingToolIdFailsBeforeAppendOrDispatch"
+  },
   "S06-003": {
     "sliceId": "P08.51",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -671,6 +677,12 @@
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
   },
+  "S16-011": {
+    "sliceId": "P03.81",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "CallbackCannotReenterCreateThatDependsOnItsInitialization"
+  },
   "S16-012": {
     "sliceId": "P02.17",
     "testAssembly": "Galaxy.Sdk.Tests",
@@ -754,6 +766,18 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
+  },
+  "S18-007": {
+    "sliceId": "P03.61",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.UserMessageTemplateTests",
+    "testMethod": "SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy"
+  },
+  "S18-008": {
+    "sliceId": "P03.61",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.UserMessageTemplateTests",
+    "testMethod": "SteeringTruncatesAtFiveHundredUtf16UnitsAndUsesExactCopy"
   },
   "S18-009": {
     "sliceId": "P03.43",

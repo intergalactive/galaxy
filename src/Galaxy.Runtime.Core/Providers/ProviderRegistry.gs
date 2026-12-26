@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Providers
 import Galaxy.Runtime.Core
 import Galaxy.Base.Tokens
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Threading
@@ -25,8 +26,8 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
     internal func ResolveBaseUrl() Uri -> Uri(config.BaseUrl)
 
     internal func ResolveHeaders(target Uri, extras IEnumerable[FetchHeader], defaults []FetchHeader,
-                                 wire []FetchHeader, requestId string) []FetchHeader ->
-        config.BuildHeaders(target, extras, defaults, wire, requestId)
+                                 wire []FetchHeader, requestId string, messagesWire bool) []FetchHeader ->
+        config.BuildHeaders(target, extras, defaults, wire, requestId, messagesWire)
 
     internal func CatalogModel(ordering int32, catalog ModelCatalog, admission NetworkAdmission?) CataloguedProviderModel? ->
         if let model = SessionModel ?? config.DeclaredModelId {
@@ -51,6 +52,8 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
 
 internal sealed class ProviderRegistry : IDisposable {
     internal let TokenCounts SessionTokenCounts = SessionTokenCounts()
+    internal let RejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool] =
+        ConcurrentDictionary[(ProviderKey, string), bool]()
     private let instances Dictionary[ProviderKey, ProviderInstance] = Dictionary[ProviderKey, ProviderInstance]()
     private let ordered ImmutableArray[ProviderInstance]
     private let namedProviders HashSet[string] = HashSet[string](StringComparer.Ordinal)

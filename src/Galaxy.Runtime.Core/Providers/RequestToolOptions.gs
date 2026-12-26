@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -63,6 +64,9 @@ internal shared class RequestToolOptions {
         var config = wire
         if wire.ValueKind != JsonValueKind.Object ||
             (client == ClientKind.Interactions && !wire.TryGetProperty("generation_config", out config)) {
+            throw Unsatisfiable()
+        }
+        if client == ClientKind.Anthropic && ProjectionField.Text(ProjectionField.Member(wire, "thinking"), "type") == "enabled" {
             throw Unsatisfiable()
         }
         if config.ValueKind == JsonValueKind.Object && config.TryGetProperty("tool_choice", out let value) {
@@ -179,7 +183,7 @@ internal shared class RequestToolOptions {
     private func IsDeferred(tool JsonElement) bool ->
         tool.TryGetProperty("defer_loading", out let deferred) && deferred.ValueKind == JsonValueKind.True
 
-    private func Unsatisfiable() ProviderHttpConfigurationException ->
+    internal func Unsatisfiable() ProviderHttpConfigurationException ->
         ProviderHttpConfigurationException(InterfaceStrings.Format(StringKeys.S06_093))
 
     private func IsResponses(client string?) bool -> client is (ClientKind.Responses or ClientKind.WebSocketResponses)

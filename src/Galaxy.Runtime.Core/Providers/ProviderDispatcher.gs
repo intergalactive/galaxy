@@ -65,6 +65,8 @@ internal data class ProviderUserAgent(Version string, ClientName string?, Platfo
 
 internal class ProviderHeaders {
     shared {
+        internal func MessagesOwned(name string) bool -> name.ToLowerInvariant() is ("anthropic-version" or "anthropic-beta")
+
         internal func RuntimeOwnedName(name string, credentialHeader string) string? ->
             if string.Equals(name, credentialHeader, StringComparison.OrdinalIgnoreCase) { credentialHeader }
             else {

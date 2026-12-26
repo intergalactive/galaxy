@@ -835,15 +835,37 @@ public class AnthropicStreamTests {
         Assert.Contains(diagnostic, error.Message)
     }
 
-    @Fact
-    public func MaxTokensWithoutMessageStopDoesNotComplete() {
+    @Theory
+    @InlineData("\"id\":\"t\",")
+    @InlineData("\"id\":\"\",")
+    @InlineData("")
+    public func MaxTokensWithoutMessageStopDoesNotComplete(idField string) {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)
-        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{\"path\":\"test\"}}}")
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\"," +
+            idField + "\"name\":\"read\",\"input\":{\"path\":\"test\"}}}")
         let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
         Assert.Empty(Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}"))
         let error = Assert.Throws[JsonException](func() { let _ = reducer.Finish() })
         Assert.Contains("missing message_stop", error.Message)
+    }
+
+    @Theory
+    @InlineData("{\"path\":\"test\"}", "tool_use")
+    @InlineData(nil, "max_tokens")
+    public func ToolWithIdButNoNameIsRepairable(arguments string?, stop string) {
+        let result = FinishToolInput("{\"type\":\"tool_use\",\"id\":\"t\"}", arguments, stop)
+        let call = Assert.Single(result.Completion.Choices[0].Message.ToolCalls!!)
+        Assert.Equal("t", call.Id)
+        Assert.Equal("invalid_tool_call", call.Input.Name)
+        Assert.Empty(result.RunnableTools)
+        let failure = Assert.Single(result.ToolFailures)
+        Assert.Equal("t", failure.ToolCallId)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", arguments ?? "")}),
+            Assert.IsType[TextContent](failure.Content).Value)
+        Assert.Equal(call.PrecomputedFailure, Assert.IsType[TextContent](failure.Content).Value)
+        Assert.Equal("invalid_tool_call",
+            Assert.Single(result.Completion.Choices[0].Message.ReasoningBlocks!!.OrderedBlocks!!).GetProperty("name").GetString())
     }
 
     @Theory
@@ -936,15 +958,17 @@ public class AnthropicStreamTests {
         return (chunks.AsReadOnly(), reducer.Finish())
     }
 
-    private func FinishToolInput(block string, arguments string) AnthropicStreamResult {
+    private func FinishToolInput(block string, arguments string?, stop string = "tool_use") AnthropicStreamResult {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)
         let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":" + block + "}")
-        let delta = JsonEncodedText.Encode(arguments).ToString()
-        let _ = Event(reducer, "content_block_delta",
-            "{\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" + delta + "\"}}")
+        if arguments != nil {
+            let delta = JsonEncodedText.Encode(arguments).ToString()
+            let _ = Event(reducer, "content_block_delta",
+                "{\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" + delta + "\"}}")
+        }
         let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
-        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"tool_use\"}}")
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"$stop\"}}")
         let _ = Event(reducer, "message_stop", "{}")
         return reducer.Finish()
     }

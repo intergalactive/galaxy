@@ -3,6 +3,7 @@ package Galaxy.Sdk
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
+import System.Text.Json
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -20,8 +21,21 @@ public class GalaxySession {
         TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private var subscribers []SessionSubscription = Array.Empty[SessionSubscription]()
     private var disconnected int32
+    private var creation SessionCreateResult?
 
     public let Id string
+    public prop Capabilities JsonElement? -> OptionalResult(ReadCreation()?.Capabilities)
+    public prop SessionDirectory string? -> ReadCreation()?.SessionDirectory
+    public prop PermissionModeResult JsonElement? -> OptionalResult(ReadCreation()?.PermissionModeResult)
+    public prop SessionConfiguration JsonElement? -> OptionalResult(ReadCreation()?.SessionConfiguration)
+    public prop ModelState SessionCreateModelState? -> ReadCreation()?.ModelState
+
+    private func ReadCreation() SessionCreateResult? -> Interlocked.CompareExchange(ref creation, nil, nil)
+
+    private func OptionalResult(value JsonElement?) JsonElement? ->
+        if value?.ValueKind == JsonValueKind.Undefined { nil } else { value }
+
+    internal func StoreCreation(result SessionCreateResult) { Volatile.Write(ref creation, result) }
 
     internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?) {
         Id = id

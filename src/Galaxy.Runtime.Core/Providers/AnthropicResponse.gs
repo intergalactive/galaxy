@@ -17,6 +17,8 @@ internal data class AnthropicStreamResult(WireResponse JsonElement, Completion C
 
 internal data class AnthropicToolMetadata(Name string, RawArguments string?, ArgumentsTruncated bool)
 
+internal sealed class MissingToolCallIdException : JsonException(InterfaceStrings.Format(StringKeys.S05_034)) {}
+
 internal class AnthropicResponse {
     shared {
         private const SalvagedIds string = "galaxy_salvaged_tool_input_ids"

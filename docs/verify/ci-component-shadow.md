@@ -4,8 +4,8 @@ The [plan](../adr/0125-shadow-affected-component-selection.md) is advisory.
 It does not control any existing CI job. The classification job prints
 a compact summary and uploads `component-shadow-attempt-N` for PRs whose
 verified base already contains the policy. There is intentionally no
-self-approval path during bootstrap. The artifact records the base, head,
-checkout, run, attempt, labels, policy digest, component reasons,
+self-approval path during bootstrap. The artifact records the base, merge base,
+head, checkout, run, attempt, labels, policy digest, component reasons,
 candidate RID/suite inventory, both publish forms where already applicable,
 and expected reports. `ci:full` still takes effect normally; the separate
 counterfactual only measures what the candidate would retain without it.
@@ -17,15 +17,30 @@ On a trusted, clean Linux checkout with the SDK from `global.json`:
 ```bash
 MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate
 git diff -- ci/project-graph.json
+python3 ci/component_shadow.py check-fingerprint
 MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py check
 ```
 
 Stage new graph inputs before regenerating so Git lists them. Review
 reference changes and the non-reference map together. The checked-in
-graph fingerprints tracked project/build inputs; routine source changes
-do not force reevaluation. The RID definition is both a graph input and
-part of the policy digest. The main-push drift check and PR plan run in a
-separate advisory job that product jobs and `gate` do not depend on.
+graph fingerprints declared inputs and tracked repo-local imports
+observed during graph evaluation. Untracked NuGet restore imports are
+not recorded. A changed MSBuild XML document can trigger evaluation at a
+nonstandard path, but unrelated XML files and directories are not
+fingerprinted. The RID definition is both a graph input and part of the
+policy digest.
+
+Graph-affecting MSBuild conditions must depend only on declared graph
+inputs, not on ordinary marker files.
+
+Only `gate` requires the isolated project-graph job. It checks the
+fingerprint on PR and merge-queue checkouts without MSBuild. When a graph
+input or the snapshot changes, it regenerates the graph in memory and
+compares the complete output, including imports and project references.
+Commit `ci/project-graph.json` with the input change. The graph job runs
+in parallel with classification and product jobs; it cannot supply
+selection outputs. Main-push drift checking and PR shadow plans remain
+advisory.
 Platform conditions not faithfully represented by a Linux evaluation,
 native sources, publish inputs outside the reviewed pilot, and unfamiliar
 paths remain full. The ten named test suites are whole-suite candidates;
@@ -46,6 +61,10 @@ PR CI runs within the bound (maximum 100), including red and cancelled runs.
 It compares their **first attempts**, so a successful retry does not erase
 a missed failure. Runs missing their first-attempt plan are reported as
 unclassifiable; expired or unusable timing artifacts cannot qualify.
+An unavailable Git merge base is recorded as `null` and cannot qualify.
+Stale or invalid policy fallbacks with usable identity and catalog remain
+visible as diagnostic rows, but do not contribute to rollout counts or
+component hit rates.
 Check `sample.matching_runs` versus `sample.runs` for window truncation.
 The report uses existing job metadata, timeout annotations and small JSON
 artifacts only. It neither starts CI nor changes selection. Component hit

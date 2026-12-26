@@ -247,6 +247,109 @@ public class AnthropicRequestTests {
             "\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$schema}}}", outbound)
     }
 
+    @Theory
+    @InlineData(false, "")
+    @InlineData(true, ",\"tool_choice\":{\"type\":\"auto\",\"disable_parallel_tool_use\":true}")
+    public func GoldenBodyBuildsOnlyCanonicalClientTools(disableParallel bool, choice string) {
+        let hint = if disableParallel { ",\"parallel_tool_calls\":false" } else { "" }
+        let body = Convert("{\"role\":\"user\",\"content\":\"run\"}", extra:
+            ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"tool_search_tool\",\"description\":\"Find tools\"," +
+            "\"parameters\":{\"type\":\"object\",\"properties\":{}}}}," +
+            "{\"type\":\"custom\",\"custom\":{\"name\":\"edit\",\"description\":\"Edit\",\"format\":{\"type\":\"text\"}}}," +
+            "{\"type\":\"web_search\"}],\"metadata\":{\"user_id\":\"not sent\"},\"temperature\":0.5," +
+            "\"thinking\":{\"type\":\"disabled\"}$hint")
+        let actual = Encoding.UTF8.GetString(ProviderRequestJson.Serialize(body, stream: true, modelVisible: true, messagesWire: true))
+        Assert.Equal("{\"model\":\"fixture\",\"max_tokens\":42,\"messages\":[{\"role\":\"user\",\"content\":" +
+            "[{\"type\":\"text\",\"text\":\"run\"}]}],\"tools\":[{\"name\":\"tool_search_tool\",\"description\":\"Find tools\"," +
+            "\"input_schema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"edit\",\"description\":\"Edit\"," +
+            "\"input_schema\":{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\",\"description\":\"The tool input content\"}}," +
+            "\"required\":[\"input\"]}}]$choice,\"temperature\":0.5,\"thinking\":{\"type\":\"disabled\"},\"stream\":true}", actual)
+        let empty = Convert("", extra: ",\"tools\":[],\"tool_choice\":\"auto\",\"parallel_tool_calls\":false")
+        Assert.False(empty.TryGetProperty("tools", out _))
+        Assert.False(empty.TryGetProperty("tool_choice", out _))
+    }
+
+    @Theory
+    @InlineData("match")
+    @InlineData("stale-text")
+    @InlineData("stale-input")
+    @InlineData("reordered")
+    @InlineData("foreign")
+    public func AssistantReplayRequiresMatchingOrderedContent(mode string) {
+        let signed = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
+        let redacted = "{ \"type\":\"redacted_thinking\", \"data\":\"\\u0062\" }"
+        let text = "{\"type\":\"text\",\"text\":\"reply  \",\"citations\":[]}"
+        let call = "{ \"type\":\"tool_use\", \"id\":\"call_read\", \"name\":\"read\", \"input\":{ \"x\":1 } }"
+        let server = "{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\",\"input\":{}}"
+        let ordered = if mode == "reordered" { "$signed,$call,$text,$redacted,$server" }
+                      else { "$signed,$text,$redacted,$call,$server" }
+        let provider = if mode == "foreign" { "openai-responses" } else { "anthropic-messages" }
+        let content = if mode == "stale-text" { "edited  " } else { "reply  " }
+        let input = if mode == "stale-input" { "2" } else { "1" }
+        let message = "{\"role\":\"assistant\",\"content\": \"$content\",\"reasoning_opaque\":\"foreign-secret\"," +
+            "\"reasoningBlocks\":{\"provider\":\"$provider\",\"blocks\":[$signed,$redacted],\"orderedBlocks\":[$ordered]}," +
+            "\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_read\",\"function\":{\"name\":\"read\"," +
+            "\"arguments\":\"{\\\"x\\\":$input}\"}}]}"
+        let empty = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}]," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
+            "\"thinking\":\"unsigned\"},$signed]}}"
+        let body = Convert("$empty,$message", cache: true)
+        let bytes = ProviderRequestJson.Serialize(body, stream: true, modelVisible: true, messagesWire: true)
+        Assert.DoesNotContain("foreign-secret", Encoding.UTF8.GetString(bytes))
+        let wire = Assert.Single(JsonElement.Parse(bytes).GetProperty("messages").EnumerateArray()).GetProperty("content")
+        if mode == "match" {
+            Assert.Equal("[$ordered]", wire.GetRawText())
+        } else {
+            let trimmed = content.TrimEnd()
+            let leading = if mode == "foreign" { "" } else { "$signed," }
+            Assert.Equal("[$leading{\"type\":\"text\",\"text\":\"$trimmed\"},{\"type\":\"tool_use\",\"id\":\"call_read\"," +
+                "\"name\":\"read\",\"input\":{\"x\":$input}}]", wire.GetRawText())
+        }
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public func MergedAssistantTurnsRebuildWithoutMessageBoundThinking(cache bool, signedFirst bool) {
+        let thinking = "{\"type\":\"thinking\",\"thinking\":\"analysis\",\"signature\":\"sig\"}," +
+            "{\"type\":\"redacted_thinking\",\"data\":\"redacted\"}"
+        let visible = "{\"type\":\"text\",\"text\":\"read next  \"}"
+        let call = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let signed = "{\"role\":\"assistant\",\"content\":\"read next  \"," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[$thinking]," +
+            "\"orderedBlocks\":[$thinking,$visible,$call]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let plain = "{\"role\":\"assistant\",\"content\":\"plain reply\"}"
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let history = if signedFirst { "$signed,$plain,$result" } else { "$plain,$signed,$result" }
+        let turns = Convert(history, cache: cache).GetProperty("messages")
+        Assert.Equal(2, turns.GetArrayLength())
+        let text = "{\"type\":\"text\",\"text\":\"plain reply\"}"
+        let rebuilt = "{\"type\":\"text\",\"text\":\"read next\"},$call"
+        let expected = if signedFirst { "[$rebuilt,$text]" } else { "[$text,$rebuilt]" }
+        Assert.Equal(expected, turns[0].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", turns[1].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+    }
+
+    @Theory
+    @InlineData("null")
+    @InlineData("\"\"")
+    public func ToolOnlyReplayPreservesHostedBlocksWithEmptyOrNullText(content string) {
+        let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\", \"signature\":\"s\\/\" }"
+        let server = "{ \"type\":\"server_tool_use\", \"id\":\"srv_1\", \"name\":\"web_search\", \"input\":{} }"
+        let call = "{ \"type\":\"tool_use\", \"id\":\"call_read\", \"name\":\"read\", \"input\":{} }"
+        let ordered = "$thinking,$server,$call"
+        let message = "{\"role\":\"assistant\",\"content\":$content,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+            "\"blocks\":[$thinking],\"orderedBlocks\":[$ordered]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
+        let body = Convert(message)
+        let bytes = ProviderRequestJson.Serialize(body, stream: true, modelVisible: true, messagesWire: true)
+        let turn = Assert.Single(JsonElement.Parse(bytes).GetProperty("messages").EnumerateArray())
+        Assert.Equal("[$ordered]", turn.GetProperty("content").GetRawText())
+    }
+
     private func Convert(messages string, supports string = "{}", cache bool = false,
                          pdfAllowed bool = true, extra string = "") JsonElement {
         let source = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[$messages]$extra}")

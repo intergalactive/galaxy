@@ -9,14 +9,20 @@ import System.Text.Json.Nodes
 
 internal sealed class SdkSessionConfiguration {
     private let supplied JsonElement
+    private let defaults GalaxyClientOptions?
+    internal let RequestedId string?
     internal let OnEvent Action[SessionEvent]?
 
-    internal init(config SessionConfig) {
+    internal init(config SessionConfig, defaults GalaxyClientOptions? = nil) {
         if config == nil { throw ArgumentNullException(nameof(config)) }
-        let available = config.AvailableTools ??
+        let available = config.AvailableTools
+        if available == nil && defaults?.DefaultAvailableTools == nil {
             throw ArgumentException("Specify a tool policy; an empty list allows no tools.", nameof(SessionConfig.AvailableTools))
+        }
         let model = config.Model
         let provider = config.Provider
+        let providers = config.Providers
+        let models = config.Models
         if provider != nil && string.IsNullOrWhiteSpace(model) {
             throw ArgumentException(InterfaceStrings.Format("SX-017"), "model")
         }
@@ -24,23 +30,57 @@ internal sealed class SdkSessionConfiguration {
             Model: model,
             SessionId: config.WireSessionId,
             Tools: CopyTools(config.Tools),
-            AvailableTools: List[string](available),
+            AvailableTools: if available != nil { List[string](available) } else { nil },
             ExcludedTools: if let excluded = config.ExcludedTools { List[string](excluded) } else { nil },
             SystemMessage: config.SystemMessage?.ToWire(),
             WorkingDirectory: config.WorkingDirectory,
             Streaming: config.Streaming,
             IncludeSubAgentStreamingEvents: config.SubAgentStreamingOverride,
-            Provider: provider?.ToWire() ?? default(JsonElement)
+            Provider: provider?.ToWire() ?? default(JsonElement),
+            Providers: if providers != nil { List[NamedProvider](providers) } else { nil },
+            Models: if models != nil { List[ProviderModel](models) } else { nil },
+            EnableConfigDiscovery: config.EnableConfigDiscovery,
+            EnableEnvironmentContext: config.EnableEnvironmentContext
         }
         supplied = JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams)
+        this.defaults = defaults
+        RequestedId = config.WireSessionId.Value
+        if let client = defaults {
+            if !client.Experimental { RequireStable(UseProviderDefaults(wire) && client.Models != nil) }
+        }
         OnEvent = config.OnEvent
+    }
+
+    private func RequireStable(defaultModels bool) {
+        let fields = List[string]()
+        if let experimental = ContractExperimentalFieldsTable.LookupIncoming("session.create") {
+            for name in experimental {
+                if supplied.TryGetProperty(name, out let _) || (name == "models" && defaultModels) { fields.Add(name) }
+            }
+        }
+        if fields.Count != 0 { throw ExperimentalNotEnabledException("session.create", fields) }
     }
 
     internal func CreateParameters() SessionCreateParams {
         let wire = ReadSupplied()
+        if wire.AvailableTools == nil {
+            if let available = defaults?.DefaultAvailableTools { wire.AvailableTools = List[string](available) }
+        }
+        if UseProviderDefaults(wire) {
+            if let providers = defaults?.Providers { wire.Providers = List[NamedProvider](providers) }
+            if let models = defaults?.Models { wire.Models = List[ProviderModel](models) }
+        }
         wire.IncludeSubAgentStreamingEvents = wire.IncludeSubAgentStreamingEvents ?? true
         wire.EnvValueMode = SdkSessionWire.DirectEnvValueMode
         return wire
+    }
+
+    internal func CreatePayload(id string) JsonElement {
+        let wire = CreateParameters()
+        wire.SessionId = OptionalSessionCreateParamsSessionId(id)
+        RejectBareWildcard(wire.AvailableTools, nameof(SessionConfig.AvailableTools))
+        RejectBareWildcard(wire.ExcludedTools, nameof(SessionConfig.ExcludedTools))
+        return JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams)
     }
 
     // The whole-session provider requires an explicit model even on cold resume.
@@ -57,6 +97,27 @@ internal sealed class SdkSessionConfiguration {
         JsonSerializer.Deserialize(supplied, RpcJsonContext.Default.SessionCreateParams)!!
 
     shared {
+        private func UseProviderDefaults(wire SessionCreateParams) bool ->
+            wire.Provider.ValueKind == JsonValueKind.Undefined && wire.Providers == nil && wire.Models == nil
+
+        internal func SnapshotProviderDefaults(source GalaxyClientOptions, target GalaxyClientOptions) {
+            if source.Providers == nil && source.Models == nil { return }
+            let wire = SessionCreateParams{
+                Providers: if let providers = source.Providers { List[NamedProvider](providers) } else { nil },
+                Models: if let models = source.Models { List[ProviderModel](models) } else { nil }
+            }
+            let copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams),
+                RpcJsonContext.Default.SessionCreateParams)!!
+            target.Providers = copy.Providers
+            target.Models = copy.Models
+        }
+
+        private func RejectBareWildcard(patterns List[string]?, parameter string) {
+            if patterns != nil && patterns.Contains("*") {
+                throw ArgumentException("Use builtin:*, mcp:* or custom:* instead of the bare * tool pattern.", parameter)
+            }
+        }
+
         private func CopyTools(tools IReadOnlyList[JsonElement]?) List[JsonElement]? {
             if tools == nil { return nil }
             let result = List[JsonElement](tools.Count)

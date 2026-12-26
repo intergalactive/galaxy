@@ -2,8 +2,11 @@
 
 `SessionConfig` describes the initial model, optional session ID, tool
 declarations and policy, system message, working directory, event delivery,
-and optional whole-session provider. `AvailableTools` must be supplied;
-an empty list explicitly allows no tools. `ExcludedTools` takes precedence
+and optional whole-session provider. Set `AvailableTools` on the session or
+`DefaultAvailableTools` on the client; an empty list explicitly allows no tools.
+Use `ToolSet` to add source-qualified patterns, or write the strings directly:
+`builtin:*`, `mcp:*`, and `custom:*` are supported, but bare `*` is not.
+`ExcludedTools` takes precedence
 over the allowlist. `Tools` contains JSON objects in the runtime's tool
 declaration format.
 
@@ -23,5 +26,14 @@ does not contact the endpoint or run the command. Provider support depends
 on the runtime. Treat credentials in session configuration as secrets; do
 not log or persist them.
 
-These options prepare the request and the in-memory snapshot; they do not
-start a session by themselves.
+Pass the configuration to `GalaxyClient.CreateSessionAsync` to start the
+client if needed and create the session. If no ID was provided, the SDK
+generates one before sending the request. The SDK subscribes `OnEvent`
+before the request so it can receive `session.start` immediately.
+
+The returned `GalaxySession` exposes the runtime's capabilities, effective
+session configuration, permission-mode result, model state, and optional
+`SessionDirectory`. The session directory is a state location, not the
+working directory. Named providers and models may be set on the client as
+defaults; setting `Provider`, `Providers`, or `Models` on the session
+suppresses both defaults.

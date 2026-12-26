@@ -30,6 +30,7 @@ internal class SdkRpcRequests {
     private let childExited Func[bool]?
     private let describeWriteLoss Func[Exception, Exception]?
     private let recordWriteLoss Action[Exception]?
+    private let initialization SdkSessionInitialization?
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
@@ -48,7 +49,8 @@ internal class SdkRpcRequests {
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
                   beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
                   childExited Func[bool]? = nil, clock TimeProvider? = nil,
-                  describeWriteLoss Func[Exception, Exception]? = nil, recordWriteLoss Action[Exception]? = nil) {
+                  describeWriteLoss Func[Exception, Exception]? = nil, recordWriteLoss Action[Exception]? = nil,
+                  initialization SdkSessionInitialization? = nil) {
         this.transport = transport
         this.clock = clock ?? TimeProvider.System
         this.serializeRequest = serializeRequest
@@ -62,6 +64,7 @@ internal class SdkRpcRequests {
         this.childExited = childExited
         this.describeWriteLoss = describeWriteLoss
         this.recordWriteLoss = recordWriteLoss
+        this.initialization = initialization
         Termination = termination.Task
     }
 
@@ -225,7 +228,13 @@ internal class SdkRpcRequests {
                 else { remaining.Add(call) }
             }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
-            for callback in activeCallbacks { callback.Abandon() }
+            for callback in activeCallbacks {
+                callback.Context?.Dispose()
+                callback.Abandon()
+            }
+            for write in outgoing {
+                if let reply = write as CallbackWrite { reply.Context?.Dispose() }
+            }
             pending.Clear()
             callbacks.Clear()
             outgoing.Clear()
@@ -282,6 +291,7 @@ internal class SdkRpcRequests {
             }
             var frame ReadOnlyMemory[uint8]
             var request SdkRequestWrite? = nil
+            using let callbackContext = if let reply = work as CallbackWrite { reply.Context } else { nil }
             switch work {
                 case outbound is RequestWrite {
                     if !TryPrepareRequest(outbound.Work, out frame) { continue }
@@ -520,7 +530,7 @@ internal class SdkRpcRequests {
         var call SdkInboundCall
         lock gate {
             if closed != nil || callbacks.ContainsKey(key) { return }
-            call = SdkInboundCall(key, id, method, FinishCallback)
+            call = SdkInboundCall(key, id, method, FinishCallback, initialization?.CaptureCallback(payload))
             callbacks.Add(key, call)
         }
         call.Start(dispatch, payload, TryClaimCallbackStart, scheduleCallback, timing)
@@ -537,7 +547,7 @@ internal class SdkRpcRequests {
         lock gate {
             if callbacks.TryGetValue(call.Key, out let active) && Object.ReferenceEquals(call, active) {
                 let _ = callbacks.Remove(call.Key)
-                let _ = Enqueue(CallbackWrite(reply))
+                let _ = Enqueue(CallbackWrite(reply, call.Context))
             }
         }
     }
@@ -549,7 +559,8 @@ internal class SdkRpcRequests {
             call = active
             let _ = callbacks.Remove(key)
             call.Abandon()
-            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled()))))
+            let reply = SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled()))
+            let _ = Enqueue(CallbackWrite(reply, call.Context))
         }
         call.SignalCancellation()
     }
@@ -631,7 +642,7 @@ internal enum SdkIncomingEnvelope {
 
 internal enum SdkWireWrite {
     RequestWrite(Work SdkRequestWrite);
-    CallbackWrite(Reply SdkCallbackReply);
+    CallbackWrite(Reply SdkCallbackReply, Context SdkSessionInitialization.CallbackContext?);
     ParseErrorWrite;
     InvalidRequestWrite
 }

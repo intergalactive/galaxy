@@ -1,6 +1,10 @@
 package Galaxy.Sdk
 
+import Galaxy.Contracts
+import System
 import System.Collections.Generic
+import System.Threading
+import System.Threading.Tasks
 
 public class GalaxyClientOptions {
     public prop DataDirectory string?
@@ -12,6 +16,10 @@ public class GalaxyClientOptions {
     public prop SessionIdleTimeoutSeconds int32?
     public prop RuntimeMemoryLimitBytes int64?
     public prop Experimental bool
+    public prop DefaultAvailableTools IReadOnlyList[string]?
+    public prop Providers IReadOnlyList[NamedProvider]?
+    public prop Models IReadOnlyList[ProviderModel]?
+    public prop OnListModels Func[CancellationToken, Task[ModelsListResult]]?
     public prop Testing GalaxyTestingOptions?
     public prop Connection RuntimeConnection?
     public prop WorkingDirectory string?

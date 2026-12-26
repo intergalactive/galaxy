@@ -13,6 +13,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class SdkClientConnection {
+    internal let Models SdkModelsList = SdkModelsList()
     private let child ISdkStdioChild?
     private let connectionToken string?
     private let clock TimeProvider
@@ -72,7 +73,8 @@ internal class SdkClientConnection {
 
     internal func AttachRpc(framing RuntimeFraming, logger ILogger?,
                             dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?],
-                            notify Action[string, JsonElement?], recordWriteLoss Action[Exception]) {
+                            notify Action[string, JsonElement?], recordWriteLoss Action[Exception],
+                            initialization SdkSessionInitialization? = nil) {
         let network = socket == nil ? nil : NetworkStream(socket, ownsSocket: false)
         if network == nil { stdioOutput = SdkStartupOutput(child!!.Output, connectionToken) }
         let source Stream = network == nil ? stdioOutput!! : network
@@ -81,7 +83,7 @@ internal class SdkClientConnection {
         let requests = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
             dispatch, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock,
-            describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss)
+            describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss, initialization: initialization)
         let _ = Interlocked.Exchange(ref rpc, requests)
         if Exit.Status == TaskStatus.RanToCompletion { requests.SuppressWrites() }
         engine = RunEngineAsync(input, output)

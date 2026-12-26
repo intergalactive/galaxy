@@ -39,6 +39,8 @@ internal class ClientConfiguration {
                 SessionIdleTimeoutSeconds: source.SessionIdleTimeoutSeconds,
                 RuntimeMemoryLimitBytes: source.RuntimeMemoryLimitBytes,
                 Experimental: source.Experimental,
+                DefaultAvailableTools: OptionCollections.CopyList(source.DefaultAvailableTools),
+                OnListModels: source.OnListModels,
                 Testing: if testing == nil { nil } else {
                     GalaxyTestingOptions{Replay: if replay == nil { nil } else {
                         GalaxyReplayOptions{File: replay.File, Mode: replay.Mode}
@@ -50,6 +52,7 @@ internal class ClientConfiguration {
                 IntegrationName: source.IntegrationName,
                 IntegrationVersion: source.IntegrationVersion
             }
+            SdkSessionConfiguration.SnapshotProviderDefaults(source, snapshot)
             let problems = List[string]()
             ValidateLaunchOptions(snapshot, connection.OwnsRuntime, problems)
             ValidateTesting(snapshot.Testing, connection, problems)

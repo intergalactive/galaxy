@@ -1,0 +1,40 @@
+name: Scheduled report watchdog
+
+on:
+  workflow_run:
+    workflows: [Product CI nightly, Toolchain checks, Benchmarks]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  reconcile:
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ github.event.workflow_run.name == 'Benchmarks' && 'scheduled-failure-benchmarks' || github.event.workflow_run.name == 'Toolchain checks' && 'scheduled-failure-toolchain-checks' || 'scheduled-failure-product-nightly' }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Never check out the source run's SHA in this privileged workflow.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retry missing or failed scheduled reporting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 ci/report_scheduled_failure.py --reconcile "$SOURCE_RUN_ID" --source-attempt "$SOURCE_ATTEMPT"

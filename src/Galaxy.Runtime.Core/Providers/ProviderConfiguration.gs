@@ -109,13 +109,25 @@ internal sealed class ProviderConfiguration : IDisposable {
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }
 
-    internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
+    internal func CatalogNamedModel(key ProviderKey, row NamedModelRow, ordering int32, catalog ModelCatalog,
+                                    admission NetworkAdmission?) CataloguedProviderModel {
+        let identity = ModelIdentity.Resolve(key.Id, row.Id, row.ModelId, row.WireModel) with { Provider = key }
+        return ModelCatalogSynthesis.Create(identity, row.Id, key.Id, ordering, Type, HostedVendor, Origin,
+            subagentOnly: catalog.IsSubagentOnly(row.Id, row.ModelId, Type), name: row.Name,
+            namedLimits: row.Limits, declaredCapabilities: row.Capabilities, tier: row.Tier,
+            prices: row.Prices, metadata: row.Metadata, modelFamily: modelFamily, sourceCatalog: catalog,
+            unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil },
+            contextProfile: row.ContextProfile, systemMessage: row.SystemMessage)
+    }
+
+    internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?,
+                                row NamedModelRow? = nil) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
-            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
+            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: row?.Capabilities ?? modelCapabilities)
 
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
-                                 sourceProviderType Func[string, string?]) HistoryPreparationOptions {
-        let declaration = ReasoningPolicy.Capability(modelCapabilities, "vision")
+                                 sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {
+        let declaration = ReasoningPolicy.Capability(row?.Capabilities ?? modelCapabilities, "vision")
         let vision = switch declaration.ValueKind {
             case JsonValueKind.True: true
             case JsonValueKind.False: false

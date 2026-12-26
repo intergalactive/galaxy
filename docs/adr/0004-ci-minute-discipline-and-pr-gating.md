@@ -119,3 +119,13 @@ Intel Mac target. Spike scopes are subsets of the seven-RID matrix; `unix`
 still includes Apple Silicon. Pinned nightly benchmarks run on Linux and
 Windows x64; hosted Apple Silicon benchmarks remain advisory. The required
 `gate` is unchanged.
+
+## Update (2026-12-25)
+
+Initial CI runs still cancel superseded work within the same PR. Stack
+updates can deliver two `pull_request` runs for the same head
+([example](https://github.com/intergalactive/galaxy/actions/runs/51873007513)).
+A manual retry uses a group scoped to its run ID and attempt, so it cannot
+cancel a sibling run or the first run for a newer revision. Retry only one
+run for the current head, after its active checks have finished. The
+required `gate` and non-PR concurrency are unchanged.

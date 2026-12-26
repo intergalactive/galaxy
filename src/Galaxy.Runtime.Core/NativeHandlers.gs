@@ -53,6 +53,10 @@ public sealed class NativeHandlerRegistry {
         Add(method, NativeHandler(NativeHandlerKind.Session, (_, session, args, token) -> body.Invoke(session!!.MirroredState, args, token)))
     }
 
+    internal func RegisterSessionWithScope(method string, body Func[SessionScope, JsonElement, CancellationToken, Task[JsonElement]]) {
+        Add(method, NativeHandler(NativeHandlerKind.Session, (_, session, args, token) -> body.Invoke(session!!, args, token)))
+    }
+
     public func RegisterSessionWithContext(method string,
             body Func[JsonElement, LocalSessionContext, JsonElement, CancellationToken, Task[JsonElement]]) {
         ArgumentNullException.ThrowIfNull(body)

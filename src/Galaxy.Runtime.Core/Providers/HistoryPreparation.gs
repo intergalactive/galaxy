@@ -25,26 +25,30 @@ internal shared class HistoryPreparation {
     }
 
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
-                                 options HistoryPreparationOptions) JsonElement {
+                                 options HistoryPreparationOptions, publishedPrompt string? = nil) JsonElement {
         if body.ValueKind != JsonValueKind.Object { return body }
         let hasMessages = body.TryGetProperty("messages", out _)
-        if !hasMessages && conversation == nil && !body.TryGetProperty("tools", out _) { return body }
+        if !hasMessages && conversation == nil && publishedPrompt == nil && !body.TryGetProperty("tools", out _) { return body }
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()
         for field in body.EnumerateObject() {
             writer.WritePropertyName(field.Name)
-            if field.NameEquals("messages") && field.Value.ValueKind == JsonValueKind.Array {
+            if field.NameEquals("messages") && (field.Value.ValueKind == JsonValueKind.Array || publishedPrompt != nil) {
                 let messages = ImmutableList.CreateBuilder[CanonicalMessage]()
-                for message in field.Value.EnumerateArray() { messages.Add(CanonicalMessageJson.Read(message)) }
+                if publishedPrompt != nil { messages.Add(CanonicalMessage(MessageRole.System, TextContent(publishedPrompt))) }
+                if field.Value.ValueKind == JsonValueKind.Array {
+                    for message in field.Value.EnumerateArray() { messages.Add(CanonicalMessageJson.Read(message)) }
+                }
                 WriteMessages(writer, messages.ToImmutable(), options)
             } else if field.NameEquals("tools") && field.Value.ValueKind == JsonValueKind.Array {
                 WriteTools(writer, field.Value, options.Wire)
             } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
         }
-        if !hasMessages && conversation != nil {
+        if !hasMessages && (conversation != nil || publishedPrompt != nil) {
             writer.WritePropertyName("messages")
-            conversation.WriteModelMessages(writer, options: options)
+            if conversation != nil { conversation.WriteModelMessages(writer, options: options) }
+            else { WriteMessages(writer, ImmutableList.Create(CanonicalMessage(MessageRole.System, TextContent(publishedPrompt!!))), options) }
         }
         writer.WriteEndObject()
         writer.Flush()

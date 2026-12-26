@@ -25,6 +25,7 @@ internal class SessionEventCore : IDisposable {
         private let noPaths JsonElement = JsonElement.Parse("[]")
     }
     private let key RegistryKey
+    internal prop SessionId string -> key.Id
     private let writeLock RecursiveReadWriteLock
     private let publicationLock object = Object()
     private let stateLock object = Object()
@@ -121,6 +122,8 @@ internal class SessionEventCore : IDisposable {
 
     internal sealed class RunConversation(core SessionEventCore) : IDisposable {
         private var closed bool
+
+        internal prop MessageCount int32 -> core.ReadConversation().ChatMessages.Count
 
         internal func AddRetained(message CanonicalMessage) {
             core.RejectListenerReentry()

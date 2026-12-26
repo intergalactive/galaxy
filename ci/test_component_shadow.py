@@ -12,14 +12,18 @@ from unittest.mock import patch
 from checkpoint_p02 import RIDS
 from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, collect_attempt,
                                       compare, recent_evidence, summarize)
-from component_shadow import (GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, RID_DEFINITION, ROOT,
+from component_shadow import (GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, PROMPT_COVERAGE,
+                              PROMPT_RID_REASON, PROMPT_SPEC_TABLE, RID_DEFINITION, ROOT,
                               candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
-                              graph_changed, main, plan, platform_risk, recorded_imports)
+                              graph_changed, main, plan, platform_risk, prompt_inputs_safe, prompt_omissions,
+                              recorded_imports)
 
 
 GRAPH = json.loads((ROOT / "ci/project-graph.json").read_text())
 POLICY = json.loads((ROOT / "ci/component-map.json").read_text())
 SDK_ERROR = "src/Galaxy.Sdk/Errors/GalaxyErrors.gs"
+PROMPT_ASSEMBLER = "src/Galaxy.Runtime.Core/Prompts/SystemPromptAssembler.gs"
+PROMPT_TEST = "test/Galaxy.Base.Tests/SystemPromptAssemblerTests.gs"
 
 
 def fixture_git(root, *args):
@@ -262,6 +266,90 @@ class GraphFreshnessTests(unittest.TestCase):
             self.assertEqual(before, fingerprint(root, evaluated))
 
 
+class PromptRidShadowTests(unittest.TestCase):
+    def test_changes_keep_every_suite_and_verify_wire_without_changing_deployed_rids(self):
+        paths = POLICY["prompt-rid-pilot"]
+        deployed = existing_coverage(paths, [], lambda _: False)
+        selected = candidate(GRAPH, POLICY, paths, [], lambda _: False,
+                             prompt_safe=lambda files: prompt_inputs_safe(ROOT, "HEAD", "HEAD", files))
+        self.assertEqual(PROMPT_RID_REASON, selected["reason"])
+        self.assertEqual(list(RIDS), deployed["rids"])
+        self.assertEqual(["linux-x64", "linux-musl-arm64", "win-x64"], selected["rids"])
+        self.assertEqual(selected["catalog_suites"], selected["suites"])
+        self.assertEqual("full", selected["compile"])
+        self.assertTrue(selected["wire"])
+        self.assertIn("junit-conformance-wire", selected["reports"])
+        self.assertEqual({"rids": ["linux-arm64", "linux-musl-x64", "osx-arm64", "win-arm64"],
+                          "publish": {"osx-arm64": ["aot", "r2r"]}}, prompt_omissions(deployed, selected))
+
+    def test_risk_guard_and_existing_label_controls_still_apply(self):
+        def select(paths, labels=(), safe=True):
+            return candidate(GRAPH, POLICY, paths, labels, lambda _: False, prompt_safe=lambda _: safe)
+
+        for additions, labels, safe in (
+            ([], ["ci:full"], True),
+            ([], [], False),
+            (["src/Galaxy.Runtime.Core/Prompts/NewPrompt.gs"], [], True),
+            (["src/Galaxy.Runtime.Core/Hosting/LifecycleEffects.gs"], [], True),
+            (["conformance/spec-tables/other.json"], [], True),
+        ):
+            with self.subTest(additions=additions, labels=labels, safe=safe):
+                self.assertEqual(list(RIDS), select([PROMPT_ASSEMBLER, *additions], labels, safe)["rids"])
+        self.assertEqual(["linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64"],
+                         select([PROMPT_ASSEMBLER], ["ci:osx-arm64"])["rids"])
+
+    def test_platform_metadata_and_renames_are_checked_in_real_git_blobs(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            paths = [PROMPT_ASSEMBLER, PROMPT_TEST, PROMPT_COVERAGE, PROMPT_SPEC_TABLE]
+            for path in paths:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes((ROOT / path).read_bytes())
+            base = fixture_commit(root)
+            self.assertTrue(prompt_inputs_safe(root, base, base, paths))
+            test = root / PROMPT_TEST
+            original = test.read_text()
+            test.write_text(original + "\nlet native = OperatingSystem.IsWindows()\n")
+            risk = fixture_commit(root)
+            self.assertFalse(prompt_inputs_safe(root, base, risk, paths))
+            self.assertFalse(prompt_inputs_safe(root, risk, base, paths))
+            test.write_text(original)
+            coverage = (root / PROMPT_COVERAGE).read_text()
+            (root / PROMPT_COVERAGE).write_text(coverage.replace("SystemPromptAssemblerTests", "ForeignTests"))
+            (root / PROMPT_SPEC_TABLE).write_text(
+                (root / PROMPT_SPEC_TABLE).read_text().replace("SystemPromptAssemblerTests", "ForeignTests"))
+            self.assertFalse(prompt_inputs_safe(root, base, fixture_commit(root), paths))
+            (root / PROMPT_ASSEMBLER).unlink()
+            self.assertFalse(prompt_inputs_safe(root, base, fixture_commit(root), [PROMPT_ASSEMBLER]))
+
+    def test_artifact_records_omissions_separately_from_full_label_plan(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            for path in (*DIGEST_INPUTS, PROMPT_ASSEMBLER):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes((ROOT / path).read_bytes())
+            fixture_commit(root)
+            (root / PROJECT_GRAPH).write_text(json.dumps({**GRAPH, "inputs": fingerprint(root), "imports": []}))
+            base = fixture_commit(root)
+            assembler = root / PROMPT_ASSEMBLER
+            assembler.write_text(assembler.read_text() + "\n")
+            head = fixture_commit(root)
+            fixture_git(root, "checkout", "--quiet", "--detach", base)
+            with patch("component_shadow.ROOT", root):
+                ordinary = plan(root, base, head, head, "pull_request", [])
+                forced = plan(root, base, head, head, "pull_request", ["ci:full"])
+            self.assertEqual(PROMPT_RID_REASON, ordinary["reason"])
+            self.assertEqual(list(RIDS), forced["rids"])
+            self.assertNotIn("would_skip", forced)
+            self.assertEqual(ordinary["would_skip"], forced["would_skip_without_full_label"])
+            self.assertEqual(ordinary["rids"], forced["without_full_label"]["rids"])
+            self.assertEqual({"osx-arm64": ["aot", "r2r"]}, ordinary["would_skip"]["publish"])
+
+
 class WorkflowIsolationTests(unittest.TestCase):
     def test_only_gate_requires_the_isolated_graph_job(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -349,6 +437,23 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(0, cohort["qualifying_full_prs"])
         with self.assertRaisesRegex(ValueError, "stale-graph: missing usable plan identity"):
             compare(run, 1, {**stale, "merge_base": None}, jobs, reports)
+
+    def test_rid_only_prompt_plan_qualifies_and_detects_failure_on_omitted_rid(self):
+        run, plan, jobs, reports = self.fixture()
+        other = compare(run, 1, plan, jobs, reports)
+        plan.update(reason=PROMPT_RID_REASON, suites=plan["catalog_suites"])
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([], row["omissions"]["suites"])
+        stats = summarize([plan, plan], [row, {**other, "pr": 11}])["per_policy"][plan["policy"]]
+        self.assertEqual(2, stats["qualifying_full_prs"])
+        self.assertEqual(1, stats["by_candidate"][PROMPT_RID_REASON]["qualifying_full_prs"])
+        run["conclusion"] = "failure"
+        jobs[-2]["conclusion"] = "failure"
+        failure = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([f"{RIDS[-1]}: failure"], failure["missed"])
+        stats = summarize([plan], [failure])
+        self.assertEqual(1, stats["missed_failures"])
+        self.assertEqual(1, stats["per_policy"][plan["policy"]]["by_candidate"][PROMPT_RID_REASON]["missed_failures"])
 
     def test_automatic_sampling_reads_original_failed_attempt_and_preserves_gaps(self):
         run, plan, jobs, reports = self.fixture()

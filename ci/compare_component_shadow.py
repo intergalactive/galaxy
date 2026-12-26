@@ -256,20 +256,31 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
 
 
 def summarize(plans, rows):
-    cohorts = defaultdict(lambda: {"hits": Counter(), "selected": Counter(), "qualifying": set(),
-                                   "missed": 0, "retry_missed": 0})
+    def totals():
+        return {"qualifying": set(), "missed": 0, "retry_missed": 0}
+
+    def rollout(values):
+        return {"qualifying_full_prs": len(values["qualifying"]), "missed_failures": values["missed"],
+                "retry_missed_failures": values["retry_missed"]}
+
+    cohorts = defaultdict(lambda: {**totals(), "hits": Counter(), "selected": Counter(),
+                                   "by_candidate": defaultdict(totals)})
     for plan, row in zip(plans, rows):
         cohort = cohorts[row["policy"]]
         if row["reason"] in UNUSABLE_POLICIES:
             continue
+        candidate = cohort["by_candidate"][row["reason"]]
         if row["attempt"] != 1:
             cohort["retry_missed"] += len(row["missed"])
+            candidate["retry_missed"] += len(row["missed"])
             continue
         cohort["missed"] += len(row["missed"])
+        candidate["missed"] += len(row["missed"])
         if not row["full_matrix"] or row["conclusion"] not in ("success", "failure"):
             continue
         if not row["gaps"] and any(row["omissions"].values()):
             cohort["qualifying"].add(row["pr"])
+            candidate["qualifying"].add(row["pr"])
         components = plan.get("without_full_label", plan)["components"]
         cohort["hits"].update(components.keys())
         cohort["selected"].update(name for name, why in components.items() if why != "outside-closure")
@@ -277,8 +288,9 @@ def summarize(plans, rows):
         "missed_failures": sum(cohort["missed"] for cohort in cohorts.values()),
         "retry_missed_failures": sum(cohort["retry_missed"] for cohort in cohorts.values()),
         "per_policy": {
-            digest: {"qualifying_full_prs": len(cohort["qualifying"]), "missed_failures": cohort["missed"],
-                     "retry_missed_failures": cohort["retry_missed"],
+            digest: {**rollout(cohort),
+                     "by_candidate": {name: rollout(candidate) for name, candidate in
+                                      sorted(cohort["by_candidate"].items())},
                      "component_hits": {name: {"selected": cohort["selected"][name],
                                                "full_samples": cohort["hits"][name],
                                                "selection_rate": round(cohort["selected"][name] / cohort["hits"][name], 4)}

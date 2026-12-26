@@ -64,3 +64,14 @@ classifier's runner or delays product job startup. The shadow planner
 still reads only verified base policy. Fallback artifacts retain the
 PR's Git identity when available so the report can show why they did not
 qualify.
+
+### Managed prompt RID-only shadow pilot
+
+Evaluate a separate exact-file prompt allowlist in shadow mode before
+widening the deployed policy. It keeps complete compilation and all
+suites on each candidate RID. Unknown inputs, platform changes, and
+unreviewed companions remain full. Keep both publish forms on retained
+publish RIDs and leave Wire selection unchanged. The
+[runbook](../verify/ci-component-shadow.md#managed-prompt-rid-pilot)
+describes the resulting artifacts. No settings, runner allocation, or
+required evidence change. The validation threshold above still applies.

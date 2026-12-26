@@ -1540,6 +1540,8 @@ public class ProviderDispatchTests {
         Assert.Equal(3, attempts.Count)
         Assert.Equal(attempts[0].CallId, attempts[1].CallId)
         Assert.NotEqual(attempts[0].CallId, attempts[2].CallId)
+        Assert.Equal[string]([]string{"conversation-user", "conversation-user", "conversation-agent"},
+            attempts.Select(attempt -> attempt.InteractionType))
         Assert.Equal(3, attempts.Select(a -> a.CorrelationId).Distinct(StringComparer.Ordinal).Count())
         Assert.Equal(3, attempts.Select(a -> a.RequestId).Distinct(StringComparer.Ordinal).Count())
         for i in Enumerable.Range(0, 3) {
@@ -2184,6 +2186,131 @@ public class ProviderDispatchTests {
         } else { Assert.Equal(1, handler.Attempts) }
     }
 
+    @Theory
+    @InlineData("reported")
+    @InlineData("unreported")
+    @InlineData("empty-500")
+    @InlineData("body-500")
+    @InlineData("cancelled")
+    @InlineData("redacted")
+    @InlineData("undecodable-finish")
+    public async func UsageFollowsDeltasAndRequiresAResponseBody(mode string) Task {
+        let failed = mode is ("empty-500" or "body-500" or "cancelled" or "undecodable-finish")
+        var body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        body = body.Replace("\"input_tokens\":11,\"output_tokens\":1",
+            "\"input_tokens\":11,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3", StringComparison.Ordinal)
+            .Replace("\"output_tokens\":4,\"input_tokens\":null", "\"output_tokens\":0", StringComparison.Ordinal)
+        if mode == "unreported" {
+            body = body.Replace(",\"usage\":{\"input_tokens\":11,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3}",
+                "", StringComparison.Ordinal).Replace(",\"usage\":{\"output_tokens\":0}", "", StringComparison.Ordinal)
+        }
+        if mode == "cancelled" {
+            body = body.Substring(0, body.IndexOf("event: message_delta", StringComparison.Ordinal))
+                .Replace("\"content\":[],\"usage\":", "\"content\":[],\"stop_reason\":\"\\uD800\",\"usage\":", StringComparison.Ordinal)
+        }
+        if mode == "undecodable-finish" {
+            body = body.Substring(0, body.IndexOf("event: message_stop", StringComparison.Ordinal))
+                .Replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"\\uD800\"", StringComparison.Ordinal)
+        }
+        let content = if mode == "empty-500" { "" } else if mode == "body-500" { "{}" } else { body }
+        let status = if mode is ("empty-500" or "body-500") { HttpStatusCode.InternalServerError } else { HttpStatusCode.OK }
+        let responseContent Func[HttpContent] = () -> {
+            if mode == "cancelled" {
+                let stream = StreamContent(EndlessPipe(Encoding.UTF8.GetBytes(content), (_ bool) -> {}))
+                stream.Headers.ContentType = MediaTypeHeaderValue("text/event-stream")
+                return stream
+            }
+            return StringContent(content, Encoding.UTF8, "text/event-stream")
+        }
+        let handler = CaptureHandler(status: status, responseRequestId: "provider-request", responseContent: responseContent)
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        let redaction = RedactionFilter(clock)
+        using let secret = if mode == "redacted" { redaction.Register("messages") } else { nil }
+        using let events = SessionEventCore(RegistryKey.Issue("usage"), RecursiveReadWriteLock.CreateSessionLock(clock), clock,
+            () -> true, redaction: redaction)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let order = List[string]()
+        let answers = List[RecordedSessionEvent]()
+        using let listener = events.Listen(record -> {
+            if record.Type is ("assistant.usage" or "assistant.message") {
+                answers.Add(record)
+                order.Add(record.Type)
+            }
+        })
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false),
+            OnChunk: (chunk StreamingChunk) -> {
+                if !string.IsNullOrEmpty(chunk.Content) {
+                    order.Add("delta")
+                    if mode == "cancelled" { run.RequestCancellation() }
+                }
+                return ValueTask.CompletedTask
+            })
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(10))
+        if failed {
+            let failure = Assert.IsType[RunResult.Failed](result).Failure
+            if mode == "cancelled" { Assert.IsType[FailedRun.AbortedRun](failure) }
+            if mode == "undecodable-finish" {
+                Assert.Equal("incomplete_stream", Assert.IsType[AttemptOutcome.NonRetryableError](failure.LastAttempt).ResultClass)
+            }
+        } else { Assert.IsType[RunResult.Completed](result) }
+        Assert.Single(handler.Requests)
+        Assert.False(handler.Requests[0].Headers.ContainsKey("x-interaction-type"))
+        if mode == "empty-500" {
+            Assert.Empty(order)
+            return
+        }
+        if mode == "body-500" { Assert.Equal[string]([]string{"assistant.usage"}, order) }
+        else if mode == "cancelled" {
+            Assert.Equal("delta", order[0])
+            Assert.Equal("assistant.usage", order[order.Count - 1])
+            Assert.DoesNotContain("assistant.message", order)
+        } else if mode == "undecodable-finish" { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage"}, order) }
+        else { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage", "assistant.message"}, order) }
+        let usage = Assert.Single(answers.Where(record -> record.Type == "assistant.usage"))
+        Assert.True(usage.Ephemeral)
+        Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "assistant.usage")
+        let data = usage.Snapshot().Data
+        Assert.Equal("provider-request", data.GetProperty("providerCallId").GetString())
+        Assert.Equal("conversation-user", data.GetProperty("interactionType").GetString())
+        if mode == "redacted" {
+            Assert.False(data.TryGetProperty("apiEndpoint", out _))
+            Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
+        } else { Assert.Equal("/v1/messages", data.GetProperty("apiEndpoint").GetString()) }
+        if mode is ("cancelled" or "undecodable-finish") { Assert.False(data.TryGetProperty("finishReason", out _)) }
+        Assert.False(data.TryGetProperty("timings", out _))
+        Assert.False(data.TryGetProperty("reasoningTokens", out _))
+        if mode is ("reported" or "redacted" or "cancelled" or "undecodable-finish") {
+            Assert.Equal(16L, data.GetProperty("inputTokens").GetInt64())
+            Assert.Equal(2L, data.GetProperty("cacheReadTokens").GetInt64())
+            Assert.Equal(3L, data.GetProperty("cacheWriteTokens").GetInt64())
+        } else {
+            for name in []string{"inputTokens", "cacheReadTokens", "cacheWriteTokens"} {
+                Assert.False(data.TryGetProperty(name, out _))
+            }
+        }
+        if mode is ("reported" or "redacted" or "undecodable-finish") { Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64()) }
+        else { Assert.False(data.TryGetProperty("outputTokens", out _)) }
+        if !failed {
+            Assert.Equal(data.GetProperty("apiCallId").GetString(), answers[1].Snapshot().Data.GetProperty("apiCallId").GetString())
+        }
+    }
+
+    @Fact
+    public func InteractionHeaderIsRuntimeOwnedAndCopilotOnly() {
+        let headers = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
+        headers["x-interaction-type"] = FetchHeader("x-interaction-type", "forged")
+        Assert.Equal("X-Interaction-Type", ProviderHeaders.RuntimeOwnedName("x-interaction-type", "Authorization"))
+        ProviderHeaders.ApplyInteractionType(headers, ProviderType.GitHubCopilot, "conversation-subagent")
+        Assert.Equal("conversation-subagent", headers["X-Interaction-Type"].Value)
+        ProviderHeaders.ApplyInteractionType(headers, ProviderType.Anthropic, "conversation-user")
+        Assert.Empty(headers)
+    }
+
     @Fact
     public async func AbortDuringAssistantPublicationDoesNotHandOffRunnableTools() Task {
         let body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "thinking-tool.sse"))
@@ -2356,7 +2483,7 @@ public class ProviderDispatchTests {
         Assert.Empty(events.ReadConversation().ChatMessages)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
-        Assert.Equal[string]([]string{"assistant.turn_start", "model.call_failure", "assistant.turn_end"}, reported)
+        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.usage", "model.call_failure", "assistant.turn_end"}, reported)
     }
 
     @Theory

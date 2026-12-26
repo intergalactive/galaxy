@@ -542,7 +542,11 @@ internal class SessionEventCore : IDisposable {
             if matcher != nil {
                 let original = envelope.Data
                 let redacted = redaction!!.RedactJsonValues(original, matcher, if prompt != nil { "role" } else { nil })
-                envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
+                envelope.Data = switch input.Type {
+                    case "assistant.message": AnthropicResponse.KeepSafeReplay(original, redacted)
+                    case "assistant.usage": ModelUsageObservation.OmitRedactedEnums(original, redacted)
+                    default: redacted
+                }
             }
             if matcher != nil || prompt != nil { EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data") }
             return Prepared(input, envelope, controls)

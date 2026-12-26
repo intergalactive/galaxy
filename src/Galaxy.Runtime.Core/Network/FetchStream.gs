@@ -18,6 +18,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     internal prop Location Uri? -> response.Headers.Location
     internal prop HasContentEncoding bool -> response.Content.Headers.NonValidated.Contains("Content-Encoding")
     internal prop RequestId int64 -> registration?.Id ?? 0L
+    internal prop BodyStarted bool -> read != 0
     private var clock TimeProvider = TimeProvider.System
     private var deadline CancellationTokenSource? = nil
     private var lifetime CancellationTokenSource? = nil
@@ -93,8 +94,8 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
             linked.Token.ThrowIfCancellationRequested()
             let pending = body.ReadAsync(buffer, linked.Token)
             let count = await pending.ConfigureAwait(false)
-            linked.Token.ThrowIfCancellationRequested()
             read += count
+            linked.Token.ThrowIfCancellationRequested()
             if read > limit { throw FetchBodyLimitException() }
             return count
         } catch (error Exception) {

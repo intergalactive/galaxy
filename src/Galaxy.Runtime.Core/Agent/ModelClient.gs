@@ -20,7 +20,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        CallId string? = nil, PreparedPrompt PreparedPromptContext? = nil,
                                        BoundModel ModelIdentity? = nil, ModelTurn ModelTurnScope? = nil,
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
-                                       Origin ModelCallOrigin? = nil) {
+                                       Origin ModelCallOrigin? = nil, UserInitiated bool = true,
+                                       PublishUsage Func[EventEmission, Task]? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -71,11 +72,12 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
                 context.PreparedPrompt?.SystemMessage)
             let attempt = turn.PrepareAttempt(canonicalRequest, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
-                logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil, turnOptions: context.Config)
+                logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil, turnOptions: context.Config,
+                interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated))
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(attempt.CanonicalBody).BaseCount
-            let pending = SendAsync(turn, attempt, count, context, onChunk, httpToken)
+            let pending = DispatchWithUsageAsync(turn, attempt, count, context, onChunk, httpToken)
             return await pending.ConfigureAwait(false)
         } catch (error ProviderHttpConfigurationException) {
             if context.DispatchState?.PreparingToDispatch == true { CheckBeforeDispatch(context, httpToken) }
@@ -101,8 +103,26 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
     }
 
+    private async func DispatchWithUsageAsync(turn ProviderTurn, attempt ProviderAttempt, count TokenCount,
+                                             context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
+                                             token CancellationToken) Task[ModelAttemptResult] {
+        let observation = ModelUsageObservation(turn, attempt, context, onChunk)
+        var result ModelAttemptResult? = nil
+        try {
+            let pending = SendAsync(turn, attempt, count, context, observation, token)
+            let received = await pending.ConfigureAwait(false)
+            result = received
+            return received
+        } finally {
+            if let publish = context.PublishUsage, let usage = observation.Build(result) {
+                let delivery = publish(usage)
+                await delivery.ConfigureAwait(false)
+            }
+        }
+    }
+
     private async func SendAsync(turn ProviderTurn, attempt ProviderAttempt, count TokenCount, context TurnAttemptContext,
-                                onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+                                observation ModelUsageObservation, httpToken CancellationToken) Task[ModelAttemptResult] {
         CheckBeforeDispatch(context, httpToken)
         hooks?.Observe?.Invoke(ModelRequestStep.Dispatch)
         hooks?.Guard?.Invoke(attempt.CanonicalBody, attempt.BodyLength)
@@ -112,6 +132,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             dispatch(context, attempt, httpToken)
         } else { attempt.OpenAsync(httpToken, dispatchState: context.DispatchState) }
         using let response = await pendingResponse.ConfigureAwait(false)
+        observation.ObserveResponse(response)
         if response.Status < 200 || response.Status >= 300 {
             let pendingError = response.ReadWireErrorAsync(httpToken)
             let error = await pendingError.ConfigureAwait(false)
@@ -121,9 +142,11 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             return ApiFailure(error, attempt, context, response.Status, placement)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
-        let pendingResult = if let custom = reader { custom.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken) }
-            else if turn.Route.ClientKind == ClientKind.Anthropic { ReadAnthropicAsync(turn, attempt, response, context, onChunk, httpToken) }
-            else { throw ProviderHttpConfigurationException("No stream reader is available for the provider route.") }
+        let pendingResult = if let custom = reader {
+            custom.ReadAsync(attempt.Metadata, response, context, observation.ForwardChunk, httpToken)
+        } else if turn.Route.ClientKind == ClientKind.Anthropic {
+            ReadAnthropicAsync(turn, attempt, response, context, observation, httpToken)
+        } else { throw ProviderHttpConfigurationException("No stream reader is available for the provider route.") }
         let result = await pendingResult.ConfigureAwait(false)
         turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
         return result
@@ -135,10 +158,12 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     }
 
     private async func ReadAnthropicAsync(turn ProviderTurn, attempt ProviderAttempt, response ProviderHttpResponse,
-                                         context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
+                                         context TurnAttemptContext, observation ModelUsageObservation,
                                          token CancellationToken) Task[ModelAttemptResult] {
         using let parser = SseParser()
         let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction)
+        observation.Anthropic = reducer
+        let onChunk Func[StreamingChunk, ValueTask] = observation.ForwardChunk
         let pending = response.ReadWireAsync(parser, frame -> PublishChunksAsync(reducer, frame, onChunk), token,
             () -> reducer.IsStopped)
         let wire = await pending.ConfigureAwait(false)

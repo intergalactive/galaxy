@@ -7,6 +7,204 @@ import System.Text.Json
 import System.Text.Json.Nodes
 import System.Text.Json.Serialization
 
+public partial class AssistantUsageData {
+    private var _v_Model string
+    internal var _hasModel bool
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(0)
+    public prop Model string {
+        get -> _v_Model
+        set {
+            _v_Model = value
+            _hasModel = true
+        }
+    }
+
+    @JsonPropertyName("provider")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Provider string?
+
+    @JsonPropertyName("modelDisplayName")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelDisplayName string?
+
+    @JsonPropertyName("providerOrigin")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderOrigin string?
+
+    @JsonPropertyName("modelProvider")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelProvider string?
+
+    @JsonPropertyName("providerType")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderType string?
+
+    @JsonPropertyName("maxPromptTokens")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxPromptTokens int64?
+
+    @JsonPropertyName("maxOutputTokens")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxOutputTokens int64?
+
+    @JsonPropertyName("inputTokens")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InputTokens int64?
+
+    @JsonPropertyName("outputTokens")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OutputTokens int64?
+
+    @JsonPropertyName("cacheReadTokens")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CacheReadTokens int64?
+
+    @JsonPropertyName("cacheWriteTokens")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CacheWriteTokens int64?
+
+    @JsonPropertyName("reasoningTokens")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningTokens int64?
+
+    @JsonPropertyName("duration")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Duration float64?
+
+    @JsonPropertyName("timeToFirstTokenMs")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TimeToFirstTokenMs float64?
+
+    @JsonPropertyName("outputTtftMs")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OutputTtftMs float64?
+
+    @JsonPropertyName("interTokenLatencyMs")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InterTokenLatencyMs float64?
+
+    @JsonPropertyName("timings")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Timings AssistantUsageTimings?
+
+    @JsonPropertyName("initiator")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Initiator string?
+
+    @JsonPropertyName("phase")
+    @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Phase string?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(20)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningEffort string?
+
+    @JsonPropertyName("effort")
+    @JsonPropertyOrder(21)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Effort string?
+
+    @JsonPropertyName("interactionType")
+    @JsonPropertyOrder(22)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionType string?
+
+    @JsonPropertyName("seedSent")
+    @JsonPropertyOrder(23)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SeedSent bool?
+
+    @JsonPropertyName("apiCallId")
+    @JsonPropertyOrder(24)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiCallId string?
+
+    @JsonPropertyName("providerCallId")
+    @JsonPropertyOrder(25)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderCallId string?
+
+    @JsonPropertyName("apiEndpoint")
+    @JsonPropertyOrder(26)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiEndpoint string?
+
+    @JsonPropertyName("finishReason")
+    @JsonPropertyOrder(27)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop FinishReason string?
+
+    public init() {
+        _v_Model = ""
+        _hasModel = false
+        Provider = nil
+        ModelDisplayName = nil
+        ProviderOrigin = nil
+        ModelProvider = nil
+        ProviderType = nil
+        MaxPromptTokens = nil
+        MaxOutputTokens = nil
+        InputTokens = nil
+        OutputTokens = nil
+        CacheReadTokens = nil
+        CacheWriteTokens = nil
+        ReasoningTokens = nil
+        Duration = nil
+        TimeToFirstTokenMs = nil
+        OutputTtftMs = nil
+        InterTokenLatencyMs = nil
+        Timings = nil
+        Initiator = nil
+        Phase = nil
+        ReasoningEffort = nil
+        Effort = nil
+        InteractionType = nil
+        SeedSent = nil
+        ApiCallId = nil
+        ProviderCallId = nil
+        ApiEndpoint = nil
+        FinishReason = nil
+    }
+}
+
+public partial class AssistantUsageTimings {
+    @JsonPropertyName("prefillMs")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PrefillMs float64?
+
+    @JsonPropertyName("decodeMs")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DecodeMs float64?
+
+    public init() {
+        PrefillMs = nil
+        DecodeMs = nil
+    }
+}
+
 public partial class PermissionRecoveryAttempt {
     private var _v_AttemptId string
     internal var _hasAttemptId bool
@@ -5615,6 +5813,7 @@ public sealed partial class SessionEvent {
             case item is AssistantMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageData)
             case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
             case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
+            case item is AssistantUsageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantUsageData)
             case item is PendingMessagesModifiedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
@@ -5658,6 +5857,7 @@ public sealed partial class SessionEvent {
             case _ is AssistantMessageEvent: AssistantMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageData), cloned)
             case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
             case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
+            case _ is AssistantUsageEvent: AssistantUsageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantUsageData), cloned)
             case _ is PendingMessagesModifiedEvent: PendingMessagesModifiedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PendingMessagesModifiedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
@@ -5714,6 +5914,16 @@ public class AssistantTurnStartEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantTurnStartData, rawData JsonElement) : base(envelope, "assistant.turn_start", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantUsageEvent : SessionEvent {
+    public let Data AssistantUsageData
+    public init(envelope SessionEventEnvelope, data AssistantUsageData) : base(envelope, "assistant.usage", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantUsageData, rawData JsonElement) : base(envelope, "assistant.usage", rawData, true) {
         Data = data
     }
 }
@@ -5893,6 +6103,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "assistant.message": AssistantMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageData), raw)
             case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
             case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
+            case "assistant.usage": AssistantUsageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantUsageData), raw)
             case "pending_messages.modified": PendingMessagesModifiedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
@@ -5939,6 +6150,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AssistantToolRequestMetadata))
 @JsonSerializable(typeof(AssistantTurnEndData))
 @JsonSerializable(typeof(AssistantTurnStartData))
+@JsonSerializable(typeof(AssistantUsageData))
+@JsonSerializable(typeof(AssistantUsageTimings))
 @JsonSerializable(typeof(LegacyMessageAttachment))
 @JsonSerializable(typeof(LegacyMessageAttachmentDirectoryData))
 @JsonSerializable(typeof(LegacyMessageAttachmentExtensionContextData))

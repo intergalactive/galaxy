@@ -16,6 +16,8 @@ internal sealed class FetchProxyConfigurationException(message string) : Invalid
 
 internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?, NoProxy string?, Unstable bool = false,
                                           SystemProxy string? = nil) {
+    internal prop RejectReplacementCharacter bool { get; init; }
+
     shared {
         private let names []string = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
             EnvironmentKnobRegistry.SystemProxyName}
@@ -69,7 +71,9 @@ internal shared class FetchProxy {
         let value = if context.Target.Scheme is "https" or "wss" { env.HttpsProxy ?? env.HttpProxy }
             else { env.HttpProxy ?? env.HttpsProxy }
         if value != nil {
-            if let proxy = Parse(value) { return proxy }
+            if !env.RejectReplacementCharacter || !value.Contains('\uFFFD') {
+                if let proxy = Parse(value) { return proxy }
+            }
             throw FetchProxyConfigurationException("Invalid environment proxy URL.")
         }
         if context.Policy == ProxyMode.Environment || env.SystemProxy?.Trim() == "0" ||

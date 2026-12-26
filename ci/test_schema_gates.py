@@ -359,6 +359,47 @@ class RidJobGateTests(unittest.TestCase):
         self.assertIn("Start a fresh full PR run", result.stdout)
         self.assertEqual("", output)
 
+    def test_validation_gate_requires_joint_tier_publish_and_smoke_evidence(self):
+        rids = [*DEFAULT_PR_RIDS, "osx-arm64"]
+        smoke = {"name": "Spike compile", "conclusion": "success", "run_attempt": 3, "steps": [
+            {"name": "Verify hook-enabled Linux NativeAOT supervisor startup", "conclusion": "success"},
+        ]}
+
+        def verify(mode, mac_tier, mac_r2r, smoke_attempt=3):
+            pilot = mode == "pilot"
+            jobs = [smoke | {"run_attempt": smoke_attempt}]
+            for rid in rids:
+                tier = (mac_tier if rid == "osx-arm64" else
+                        "full" if not pilot else "linux-proof" if rid == "linux-x64" else "secondary")
+                jobs.append({"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                             "run_attempt": 3, "steps": [
+                                 {"name": f"Clean-build tier ({tier})", "conclusion": "success"},
+                                 {"name": f"CI cohort (pr-verified-reduced, 45 min, aot=true, r2r={mac_r2r})"
+                                          " and advisory cutoffs"},
+                             ]})
+            return self.step("Require each expected RID job to succeed",
+                             SELECTED_RIDS=json.dumps(rids), JOB_FIXTURE=json.dumps(jobs),
+                             PLAN_REASON="pr-verified-reduced", PILOT_VALIDATION=mode, RUN_PUBLISH="true",
+                             CLEAN_BUILD_LINUX_ONCE=str(pilot).lower(),
+                             ALLOW_CLEAN_BUILD_DEFERRAL=str(pilot).lower(),
+                             ALLOW_MACOS_R2R_DEFERRAL=str(pilot).lower())
+
+        result, output = verify("pilot", "full", "false")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("macos_r2r_deferred=true", output)
+        self.assertEqual(0, verify("comparison", "full", "true")[0].returncode)
+        for args, error in (
+            (("pilot", "secondary", "false"), "missing clean-build tier full"),
+            (("pilot", "full", "true"), "Unexpected Mac publish forms"),
+            (("comparison", "full", "false"), "Unexpected Mac publish forms"),
+            (("pilot", "full", "false", 2), "NativeAOT smoke to succeed in this attempt"),
+        ):
+            with self.subTest(args=args):
+                result, output = verify(*args)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(error, result.stdout + result.stderr)
+                self.assertEqual("", output)
+
 
 class SchemaWaiverTests(unittest.TestCase):
     def run_compat(self, labels, api_available=True):

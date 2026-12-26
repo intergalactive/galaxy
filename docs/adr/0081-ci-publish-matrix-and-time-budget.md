@@ -283,6 +283,36 @@ auto-merge, require a green `gate` with deferral `false` on each current
 head from a run triggered after rollback. Do not reuse or retry a
 pre-rollback run.
 
+### One-run pilot validation
+
+Keep both repository switches off. Once the validation workflow is on
+`main`, use a same-repository draft PR from `ci/pilot-validation-sample`
+to `main` with a small publish-enabled change that the base policy
+classifies as low risk. Leave off all `ci:` labels when opening it.
+Opening the draft runs the comparison: full tests and both publish forms
+on Linux x64, Linux musl ARM64, Windows x64, and macOS ARM64.
+
+After the comparison gate is green, confirm the PR head and base SHAs
+are unchanged. A maintainer with write access then adds
+`ci:validate-pilots` once. Only that first-attempt label event opts in.
+Linux x64 runs all tests and verifies both passing clean-build proofs;
+Linux musl ARM64 and Windows x64 verify execution of the secondary
+selection. The Mac runs all tests and publishes only NativeAOT. The
+same gate assertions run, including checkpoints and the current-attempt
+NativeAOT smoke, under `gate (pilot validation only)`, which cannot
+satisfy the required `gate` check.
+
+Verify both runs built the identical merge SHA in the product job logs.
+Compare per-RID job durations (excluding queue) and report the summed
+runner-minutes for the same four jobs. Use TRX to confirm the two proofs
+and secondary coverage, and the Mac artifact inventory to confirm both
+forms in the comparison and only NativeAOT in the pilot. Check the
+offline negative fixtures instead of dispatching failure runs. If the
+pair fails or the SHAs differ, report that evidence without starting
+another run. Close the draft without merging. Do not retry or reapply
+the pilot label; approval to validate is not approval to enable either
+repository switch.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

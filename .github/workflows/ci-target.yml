@@ -25,6 +25,9 @@ on:
       clean_build_linux_once:
         type: boolean
         default: false
+      pilot_validation:
+        type: boolean
+        default: false
       plan_reason:
         type: string
         required: true
@@ -47,7 +50,7 @@ jobs:
     env:
       CI_JOB_TIMEOUT_MINUTES: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
       CI_METRICS: "1"
-      CI_CLEAN_BUILD_TIER: ${{ github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced' && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
+      CI_CLEAN_BUILD_TIER: ${{ github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced' && !(inputs.pilot_validation && fromJSON(inputs.target).rid == 'osx-arm64') && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
       # Product packages use a representative per OS/libc family on PRs.
       # The separate full-trim probe keeps its existing RID coverage.

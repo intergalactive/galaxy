@@ -47,12 +47,13 @@ jobs:
       run_product_matrix: ${{ steps.plan.outputs.docs_only == 'true' && 'false' || 'true' }}
       run_publish: ${{ steps.plan.outputs.run_publish || 'true' }}
       run_wire: ${{ (inputs.full || github.event_name == 'merge_group') && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
-      selected_rids: ${{ steps.plan.outputs.selected_rids }}
+      selected_rids: ${{ steps.validation.outputs.rids || steps.plan.outputs.selected_rids }}
       plan_base_sha: ${{ steps.plan.outputs.plan_base_sha }}
       plan_reason: ${{ steps.plan.outputs.plan_reason }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
-      defer_r2r_rid: ${{ steps.publish_policy.outputs.deferred_rid }}
-      clean_build_linux_once: ${{ steps.clean_build.outputs.linux_once == 'true' }}
+      defer_r2r_rid: ${{ steps.validation.outputs.mode == 'pilot' && 'osx-arm64' || steps.publish_policy.outputs.deferred_rid }}
+      clean_build_linux_once: ${{ steps.validation.outputs.mode == 'pilot' || steps.clean_build.outputs.linux_once == 'true' }}
+      pilot_validation: ${{ steps.validation.outputs.mode }}
     steps:
       - name: Fetch history for change classification
         id: checkout
@@ -122,9 +123,21 @@ jobs:
             echo "No verified RID plan from base \`$BASE_SHA\`; running the full matrix." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Authorize dedicated draft pilot validation
+        id: validation
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ci/pilot-validation-sample' && github.event.pull_request.base.ref == 'main' && (github.event.action == 'opened' || (github.event.action == 'labeled' && github.event.label.name == 'ci:validate-pilots')) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_REASON: ${{ steps.plan.outputs.plan_reason }}
+          SELECTED_RIDS: ${{ steps.plan.outputs.selected_rids }}
+          RUN_PUBLISH: ${{ steps.plan.outputs.run_publish }}
+          FULL_REQUESTED: ${{ inputs.full }}
+        run: python3 -EsB "$GITHUB_WORKSPACE/.ci-base-policy/ci/pilot_validation.py"
+
       - name: Apply publish form policy
         id: publish_policy
-        if: ${{ steps.plan.outputs.plan_reason == 'pr-verified-reduced' && steps.checkout.outcome == 'success' }}
+        if: ${{ steps.validation.outputs.mode == '' && steps.plan.outputs.plan_reason == 'pr-verified-reduced' && steps.checkout.outcome == 'success' }}
         env:
           SELECTED_RIDS: ${{ steps.plan.outputs.selected_rids }}
           PLAN_REASON: ${{ steps.plan.outputs.plan_reason }}
@@ -137,7 +150,7 @@ jobs:
 
       - name: Select clean-build proof coverage from the base policy
         id: clean_build
-        if: ${{ steps.plan.outputs.plan_reason == 'pr-verified-reduced' && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
+        if: ${{ steps.validation.outputs.mode == '' && steps.plan.outputs.plan_reason == 'pr-verified-reduced' && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
         shell: bash
         env:
           CI_LINUX_ONCE_CLEAN_BUILD: ${{ vars.CI_LINUX_ONCE_CLEAN_BUILD }}
@@ -300,6 +313,7 @@ jobs:
       run_connection_token_probe: ${{ needs.changes.outputs.run_publish == 'true' }}
       run_wire: ${{ needs.changes.outputs.run_wire == 'true' }}
       clean_build_linux_once: ${{ needs.changes.outputs.clean_build_linux_once == 'true' }}
+      pilot_validation: ${{ needs.changes.outputs.pilot_validation == 'pilot' }}
 
   os-coverage:
     name: OS coverage
@@ -372,6 +386,7 @@ jobs:
           python3 -m unittest discover -s ci -p test_schema_gates.py
           python3 -m unittest discover -s ci -p test_publish_forms.py
           python3 -m unittest discover -s ci -p test_test_tiers.py
+          python3 -m unittest discover -s ci -p test_pilot_validation.py
 
   spike-compile:
     name: Spike compile
@@ -465,7 +480,7 @@ jobs:
       checkpoint: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
 
   gate:
-    name: gate
+    name: ${{ needs.changes.outputs.pilot_validation == 'pilot' && 'gate (pilot validation only)' || 'gate' }}
     needs: [changes, build-and-test, os-coverage, spikecheck, spike-compile, wire, schema-gates]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
@@ -499,6 +514,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
           CLEAN_BUILD_LINUX_ONCE: ${{ needs.changes.outputs.clean_build_linux_once }}
+          PILOT_VALIDATION: ${{ needs.changes.outputs.pilot_validation }}
         run: |
           {
             echo '## CI results'
@@ -510,6 +526,7 @@ jobs:
             echo "- Wire conformance: $WIRE_RESULT"
             echo "- Schema: $SCHEMA_RESULT"
             echo "- Clean-build Linux-once deferral: ${CLEAN_BUILD_LINUX_ONCE:-false}"
+            echo "- Pilot validation: ${PILOT_VALIDATION:-none}"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
           require() {
             if [ "$2" != "$3" ]; then
@@ -566,11 +583,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_PUBLISH: ${{ needs.changes.outputs.run_publish }}
-          ALLOW_MACOS_R2R_DEFERRAL: ${{ !inputs.full && vars.CI_DEFER_MACOS_R2R == 'true' }}
-          ALLOW_CLEAN_BUILD_DEFERRAL: ${{ !inputs.full && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
+          ALLOW_MACOS_R2R_DEFERRAL: ${{ !inputs.full && (needs.changes.outputs.pilot_validation == 'pilot' || vars.CI_DEFER_MACOS_R2R == 'true') }}
+          ALLOW_CLEAN_BUILD_DEFERRAL: ${{ !inputs.full && (needs.changes.outputs.pilot_validation == 'pilot' || vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true') }}
           PLAN_REASON: ${{ needs.changes.outputs.plan_reason }}
           CLEAN_BUILD_LINUX_ONCE: ${{ needs.changes.outputs.clean_build_linux_once }}
+          PILOT_VALIDATION: ${{ needs.changes.outputs.pilot_validation }}
         run: |
+          case "$PILOT_VALIDATION" in
+            pilot|comparison)
+              jq -e 'sort == ["linux-musl-arm64","linux-x64","osx-arm64","win-x64"]' <<< "$SELECTED_RIDS" >/dev/null
+              [[ "$GITHUB_EVENT_NAME:$PLAN_REASON:$RUN_PUBLISH" == pull_request:pr-verified-reduced:true ]]
+              [[ "$PILOT_VALIDATION:$CLEAN_BUILD_LINUX_ONCE" == pilot:true ||
+                 "$PILOT_VALIDATION:$CLEAN_BUILD_LINUX_ONCE" == comparison:false ]]
+              ;;
+          esac
           if [[ "$CLEAN_BUILD_LINUX_ONCE" == true ]] &&
               [[ "$ALLOW_CLEAN_BUILD_DEFERRAL" != true || "$PLAN_REASON" != pr-verified-reduced || "$GITHUB_EVENT_NAME" != pull_request ]]; then
             echo '::error::Full clean-build evidence is required. Start a fresh full PR run.'
@@ -583,12 +609,13 @@ jobs:
           jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | {name, conclusion, run_attempt, steps: [.steps[]? | {name, conclusion}]}' | jq -cs '.')
           jq -er --argjson expected "$expected" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
-            --arg linux_once "$CLEAN_BUILD_LINUX_ONCE" --arg publish "$RUN_PUBLISH" '
+            --arg linux_once "$CLEAN_BUILD_LINUX_ONCE" --arg publish "$RUN_PUBLISH" --arg validation "$PILOT_VALIDATION" '
               . as $jobs
               | ($expected[] as $rid
                  | "Build and test \($rid) / \($rid) (native)" as $name
                  | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
-                 | (if $linux_once != "true" then "full" elif $rid == "linux-x64" then "linux-proof" else "secondary" end) as $tier
+                 | (if $linux_once != "true" or ($validation == "pilot" and $rid == "osx-arm64") then "full"
+                    elif $rid == "linux-x64" then "linux-proof" else "secondary" end) as $tier
                  | if ($matches | length) != 1 then
                      error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
                    elif $matches[0].conclusion != "success" then
@@ -606,17 +633,24 @@ jobs:
                      else "Hook-enabled NativeAOT smoke succeeded in this attempt" end
                  else empty end)
             ' <<< "$jobs" | tee -a "$GITHUB_STEP_SUMMARY"
-          deferred=$(jq -r --argjson expected "$expected" '
-            if ($expected | index("osx-arm64")) == null then false
+          forms=$(jq -r --argjson expected "$expected" '
+            if ($expected | index("osx-arm64")) == null then "none"
             else [.[] | select(.name | endswith("Build and test osx-arm64 / osx-arm64 (native)"))
                   | .steps[].name | select(startswith("CI cohort ("))] as $cohort
               | if ($cohort | length) != 1 or
                    ($cohort[0] | test(", aot=(true|false), r2r=(true|false)\\) and advisory cutoffs$") | not)
                 then error("missing Mac publish selection evidence")
-                else $cohort[0] | contains("aot=true, r2r=false)") end
+                else $cohort[0] | capture(", aot=(?<aot>true|false), r2r=(?<r2r>true|false)\\)") |
+                  "\(.aot):\(.r2r)" end
             end
           ' <<< "$jobs")
-          if [[ "$deferred" == true ]]; then
+          case "$PILOT_VALIDATION:$forms" in
+            pilot:true:false|comparison:true:true) ;;
+            pilot:*|comparison:*)
+              echo '::error::Unexpected Mac publish forms for pilot validation.'
+              exit 1 ;;
+          esac
+          if [[ "$forms" == true:false ]]; then
             if [[ "$ALLOW_MACOS_R2R_DEFERRAL" != true || "$PLAN_REASON" != pr-verified-reduced || "$GITHUB_EVENT_NAME" != pull_request ]]; then
               echo '::error::Mac ReadyToRun evidence is required. Start a fresh full PR run.'
               exit 1

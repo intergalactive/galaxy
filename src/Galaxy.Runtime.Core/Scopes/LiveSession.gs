@@ -191,7 +191,7 @@ internal sealed class LiveSession : IDisposable {
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
-                  cwd string?, creatingClientName string?, options JsonElement, streaming bool) {
+                  cwd string?, creatingClientName string?, options JsonElement) {
         Scope = session
         this.lifecycle = lifecycle
         let engine = session.Engine
@@ -207,8 +207,7 @@ internal sealed class LiveSession : IDisposable {
                 EventModelSelection(selected, nil, nil, nil, nil, nil)
             } else {
                 nil
-            }), admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery,
-            streaming: streaming)
+            }), admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery)
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)

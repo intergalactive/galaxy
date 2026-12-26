@@ -12,7 +12,6 @@ import System.Threading
 import System.Threading.Tasks
 
 internal enum SessionShutdownKind { ServerShutdown, Detach, Destroy }
-internal enum CreateGeneration { Committed, AwaitingReply, Aborted }
 
 // A claim identifies the ownership revision until another eligible owner arrives.
 internal class OrphanRetirementClaim(key RegistryKey) {
@@ -47,10 +46,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let PendingRequests PendingRequestStore = PendingRequestStore()
-    // Shared by every attachment and dispatch adopting this generation.
-    internal var CreateGenerationLocked CreateGeneration = CreateGeneration.Committed
+    // Set only for a new wire create, and shared by all claims adopting that generation.
+    internal var AwaitingFirstCreateReplyLocked bool
     internal var PendingCreateClaimsLocked int32
-    internal var PendingCreateLifecycleLocked CreateEventGate?
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -66,6 +64,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
+    private var destroyOnClose bool
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
@@ -251,18 +250,19 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func ClaimConstructionRollback() Func[Task] {
         var start bool
-        lock Engine.SessionGate { start = TryClaimCloseLocked(rollback: true) }
+        lock Engine.SessionGate { start = TryClaimCloseLocked() }
         return () -> {
-            if start { return CloseAfterRejectedCreateAsync() }
+            if start { return RollbackCreateAsync() }
             return CloseCompletion
         }
     }
 
     internal func TryClaimFailedCreateReplyLocked() bool ->
-        CreateGenerationLocked == CreateGeneration.AwaitingReply && PendingCreateClaimsLocked == 0 &&
+        AwaitingFirstCreateReplyLocked && PendingCreateClaimsLocked == 0 &&
         Engine.IsSessionLiveLocked(this) && !Attachments.HasOwners && TryClaimCloseLocked()
 
-    internal func CloseAfterRejectedCreateAsync() Task {
+    internal func RollbackCreateAsync() Task {
+        destroyOnClose = true
         StartClose()
         return CloseCompletion
     }
@@ -370,12 +370,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         StartClose()
     }
 
-    private func TryClaimCloseLocked(rollback bool = false) bool {
+    private func TryClaimCloseLocked() bool {
         if Interlocked.Exchange(ref closing, 1) != 0 { return false }
-        if rollback || CreateGenerationLocked == CreateGeneration.AwaitingReply {
-            CreateGenerationLocked = CreateGeneration.Aborted
-            PendingCreateLifecycleLocked = nil
-        }
         Route?.TurnDriver.StopAccepting()
         return true
     }
@@ -426,10 +422,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func DrainAndFinalizeAsync(route LiveSession) Task {
         let host = Engine.Process.SessionHost
         let drain = await CaptureCloseFailureAsync(route.Events.DrainAsync()).ConfigureAwait(false)
-        var mustDestroy bool
-        lock Engine.SessionGate {
-            mustDestroy = CreateGenerationLocked == CreateGeneration.Aborted || route.Phase == LiveSessionPhase.Constructing
-        }
+        let mustDestroy = destroyOnClose || route.Phase == LiveSessionPhase.Constructing
         // Let an in-flight shutdown finish releasing its resources before deciding whether to destroy.
         let released = mustDestroy && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
             _ -> Task.FromResult(resourceReleased), CancellationToken.None).ConfigureAwait(false)

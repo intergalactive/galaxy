@@ -47,10 +47,12 @@ It compares their **first attempts**, so a successful retry does not erase
 a missed failure. Runs missing their first-attempt plan are reported as
 unclassifiable; expired or unusable timing artifacts cannot qualify.
 Check `sample.matching_runs` versus `sample.runs` for window truncation.
-The report uses existing job metadata and small JSON artifacts only.
-It neither starts CI nor changes selection. Component hit rates divide
-selection counts by full attempts whose plans name that component; the
-separate qualifying count counts distinct PRs within each policy digest.
+The report uses existing job metadata, timeout annotations and small JSON
+artifacts only. It neither starts CI nor changes selection. Component hit
+rates divide selection counts by non-cancelled full first attempts whose
+plans name that component; the separate qualifying count counts distinct
+PRs within each policy digest. Cancelled attempts and explicit retries are
+diagnostic only. They can still show independently confirmed failures.
 
 To inspect a specific run or retry, collect the existing timing artifacts
 and shadow plan, keeping runs and attempts separate. For example, with
@@ -75,6 +77,10 @@ coverage. Older combined uploads represent both forms. A failed
 leg without usable suite evidence, stale or missing telemetry, an empty
 suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.
+Failed upload or verification steps can be missed even on a retained RID
+if the candidate skips the entire affected publish. Matching phase evidence
+can identify a specific failed or timed-out form. Ambiguous failures are
+gaps; cancellation alone is not a missed failure.
 
 The rollout threshold is **at least 30 distinct, gap-free full PRs for
 one reviewed policy where the candidate omits work the deployed policy

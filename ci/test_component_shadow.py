@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from checkpoint_p02 import RIDS
-from compare_component_shadow import PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, compare, recent_evidence, summarize
+from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, compare,
+                                      recent_evidence, summarize)
 from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, RID_DEFINITION, ROOT, candidate,
                               existing_coverage, expected_reports, fingerprint, full, graph_changed, plan, platform_risk)
 
@@ -166,7 +167,7 @@ class WorkflowIsolationTests(unittest.TestCase):
 class ComparisonTests(unittest.TestCase):
     def fixture(self):
         head, checkout = "1" * 40, "2" * 40
-        run = {"event": "pull_request", "id": 55, "head_sha": head}
+        run = {"event": "pull_request", "id": 55, "head_sha": head, "conclusion": "success"}
         plan = dict(version=1, event="pull_request", run=55, attempt=1, pr=10, head=head,
                     checkout=checkout, base="3" * 40, merge_base="4" * 40, policy="5" * 64,
                     reason="reviewed-pilot", labels=[], rids=list(RIDS[:3]), suites=["Chosen.Tests"], compile="full",
@@ -208,6 +209,8 @@ class ComparisonTests(unittest.TestCase):
                 return {"total_count": 9, "workflow_runs": [run, {**run, "id": 66}]}
             if url == "actions/runs/55/artifacts?per_page=100":
                 return {"total_count": len(artifacts), "artifacts": artifacts}
+            if url == "actions/runs/55/attempts/1":
+                return {**run, "run_attempt": 1, "conclusion": "failure"}
             if url == "actions/runs/55/attempts/1/jobs?per_page=100":
                 return {"total_count": len(jobs), "jobs": jobs}
             self.fail(f"Unexpected request {url}")
@@ -223,6 +226,64 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(0, policy["qualifying_full_prs"])
         self.assertEqual({"selected": 0, "full_samples": 1, "selection_rate": 0.0},
                          policy["component_hits"]["two"])
+
+    def test_retained_rid_reports_omitted_publish_failure_but_not_ambiguous_form(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[0]
+        job = jobs[0]
+        job["conclusion"] = "failure"
+        job["steps"].extend([
+            {"name": "CI cohort (pr-verified-full, 45 min, aot=true, r2r=true) and advisory cutoffs",
+             "conclusion": "success"},
+            {"name": "Upload published executables (Unix tar.gz preserving +x mode)", "conclusion": "failure"},
+        ])
+        self.assertEqual([f"{rid}: missed publish artifact failure"],
+                         compare(run, 1, plan, jobs, reports)["missed"])
+        plan["publish"] = {rid: ["aot"]}
+        ambiguous = compare(run, 1, plan, jobs, reports)
+        self.assertEqual([], ambiguous["missed"])
+        self.assertIn(f"{rid}: failed outside categorized suites", ambiguous["gaps"])
+        job["conclusion"] = "timed_out"
+        job["steps"][-1] = {"name": "Build, test, and optionally publish and verify (Unix native host)",
+                            "conclusion": "cancelled", "started_at": "2026-12-26T00:00:00Z"}
+        reports[(55, 1, rid)].update(unfinished_phase="r2r:galaxy", invalid_markers=0, missing_phases=[])
+        self.assertEqual([f"{rid}: missed r2r:galaxy failure"],
+                         compare(run, 1, plan, jobs, reports)["missed"])
+
+    def test_cancelled_attempt_retains_confirmed_failures_without_counting_cancellation(self):
+        run, plan, jobs, reports = self.fixture()
+        run["conclusion"] = "cancelled"
+        cancelled, timeout, failed = RIDS[-3:]
+        for job_id, job, status in zip((30, 31, 32), jobs[-4:-1], ("cancelled", "cancelled", "failure")):
+            job.update(id=job_id, conclusion=status,
+                       check_run_url=f"https://api.github.com/repos/example/repo/check-runs/{job_id}")
+            job["steps"][0]["started_at"] = "2026-12-26T00:00:00Z"
+        jobs[-1]["conclusion"] = "cancelled"
+        annotation = {"annotation_level": "failure", "path": ".github", "start_line": 1,
+                      "message": "The job has exceeded the maximum execution time of 30m0s"}
+        with patch("compare_component_shadow.api", return_value={"total_count": len(jobs), "jobs": jobs}), \
+                patch("report_scheduled_failure.pages", side_effect=[[], [annotation]]):
+            row = compare(run, 1, plan, attempt_jobs("example/repo", 55, 1), reports)
+        self.assertTrue(row["full_matrix"])
+        self.assertEqual(sorted([f"{timeout}: timed_out", f"{failed}: failure"]), row["missed"])
+        self.assertIn(f"{cancelled}: job cancelled without a confirmed timeout", row["gaps"])
+        policy = summarize([plan], [row])["per_policy"][plan["policy"]]
+        self.assertEqual(0, policy["qualifying_full_prs"])
+        self.assertEqual({}, policy["component_hits"])
+
+    def test_clean_full_retry_is_diagnostic_only(self):
+        run, plan, jobs, reports = self.fixture()
+        plan["attempt"] = run["run_attempt"] = 2
+        for job in jobs:
+            job["run_attempt"] = 2
+        reports = {(run_id, 2, rid): value for (run_id, _, rid), value in reports.items()}
+        row = compare(run, 2, plan, jobs, reports)
+        self.assertTrue(row["full_matrix"])
+        self.assertEqual([], row["gaps"])
+        self.assertTrue(any(row["omissions"].values()))
+        policy = summarize([plan], [row])["per_policy"][plan["policy"]]
+        self.assertEqual(0, policy["qualifying_full_prs"])
+        self.assertEqual({}, policy["component_hits"])
 
     def test_reports_missed_failure_on_cut_suite_even_when_selected_rid_runs(self):
         run, plan, jobs, reports = self.fixture()

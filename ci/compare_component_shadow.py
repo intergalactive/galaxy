@@ -12,8 +12,10 @@ from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 from checkpoint_p02 import RIDS
-from ci_history import BAD, PRODUCT_JOB, REPO, api, cohort_metadata, load_reports, report_key
+from ci_history import BAD, COHORT_STEP, PRODUCT_JOB, PUBLISH_STEPS, REPO, api, cohort_metadata, load_reports, report_key
+from ci_metrics import EXECUTABLES
 from component_shadow import SHA, expected_reports
+from report_scheduled_failure import normalize_timeouts
 
 
 REPORT_STEPS = {"trx": "Upload TRX and test hang diagnostics",
@@ -25,6 +27,12 @@ PLAN_ARTIFACT = "component-shadow-attempt-1"
 TIMING_ARTIFACTS = {f"ci-timing-{rid}-attempt-1": rid for rid in RIDS}
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
 EVIDENCE_ERRORS = (BadZipFile, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+CONFIRMED_FAILURES = BAD - {"cancelled"}
+PUBLISH_ARTIFACT_STEPS = PUBLISH_STEPS | {"Require exactly the selected publish forms"}
+PRODUCT_STEPS = {
+    f"Build, test, and optionally publish and verify ({host})"
+    for host in ("Unix native host", "Alpine musl container", "Windows")
+}
 
 
 def unique_strings(values):
@@ -36,7 +44,7 @@ def valid_coverage(plan):
     return (unique_strings(plan["rids"]) and set(plan["rids"]) <= set(RIDS)
             and type(plan["wire"]) is bool and isinstance(plan["publish"], dict)
             and set(plan["publish"]) <= set(plan["rids"])
-            and all(value == ["aot", "r2r"] for value in plan["publish"].values()))
+            and all(value in (["aot"], ["r2r"], ["aot", "r2r"]) for value in plan["publish"].values()))
 
 
 def valid_selection(plan):
@@ -50,10 +58,34 @@ def valid_selection(plan):
             and valid_coverage(plan))
 
 
+def publish_failure(job, report, candidate):
+    def failed(step):
+        return step["conclusion"] in {"failure", "timed_out"} or (
+            job["conclusion"] == "timed_out" and not job.get("queue_timeout")
+            and step["conclusion"] == "cancelled" and step.get("started_at"))
+
+    cohorts = [match for step in job["steps"] if (match := COHORT_STEP.fullmatch(step["name"]))]
+    selected = ({"aot", "r2r"} if len(cohorts) != 1 or cohorts[0][3] is None else
+                {form for form, value in zip(("aot", "r2r"), cohorts[0].groups()[2:]) if value == "true"})
+    if any(step["name"] in PUBLISH_ARTIFACT_STEPS and failed(step) for step in job["steps"]):
+        return "publish artifact" if selected and selected.isdisjoint(candidate) else None
+    if (report is None or report.get("invalid_markers") != 0 or report.get("missing_phases") != []
+            or not any(step["name"] in PRODUCT_STEPS and failed(step) for step in job["steps"])):
+        return None
+    phase = report.get("unfinished_phase") or ""
+    form, _, binary = phase.partition(":")
+    if binary in EXECUTABLES and form in selected - set(candidate):
+        return phase
+    if phase in {"verify", "package"} and selected and selected.isdisjoint(candidate):
+        return phase
+    return None
+
+
 def compare(run, attempt, plan, jobs, reports):
     if not valid_selection(plan):
         raise ValueError("invalid or unclassifiable plan")
-    if (run["event"] != "pull_request" or plan["run"] != run["id"] or plan["attempt"] != attempt
+    if (run["event"] != "pull_request" or run.get("run_attempt", attempt) != attempt
+            or plan["run"] != run["id"] or plan["attempt"] != attempt
             or run["head_sha"] not in (plan["head"], plan["checkout"])):
         raise ValueError("stale plan or run identity mismatch")
     if run.get("pull_requests") and plan["pr"] not in {pr["number"] for pr in run["pull_requests"]}:
@@ -84,6 +116,9 @@ def compare(run, attempt, plan, jobs, reports):
                 and (job["conclusion"] != "cancelled" or any(
                     step.get("started_at") and step["conclusion"] != "skipped" for step in job["steps"]))}
     gaps, missed, suite_hits = [], set(), Counter()
+    conclusion = run["conclusion"]
+    if conclusion == "cancelled":
+        gaps.append("attempt cancelled")
     full_matrix = executed == set(RIDS) and all(job.get("run_attempt", attempt) == attempt for job in native.values())
     if not full_matrix:
         gaps.append("not a complete seven-RID attempt")
@@ -100,14 +135,22 @@ def compare(run, attempt, plan, jobs, reports):
         _, _, forms = cohort_metadata(job, None, None)
         if forms:
             published[rid] = forms
-        red = job["conclusion"] in BAD
-        if red and rid not in chosen_rids:
-            missed.add(f"{rid}: {job['conclusion']}")
+        confirmed = job["conclusion"] if job["conclusion"] in CONFIRMED_FAILURES else None
+        if job["conclusion"] == "cancelled":
+            gaps.append(f"{rid}: job cancelled without a confirmed timeout")
+            if any(steps.get(name) == "failure" for name in PRODUCT_STEPS | PUBLISH_ARTIFACT_STEPS):
+                confirmed = "failure"
+        if confirmed and rid not in chosen_rids:
+            missed.add(f"{rid}: {confirmed}")
         for prefix, step in REPORT_STEPS.items():
             if steps.get(step) == "success":
                 seen_reports.add(f"{prefix}-{rid}")
         report = reports.get((run["id"], attempt, rid))
-        if report is None or report["head_sha"] != plan["head"] or report.get("sha") != plan["checkout"]:
+        if report is not None and (report["head_sha"] != plan["head"] or report.get("sha") != plan["checkout"]):
+            report = None
+        if rid in chosen_rids and (phase := publish_failure(job, report, plan["publish"].get(rid, ()))):
+            missed.add(f"{rid}: missed {phase} failure")
+        if report is None:
             gaps.append(f"{rid}: missing or stale suite evidence")
             continue
         tests = report["tests"]
@@ -132,13 +175,15 @@ def compare(run, attempt, plan, jobs, reports):
                 baseline_suites.add(name)
         if absent := inventory - observed:
             gaps.append(f"{rid}: missing suites {', '.join(sorted(absent))}")
-        if red and tests["failed"] == 0 and rid in chosen_rids:
+        if confirmed and tests["failed"] == 0 and rid in chosen_rids:
             gaps.append(f"{rid}: failed outside categorized suites")
     for job in jobs:
         if job["name"] == "Wire conformance":
             if job["conclusion"] == "success":
                 seen_reports.add("junit-conformance-wire")
-            elif job["conclusion"] in BAD and not plan["wire"]:
+            elif job["conclusion"] == "cancelled":
+                gaps.append("Wire: job cancelled without a confirmed timeout")
+            elif job["conclusion"] in CONFIRMED_FAILURES and not plan["wire"]:
                 missed.add(f"Wire: {job['conclusion']}")
     if missing := (set(plan["reports"]) | set(expected_reports(RIDS, False))) - seen_reports:
         gaps.append(f"missing expected reports: {', '.join(sorted(missing))}")
@@ -146,7 +191,7 @@ def compare(run, attempt, plan, jobs, reports):
     observed_forms = {(rid, form) for rid, forms in published.items() for form in forms}
     if missing := {f"{rid}/{form}" for rid, form in desired_forms - observed_forms}:
         gaps.append(f"publish not observed on {', '.join(sorted(missing))}")
-    failed_jobs = {job["name"] for job in jobs if job["conclusion"] in BAD}
+    failed_jobs = {job["name"] for job in jobs if job["conclusion"] in CONFIRMED_FAILURES}
     if any(not PRODUCT_JOB.fullmatch(name) and name not in ("gate", "Wire conformance")
            for name in failed_jobs) or failed_jobs == {"gate"}:
         gaps.append("failed non-product check requires review")
@@ -159,7 +204,8 @@ def compare(run, attempt, plan, jobs, reports):
         "publish": sorted(f"{rid}/{form}" for rid, form in baseline_forms - desired_forms),
         "wire": (existing is None or existing["wire"]) and "junit-conformance-wire" in seen_reports and not plan["wire"],
     }
-    return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "policy": plan["policy"], "reason": plan["reason"],
+    return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "conclusion": conclusion,
+            "policy": plan["policy"], "reason": plan["reason"],
             "counterfactual_full_label": under_override,
             "existing_without_full_label": existing,
             "full_matrix": full_matrix, "candidate_rids": plan["rids"], "actual_rids": sorted(executed),
@@ -175,7 +221,7 @@ def summarize(plans, rows):
     for plan, row in zip(plans, rows):
         cohort = cohorts[row["policy"]]
         cohort["missed"] += len(row["missed"])
-        if not row["full_matrix"]:
+        if not row["full_matrix"] or row["attempt"] != 1 or row["conclusion"] not in ("success", "failure"):
             continue
         if not row["gaps"] and any(row["omissions"].values()):
             cohort["qualifying"].add(row["pr"])
@@ -221,7 +267,20 @@ def attempt_jobs(repo, run_id, attempt):
     page = api(repo, f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     if page["total_count"] > len(page["jobs"]):
         raise ValueError("job count exceeds evidence collection bound")
-    return page["jobs"]
+    jobs = []
+    for job in page["jobs"]:
+        if job["conclusion"] == "cancelled" and (PRODUCT_JOB.fullmatch(job["name"]) or job["name"] == "Wire conformance"):
+            try:
+                job = next(normalize_timeouts(repo, (job,)))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # Keep other jobs' evidence when annotations cannot be read.
+                pass
+        jobs.append(job)
+    return jobs
+
+
+def attempt_details(repo, run, attempt):
+    return run if run["run_attempt"] == attempt else api(repo, f"actions/runs/{run['id']}/attempts/{attempt}")
 
 
 def recent_evidence(repo, since, limit):
@@ -258,7 +317,8 @@ def recent_evidence(repo, since, limit):
                     reports[key] = report
                 except EVIDENCE_ERRORS as error:
                     issues.append({**source, "artifact": name, "reason": str(error)})
-            rows.append(compare(run, 1, plan, attempt_jobs(repo, run_id, 1), reports))
+            origin = attempt_details(repo, run, 1)
+            rows.append(compare(origin, 1, plan, attempt_jobs(repo, run_id, 1), reports))
             plans.append(plan)
         except EVIDENCE_ERRORS as error:
             issues.append({**source, "reason": str(error)})
@@ -318,7 +378,8 @@ def main():
                     or run["status"] != "completed" or attempt > run["run_attempt"]):
                 raise ValueError("not a completed CI attempt")
             plan = stored[(run_id, attempt)][0]
-            rows.append(compare(run, attempt, plan, attempt_jobs(args.repo, run_id, attempt), reports))
+            origin = attempt_details(args.repo, run, attempt)
+            rows.append(compare(origin, attempt, plan, attempt_jobs(args.repo, run_id, attempt), reports))
             plans.append(plan)
         except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             issues.append({"run": run_id, "attempt": attempt, "reason": str(error)})

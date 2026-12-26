@@ -182,6 +182,38 @@ class SpikeCompileTests(unittest.TestCase):
         self.assertIn("run: bash ci/build-spikes.sh", spike)
         self.assertNotIn("ci/build-spikes.sh", target)
 
+    def test_publish_gate_requires_a_successful_smoke_in_this_attempt(self):
+        script = ci_step("Require each expected RID job to succeed")
+        gh_mock = """gh() {
+            [[ "$3" == repos/example/repo/actions/runs/123/attempts/2/jobs\\?per_page=100 ]] || return 1
+            printf '%s\\n' "$JOBS"
+        }
+        """
+        native = {"name": "Build and test linux-x64 / linux-x64 (native)", "conclusion": "success",
+                  "run_attempt": 2, "steps": []}
+        smoke_name = "Verify hook-enabled Linux NativeAOT supervisor startup"
+        smoke = {"name": smoke_name, "conclusion": "success"}
+        for publish, attempt, steps, expected in [
+            ("true", 2, [smoke], True),
+            ("true", 2, [], False),
+            ("true", 2, [smoke | {"conclusion": "skipped"}], False),
+            ("true", 1, [smoke], False),
+            ("false", 1, [], True),
+        ]:
+            with self.subTest(publish=publish, attempt=attempt, steps=steps):
+                spike = {"name": "Full product CI / Spike compile", "conclusion": "success",
+                         "run_attempt": attempt, "steps": steps}
+                env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/repo",
+                           GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=os.devnull,
+                           GITHUB_OUTPUT=os.devnull, SELECTED_RIDS='["linux-x64"]', RUN_PUBLISH=publish,
+                           PRODUCT_RIDS='["linux-x64"]', JOBS="\n".join(map(json.dumps, [native, spike])))
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", gh_mock + script],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(expected, result.returncode == 0, result.stderr)
+                if not expected:
+                    self.assertIn("Expected the hook-enabled NativeAOT smoke to succeed in this attempt",
+                                  result.stderr)
+
     @unittest.skipUnless(os.environ.get("GALAXY_TEST_SPIKE_COMPILE") == "1",
                          "requires .NET; opt in without adding a build to docs-only CI")
     def test_broken_spike_source_fails_compile_check(self):

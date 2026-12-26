@@ -362,13 +362,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - id: sdk
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.0.101"
       - name: Install Linux native prerequisites
+        id: native
         shell: bash
         run: |
           if command -v clang >/dev/null && dpkg-query -W -f='${db:Status-Status}' zlib1g-dev | grep -qx installed; then
@@ -385,6 +388,17 @@ jobs:
       - name: Compile spike projects (compile only)
         shell: bash
         run: bash ci/build-spikes.sh
+      - name: Verify hook-enabled Linux NativeAOT supervisor startup
+        if: ${{ !cancelled() && needs.changes.outputs.run_publish == 'true' && steps.checkout.outcome == 'success' && steps.sdk.outcome == 'success' && steps.native.outcome == 'success' }}
+        shell: bash
+        run: |
+          smoke_root="$PWD/out/startup-environment-publish-linux-x64"
+          trap 'status=$?; rm -rf -- "$smoke_root" || :; exit "$status"' EXIT
+          # Keep the post-host hooks out of the shippable binary.
+          dotnet publish src/galaxy-runtime/galaxy-runtime.gsproj -c Debug -r linux-x64 -nr:false --nologo \
+            -p:PublishAot=true -p:GalaxyTestHooks=true -p:GalaxyBuildRid=linux-x64 \
+            -p:UseArtifactsOutput=true -p:ArtifactsPath="$smoke_root" -o "$smoke_root/bin-smoke"
+          python3 ci/verify-startup-environment.py hook "$smoke_root/bin-smoke/galaxy-runtime"
 
   wire:
     name: Wire conformance
@@ -531,6 +545,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_PUBLISH: ${{ needs.changes.outputs.run_publish }}
           ALLOW_MACOS_R2R_DEFERRAL: ${{ !inputs.full && vars.CI_DEFER_MACOS_R2R == 'true' }}
           PLAN_REASON: ${{ needs.changes.outputs.plan_reason }}
         run: |
@@ -539,22 +554,30 @@ jobs:
             expected="$SELECTED_RIDS"
           fi
           jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[] | {name, conclusion, steps: [.steps[]?.name]}' | jq -cs '.')
-          jq -er --argjson expected "$expected" '
+            --jq '.jobs[] | {name, conclusion, run_attempt, steps: [.steps[]? | {name, conclusion}]}' | jq -cs '.')
+          jq -er --argjson expected "$expected" --argjson attempt "$GITHUB_RUN_ATTEMPT" --arg publish "$RUN_PUBLISH" '
               . as $jobs
-              | $expected[] as $rid
-              | "Build and test \($rid) / \($rid) (native)" as $name
-              | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
-              | if ($matches | length) != 1 then
-                  error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
-                elif $matches[0].conclusion != "success" then
-                  error("\($rid): expected success, got \($matches[0].conclusion)")
-                else "\($rid): product job succeeded" end
+              | ($expected[] as $rid
+                 | "Build and test \($rid) / \($rid) (native)" as $name
+                 | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
+                 | if ($matches | length) != 1 then
+                     error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
+                   elif $matches[0].conclusion != "success" then
+                     error("\($rid): expected success, got \($matches[0].conclusion)")
+                   else "\($rid): product job succeeded" end),
+                (if $publish == "true" then
+                   [$jobs[] | select(.run_attempt == $attempt and
+                     (.name == "Spike compile" or (.name | endswith(" / Spike compile"))))
+                     | .steps[] | select(.name == "Verify hook-enabled Linux NativeAOT supervisor startup")] as $smoke
+                   | if ($smoke | length) != 1 or $smoke[0].conclusion != "success" then
+                       error("Expected the hook-enabled NativeAOT smoke to succeed in this attempt; to retry, use Re-run all jobs")
+                     else "Hook-enabled NativeAOT smoke succeeded in this attempt" end
+                 else empty end)
             ' <<< "$jobs" | tee -a "$GITHUB_STEP_SUMMARY"
           deferred=$(jq -r --argjson expected "$expected" '
             if ($expected | index("osx-arm64")) == null then false
             else [.[] | select(.name | endswith("Build and test osx-arm64 / osx-arm64 (native)"))
-                  | .steps[] | select(startswith("CI cohort ("))] as $cohort
+                  | .steps[].name | select(startswith("CI cohort ("))] as $cohort
               | if ($cohort | length) != 1 or
                    ($cohort[0] | test(", aot=(true|false), r2r=(true|false)\\) and advisory cutoffs$") | not)
                 then error("missing Mac publish selection evidence")

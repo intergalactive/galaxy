@@ -43,9 +43,9 @@ elif cmd == "publish":
         probe.write_text('#!/bin/sh\nprintf "fixture connection probe: %s\\n" "$1"\n')
         probe.chmod(0o755)
         sys.exit(0)
-    if "-p:GalaxyTestHooks=true" not in args:
-        with open("published.log", "a") as log:
-            print(f"{binary}/{form}", file=log)
+    assert "-p:GalaxyTestHooks=true" not in args, "The product leg must not build the test-hook binary"
+    with open("published.log", "a") as log:
+        print(f"{binary}/{form}", file=log)
     expected = {"organizationName": "intergalactive", "packageName": "Galaxy", "versionPrefix": "1.0.0",
                 "version": "1.0.0", "commit": os.environ["EXPECTED_SHA"], "rid": rid, "buildForm": form,
                 "ciRunId": "fixture"}
@@ -97,7 +97,8 @@ class PublishTests(unittest.TestCase):
         (self.work / "ci").mkdir()
         (self.work / "ci/verify-startup-environment.py").write_text(
             "from pathlib import Path\nimport sys\n"
-            "assert len(sys.argv) == 3 and all(Path(path).is_file() for path in sys.argv[1:])\n")
+            "assert len(sys.argv) == 3 and sys.argv[1] == 'product' and Path(sys.argv[2]).is_file()\n"
+            "Path('product-smoke.log').write_text(sys.argv[2])\n")
 
     def tool(self, name, content):
         tool = self.work / name
@@ -173,6 +174,11 @@ class PublishTests(unittest.TestCase):
                                             if line.startswith(marker)])
                 self.assertFalse((self.work / "published.log").exists())
                 self.assertFalse((self.work / "artifacts/bin/linux-x64").exists())
+
+    def test_linux_aot_keeps_the_shipped_binary_smoke(self):
+        self.check_package("linux-x64", ("aot",), forms=("aot",))
+        self.assertEqual("artifacts/bin/linux-x64/aot/galaxy-runtime-linux-x64-aot",
+                         (self.work / "product-smoke.log").read_text())
 
     def test_macos_aot_only_preserves_the_full_trim_probe(self):
         rid = "osx-arm64"

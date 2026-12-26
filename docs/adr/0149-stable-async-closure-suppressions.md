@@ -14,9 +14,10 @@ broke main ([#552](https://github.com/intergalactive/galaxy/issues/552),
 
 ## Decision
 
-Anchor a G# closure suppression to the declaring type and full signature
-of the named member that creates its delegate. Identify the lambda by
-its function-pointer instruction's ordinal among lambda creation
+Anchor a G# lambda suppression to the declaring type and full signature
+of the named member that creates its delegate. Treat both capturing
+closures and generated noncapturing lambda hosts as lambdas. Identify the
+lambda by its function-pointer instruction's ordinal among lambda creation
 instructions in that member's IL body. Map async state-machine bodies
 back to their named members and keep body and async ordinals separate.
 For a nested closure, keep the path of ordinals from the named member.

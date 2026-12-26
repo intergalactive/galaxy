@@ -239,16 +239,19 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let renumbered = await CompileClosureFinding(artifacts.ChildPath("renumbered"), true, 1)
         let changed = await CompileClosureFinding(artifacts.ChildPath("changed"), true, 2)
 
-        for member in []string{"Nested", "Parent", "Generic", "Literal"} {
+        for member in []string{"Nested", "Parent", "Generic", "Literal", "Noncapturing", "UsesNoncapturing"} {
             let before = Assert.Single(ClosureFindings(original, member))
             let after = Assert.Single(ClosureFindings(renumbered, member))
             let modified = Assert.Single(ClosureFindings(changed, member))
             Assert.NotEqual(before.Text, after.Text)
             let key = before.Key!!
+            if member == "Noncapturing" {
+                Assert.Contains("<lambda_host_", before.Text, StringComparison.Ordinal)
+            }
             Assert.Equal(key, after.Key)
             let suppression = []string{"$key | Fixture: same closure and IL."}
             Assert.Empty(AsyncSuppressions.Apply([]AsyncDiagnostic{after}, suppression))
-            if member == "Nested" || member == "Literal" {
+            if member == "Nested" || member == "Literal" || member == "Noncapturing" {
                 Assert.Contains(" at IL_", after.Text, StringComparison.Ordinal)
                 Assert.Equal(after.Text, modified.Text)
                 AssertStaleClosureSuppression(key, modified)
@@ -277,6 +280,7 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let project = Path.Combine(directory, "ClosureProbe.gsproj")
         File.WriteAllText(project, "<Project Sdk=\"Gsharp.NET.Sdk\"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>")
         let unrelated = if insertUnrelated { "    public func Earlier(value int32) Action -> () -> GC.KeepAlive(value)" } else { "" }
+        let unrelatedHost = if insertUnrelated { "    public func EarlierHost() Action -> () -> GC.KeepAlive(0)" } else { "" }
         let first = if adjustment == 1 { "() -> { let _ = Task.Delay(value) }, " } else { "" }
         let literal = if adjustment == 1 { "\\uD800" } else { "\\uFFFD" }
         File.WriteAllLines(Path.Combine(directory, "ClosureProbe.gs"), []string{
@@ -285,6 +289,7 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             "import System.Threading.Tasks",
             "public class ClosureProbe {",
             unrelated,
+            unrelatedHost,
             "    public func Nested(value int32) Func[Action] -> () -> {",
             "        return () -> { let _ = Task.Delay(value + $adjustment) }",
             "    }",
@@ -295,6 +300,11 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             "    public func Literal(value int32) Action -> () -> {",
             "        let _ = Task.Delay(value)",
             "        GC.KeepAlive(\"$literal\")",
+            "    }",
+            "    public func Noncapturing() Action -> () -> { let _ = Task.Delay($adjustment) }",
+            "    public func UsesNoncapturing(value int32) Func[Action] -> () -> {",
+            "        let _ = Task.Delay(value)",
+            "        return () -> GC.KeepAlive(42)",
             "    }",
             "    public func Siblings(value int32) []Action -> []Action{$first() -> { let _ = Task.Delay(value) }}",
             "}",

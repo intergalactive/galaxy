@@ -37,10 +37,14 @@ internal class ClosureSuppressionKeys {
 
     shared {
         internal func IsLambda(site MethodOrigin) bool ->
-            IsClosureType(site.TypeName) ||
+            IsLambdaType(site.TypeName) ||
             site.MethodName.StartsWith("<lambda", StringComparison.Ordinal)
 
-        private func IsClosureType(name string) bool -> name.Contains("+<closure_<lambda", StringComparison.Ordinal)
+        private func IsLambdaType(name string) bool {
+            let simpleName = name.Substring(Math.Max(name.LastIndexOf('+'), name.LastIndexOf('.')) + 1)
+            return simpleName.StartsWith("<closure_<lambda", StringComparison.Ordinal) ||
+                   simpleName.StartsWith("<lambda_host_", StringComparison.Ordinal)
+        }
 
         private func Identity(site MethodOrigin) string -> "${site.TypeName}|${site.MethodName}${site.FullSignature}"
     }
@@ -86,7 +90,7 @@ internal class ClosureSuppressionKeys {
     ) bool {
         let id = Identity(site)
         if !visited.Add(id) { return false }
-        if IsClosureType(site.TypeName) {
+        if IsLambdaType(site.TypeName) {
             if !aliases.TryAdd(site.TypeName, "<lambda-$path>") { return false }
         } else if IsLambda(site) {
             let _ = aliases.TryAdd("${site.TypeName}|${site.MethodName}", "${site.TypeName}|<lambda-$path>")

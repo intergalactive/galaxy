@@ -347,13 +347,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - id: sdk
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.0.101"
       - name: Install Linux native prerequisites
+        id: native
         shell: bash
         run: |
           if command -v clang >/dev/null && dpkg-query -W -f='${db:Status-Status}' zlib1g-dev | grep -qx installed; then
@@ -371,7 +374,7 @@ jobs:
         shell: bash
         run: bash ci/build-spikes.sh
       - name: Verify hook-enabled Linux NativeAOT supervisor startup
-        if: ${{ needs.changes.outputs.run_publish == 'true' }}
+        if: ${{ !cancelled() && needs.changes.outputs.run_publish == 'true' && steps.checkout.outcome == 'success' && steps.sdk.outcome == 'success' && steps.native.outcome == 'success' }}
         shell: bash
         run: |
           smoke_root="$PWD/out/startup-environment-publish-linux-x64"
@@ -527,23 +530,32 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_PUBLISH: ${{ needs.changes.outputs.run_publish }}
         run: |
           expected="$PRODUCT_RIDS"
           if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$SELECTED_RIDS" ]]; then
             expected="$SELECTED_RIDS"
           fi
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[] | {name, conclusion}' |
-            jq -ers --argjson expected "$expected" '
+            --jq '.jobs[] | {name, conclusion, run_attempt, steps: [.steps[]? | {name, conclusion}]}' |
+            jq -ers --argjson expected "$expected" --argjson attempt "$GITHUB_RUN_ATTEMPT" --arg publish "$RUN_PUBLISH" '
               . as $jobs
-              | $expected[] as $rid
-              | "Build and test \($rid) / \($rid) (native)" as $name
-              | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
-              | if ($matches | length) != 1 then
-                  error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
-                elif $matches[0].conclusion != "success" then
-                  error("\($rid): expected success, got \($matches[0].conclusion)")
-                else "\($rid): product job succeeded" end
+              | ($expected[] as $rid
+                 | "Build and test \($rid) / \($rid) (native)" as $name
+                 | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
+                 | if ($matches | length) != 1 then
+                     error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
+                   elif $matches[0].conclusion != "success" then
+                     error("\($rid): expected success, got \($matches[0].conclusion)")
+                   else "\($rid): product job succeeded" end),
+                (if $publish == "true" then
+                   [$jobs[] | select(.run_attempt == $attempt and
+                     (.name == "Spike compile" or (.name | endswith(" / Spike compile"))))
+                     | .steps[] | select(.name == "Verify hook-enabled Linux NativeAOT supervisor startup")] as $smoke
+                   | if ($smoke | length) != 1 or $smoke[0].conclusion != "success" then
+                       error("Expected the hook-enabled NativeAOT smoke to succeed in this attempt; to retry, use Re-run all jobs")
+                     else "Hook-enabled NativeAOT smoke succeeded in this attempt" end
+                 else empty end)
             ' | tee -a "$GITHUB_STEP_SUMMARY"
           echo "expected_rids=$expected" >> "$GITHUB_OUTPUT"
 

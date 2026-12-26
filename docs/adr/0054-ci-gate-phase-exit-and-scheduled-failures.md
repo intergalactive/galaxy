@@ -137,7 +137,10 @@ The Linux x64 product leg still checks that its shipped NativeAOT wrapper
 reaches cold startup before publishing. On the same publish-enabled runs,
 the parallel job that compiles spikes builds the separate hook-enabled
 Debug NativeAOT wrapper and exercises supervisor inheritance and the warm
-cache negative control. Both jobs are required by `gate`. The hook-enabled
-binary is never uploaded. A failed hook fixture fails the required job
-and remains reportable on nightlies. See the
+cache negative control, even if spike compilation failed after setup.
+Both jobs are required by `gate`, and a publish-enabled run must record a
+successful hook smoke in the current attempt. Use **Re-run all jobs** if
+retrying would reuse that evidence. The hook-enabled binary is never
+uploaded. A failed hook fixture fails the required job and remains
+reportable on nightlies. See the
 [post-stack timing record](../ci-budgets.md#post-stack-sample-2026-12-26).

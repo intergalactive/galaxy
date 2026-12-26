@@ -360,8 +360,36 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         let iteratorTypes = assembly.Metadata.TypeDefinitions.Select(handle ->
             assembly.Metadata.GetString(assembly.Metadata.GetTypeDefinition(handle).Name))
             .Where(name -> name.StartsWith("<Create>d__", StringComparison.Ordinal))
-        return (AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty()),
-                string.Join(",", iteratorTypes))
+        let findings = AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
+        if !insertUnrelated {
+            AssertUnresolvedIteratorOwnersHaveNoKey(assembly, directory, ClosureFindings(findings, "Create"))
+        }
+        return (findings, string.Join(",", iteratorTypes))
+    }
+
+    private func AssertUnresolvedIteratorOwnersHaveNoKey(
+        assembly ManagedAssembly, directory string, resolved []AsyncDiagnostic
+    ) {
+        Assert.Equal(2, resolved.Length)
+        let bytes = File.ReadAllBytes(Path.Combine(directory, "output", "ClosureProbe.dll"))
+        let reader = assembly.Metadata
+        let strings = assembly.Image.PEHeaders.MetadataStartOffset + reader.GetHeapMetadataOffset(HeapIndex.String)
+        // Break factory discovery without changing the nested iterator or its delegate-creation IL.
+        for handle in reader.MethodDefinitions {
+            let method = reader.GetMethodDefinition(handle)
+            if reader.GetString(method.Name) == "Create" {
+                bytes[strings + MetadataTokens.GetHeapOffset(method.Name)] = uint8('X')
+            }
+        }
+        let path = Path.Combine(directory, "unresolved.dll")
+        File.WriteAllBytes(path, bytes)
+        using let unresolved = ManagedAssembly(path)
+        let findings = AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{unresolved}, BlockingAllowlist.Empty())
+        for original in resolved {
+            let finding = Assert.Single(findings.Where(v -> v.Text == original.Text))
+            Assert.Null(finding.Key)
+            AssertStaleClosureSuppression(original.Key!!, finding)
+        }
     }
 
     private func InsertionFixtureDiagnostics(assembly ManagedAssembly) []AsyncDiagnostic {

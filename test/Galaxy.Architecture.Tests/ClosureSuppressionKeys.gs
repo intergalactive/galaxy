@@ -69,13 +69,13 @@ internal class ClosureSuppressionKeys {
             if !visited.Add(id) || !creations.Value.Lambdas.TryGetValue(id, out let sites) || sites.Count != 1 {
                 return nil
             }
-            if IsGenerated(cursor) {
-                return nil
-            }
             let creation = sites[0]
             path.Add(creation.Position())
             creators.Add(creation.Method)
             cursor = creation.Owner
+        }
+        if IsGenerated(cursor) {
+            return nil
         }
         path.Reverse()
         creators.Reverse()
@@ -101,7 +101,7 @@ internal class ClosureSuppressionKeys {
     internal func IsGenerated(site MethodOrigin) bool {
         return site.MethodName.StartsWith("<", StringComparison.Ordinal) ||
                (!IsTopLevelContainer(site.TypeName) &&
-                site.TypeName.Split('.', '+').Any(part -> part.StartsWith("<", StringComparison.Ordinal))) ||
+                site.TypeName.Split([]char{'.', '+'}).Any(part -> part.StartsWith("<", StringComparison.Ordinal))) ||
                unnamedOwners.Value.Contains(Identity(site))
     }
 

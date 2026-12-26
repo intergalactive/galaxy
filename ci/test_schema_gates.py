@@ -182,6 +182,38 @@ class SpikeCompileTests(unittest.TestCase):
         self.assertIn("run: bash ci/build-spikes.sh", spike)
         self.assertNotIn("ci/build-spikes.sh", target)
 
+    def test_publish_gate_requires_a_successful_smoke_in_this_attempt(self):
+        script = ci_step("Require each expected RID job to succeed")
+        gh_mock = """gh() {
+            [[ "$3" == repos/example/repo/actions/runs/123/attempts/2/jobs\\?per_page=100 ]] || return 1
+            printf '%s\\n' "$JOBS"
+        }
+        """
+        native = {"name": "Build and test linux-x64 / linux-x64 (native)", "conclusion": "success",
+                  "run_attempt": 2, "steps": []}
+        smoke_name = "Verify hook-enabled Linux NativeAOT supervisor startup"
+        smoke = {"name": smoke_name, "conclusion": "success"}
+        for publish, attempt, steps, expected in [
+            ("true", 2, [smoke], True),
+            ("true", 2, [], False),
+            ("true", 2, [smoke | {"conclusion": "skipped"}], False),
+            ("true", 1, [smoke], False),
+            ("false", 1, [], True),
+        ]:
+            with self.subTest(publish=publish, attempt=attempt, steps=steps):
+                spike = {"name": "Full product CI / Spike compile", "conclusion": "success",
+                         "run_attempt": attempt, "steps": steps}
+                env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/repo",
+                           GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=os.devnull,
+                           GITHUB_OUTPUT=os.devnull, SELECTED_RIDS='["linux-x64"]', RUN_PUBLISH=publish,
+                           PRODUCT_RIDS='["linux-x64"]', JOBS="\n".join(map(json.dumps, [native, spike])))
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", gh_mock + script],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(expected, result.returncode == 0, result.stderr)
+                if not expected:
+                    self.assertIn("Expected the hook-enabled NativeAOT smoke to succeed in this attempt",
+                                  result.stderr)
+
     @unittest.skipUnless(os.environ.get("GALAXY_TEST_SPIKE_COMPILE") == "1",
                          "requires .NET; opt in without adding a build to docs-only CI")
     def test_broken_spike_source_fails_compile_check(self):
@@ -224,7 +256,7 @@ class RidJobGateTests(unittest.TestCase):
             gh() {
                 [[ "$1" == api && "$2" == --paginate &&
                    "$3" == 'repos/example/product/actions/runs/42/attempts/3/jobs?per_page=100' ]] || return 65
-                jq -c '.[]' <<< "$JOB_FIXTURE"
+                jq -c '{jobs: .}' <<< "$JOB_FIXTURE" | jq -c "$5"
             }
             """
             result = subprocess.run(["bash", "-eo", "pipefail", "-c", dedent(stubs) + ci_step(name)],
@@ -251,7 +283,8 @@ class RidJobGateTests(unittest.TestCase):
                              JOB_FIXTURE=json.dumps(jobs), GITHUB_EVENT_NAME=event)
 
         def job(rid, status="success", prefix=""):
-            return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status}
+            return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status,
+                    "steps": [{"name": "CI cohort (full-requested, 45 min, aot=true, r2r=true) and advisory cutoffs"}]}
 
         selected = [job(rid) for rid in DEFAULT_PR_RIDS]
         result, output = verify(selected + [job("osx-arm64", "skipped")])
@@ -269,6 +302,22 @@ class RidJobGateTests(unittest.TestCase):
         result, output = verify([job(rid, prefix="CI / ") for rid in RIDS], event="workflow_dispatch")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(list(RIDS), json.loads(output.split("=", 1)[1]))
+
+    def test_gate_marks_macos_deferral_and_rejects_reuse_after_rollback(self):
+        jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                 "steps": [{"name": "CI cohort (pr-verified-reduced, 45 min, aot=true, r2r=false) and advisory cutoffs"}]}
+                for rid in (*DEFAULT_PR_RIDS, "osx-arm64")]
+        env = dict(SELECTED_RIDS=json.dumps([*DEFAULT_PR_RIDS, "osx-arm64"]), JOB_FIXTURE=json.dumps(jobs),
+                   GITHUB_EVENT_NAME="pull_request", PLAN_REASON="pr-verified-reduced")
+        result, output = self.step("Require each expected RID job to succeed", **env,
+                                   ALLOW_MACOS_R2R_DEFERRAL="true")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("macos_r2r_deferred=true", output)
+        result, output = self.step("Require each expected RID job to succeed", **env,
+                                   ALLOW_MACOS_R2R_DEFERRAL="false")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Start a fresh full PR run", result.stdout)
+        self.assertEqual("", output)
 
 
 class SchemaWaiverTests(unittest.TestCase):

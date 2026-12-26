@@ -163,6 +163,7 @@ public class ClockHookTests {
     }
 
     @Fact
+    @Trait("Cost", "Process")
     public async func ReleaseBuild_CompilesOutGalaxyTestHooks_AndRejectsHook() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("clock-hook-release")

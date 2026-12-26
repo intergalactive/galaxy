@@ -86,6 +86,37 @@ public class AnthropicStreamTests {
     }
 
     @Fact
+    public async func RebuiltAssistantMessageReplaysRecordedThinkingOnLaterRequests() Task {
+        let (_, result) = Read("thinking-tool")
+        let key = RegistryKey.Issue("anthropic")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let assistant = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(result, "assistant", nil, nil),
+            CancellationToken.None)
+        let tool = await core.EmitAsync(key.Id, EventEmission("tool.execution_complete", JsonElement.Parse(
+            "{\"toolCallId\":\"call_read\",\"success\":true,\"result\":{\"content\":\"ok\"}}")), CancellationToken.None)
+        let history = Replay([]RecordedSessionEvent{assistant, tool})
+        let canonical = JsonElement.Parse("{\"messages\":" + Chat(history).GetRawText() + "}")
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let options = ProviderWireOptions(100.0, nil, caps)
+        let recorded = result.WireResponse.GetProperty("content")[0].GetRawText()
+        for _ in 0 ... 2 {
+            let wire = AnthropicRequest.Convert(canonical, options)
+            let body = JsonElement.Parse(ProviderRequestJson.Serialize(wire, stream: true, modelVisible: true, messagesWire: true))
+            let turns = body.GetProperty("messages")
+            let blocks = turns[0].GetProperty("content")
+            Assert.Equal(recorded, blocks[0].GetRawText())
+            Assert.Equal("call_read", blocks[2].GetProperty("id").GetString())
+            Assert.Equal("call_read", turns[1].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+        }
+        let invalidated = ConversationReducer.Apply(history, SessionEventEnvelope{
+            Type: "session.model_change", Data: JsonElement.Parse("{\"newModel\":\"next\",\"reasoningInvalidated\":true}")
+        })
+        let switched = AnthropicRequest.Convert(JsonElement.Parse("{\"messages\":" + Chat(invalidated).GetRawText() + "}"), options)
+        Assert.Equal("text", switched.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("type").GetString())
+    }
+
+    @Fact
     public func AppendsCitationsWithoutExtraChunks() {
         let (chunks, result) = Read("citations")
         Assert.Equal(3, chunks.Count)

@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 
 smoke = runpy.run_path(str(Path(__file__).with_name("verify-startup-environment.py")))
@@ -53,6 +54,16 @@ class StartupSmokeTimeoutTests(unittest.TestCase):
             inherited_stderr.write(b"partial stderr\n")
             with self.assertRaisesRegex(RuntimeError, r"(?s)partial stderr.*Final stderr drain timed out"):
                 smoke["collect_stderr"](wrapper, pid_file, timeout=0.1, drain_timeout=0.1)
+
+    def test_hook_mode_requires_both_supervisor_handoff_and_negative_control(self):
+        run = smoke["run_smoke"]
+        verify = Mock(side_effect=[None, smoke["WarmCache"]("warm")])
+        with patch.dict(run.__globals__, {"verify": verify}), patch.object(subprocess, "run"):
+            run("hook", __file__)
+            self.assertEqual(["cold", "warm"], [call.kwargs["smoke"] for call in verify.call_args_list])
+            verify.side_effect = [None, None]
+            with self.assertRaisesRegex(RuntimeError, "negative control unexpectedly passed"):
+                run("hook", __file__)
 
 
 if __name__ == "__main__":

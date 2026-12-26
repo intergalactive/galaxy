@@ -146,3 +146,9 @@ NativeAOT and ReadyToRun can be selected independently. Every selected
 form still verifies identity and runs its native smoke checks; the
 [artifact layout and selection policy](0081-ci-publish-matrix-and-time-budget.md#independent-publish-form-controls)
 remain separate from the seven-RID build and test matrix.
+
+## Update (2026-12-26)
+
+Verified reduced PRs can defer the unshipped macOS ReadyToRun form while
+retaining NativeAOT and its build-identity checks. See the
+[macOS ReadyToRun policy and rollback](0081-ci-publish-matrix-and-time-budget.md#update-2026-12-26-macos-readytorun-deferral).

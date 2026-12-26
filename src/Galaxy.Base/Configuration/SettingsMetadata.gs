@@ -209,6 +209,8 @@ internal shared class SettingsRegistry {
         SettingGroup("service.agent", SettingsStrings.Description("service.agent")),
         SettingGroup("service.agent.retryPolicy", SettingsStrings.Description("service.agent.retryPolicy")),
         SettingGroup("telemetry", SettingsStrings.Description("telemetry")),
+        SettingGroup("tools", SettingsStrings.Description("tools")),
+        SettingGroup("tools.largeOutput", SettingsStrings.Description("tools.largeOutput")),
         SettingGroup("telemetry.capture", SettingsStrings.Description("telemetry.capture")),
         SettingGroup("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), closedObject: true)
     }, productNames: true)
@@ -229,6 +231,11 @@ internal shared class SettingsRegistry {
             SettingLeaf("telemetry.headersProvider.refreshIntervalMs", SettingKind.Integer,
                 SettingsStrings.Description("telemetry.headersProvider.refreshIntervalMs"), JsonElement.Parse("900000"),
                 clampMin: 60000, clampMax: 86400000),
+            SettingLeaf("tools.largeOutput.enabled", SettingKind.Boolean, SettingsStrings.Description("tools.largeOutput.enabled"),
+                JsonElement.Parse("true")),
+            SettingLeaf("tools.largeOutput.maxSizeBytes", SettingKind.Integer, SettingsStrings.Description("tools.largeOutput.maxSizeBytes"),
+                JsonElement.Parse("20480")),
+            SettingLeaf("tools.largeOutput.outputDir", SettingKind.String, SettingsStrings.Description("tools.largeOutput.outputDir")),
             SettingLeaf(RetryStatusRange.SettingPath, SettingKind.RetryStatusArray,
                 SettingsStrings.Description(RetryStatusRange.SettingPath), JsonElement.Parse("[]")),
             SettingLeaf("enabledFeatureFlags", SettingKind.BooleanMap, SettingsStrings.Description("enabledFeatureFlags"))

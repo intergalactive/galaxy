@@ -90,6 +90,28 @@ public class SdkSessionConfigurationTests {
     }
 
     @Fact
+    public func RoundTripsSystemMessageBlocksWithoutFlatteningMetadata() {
+        let blocks = "[{\"content\":\"stable\",\"isStatic\":true,\"cacheBreakpoint\":true}," +
+            "{\"content\":\"dynamic\",\"isStatic\":false}]"
+        using let source = JsonDocument.Parse(blocks)
+        let message = SystemMessageConfig{
+            Mode: SystemMessageMode.Replace,
+            ContentBlocks: []JsonElement{source.RootElement[0], source.RootElement[1]}
+        }
+        let config = SessionConfig{AvailableTools: []string{}, SystemMessage: message}
+        let snapshot = SdkSessionConfiguration(config)
+        let wire = Serialize(snapshot.CreateParameters())
+        let decoded = JsonSerializer.Deserialize(wire, RpcJsonContext.Default.SessionCreateParams)!!
+        Assert.Equal("replace", decoded.SystemMessage!!.Mode!!.Value)
+        Assert.Equal(blocks, decoded.SystemMessage!!.Content.GetRawText())
+        Assert.Equal(wire.GetRawText(), Serialize(decoded).GetRawText())
+        Assert.Equal(blocks, snapshot.ResupplyParameters().SystemMessage!!.Content.GetRawText())
+
+        message.Content = "ambiguous"
+        Assert.Throws[ArgumentException](() -> { let _ = SdkSessionConfiguration(config) })
+    }
+
+    @Fact
     public func WireSpellingGoldenDoesNotPromoteNestedNamesToCreateFields() {
         let cwd = JsonObject()
         let largeOutput = JsonObject()
@@ -137,16 +159,30 @@ public class SdkSessionConfigurationTests {
         excluded[0] = "custom:one"
         headers["X-Test"] = "changed"
         message.Content = "changed"
+        config.Model = "changed"
         config.OnEvent = nil
         let fetched = captured.CreateParameters()
         fetched.AvailableTools!!.Clear()
         let retained = Serialize(captured.ResupplyParameters())
-        Assert.Equal("{\"availableTools\":[\"custom:*\"],\"excludedTools\":[\"custom:deprecated\"],\"tools\":[{\"name\":\"one\"}]," +
+        Assert.Equal("{\"availableTools\":[\"custom:*\"],\"excludedTools\":[\"custom:deprecated\"],\"tools\":[{\"name\":\"one\"}],\"model\":\"model\"," +
             "\"provider\":{\"baseUrl\":\"https://example.test\",\"headers\":{\"X-Test\":\"original\"}}," +
             "\"systemMessage\":{\"content\":\"original\"},\"streaming\":false,\"includeSubAgentStreamingEvents\":true}", retained.GetRawText())
         Assert.Same(onEvent, captured.OnEvent)
         Assert.Equal("{\"availableTools\":[]}",
-            Serialize(SdkSessionConfiguration(SessionConfig{AvailableTools: []string{}}).ResupplyParameters()).GetRawText())
+            Serialize(SdkSessionConfiguration(SessionConfig{AvailableTools: []string{}, Model: "durable"}).ResupplyParameters()).GetRawText())
+    }
+
+    @Theory
+    @InlineData(nil)
+    @InlineData("")
+    @InlineData(" \t")
+    public func WholeSessionProviderRequiresAnExplicitNonBlankModel(model string?) {
+        let config = SessionConfig{
+            AvailableTools: []string{}, Model: model,
+            Provider: Galaxy.Sdk.ProviderConfig{BaseUrl: "https://example.test", ModelId: "behavior-model"}
+        }
+        let failure = Assert.Throws[ArgumentException](() -> { let _ = SdkSessionConfiguration(config) })
+        Assert.Equal("model", failure.ParamName)
     }
 
     @Theory

@@ -16,12 +16,17 @@ DTOs. Require an explicit tool policy, which may be empty. A configured
 session sends `envValueMode: "direct"` and `includeSubAgentStreamingEvents`,
 defaulting the latter to true. Omit other unset values. `OnEvent` is a local
 subscriber, not a callback capability. Keep `permissionModeResult` opaque
-in the existing generated result.
+in the existing generated result. System-message content is either a string
+or a list of JSON blocks; preserve block order and metadata in the wire array.
 
 Retain a detached snapshot of supplied values. Re-supply the tool
 declarations and policy, system message, provider, streaming overrides, and
-event subscriber when needed. The ID is addressing information; model and
-session working directory are durable config, not re-supply overrides.
+event subscriber when needed. The ID is addressing information and the
+session working directory is durable. Re-supply the explicit model alongside
+a whole-session provider: both create and resume require a non-blank model
+from the caller. Reject omission or blank values locally even if the provider
+declares `modelId`. Without a whole-session provider, the model is durable
+and not a re-supply override.
 Keep the session's `workingDirectory` wire member. Only MCP and hook
 payloads spell it `cwd`. The codec holds the other fixed spellings without
 exposing their owning options on `SessionConfig`.

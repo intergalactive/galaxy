@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
@@ -14,8 +15,13 @@ internal sealed class SdkSessionConfiguration {
         if config == nil { throw ArgumentNullException(nameof(config)) }
         let available = config.AvailableTools ??
             throw ArgumentException("Specify a tool policy; an empty list allows no tools.", nameof(SessionConfig.AvailableTools))
+        let model = config.Model
+        let provider = config.Provider
+        if provider != nil && string.IsNullOrWhiteSpace(model) {
+            throw ArgumentException(InterfaceStrings.Format("SX-017"), "model")
+        }
         let wire = SessionCreateParams{
-            Model: config.Model,
+            Model: model,
             SessionId: config.WireSessionId,
             Tools: CopyTools(config.Tools),
             AvailableTools: List[string](available),
@@ -24,7 +30,7 @@ internal sealed class SdkSessionConfiguration {
             WorkingDirectory: config.WorkingDirectory,
             Streaming: config.Streaming,
             IncludeSubAgentStreamingEvents: config.SubAgentStreamingOverride,
-            Provider: config.Provider?.ToWire() ?? default(JsonElement)
+            Provider: provider?.ToWire() ?? default(JsonElement)
         }
         supplied = JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams)
         OnEvent = config.OnEvent
@@ -37,12 +43,12 @@ internal sealed class SdkSessionConfiguration {
         return wire
     }
 
-    // Keep the caller-supplied in-memory options; identity, model and cwd are durable.
+    // The whole-session provider requires an explicit model even on cold resume.
     // This is the common field projection, not a session.resume request.
     internal func ResupplyParameters() SessionCreateParams {
         let wire = ReadSupplied()
         wire.SessionId = default(OptionalSessionCreateParamsSessionId)
-        wire.Model = nil
+        if wire.Provider.ValueKind == JsonValueKind.Undefined { wire.Model = nil }
         wire.WorkingDirectory = nil
         return wire
     }

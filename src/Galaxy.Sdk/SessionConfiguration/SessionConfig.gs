@@ -33,11 +33,17 @@ public enum SystemMessageMode { Append, Replace }
 public sealed class SystemMessageConfig {
     public prop Mode SystemMessageMode?
     public prop Content string?
+    public prop ContentBlocks IReadOnlyList[JsonElement]?
 
     internal func ToWire() SessionCreateSystemMessage {
+        let content = Content
+        let blocks = ContentBlocks
+        if content != nil && blocks != nil {
+            throw ArgumentException("Specify either system message text or content blocks, not both.", nameof(ContentBlocks))
+        }
         let result = SessionCreateSystemMessage()
         if Mode == SystemMessageMode.Replace {
-            if Content == nil {
+            if content == nil && blocks == nil {
                 throw ArgumentException("A replacement system message requires content.", nameof(Content))
             }
             result.Mode = SessionCreateSystemMessageMode(SessionCreateSystemMessageMode.Replace)
@@ -46,8 +52,10 @@ public sealed class SystemMessageConfig {
         } else if Mode != nil {
             throw ArgumentException("Unsupported system message mode.")
         }
-        if let content = Content {
+        if content != nil {
             result.Content = JsonSerializer.SerializeToElement(content, RpcJsonContext.Default.String)
+        } else if blocks != nil {
+            result.Content = JsonSerializer.SerializeToElement(List[JsonElement](blocks), RpcJsonContext.Default.ListJsonElement)
         }
         return result
     }

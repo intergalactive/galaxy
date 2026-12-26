@@ -59,8 +59,9 @@ python3 ci/ci_history.py --repo intergalactive/galaxy \
 
 Batch up to 30 explicit run IDs per call. Reports are optional for inspecting
 API timing and are not required for budget samples. The collector gets the
-plan and job ceiling from the Actions cohort step name, and the publish
-set from the required publish upload steps. For older jobs without that
+plan, job ceiling and publish-form selection from the Actions cohort
+step name, and confirms publishing with the required upload steps.
+Older successful combined uploads imply both forms. For older jobs without that
 metadata, it uses the event and historical ceilings explicitly recorded in
 the budget file. Missing publish, ceiling or timestamp metadata is listed
 under `unclassifiable_attempts`; available elapsed time remains visible
@@ -69,7 +70,7 @@ Compare gate wall time by the entire executed matrix, including retired
 targets in historical runs, and the Wire job selection. A skipped Wire
 job and a missing Wire record are separate cohorts. Supported
 runner-minute totals still exclude retired targets. Compare runs by
-event, plan, exact RID and publish sets; per-RID phase
+event, plan, exact RID and per-RID publish-form sets; per-RID phase
 detail additionally separates measured cache states. Budget percentiles
 do not split missing artifacts into a separate cache cohort. The collector
 warns about malformed timing files and continues without them.

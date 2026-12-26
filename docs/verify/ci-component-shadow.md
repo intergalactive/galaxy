@@ -51,8 +51,9 @@ full seven-RID observations for validation; keep partial observations for
 diagnosis only. The collector reads attempt jobs and matches saved suite
 observations to the plan's checkout. It lists actual and proposed RIDs,
 publish evidence, report gaps, failed suites or legs the candidate would
-omit, and per-component selection counts. A publish upload proves the
-combined publish path ran, not independent AOT or R2R timing. A failed
+omit, and per-component selection counts. The collector uses the
+recorded publish-form selection and successful upload to verify form
+coverage. Older combined uploads represent both forms. A failed
 leg without usable suite evidence, stale or missing telemetry, an empty
 suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.

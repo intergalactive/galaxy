@@ -125,6 +125,30 @@ successes separately from cancellations, failures and retry work. Budgets
 are advisory; telemetry does not change `gate`, job ceilings, test selection
 or publish coverage.
 
+### Independent publish-form controls
+
+The Unix and Windows product helpers take independent `RUN_PUBLISH_AOT`
+and `RUN_PUBLISH_R2R` booleans. A missing form override falls back to the
+legacy `RUN_PUBLISH` setting (both by default). CI supplies both booleans
+from the existing policy, so this split does not yet defer any publish.
+The full-trim connection-token probe stays separately selected. If
+`RUN_CONNECTION_TOKEN_PROBE` is unset, it retains the legacy `RUN_PUBLISH`
+default, independent of the two product form overrides.
+
+`bin-<rid>` keeps its name and layout for consumers. Unix uploads
+`galaxy-<rid>-<form>.tar.gz`; Windows uploads the `<form>/` trees. Only
+selected forms appear. Each selected form still requires all three
+executables, identity and smoke checks, native signing-status checks where
+applicable, and notices. ReadyToRun still requires its regex sidecar.
+Selecting neither form produces no binary artifact. Timing and cohort
+evidence record the selected forms separately.
+
+Before any PR deferral, verify both forms on all seven real native RIDs
+and review the negative verification fixtures. Only a separate, reviewed
+policy change may defer redundant ReadyToRun on low-risk PRs; risky
+changes, main, and nightly retain their full coverage. Roll back form
+deferral by selecting both forms wherever publish applies.
+
 ### macOS ARM64 publish headroom
 
 Raise `osx-arm64` to 45 minutes for product CI, matching `linux-x64`,

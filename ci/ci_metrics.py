@@ -18,14 +18,14 @@ DURATION = re.compile(r"(?:(\d+)\.)?(\d{1,2}):([0-5]\d):([0-5]\d(?:\.\d{1,7})?)"
 QUALIFIED = re.compile(r"[\w.+`-]+")
 
 
-def phase_sequence(rid, native, publish, probe):
+def phase_sequence(rid, native, forms, probe):
     phases = ["identity"]
     if native:
         phases += ["build", "catalog", "test", "test_evidence"]
     if probe and rid in PROBE_RIDS:
         phases.append("connection_probe")
-    if publish:
-        phases.extend(f"{form}:{name}" for name in EXECUTABLES for form in ("aot", "r2r"))
+    if forms:
+        phases.extend(f"{form}:{name}" for name in EXECUTABLES for form in forms)
         phases.append("verify")
         if not rid.startswith("win-"):
             phases.append("package")
@@ -170,15 +170,19 @@ def main():
     directory = Path("artifacts/ci-metrics")
     directory.mkdir(parents=True, exist_ok=True)
     reason = os.environ.get("PLAN_REASON", "")
-    publish = os.environ.get("RUN_PUBLISH") == "true"
+    legacy_publish = os.environ.get("RUN_PUBLISH", "true")
+    forms = [form for form in ("aot", "r2r")
+             if os.environ.get(f"RUN_PUBLISH_{form.upper()}", legacy_publish) == "true"]
+    probe = os.environ.get("RUN_CONNECTION_TOKEN_PROBE") or legacy_publish or "true"
     expected = phase_sequence(args.rid, os.environ.get("RUNNER_MODE", "native") == "native",
-                              publish, os.environ.get("RUN_CONNECTION_TOKEN_PROBE") == "true")
+                              forms, probe == "true")
     report = {
         "version": 1, "rid": args.rid, "run": os.environ.get("GITHUB_RUN_ID"),
         "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "sha": os.environ.get("GITHUB_SHA"),
         "head_sha": os.environ.get("CI_HEAD_SHA"),
         "plan": reason if re.fullmatch(r"[a-z_-]{1,40}", reason) else "unknown",
-        "publish": publish,
+        "publish": bool(forms),
+        "publish_forms": forms,
         "ceiling_seconds": int(os.environ.get("CI_JOB_TIMEOUT_MINUTES", "30")) * 60,
         **read_phases(directory / "phases.jsonl", expected),
         "tests": trx_summary(Path("artifacts/trx") / args.rid),

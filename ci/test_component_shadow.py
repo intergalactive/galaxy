@@ -196,6 +196,19 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual([], row["gaps"])
         self.assertEqual(1, summarize([plan], [row])["missed_failures"])
 
+    def test_single_form_upload_does_not_prove_both_candidate_forms_were_covered(self):
+        run, plan, jobs, reports = self.fixture()
+        rid = RIDS[0]
+        plan["publish"] = {rid: ["aot", "r2r"]}
+        jobs[0]["steps"] += [
+            {"name": "CI cohort (pr-verified-full, 45 min, aot=true, r2r=false) and advisory cutoffs",
+             "conclusion": "success"},
+            {"name": "Upload published executables (Unix tar.gz preserving +x mode)", "conclusion": "success"},
+        ]
+        row = compare(run, 1, plan, jobs, reports)
+        self.assertEqual({rid: ("aot",)}, row["actual_publish_forms"])
+        self.assertEqual([f"publish not observed on {rid}/r2r"], row["gaps"])
+
     def test_incomplete_omitted_suite_still_records_confirmed_failure(self):
         run, plan, jobs, reports = self.fixture()
         rid = RIDS[0]

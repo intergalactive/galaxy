@@ -21,6 +21,8 @@ Tool execution must not race durable assistant-message metadata.
   Live dispatch starts at the first HTTP send, after credential and transport
   setup. Starting a send does not by itself prove that request bytes reached
   the transport; cancellation failure reporting uses confirmed request writes.
+  An interceptor that opens the attempt uses the same tracking as direct HTTP.
+  Synthetic responses do not count as dispatch.
 - Feed live Messages SSE through the Anthropic reducer. Pass canonical completion,
   provider-reported usage, runnable tools and live chunks to the turn loop.
   Stop reading once the reducer accepts `message_stop`; HTTP EOF is not required.

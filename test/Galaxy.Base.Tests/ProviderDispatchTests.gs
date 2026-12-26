@@ -1720,6 +1720,19 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public async func RunAbortAfterForwardedInterceptorWritesReportsProviderFailure() Task {
+        using let stream = DispatchProbeStream(stallWrite: false)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:12345"})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](stream))
+        let hooks = ModelRequestHooks(Dispatch: (_ TurnAttemptContext, attempt ProviderAttempt, token CancellationToken) ->
+            attempt.OpenAsync(token))
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, stream.FirstWrite.Task, dispatched: true, hooks: hooks)
+        Assert.StartsWith("POST ", Encoding.ASCII.GetString(await stream.FirstWrite.Task))
+    }
+
+    @Fact
     public async func RunAbortWhileCustomHandlerPreparesDoesNotReportProviderFailure() Task {
         let handler = PreparingHandler()
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
@@ -1874,7 +1887,8 @@ public class ProviderDispatchTests {
     }
 
     private async func CheckRunAbortAtDispatchAsync(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,
-                                                   reached Task, dispatched bool, preparing bool = false) Task {
+                                                   reached Task, dispatched bool, preparing bool = false,
+                                                   hooks ModelRequestHooks? = nil) Task {
         let clock = ManualTimeProvider()
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
@@ -1886,7 +1900,7 @@ public class ProviderDispatchTests {
         let client = ProviderModelClient(context -> {
             dispatch = context.DispatchState
             return Turn(fetch, registry, key, fixtureAgent)
-        }, _ -> JsonElement.Parse("{}"), FailingReader())
+        }, _ -> JsonElement.Parse("{}"), FailingReader(), hooks)
         var finished AttemptOutcome? = nil
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()) with {
             FinishAttempt = (_, result) -> {
@@ -2620,7 +2634,10 @@ public class ProviderDispatchTests {
         let client = ProviderModelClient((_ TurnAttemptContext) -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
             "claude-sonnet-4-5", "claude-sonnet-4-5", nil, _ -> AnthropicConverter(_ -> throw NotSupportedException())),
             (_ TurnAttemptContext) -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"), nil, hooks)
-        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let dispatch = ModelDispatchState(CancellationToken.None, CancellationToken.None)
+        let result = await client.AttemptAsync(ModelContext() with { DispatchState = dispatch },
+            _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.False(dispatch.Written.IsDispatched)
         Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
         let content = Assert.Single(result.Response!!.Completion.Choices).Message.Content
         Assert.Equal("Hello world!", Assert.IsType[TextContent](content).Value)

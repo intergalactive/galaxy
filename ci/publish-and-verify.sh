@@ -98,11 +98,25 @@ if [ "$RUNNER_MODE" = "native" ]; then
 
   phase test
   echo "==> Running dotnet test Galaxy.slnx (Release)"
+  test_filter=()
+  case "${CI_CLEAN_BUILD_TIER:-full}" in
+    full) ;;
+    linux-proof|secondary)
+      python3 ci/verify_test_tiers.py --record "$CI_CLEAN_BUILD_TIER"
+      if [ "$CI_CLEAN_BUILD_TIER" = secondary ]; then
+        selection="$(python3 ci/verify_test_tiers.py --secondary-filter)"
+        [[ -n "$selection" ]]
+        test_filter=(--filter "$selection")
+      fi
+      ;;
+    *) echo "ERROR: Unknown clean-build tier." >&2; exit 1 ;;
+  esac
   rm -rf test/*/TestResults
   set +e
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
   dotnet test Galaxy.slnx -c Release --no-build -m:1 \
+    ${test_filter[@]+"${test_filter[@]}"} \
     --blame-hang-timeout 10m --blame-hang-dump-type none \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \
     --nologo

@@ -111,6 +111,20 @@ if ($RunnerMode -eq "native") {
 
     Write-CiPhase test
     Write-Host "==> Running dotnet test Galaxy.slnx (Release)"
+    $testFilter = @()
+    switch -CaseSensitive ($env:CI_CLEAN_BUILD_TIER) {
+        { [string]::IsNullOrEmpty($_) -or $_ -ceq "full" } { }
+        "secondary" {
+            python ci/verify_test_tiers.py --record secondary
+            if ($LASTEXITCODE -ne 0) { throw "Clean-build tier discovery did not match." }
+            $selection = python ci/verify_test_tiers.py --secondary-filter
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($selection)) {
+                throw "Could not load the clean-build tier filter."
+            }
+            $testFilter = @("--filter", $selection)
+        }
+        default { throw "Unknown clean-build tier." }
+    }
     Get-ChildItem -Path "test" -Directory | ForEach-Object {
         $tr = Join-Path $_.FullName "TestResults"
         if (Test-Path $tr) { Remove-Item -Recurse -Force $tr }
@@ -122,6 +136,7 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
         dotnet test Galaxy.slnx -c Release --no-build -m:1 `
+            @testFilter `
             --blame-hang-timeout 10m --blame-hang-dump-type none `
             --logger "trx;LogFileName=results-$TargetRid.trx" `
             --nologo

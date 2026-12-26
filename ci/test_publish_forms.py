@@ -12,6 +12,7 @@ from ci_metrics import phase_sequence, read_phases
 from checkpoint_p02 import RIDS
 from classify_changes import select_rids
 from verify_publish_artifacts import verify
+from verify_test_tiers import SECONDARY_FILTER
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,7 @@ cmd, *args = sys.argv[1:]
 if cmd == "msbuild":
     print(os.environ["TARGET_RID"] if "-getProperty:NETCoreSdkRuntimeIdentifier" in args else "1.0.0")
 elif cmd == "test":
+    Path("test-args.json").write_text(json.dumps(args))
     result = Path("test/Fake/TestResults/report.trx")
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text("<TestRun/>")
@@ -99,6 +101,14 @@ class PublishTests(unittest.TestCase):
             "from pathlib import Path\nimport sys\n"
             "assert len(sys.argv) == 3 and sys.argv[1] == 'product' and Path(sys.argv[2]).is_file()\n"
             "Path('product-smoke.log').write_text(sys.argv[2])\n")
+        (self.work / "ci/verify_test_tiers.py").write_text(
+            "import os\nfrom pathlib import Path\nimport sys\n"
+            "if os.environ.get('BAD_TIER_PARITY'):\n"
+            "    sys.exit('unmatched discovery')\n"
+            "if '--secondary-filter' in sys.argv:\n"
+            f"    print({SECONDARY_FILTER!r})\n"
+            "else:\n"
+            "    Path('tier-parity.log').write_text('checked')\n")
 
     def tool(self, name, content):
         tool = self.work / name
@@ -108,7 +118,7 @@ class PublishTests(unittest.TestCase):
     def run_publish(self, rid, forms=None, probe="false", **options):
         env = {key: value for key, value in os.environ.items()
                if key not in ("RUN_PUBLISH_AOT", "RUN_PUBLISH_R2R", "RUN_PUBLISH", "RUN_CONNECTION_TOKEN_PROBE",
-                              "Version", "GalaxyVersionSuffix")}
+                              "CI_CLEAN_BUILD_TIER", "Version", "GalaxyVersionSuffix")}
         env.update(TARGET_RID=rid, RUNNER_MODE="native", CI_RUN_ID="fixture", CI_METRICS="1",
                    EXPECTED_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                    PATH=f"{self.work}{os.pathsep}{os.environ['PATH']}",
@@ -243,6 +253,39 @@ class PublishTests(unittest.TestCase):
                     "ALLOW_MACOS_R2R_DEFERRAL": enabled, "GITHUB_OUTPUT": str(output),
                 }, timeout=10)
                 self.assertEqual("deferred_rid=osx-arm64\n" if deferred else "deferred_rid=\n", output.read_text())
+
+    def check_clean_build_test_selection(self, rid, tier, filtered):
+        parity = self.work / "tier-parity.log"
+        parity.unlink(missing_ok=True)
+        options = {} if tier is None else {"CI_CLEAN_BUILD_TIER": tier}
+        self.check_package(rid, (), forms=(), **options)
+        args = json.loads((self.work / "test-args.json").read_text())
+        self.assertEqual(filtered, "--filter" in args)
+        if filtered:
+            self.assertEqual(SECONDARY_FILTER, args[args.index("--filter") + 1])
+        self.assertEqual(tier in ("linux-proof", "secondary"), parity.exists())
+
+    def test_unix_linux_proof_runs_all_tests_but_secondary_applies_reviewed_filter(self):
+        for rid, tier in (("linux-x64", "full"), ("linux-x64", "linux-proof"),
+                          ("linux-musl-arm64", "secondary")):
+            with self.subTest(rid=rid, tier=tier):
+                self.check_clean_build_test_selection(rid, tier, tier == "secondary")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_windows_runs_full_by_default_and_applies_reviewed_filter_on_secondary(self):
+        self.check_clean_build_test_selection("win-x64", None, False)
+        self.check_clean_build_test_selection("win-x64", "secondary", True)
+
+    def test_failed_parity_stops_secondary_before_test_execution(self):
+        rids = ["linux-musl-arm64"]
+        if shutil.which("pwsh"):
+            rids.append("win-x64")
+        for rid in rids:
+            with self.subTest(rid=rid):
+                result = self.run_publish(rid, forms=(), CI_CLEAN_BUILD_TIER="secondary", BAD_TIER_PARITY="1")
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("unmatched discovery", result.stderr)
+                self.assertFalse((self.work / "test-args.json").exists())
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
     def test_windows_selection_stages_and_sign_checks_only_selected_executables(self):

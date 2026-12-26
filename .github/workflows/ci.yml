@@ -52,6 +52,7 @@ jobs:
       plan_reason: ${{ steps.plan.outputs.plan_reason }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
       defer_r2r_rid: ${{ steps.publish_policy.outputs.deferred_rid }}
+      clean_build_linux_once: ${{ steps.clean_build.outputs.linux_once == 'true' }}
     steps:
       - name: Fetch history for change classification
         id: checkout
@@ -132,6 +133,21 @@ jobs:
           policy="$GITHUB_WORKSPACE/.ci-base-policy/ci/publish_policy.py"
           if [[ -f "$policy" ]]; then
             python3 -EsB "$policy"
+          fi
+
+      - name: Select clean-build proof coverage from the base policy
+        id: clean_build
+        if: ${{ steps.plan.outputs.plan_reason == 'pr-verified-reduced' && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
+        shell: bash
+        env:
+          CI_LINUX_ONCE_CLEAN_BUILD: ${{ vars.CI_LINUX_ONCE_CLEAN_BUILD }}
+          PLAN_REASON: ${{ steps.plan.outputs.plan_reason }}
+          SELECTED_RIDS: ${{ steps.plan.outputs.selected_rids }}
+          FULL_REQUESTED: ${{ inputs.full }}
+        run: |
+          policy="$GITHUB_WORKSPACE/.ci-base-policy/ci/clean_build_policy.py"
+          if [[ -f "$policy" ]]; then
+            python3 -EsB "$policy" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Classify main push paths for Wire
@@ -283,6 +299,7 @@ jobs:
       run_publish_r2r: ${{ needs.changes.outputs.run_publish == 'true' && needs.changes.outputs.defer_r2r_rid != matrix.rid }}
       run_connection_token_probe: ${{ needs.changes.outputs.run_publish == 'true' }}
       run_wire: ${{ needs.changes.outputs.run_wire == 'true' }}
+      clean_build_linux_once: ${{ needs.changes.outputs.clean_build_linux_once == 'true' }}
 
   os-coverage:
     name: OS coverage
@@ -354,6 +371,7 @@ jobs:
           python3 -m unittest discover -s ci -p test_checkpoint_p02.py
           python3 -m unittest discover -s ci -p test_schema_gates.py
           python3 -m unittest discover -s ci -p test_publish_forms.py
+          python3 -m unittest discover -s ci -p test_test_tiers.py
 
   spike-compile:
     name: Spike compile
@@ -480,6 +498,7 @@ jobs:
           PLAN_BASE_SHA: ${{ needs.changes.outputs.plan_base_sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+          CLEAN_BUILD_LINUX_ONCE: ${{ needs.changes.outputs.clean_build_linux_once }}
         run: |
           {
             echo '## CI results'
@@ -490,6 +509,7 @@ jobs:
             echo "- Spike compile: $SPIKE_COMPILE_RESULT"
             echo "- Wire conformance: $WIRE_RESULT"
             echo "- Schema: $SCHEMA_RESULT"
+            echo "- Clean-build Linux-once deferral: ${CLEAN_BUILD_LINUX_ONCE:-false}"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
           require() {
             if [ "$2" != "$3" ]; then
@@ -547,23 +567,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_PUBLISH: ${{ needs.changes.outputs.run_publish }}
           ALLOW_MACOS_R2R_DEFERRAL: ${{ !inputs.full && vars.CI_DEFER_MACOS_R2R == 'true' }}
+          ALLOW_CLEAN_BUILD_DEFERRAL: ${{ !inputs.full && vars.CI_LINUX_ONCE_CLEAN_BUILD == 'true' }}
           PLAN_REASON: ${{ needs.changes.outputs.plan_reason }}
+          CLEAN_BUILD_LINUX_ONCE: ${{ needs.changes.outputs.clean_build_linux_once }}
         run: |
+          if [[ "$CLEAN_BUILD_LINUX_ONCE" == true ]] &&
+              [[ "$ALLOW_CLEAN_BUILD_DEFERRAL" != true || "$PLAN_REASON" != pr-verified-reduced || "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            echo '::error::Full clean-build evidence is required. Start a fresh full PR run.'
+            exit 1
+          fi
           expected="$PRODUCT_RIDS"
           if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$SELECTED_RIDS" ]]; then
             expected="$SELECTED_RIDS"
           fi
           jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | {name, conclusion, run_attempt, steps: [.steps[]? | {name, conclusion}]}' | jq -cs '.')
-          jq -er --argjson expected "$expected" --argjson attempt "$GITHUB_RUN_ATTEMPT" --arg publish "$RUN_PUBLISH" '
+          jq -er --argjson expected "$expected" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg linux_once "$CLEAN_BUILD_LINUX_ONCE" --arg publish "$RUN_PUBLISH" '
               . as $jobs
               | ($expected[] as $rid
                  | "Build and test \($rid) / \($rid) (native)" as $name
                  | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
+                 | (if $linux_once != "true" then "full" elif $rid == "linux-x64" then "linux-proof" else "secondary" end) as $tier
                  | if ($matches | length) != 1 then
                      error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
                    elif $matches[0].conclusion != "success" then
                      error("\($rid): expected success, got \($matches[0].conclusion)")
+                   elif $matches[0].run_attempt != $attempt or ([$matches[0].steps[] |
+                       select(.name == "Clean-build tier (\($tier))" and .conclusion == "success")] | length) != 1 then
+                     error("\($rid): missing clean-build tier \($tier) evidence from this attempt; use Re-run all jobs")
                    else "\($rid): product job succeeded" end),
                 (if $publish == "true" then
                    [$jobs[] | select(.run_attempt == $attempt and
@@ -596,6 +628,10 @@ jobs:
       - name: macOS ReadyToRun was deferred
         if: ${{ steps.rid_jobs.outputs.macos_r2r_deferred == 'true' }}
         run: echo 'macOS ReadyToRun was deferred; do not reuse this gate after rollback.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean-build proofs were deferred on secondary RIDs
+        if: ${{ needs.changes.outputs.clean_build_linux_once == 'true' }}
+        run: echo 'Clean-build proofs were deferred; do not reuse this gate after rollback.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download available P01 reports
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}

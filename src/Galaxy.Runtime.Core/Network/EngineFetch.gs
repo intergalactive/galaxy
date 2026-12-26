@@ -52,6 +52,7 @@ internal data class FetchResponse(Url Uri, Status int32, StatusText string, Head
 internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal let Admission NetworkAdmission
     private let clock TimeProvider
+    internal prop Clock TimeProvider -> clock
     private let proxyMode ProxyMode
     private let replay bool
     private let credentialCommand ProviderCredentialCommand?

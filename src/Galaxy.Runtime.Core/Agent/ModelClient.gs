@@ -43,18 +43,21 @@ internal interface IProviderStreamReader {
 internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, ProviderTurn],
                                           request Func[TurnAttemptContext, JsonElement],
                                           reader IProviderStreamReader? = nil,
-                                          hooks ModelRequestHooks? = nil, requireBoundModel bool = false) : IModelClient {
+                                          hooks ModelRequestHooks? = nil, requireBoundModel bool = false,
+                                          clock TimeProvider? = nil) : IModelClient {
     internal convenience init(fetch EngineFetch, providers ProviderRegistry,
                               createConverter Func[string, IProviderConverter?],
                               request Func[TurnAttemptContext, JsonElement], reader IProviderStreamReader? = nil,
                               hooks ModelRequestHooks? = nil) {
         init((context TurnAttemptContext) -> fetch.CreateProviderTurn(providers, context.BoundModel ??
-            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter), request, reader, hooks, true)
+            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter), request, reader, hooks, true,
+            fetch.Clock)
     }
 
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                    httpToken CancellationToken) Task[ModelAttemptResult] {
         if let state = context.DispatchState { state.PreparingToDispatch = true }
+        var openedTurn ProviderTurn? = nil
         try {
             CheckBeforeDispatch(context, httpToken)
             using let standalone = if context.ModelTurn == nil { ModelTurnScope() } else { nil }
@@ -64,6 +67,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if requireBoundModel && bound == nil { throw ProviderHttpConfigurationException("The run has no bound model.") }
             observe?.Invoke(ModelRequestStep.PlanRoute)
             let turn = (context.ModelTurn ?? standalone!!).Get(context, openTurn)
+            openedTurn = turn
             if bound != nil && bound != turn.Model {
                 throw ProviderHttpConfigurationException("The provider turn does not match the run's bound model.")
             }
@@ -87,12 +91,20 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream", error.Message), context.Continuation)
         } catch (error InvalidProviderStreamException) {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream", error.Message), context.Continuation)
+        } catch (error OfflineRequestRefusal) {
+            guard let turn = openedTurn else { rethrow }
+            CheckFailureCancellation(context, httpToken)
+            let refusal = ProviderErrors.Offline(error.Target, turn.Model.SelectionId)
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError(refusal.Class, refusal.Message), context.Continuation)
         } catch (error HttpRequestException) {
-            return NetworkFailure(context, error, "Provider HTTP request failed.")
+            CheckFailureCancellation(context, httpToken)
+            return NetworkFailure(context, openedTurn, error, "Provider HTTP request failed.")
         } catch (error IOException) {
-            return NetworkFailure(context, error, "Provider HTTP response read failed.")
+            CheckFailureCancellation(context, httpToken)
+            return NetworkFailure(context, openedTurn, error, "Provider HTTP response read failed.")
         } catch (TimeoutException) {
-            return Failure(context, TransportFailure.Classify("Provider HTTP request timed out.", timeout: true))
+            CheckFailureCancellation(context, httpToken)
+            return Failure(context, TransportFailure.Classify("Provider HTTP request timed out.", timeout: true), openedTurn)
         } catch (OperationCanceledException) {
             if httpToken.IsCancellationRequested || (context.DispatchState?.PreparingToDispatch == true &&
                 context.DispatchState?.Source != TurnCancellationSource.None) { rethrow }
@@ -118,7 +130,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             // A repeated rejection can still refer to the indexes of the original inline request.
             let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
             let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
-            return ApiFailure(error, attempt, context, response.Status, placement)
+            return ApiFailure(error, turn, attempt, context, response.Status, placement)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
         let pendingResult = if let custom = reader { custom.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken) }
@@ -134,6 +146,11 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         else { token.ThrowIfCancellationRequested() }
     }
 
+    private func CheckFailureCancellation(context TurnAttemptContext, token CancellationToken) {
+        if context.DispatchState?.PreparingToDispatch == true { CheckBeforeDispatch(context, token) }
+        else { token.ThrowIfCancellationRequested() }
+    }
+
     private async func ReadAnthropicAsync(turn ProviderTurn, attempt ProviderAttempt, response ProviderHttpResponse,
                                          context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                          token CancellationToken) Task[ModelAttemptResult] {
@@ -142,7 +159,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         let pending = response.ReadWireAsync(parser, frame -> PublishChunksAsync(reducer, frame, onChunk), token,
             () -> reducer.IsStopped)
         let wire = await pending.ConfigureAwait(false)
-        if let error = wire.Error { return ApiFailure(error, attempt, context, response.Status) }
+        if let error = wire.Error { return ApiFailure(error, turn, attempt, context, response.Status) }
         token.ThrowIfCancellationRequested()
         if !reducer.IsStopped {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream",
@@ -192,19 +209,25 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
 
     private sealed class InvalidProviderStreamException : Exception("Anthropic stream returned an invalid event.") {}
 
-    private func ApiFailure(error WireError, attempt ProviderAttempt, context TurnAttemptContext, status int32,
+    private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext, status int32,
                             placement ([]int32)? = nil) ModelAttemptResult {
-        let code = status.ToString(CultureInfo.InvariantCulture)
-        let payload = JsonElement.Parse("{\"status\":$code}")
-        return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
-            error.RequestId ?? attempt.Metadata.RequestId, error.Message, wire: error, rejectedInlineIndices: placement),
+        let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System)
+        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        if let effectiveStatus = failure.Status { fields.Add("status", JsonElement.Parse(effectiveStatus.ToString(CultureInfo.InvariantCulture))) }
+        fields.Add("message", EventEmissionFields.StringValue(error.Message))
+        if let code = failure.Code { fields.Add("code", EventEmissionFields.StringValue(code)) }
+        if let details = error.Error { fields.Add("error", details) }
+        let payload = EventEmissionFields.Payload(fields)
+        return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload, nil, nil, false, false, false,
+            error.RequestId ?? attempt.Metadata.RequestId, failure.Message, wire: error, rejectedInlineIndices: placement,
+            providerFailure: failure, responseStatus: status),
             context.Continuation)
     }
 
-    private func NetworkFailure(context TurnAttemptContext, error Exception, fallback string) ModelAttemptResult ->
-        Failure(context, error.Data[typeof(TransportFailure)] as TransportFailure ?? TransportFailure.Classify(fallback))
+    private func NetworkFailure(context TurnAttemptContext, turn ProviderTurn?, error Exception, fallback string) ModelAttemptResult ->
+        Failure(context, error.Data[typeof(TransportFailure)] as TransportFailure ?? TransportFailure.Classify(fallback), turn)
 
-    private func Failure(context TurnAttemptContext, error TransportFailure) ModelAttemptResult {
+    private func Failure(context TurnAttemptContext, error TransportFailure, turn ProviderTurn? = nil) ModelAttemptResult {
         if error.Kind == TransportFailureKind.TlsVersionUnsupported {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError(TlsVersionUnsupportedException.ErrorCode,
                 error.Message, transport: error), context.Continuation)
@@ -214,6 +237,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
         let category = if error.Kind == TransportFailureKind.Timeout { "connection_timeout" } else { "connection" }
         let reason = if error.ConnectStage { "connect-stage" } else { "streaming_error" }
-        return ModelAttemptResult(AttemptOutcome.NonApiRetry(category, 1, reason, error.Message), context.Continuation)
+        let message = if turn == nil { error.Message } else { ProviderErrors.RewriteTransport(error, turn.BaseUrl) }
+        return ModelAttemptResult(AttemptOutcome.NonApiRetry(category, 1, reason, message), context.Continuation)
     }
 }

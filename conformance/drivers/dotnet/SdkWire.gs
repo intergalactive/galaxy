@@ -18,7 +18,7 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
-internal class SdkWire : IAsyncDisposable {
+internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
     private let notices Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
     private let sessions ConcurrentDictionary[string, GalaxySession] = ConcurrentDictionary[string, GalaxySession](StringComparer.Ordinal)
     private var client GalaxyClient?
@@ -41,8 +41,9 @@ internal class SdkWire : IAsyncDisposable {
             return JsonElement()
         })
         driver.Ops.Register("client.stop", async (_, _) -> Errors(await Client().StopAsync()))
-        driver.Ops.Register("rpc", (args, token) -> Client().CallAsync(
-            SuiteJson.Text(args, "method"), args.GetProperty("params"), token))
+        driver.Ops.Register("rpc", (args, token) ->
+            if stdio.IsOpen { stdio.CallAsync(args, token) }
+            else { Client().CallAsync(SuiteJson.Text(args, "method"), args.GetProperty("params"), token) })
         driver.Ops.Register("peer.read", (_, token) -> Peer().ReadAsync(token))
         driver.Ops.Register("peer.write", (args, token) -> Peer().WriteAsync(SuiteJson.Text(args, "body"), token))
         driver.Ops.Register("peer.notification", (_, token) -> notices.Reader.ReadAsync(token).AsTask())

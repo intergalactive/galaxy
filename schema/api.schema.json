@@ -36,6 +36,33 @@
         }
       }
     },
+    "session.detach": {
+      "rpcMethod": "session.detach",
+      "description": "Release this connection's attachment. An unretained session closes when the last owner detaches.",
+      "stability": "stable",
+      "feature": "core",
+      "params": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "closeIfIdle": { "type": "boolean", "default": false }
+        }
+      },
+      "result": { "$ref": "#/definitions/SessionCloseResult" }
+    },
+    "session.destroy": {
+      "rpcMethod": "session.destroy",
+      "description": "Release this connection's attachment and shut down the session if it is the last owner and the host does not retain it. Preserves disk data.",
+      "stability": "stable",
+      "feature": "core",
+      "params": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": { "sessionId": { "type": "string" } }
+      },
+      "result": { "$ref": "#/definitions/SessionCloseResult" }
+    },
     "session.create": {
       "rpcMethod": "session.create",
       "description": "Construct or adopt an in-memory session.",
@@ -658,6 +685,14 @@
     }
   },
   "definitions": {
+    "SessionCloseResult": {
+      "type": "object",
+      "required": ["success"],
+      "properties": {
+        "success": { "type": "boolean" },
+        "error": { "type": "string" }
+      }
+    },
     "FeatureFlagMap": {
       "type": "object",
       "x-raw-json": true,

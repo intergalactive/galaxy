@@ -11,7 +11,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal enum SessionShutdownKind { ServerShutdown, Detach, Destroy }
+internal enum SessionShutdownKind { ServerShutdown, LastOwnerDetached, Destroy }
+internal enum SessionDisposalStage { OwnedGraph, Executions, Notifications, Shells, TaskState, Policy, Backends }
 internal enum CreateGeneration { Committed, AwaitingReply, Aborted }
 
 // A claim identifies the ownership revision until another eligible owner arrives.
@@ -67,13 +68,18 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
+    private let hostCleanupGate object = Object()
+    private var hostCleanup Lazy[Task]? = nil
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
     private var closing int32 = 0
+    private var attachmentCloseClaimed bool
+    private var ownershipChanged TaskCompletionSource? = nil
     internal var OrphanNotifiedLocked bool
     private var orphanClaim OrphanRetirementClaim? = nil
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
+    internal prop AttachmentCloseClaimed bool -> Volatile.Read(in attachmentCloseClaimed)
 
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
@@ -125,9 +131,15 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     internal func OwnerAttachedLocked() {
+        NotifyOwnershipChangedLocked()
         orphanClaim?.Invalidate()
         orphanClaim = nil
         OrphanNotifiedLocked = false
+    }
+
+    internal func NotifyOwnershipChangedLocked() {
+        ownershipChanged?.SetResult()
+        ownershipChanged = nil
     }
 
     internal func ClaimOrphanRetirementLocked() OrphanRetirementClaim {
@@ -160,7 +172,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
 
-    // Completes only after admitted work and publication have drained and the route is removed.
+    // Completes after work and publication drain and the generation stops routing.
     internal prop CloseCompletion Task -> disposal
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
@@ -172,6 +184,59 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
         let _ = await decision.ConfigureAwait(false)
         await disposal.WaitAsync(token).ConfigureAwait(false)
+    }
+
+    internal func ReleaseAttachmentAsync(target SessionAttachment, kind SessionShutdownKind,
+                                         token CancellationToken) Task[bool] {
+        Route!!.TurnDriver.ThrowIfReentrantClose()
+        return Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
+            _ -> ReleaseAttachmentUnderLifecycleAsync(target, kind, token), token)
+    }
+
+    private async func ReleaseAttachmentUnderLifecycleAsync(target SessionAttachment, kind SessionShutdownKind,
+                                                             token CancellationToken) Task[bool] {
+        let connection = target.Connection
+        var close = false
+        var orphaned = false
+        for {
+            var pending Task? = nil
+            lock Engine.SessionGate {
+                token.ThrowIfCancellationRequested()
+                if !connection.HasAttachmentLocked(target) || target.IsProvisional ||
+                   CreateGenerationLocked != CreateGeneration.Committed || !Engine.IsSessionLiveLocked(this) {
+                    return kind == SessionShutdownKind.LastOwnerDetached
+                }
+                if !Engine.Routes.HasRetentions(Route!!.Key) {
+                    close = Attachments.IsLastOwner(target, out let hasProvisionalOwners)
+                    if hasProvisionalOwners {
+                        // Reply commit and rollback only need SessionGate, not the lifecycle writer.
+                        pending = (ownershipChanged ??= TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    }
+                }
+                if close {
+                    Volatile.Write(ref attachmentCloseClaimed, true)
+                    Route!!.TurnDriver.StopAccepting()
+                    requests.Close()
+                } else if pending == nil {
+                    orphaned = connection.DetachLifecycleAttachmentLocked(target)
+                }
+            }
+            if pending == nil { break }
+            await pending.WaitAsync(token).ConfigureAwait(false)
+        }
+        if !close {
+            if orphaned { connection.NotifyOrphaned(this) }
+            let _ = await PendingRequests.RejectDetachedToolsAsync(connection.ConnectionId).ConfigureAwait(false)
+            await Engine.InvokeWorkAsync(() -> Engine.Process.SessionHost.ResolveDetachedPromptsAsync(target)).ConfigureAwait(false)
+            return true
+        }
+        // Once the last-owner decision is committed, cancellation cannot reopen the session.
+        let failure = await CaptureCloseFailureAsync(ShutdownUnderLifecycleAsync(kind,
+            CancellationToken.None, nil, nil)).ConfigureAwait(false)
+        if failure != nil { BeginClose(kind: kind, shutdownType: "error") }
+        await disposal.ConfigureAwait(false)
+        failure?.Throw()
+        return true
     }
 
     internal async func RetireOrphanAsync(claim OrphanRetirementClaim) Task {
@@ -247,7 +312,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             if !TryClaimCloseLocked() { return nil }
         }
         // A run can hold its admission until cancellation; the session owns the drain.
-        StartClose()
+        StartClose(SessionShutdownKind.LastOwnerDetached)
         return nil
     }
 
@@ -281,12 +346,19 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             trackClose?.Invoke(disposal)
             return true
         }
+        if TurnCancellation.HasActiveRun {
+            let abort = TurnCancellation.AbortAsync()
+            await AwaitCloseStepAsync(abort, token).ConfigureAwait(false)
+        }
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         var failure ExceptionDispatchInfo? = nil
         if !resourceReleased {
             await BeginDisposalAdmissionAsync(token).ConfigureAwait(false)
             checkActive?.Invoke()
             token.ThrowIfCancellationRequested()
+            if kind != SessionShutdownKind.Destroy && !IsClosing {
+                await AwaitCloseStepAsync(GetHostCleanupAsync(), token).ConfigureAwait(false)
+            }
             failure = await CaptureDisposalFailureAsync(kind, token).ConfigureAwait(false)
         }
         // Seal admission before draining settlements from the disposer. Request-owned
@@ -297,8 +369,28 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         failure?.Throw()
         checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
-        BeginClose(trackClose)
+        BeginClose(trackClose, kind)
         return true
+    }
+
+    private async func AwaitCloseStepAsync(step Task, token CancellationToken) Task {
+        await step.WaitAsync(token).ConfigureAwait(false)
+    }
+
+    private func GetHostCleanupAsync() Task {
+        var attempt Lazy[Task]
+        lock hostCleanupGate {
+            let cached = hostCleanup
+            let previous = if cached != nil && cached.IsValueCreated { cached.Value } else { nil }
+            if previous != nil && previous.IsCompleted && !previous.IsCompletedSuccessfully {
+                let _ = previous.Exception
+                hostCleanup = nil
+            }
+            attempt = hostCleanup ??= Lazy[Task](() -> Engine.InvokeWorkAsync(() ->
+                Engine.Process.SessionHost.CleanupSessionAsync(this)))
+        }
+        // Run the host hook outside the cache lock.
+        return attempt.Value
     }
 
     private async func BeginDisposalAdmissionAsync(token CancellationToken) Task {
@@ -322,7 +414,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         if IsClosing { return nil }
         let host = Engine.Process.SessionHost
         let pending = Engine.InvokeWorkAsync(() -> {
-            if kind == SessionShutdownKind.Detach { return host.DetachSessionAsync(this, token) }
+            if kind == SessionShutdownKind.LastOwnerDetached { return host.DetachSessionAsync(this, token) }
             if kind == SessionShutdownKind.Destroy { return host.DestroySessionAsync(this, token) }
             return host.ShutdownSessionAsync(this, token)
         })
@@ -364,16 +456,17 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose(trackClose Action[Task]? = nil) {
+    private func BeginClose(trackClose Action[Task]? = nil, kind SessionShutdownKind? = nil, shutdownType string = "routine") {
         trackClose?.Invoke(disposal)
         lock Engine.SessionGate {
             if !TryClaimCloseLocked() { return }
         }
-        StartClose()
+        StartClose(kind, shutdownType)
     }
 
     private func TryClaimCloseLocked(rollback bool = false) bool {
         if Interlocked.Exchange(ref closing, 1) != 0 { return false }
+        NotifyOwnershipChangedLocked()
         if rollback || CreateGenerationLocked == CreateGeneration.AwaitingReply {
             CreateGenerationLocked = CreateGeneration.Aborted
             PendingCreateLifecycleLocked = nil
@@ -382,36 +475,98 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return true
     }
 
-    private func StartClose() {
+    private func StartClose(kind SessionShutdownKind? = nil, shutdownType string = "routine") {
         let _ = registration.Unregister()
-        flagRegistration.Dispose()
         let notifyWaiters = PendingRequests.SealForClose()
         TurnCancellation.Dispose()
-        let completion = Tasks.RequestDisposal()
-        try {
+        Tasks.RequestShutdown()
+        using let independent = LockOwnerScope.ResetForIndependentWork()
+        // A synchronous rollback may be blocking the caller's synchronization context.
+        let route = Route
+        let finishing = Task.Run(() -> FinishCloseAsync(route, kind, shutdownType, notifyWaiters))
+        drained.SetResult(finishing)
+    }
+
+    private async func FinishCloseAsync(route LiveSession?, kind SessionShutdownKind?, shutdownType string,
+                                         notifyWaiters Func[Task]) Task {
+        if route == nil {
+            let failure = await DrainExecutionsAsync(notifyWaiters).ConfigureAwait(false)
+            EventDelivery.Stop()
             HostEvents.Dispose()
-        } finally {
-            using let independent = LockOwnerScope.ResetForIndependentWork()
-            // A synchronous rollback may be blocking the caller's synchronization context.
-            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion, notifyWaiters)))
+            Providers.Dispose()
+            flagRegistration.Dispose()
+            failure?.Throw()
+            return
+        }
+        if !IsDisposalCurrent(route) { return }
+        let failure = await CaptureCloseFailureAsync(CloseRouteAsync(route, kind, shutdownType, notifyWaiters)).ConfigureAwait(false)
+        if IsDisposalCurrent(route) { await FinishRoutingAsync(route.Key).ConfigureAwait(false) }
+        failure?.Throw()
+    }
+
+    private async func CloseRouteAsync(route LiveSession, kind SessionShutdownKind?, shutdownType string,
+                                      notifyWaiters Func[Task]) Task {
+        var failure ExceptionDispatchInfo? = nil
+        if kind != nil {
+            // Let admitted event producers finish before writing the terminal record.
+            let notifications = CaptureCloseFailureAsync(notifyWaiters())
+            await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
+            failure = await notifications.ConfigureAwait(false)
+            if !IsDisposalCurrent(route) { return }
+            let prepared = await CloseBeforeDisposalAsync(route, kind, shutdownType).ConfigureAwait(false)
+            failure ??= prepared
+        }
+        let disposed = await RunDisposalLadderAsync(route, kind, notifyWaiters).ConfigureAwait(false)
+        (failure ?? disposed)?.Throw()
+    }
+
+    private async func RunDisposalLadderAsync(route LiveSession, kind SessionShutdownKind?, notifyWaiters Func[Task])
+                                                Task[ExceptionDispatchInfo?] {
+        let host = Engine.Process.SessionHost
+        var failure ExceptionDispatchInfo? = nil
+        for stage in []SessionDisposalStage{SessionDisposalStage.OwnedGraph, SessionDisposalStage.Executions,
+            SessionDisposalStage.Notifications, SessionDisposalStage.Shells, SessionDisposalStage.TaskState,
+            SessionDisposalStage.Policy, SessionDisposalStage.Backends} {
+            if !IsDisposalCurrent(route) { break }
+            let hook = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+                host.DisposeSessionStageAsync(this, stage))).ConfigureAwait(false)
+            failure ??= hook
+            if !IsDisposalCurrent(route) { break }
+            let core = await CaptureCloseFailureAsync(DisposeStageAsync(stage, route, kind, notifyWaiters)).ConfigureAwait(false)
+            failure ??= core
+        }
+        return failure
+    }
+
+    private async func DisposeStageAsync(stage SessionDisposalStage, route LiveSession, kind SessionShutdownKind?,
+                                         notifyWaiters Func[Task]) Task {
+        switch stage {
+            case SessionDisposalStage.Executions {
+                let execution = await DrainExecutionsAsync(
+                    if kind == nil { notifyWaiters } else { () -> Task.CompletedTask }).ConfigureAwait(false)
+                if kind == nil && IsDisposalCurrent(route) {
+                    await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
+                    if IsDisposalCurrent(route) {
+                        let rollback = await CloseBeforeDisposalAsync(route, nil, "routine").ConfigureAwait(false)
+                        (execution ?? rollback)?.Throw()
+                    }
+                }
+                execution?.Throw()
+            }
+            case SessionDisposalStage.Notifications { HostEvents.Dispose() }
+            case SessionDisposalStage.TaskState { Providers.Dispose() }
+            case SessionDisposalStage.Policy { flagRegistration.Dispose() }
+            default {}
         }
     }
 
-    private async func FinishCloseAsync(route LiveSession?, completion Task, notifyWaiters Func[Task]) Task {
-        await notifyWaiters().ConfigureAwait(false)
+    private func IsDisposalCurrent(route LiveSession) bool -> Engine.Routes.MatchesGeneration(route.Key)
+
+    private async func DrainExecutionsAsync(notifyWaiters Func[Task]) Task[ExceptionDispatchInfo?] {
+        let notified = await CaptureCloseFailureAsync(notifyWaiters()).ConfigureAwait(false)
         let _ = WorkerJoinReachedForTest?.TrySetResult()
-        await completion.ConfigureAwait(false)
-        if route == nil {
-            EventDelivery.Stop()
-            Providers.Dispose()
-            return
-        }
-        await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
-        try {
-            await DrainAndFinalizeAsync(route).ConfigureAwait(false)
-        } finally {
-            await FinishRoutingAsync(route.Key).ConfigureAwait(false)
-        }
+        let drained = await CaptureCloseFailureAsync(Tasks.RequestDisposal()).ConfigureAwait(false)
+        return notified ?? drained
     }
 
     private async func FinishRoutingAsync(key RegistryKey) Task {
@@ -426,23 +581,48 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private async func DrainAndFinalizeAsync(route LiveSession) Task {
+    private async func CloseBeforeDisposalAsync(route LiveSession, kind SessionShutdownKind?, shutdownType string)
+                                                  Task[ExceptionDispatchInfo?] {
         let host = Engine.Process.SessionHost
-        let drain = await CaptureCloseFailureAsync(route.Events.DrainAsync()).ConfigureAwait(false)
         var mustDestroy bool
         lock Engine.SessionGate {
             mustDestroy = CreateGenerationLocked == CreateGeneration.Aborted || route.Phase == LiveSessionPhase.Constructing
         }
+        var failure ExceptionDispatchInfo? = nil
+        if kind != SessionShutdownKind.Destroy && !mustDestroy {
+            failure = await CaptureCloseFailureAsync(GetHostCleanupAsync()).ConfigureAwait(false)
+        }
+        if !IsDisposalCurrent(route) { return failure }
         // Let an in-flight shutdown finish releasing its resources before deciding whether to destroy.
-        let released = mustDestroy && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
+        let released = mustDestroy && kind == nil && await Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, false,
             _ -> Task.FromResult(resourceReleased), CancellationToken.None).ConfigureAwait(false)
-        let destroy = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
-            if mustDestroy && !released { host.DestroySessionAsync(this, CancellationToken.None) }
-            else { Task.CompletedTask })).ConfigureAwait(false)
-        let cleanup = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
-            host.CleanupSessionAsync(this))).ConfigureAwait(false)
+        if !IsDisposalCurrent(route) { return failure }
+        if mustDestroy && !released && kind == nil {
+            let destroy = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+                host.DestroySessionAsync(this, CancellationToken.None))).ConfigureAwait(false)
+            failure ??= destroy
+        } else if kind != nil && !mustDestroy {
+            let shutdown = await CaptureCloseFailureAsync(route.Events.EmitShutdownAsync(route.StartedAt, shutdownType,
+                Engine.RuntimeInstanceId.ToString("D"))).ConfigureAwait(false)
+            failure ??= shutdown
+        }
+        if !IsDisposalCurrent(route) { return failure }
+        let drain = await CaptureCloseFailureAsync(route.Events.DrainAsync()).ConfigureAwait(false)
+        failure ??= drain
+        if !IsDisposalCurrent(route) { return failure }
+        if kind == SessionShutdownKind.Destroy || mustDestroy {
+            let cleanup = await CaptureCloseFailureAsync(GetHostCleanupAsync()).ConfigureAwait(false)
+            failure ??= cleanup
+        }
+        if !IsDisposalCurrent(route) { return failure }
+        if kind != nil && !mustDestroy {
+            let cleanup = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+                host.CleanupLargeOutputAsync(this))).ConfigureAwait(false)
+            failure ??= cleanup
+        }
+        if !IsDisposalCurrent(route) { return failure }
         let finalize = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
             host.FinalizeSessionCloseAsync(this))).ConfigureAwait(false)
-        (drain ?? destroy ?? cleanup ?? finalize)?.Throw()
+        return failure ?? finalize
     }
 }

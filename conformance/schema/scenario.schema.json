@@ -49,6 +49,7 @@
             "session.setTools", "session.setModel", "session.getEvents", "session.previewRequest", "session.on",
             "rpc", "cancel", "await", "observe",
             "wire.open", "wire.send", "wire.read", "wire.blocked", "wire.release",
+            "runtime.open", "runtime.event", "runtime.exit",
             "peer.read", "peer.write", "peer.notification", "peer.exit", "peer.advance", "peer.teardown"
           ]
         },
@@ -74,6 +75,10 @@
                 "properties": { "mode": { "enum": ["fixture", "tcp", "features", "runtime"] } } }
             }
           }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["runtime.open", "runtime.event", "runtime.exit"] } } },
+          "then": { "properties": { "args": { "maxProperties": 0 }, "async": { "const": false } } }
         },
         {
           "if": { "properties": { "op": { "enum": ["wire.send", "peer.write"] } } },
@@ -120,7 +125,8 @@
               "args": {
                 "required": ["method", "params"], "additionalProperties": false,
                 "properties": {
-                  "method": { "$ref": "#/$defs/name" }, "params": { "type": "object" }, "session": { "$ref": "#/$defs/name" }
+                  "method": { "$ref": "#/$defs/name" }, "params": { "type": "object" }, "session": { "$ref": "#/$defs/name" },
+                  "replyFirst": { "type": "boolean", "description": "When using runtime.open, reject session events received before the reply." }
                 }
               }
             }

@@ -6,6 +6,22 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+public partial class SessionCloseResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    @JsonPropertyName("error")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Error string?
+
+    public init() {
+        Success = default(bool)
+        Error = nil
+    }
+}
+
 @JsonConverter(typeof(FeatureFlagMapConverter))
 public partial class FeatureFlagMap {
     public prop Value JsonElement
@@ -3092,6 +3108,64 @@ public partial class SessionCreateResult {
     }
 }
 
+public partial class SessionDestroyParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionDestroyResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    @JsonPropertyName("error")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Error string?
+
+    public init() {
+        Success = default(bool)
+        Error = nil
+    }
+}
+
+public partial class SessionDetachParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("closeIfIdle")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CloseIfIdle bool?
+
+    public init() {
+        SessionId = ""
+        CloseIfIdle = nil
+    }
+}
+
+public partial class SessionDetachResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    @JsonPropertyName("error")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Error string?
+
+    public init() {
+        Success = default(bool)
+        Error = nil
+    }
+}
+
 public partial class SessionEventParams {
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(0)
@@ -3483,6 +3557,7 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionAmbientFeaturesEmbeddingCacheStorage))
 @JsonSerializable(typeof(SessionAmbientFeaturesMcpOAuthTokenStorage))
 @JsonSerializable(typeof(SessionAmbientFeaturesMemory))
+@JsonSerializable(typeof(SessionCloseResult))
 @JsonSerializable(typeof(SessionCreateModelState))
 @JsonSerializable(typeof(SessionCreateModelStateContextTier))
 @JsonSerializable(typeof(SessionCreateParams))
@@ -3499,6 +3574,10 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionCreateResult))
 @JsonSerializable(typeof(SessionCreateSystemMessage))
 @JsonSerializable(typeof(SessionCreateSystemMessageMode))
+@JsonSerializable(typeof(SessionDestroyParams))
+@JsonSerializable(typeof(SessionDestroyResult))
+@JsonSerializable(typeof(SessionDetachParams))
+@JsonSerializable(typeof(SessionDetachResult))
 @JsonSerializable(typeof(SessionEvent))
 @JsonSerializable(typeof(SessionEventParams))
 @JsonSerializable(typeof(SessionFeatureFlagsConfigureParams))

@@ -25,10 +25,15 @@ internal shared class HistoryPreparation {
     }
 
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
-                                 options HistoryPreparationOptions, publishedPrompt string? = nil) JsonElement {
+                                 options HistoryPreparationOptions, publishedPrompt MessageContent? = nil,
+                                 systemMessages SystemMessageKind = SystemMessageKind.Unspecified,
+                                 preparedTools JsonElement = default(JsonElement)) JsonElement {
         if body.ValueKind != JsonValueKind.Object { return body }
         let hasMessages = body.TryGetProperty("messages", out _)
-        if !hasMessages && conversation == nil && publishedPrompt == nil && !body.TryGetProperty("tools", out _) { return body }
+        let hasTools = body.TryGetProperty("tools", out _)
+        let usePreparedTools = preparedTools.ValueKind == JsonValueKind.Array && preparedTools.GetArrayLength() != 0
+        if !hasMessages && conversation == nil && publishedPrompt == nil && !hasTools && !usePreparedTools { return body }
+        let prefix = SystemPrefix(publishedPrompt, systemMessages)
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()
@@ -36,23 +41,61 @@ internal shared class HistoryPreparation {
             writer.WritePropertyName(field.Name)
             if field.NameEquals("messages") && (field.Value.ValueKind == JsonValueKind.Array || publishedPrompt != nil) {
                 let messages = ImmutableList.CreateBuilder[CanonicalMessage]()
-                if publishedPrompt != nil { messages.Add(CanonicalMessage(MessageRole.System, TextContent(publishedPrompt))) }
+                messages.AddRange(prefix)
                 if field.Value.ValueKind == JsonValueKind.Array {
                     for message in field.Value.EnumerateArray() { messages.Add(CanonicalMessageJson.Read(message)) }
                 }
                 WriteMessages(writer, messages.ToImmutable(), options)
-            } else if field.NameEquals("tools") && field.Value.ValueKind == JsonValueKind.Array {
-                WriteTools(writer, field.Value, options.Wire)
+            } else if field.NameEquals("tools") && (usePreparedTools || field.Value.ValueKind == JsonValueKind.Array) {
+                WriteTools(writer, if usePreparedTools { preparedTools } else { field.Value }, options.Wire)
             } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
         }
         if !hasMessages && (conversation != nil || publishedPrompt != nil) {
             writer.WritePropertyName("messages")
-            if conversation != nil { conversation.WriteModelMessages(writer, options: options) }
-            else { WriteMessages(writer, ImmutableList.Create(CanonicalMessage(MessageRole.System, TextContent(publishedPrompt!!))), options) }
+            if conversation != nil {
+                conversation.WriteModelMessages(writer, options: options,
+                    preparedPrefix: if publishedPrompt != nil { prefix } else { nil })
+            } else { WriteMessages(writer, prefix, options) }
+        }
+        if !hasTools && usePreparedTools {
+            writer.WritePropertyName("tools")
+            WriteTools(writer, preparedTools, options.Wire)
         }
         writer.WriteEndObject()
         writer.Flush()
         return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+    }
+
+    internal func SystemPrefixLength(request JsonElement) int32 {
+        let messages = ProjectionField.Member(request, "messages")
+        var count = 0
+        if messages.ValueKind == JsonValueKind.Array {
+            for message in messages.EnumerateArray() {
+                if ProjectionField.Text(message, "role") != MessageRole.System { break }
+                count++
+            }
+        }
+        return count
+    }
+
+    private func SystemPrefix(prompt MessageContent?, kind SystemMessageKind) ImmutableList[CanonicalMessage] {
+        if prompt is TextContent text && text.Value.Length != 0 {
+            return ImmutableList.Create(CanonicalMessage(MessageRole.System, text))
+        }
+        if prompt is not SegmentedSystemContent segmented { return ImmutableList[CanonicalMessage].Empty }
+        let nonempty = segmented.Blocks.Where(block -> block.Content.Length != 0).ToArray()
+        if nonempty.Length == 0 { return ImmutableList[CanonicalMessage].Empty }
+        return switch kind {
+            case SystemMessageKind.Multiple:
+                nonempty.Select(block -> CanonicalMessage(MessageRole.System, TextContent(block.Content))).ToImmutableList()
+            case SystemMessageKind.Single: {
+                let joined = string.Join("\n\n", nonempty.Select(block -> block.Content))
+                ImmutableList.Create(CanonicalMessage(MessageRole.System, TextContent(joined)))
+            }
+            default: {
+                ImmutableList.Create(CanonicalMessage(MessageRole.System, SegmentedSystemContent(nonempty)))
+            }
+        }
     }
 
     private func WriteTools(writer Utf8JsonWriter, tools JsonElement, wire string) {

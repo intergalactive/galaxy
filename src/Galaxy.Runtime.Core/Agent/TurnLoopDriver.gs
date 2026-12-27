@@ -45,7 +45,7 @@ internal abstract class QueueDrainResult {
 }
 
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
-                                    promptInputs Func[TurnRunWork, PromptCapture]? = nil) {
+                                    promptInputs Func[TurnRunWork, PromptCapture?, PromptCapture]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -131,14 +131,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var state = work.Continuation
         let origin = ModelCallOrigin(events.SessionId, work.AgentId, work.InteractionId)
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
-        let captured = promptInputs?.Invoke(work)
+        let captured = promptInputs?.Invoke(work, nil)
         var prompt PreparedPromptContext? = nil
         if captured != nil {
             let publication = PromptPublication(promptCache, captured, work.InteractionId)
             let recorded = await writer.EmitPromptAsync(publication, work.AgentId).ConfigureAwait(false)
             let prepared = publication.Prepared!!
             let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
-            prompt = if published == prepared.SystemMessage { prepared } else { prepared with { SystemMessage = published } }
+            prompt = if published == prepared.SystemMessage { prepared } else {
+                prepared with { SystemMessage = published, Blocks = nil }
+            }
         }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
@@ -166,6 +168,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 "turnStart"
             } else { "toolFollowUp" }
             state = succeeded.Continuation.ForNextTurn(work.Config.MaxRetries > 0U)
+            if captured != nil {
+                // Refresh both products from one capture; attempts within the turn keep the same snapshot.
+                let refreshed = writer.PreparePrompt(promptCache, promptInputs!!.Invoke(work, captured))
+                if refreshed.Fingerprint != prompt!!.Fingerprint { prompt = refreshed }
+            }
             number++
         }
     }

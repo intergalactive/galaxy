@@ -1,0 +1,11 @@
+{
+  "testCoverage": {
+    "18-U012": [
+      "xunit:Galaxy.Base.Tests.HistoryPreparationTests.PreparedSystemPrefixFollowsWireKind",
+      "xunit:Galaxy.Base.Tests.SystemPromptAssemblerTests.TwoBlockLayoutMovesIdentityAndUsesTheFirstLimitationsBoundary"
+    ],
+    "18-U013": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.WireSystemPrefixStaysStableAndRefreshesOnPromptInputChange"
+    ]
+  }
+}

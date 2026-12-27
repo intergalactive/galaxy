@@ -20,10 +20,10 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         options
     } else { JsonElement.Parse("{}") })
 
-    internal func Capture(work TurnRunWork) PromptCapture {
+    internal func Capture(work TurnRunWork, runStart PromptCapture? = nil) PromptCapture {
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
-        let effective = owner.Providers.BindRunModel(selected, work.Config.Model)
+        let effective = if runStart != nil { runStart.Model } else { owner.Providers.BindRunModel(selected, work.Config.Model) }
         let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
         let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
         let providerConfig = model?.SystemMessage ?? default(JsonElement)

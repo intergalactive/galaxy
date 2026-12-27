@@ -3,9 +3,12 @@ package Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
 import System.Text.Json
 
+internal enum SystemMessageKind { Unspecified, Multiple, Single }
+
 // The reducer owns streaming; the converter receives its final wire response.
 // Converters share the tool, replay, and argument policies.
 internal interface IProviderConverter {
+    prop SystemMessages SystemMessageKind { get; }
     func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;
 }

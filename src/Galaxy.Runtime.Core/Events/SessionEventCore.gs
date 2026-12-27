@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Globalization
 import System.Linq
 import System.Security.Cryptography
@@ -143,8 +144,9 @@ internal class SessionEventCore : IDisposable {
         }
 
         internal func WriteModelMessages(writer Utf8JsonWriter, requestOnly IReadOnlyList[CanonicalMessage]? = nil,
-                                         options HistoryPreparationOptions? = nil) ->
-            ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options)
+                                         options HistoryPreparationOptions? = nil,
+                                         preparedPrefix ImmutableList[CanonicalMessage]? = nil) ->
+            ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options, preparedPrefix)
 
         public func Dispose() {
             lock core.publicationLock {
@@ -225,6 +227,9 @@ internal class SessionEventCore : IDisposable {
                 CancellationToken.None, nil, prompt)
             return (await pending.ConfigureAwait(false))!!
         }
+
+        internal func PreparePrompt(cache PreparedPromptCache, inputs PromptCapture) PreparedPromptContext ->
+            cache.Prepare(inputs, core.redaction?.Snapshot())
 
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }

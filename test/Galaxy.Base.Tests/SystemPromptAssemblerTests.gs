@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Testing.Common
 import System
@@ -13,6 +14,25 @@ import System.Text.RegularExpressions
 import Xunit
 
 public class SystemPromptAssemblerTests {
+    @Fact
+    public func TwoBlockLayoutMovesIdentityAndUsesTheFirstLimitationsBoundary() {
+        let version = "<version_information>1<version_information>preview</version_information></version_information>"
+        let model = "<model_information>Example</model_information>"
+        let environment = "<environment_context></environment_context>"
+        let boundary = "<environment_limitations>safety</environment_limitations>"
+        let latter = "<environment_limitations>appended text</environment_limitations>"
+        let prompt = "identity\n\n$version\n\n$model\n\n$environment\n\ntask\n$boundary\n\n$latter"
+        let blocks = SystemPromptLayout.TwoBlocks(prompt)!!
+        Assert.Equal(2, blocks.Blocks.Count)
+        Assert.Equal("identity\n\ntask\n$boundary", blocks.Blocks[0].Content)
+        Assert.Equal("$version\n\n$model\n\n$environment\n\n$latter", blocks.Blocks[1].Content)
+        Assert.True(blocks.Blocks[0].Raw.GetProperty("isStatic").GetBoolean())
+        Assert.False(blocks.Blocks[1].Raw.GetProperty("isStatic").GetBoolean())
+        Assert.Equal(blocks.Flatten(), SystemPromptLayout.TwoBlocks(blocks.Flatten())!!.Flatten())
+        Assert.Null(SystemPromptLayout.TwoBlocks("identity\n\n$version"))
+        Assert.Null(SystemPromptLayout.TwoBlocks("identity\n\n$boundary"))
+    }
+
     @Theory
     @InlineData("non-interactive", "{}")
     @InlineData("non-interactive", "{\"hasInteractiveMode\":false}")

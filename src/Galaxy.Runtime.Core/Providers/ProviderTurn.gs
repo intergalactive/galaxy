@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Base.Redaction
 import Galaxy.Base.Tokens
 import System
@@ -31,6 +32,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let Url Uri = url
     internal let Method HttpMethod = method
     internal let CanonicalBody JsonElement = canonicalBody
+    internal prop SystemPrefixLength int32 -> HistoryPreparation.SystemPrefixLength(CanonicalBody)
     internal prop WireBody ReadOnlyMemory[uint8] -> body.AsMemory()
     internal prop BodyLength int32 -> body.Length
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
@@ -94,12 +96,16 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         PrepareHistory(request, conversation, nil)
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
-                                 reasoning ProviderReasoningOptions?, publishedPrompt string? = nil) JsonElement {
+                                 reasoning ProviderReasoningOptions?, prompt PreparedPromptContext? = nil) JsonElement {
         if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.ValidateHistory(request, WireOptions(reasoning, true, true, nil))
         }
-        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, publishedPrompt)
+        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, prompt?.ModelContent,
+            SystemMessages, prompt?.Tools ?? default(JsonElement))
     }
+
+    private prop SystemMessages SystemMessageKind ->
+        if Converter.SystemMessages != SystemMessageKind.Unspecified { Converter.SystemMessages } else { Route.SystemMessages }
 
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
 

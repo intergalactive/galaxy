@@ -12,6 +12,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -32,6 +33,50 @@ import Xunit
 
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
+
+    @Fact
+    public async func WireSystemPrefixStaysStableAndRefreshesOnPromptInputChange() Task {
+        let clock = ManualTimeProvider()
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let cancellation = SessionTurnCancellation()
+        let session = RegistryKey.Issue("prefix-stability")
+        using let events = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        var version = "1.0"
+        let driver = TurnLoopDriver(events, cancellation, clock, (_, _) -> PromptCapture(JsonElement.Parse(
+            "{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"," +
+            "\"version\":\"$version\",\"modelId\":\"fixture\"},\"variables\":{}}")))
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent), context -> {
+            let turn = context.TurnId
+            return JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture-user-text-$turn\"}]}")
+        }, FixtureStreamReader())
+        using let run = cancellation.BeginRun()
+        let finish Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]] = (_, result) -> {
+            Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+            let count = handler.Requests.Count
+            Assert.InRange(count, 1, 3)
+            if count == 2 { version = "1.1" }
+            clock.Advance(TimeSpan.FromMinutes(1))
+            if count < 3 { return Task.FromResult(result with { Outcome = AttemptOutcome.ContinuationAdded(nil) }) }
+            return Task.FromResult(result)
+        }
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(), FinishAttempt: finish)
+        Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(20)))
+        Assert.Equal(3, handler.Attempts)
+        let wires = handler.Requests.Select(item -> JsonElement.Parse(item.BodyBytes)).ToArray()
+        Assert.NotEqual(wires[0].GetProperty("messages").GetRawText(), wires[1].GetProperty("messages").GetRawText())
+        let first = wires[0].GetProperty("system").GetRawText()
+        Assert.Equal(first, wires[1].GetProperty("system").GetRawText())
+        let refreshed = wires[2].GetProperty("system")
+        Assert.Single(refreshed.EnumerateArray())
+        Assert.Contains("Version number: 1.1", refreshed[0].GetProperty("text").GetString()!!)
+        Assert.DoesNotContain("fixture-user-text-", refreshed.GetRawText())
+        Assert.NotEqual(first, refreshed.GetRawText())
+        Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "system.message"))
+    }
 
     @Fact
     public async func ExplicitRunModelBindsBothInferenceAndPreparedPrompt() Task {
@@ -2623,6 +2668,7 @@ public class ProviderDispatchTests {
             buildClient: _ -> HttpMessageInvoker(handler))
 
     private sealed class RecordingConverter(convert Func[JsonElement, JsonElement]? = nil) : IProviderConverter {
+        public prop SystemMessages SystemMessageKind -> SystemMessageKind.Unspecified
         internal let RequestOptions List[ProviderWireOptions] = List[ProviderWireOptions]()
         internal var LastRequest JsonElement
 

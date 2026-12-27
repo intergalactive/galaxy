@@ -64,7 +64,11 @@ public class ToolDispatchTests {
 
     @Theory
     @InlineData("view", "{\"path\":\"test\",\"view_range[1]\":-1,\"view_range[0]\":2}", "view_range", "[2,-1]")
-    @InlineData("bash", "{\"command\":\"ls\",\"shellId\":123,\"description\":null}", "shellId", "\"123\"")
+    @InlineData("bash", "{\"command\":\"ls\",\"shellId\":10.0,\"description\":null}", "shellId", "\"10\"")
+    @InlineData("stop_bash", "{\"shellId\":1e1}", "shellId", "\"10\"")
+    @InlineData("stop_bash", "{\"shellId\":9007199254740993.0}", "shellId", "\"9007199254740993\"")
+    @InlineData("stop_bash", "{\"shellId\":1.25}", "shellId", "\"1.25\"")
+    @InlineData("stop_bash", "{\"shellId\":\"10.0\"}", "shellId", "\"10.0\"")
     @InlineData("bash", "{\"command\":\"ls\"}", "description", "\"\"")
     @InlineData("list_bash", "", "", "{}")
     public async func NormalizesModelQuirksBeforePermissions(name string, raw string, field string, expected string) Task {
@@ -82,7 +86,8 @@ public class ToolDispatchTests {
     public async func UnknownToolListsCallableNamesFromAllThreeInventories() Task {
         let inventory = ToolDispatchInventory(
             []ToolMetadataEntry{Builtin("bash"), Builtin("web_fetch"), Builtin("view")},
-            []ToolMetadataEntry{Builtin("view"), External("client")}, []string{"tool_search_tool", "run_program", "curate_memories"})
+            []ToolMetadataEntry{Builtin("view"), External("client"), External("extensions_reload")},
+            []string{"tool_search_tool", "run_program", "curate_memories", "send_inbox"})
         let backend = DispatchFixture()
         let invoker = SessionToolInvoker(AllowAllFixtureGate())
         let pending = invoker.InvokeAsync(Call("ghost_tool", "malformed input"), inventory, backend, CancellationToken.None)
@@ -103,7 +108,6 @@ public class ToolDispatchTests {
     @Theory
     @InlineData("view", "{\"parameters\":{\"type\":\"object\"},\"overridesBuiltInTool\":true}", "{\"path\":5}", ToolDispatchRoute.External, nil)
     @InlineData("client", "{}", "{\"path\":5}", ToolDispatchRoute.External, nil)
-    @InlineData("extensions_reload", "{}", "{}", ToolDispatchRoute.Native, nil)
     @InlineData("apply_patch", "{\"parameters\":{\"type\":\"string\"},\"overridesBuiltInTool\":true}", "{\"input\":\"patch text\"}", ToolDispatchRoute.External, "patch text")
     @InlineData("glob", nil, "{\"pattern\":\"*.gs\"}", ToolDispatchRoute.Search, nil)
     @InlineData("tool_search_tool", nil, "{\"query\":\"files\"}", ToolDispatchRoute.Native, nil)
@@ -131,6 +135,36 @@ public class ToolDispatchTests {
             backend, CancellationToken.None)
         Assert.Equal("raw { patch", backend.Request!!.Freeform)
         Assert.False(backend.Request!!.Arguments.HasValue)
+        backend.Complete()
+        let _ = await pending.ConfigureAwait(false)
+    }
+
+    @Theory
+    @InlineData("write_agent", "{\"message\":\"hello\"}", "agent_id")
+    @InlineData("write_agent", "{\"message\":\"hello\",\"agent_id\":\"x\",\"scope\":\"siblings\"}", "agent_id")
+    @InlineData("write_agent", "{\"message\":\"hello\",\"agent_ids\":[\"x\",5]}", "agent_ids.1")
+    @InlineData("write_agent", "{\"message\":\"hello\",\"agent_ids\":[\"x\",\"x\"]}", "agent_ids.1")
+    @InlineData("run_dynamic_workflow", "{}", "name")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"resumeFromRunId\":\"y\"}", "name")
+    @InlineData("run_dynamic_workflow", "{\"resumeFromRunId\":\"x\",\"args\":{}}", "args")
+    public async func RejectsInvalidNativeAlternativesBeforePermission(name string, raw string, path string) Task {
+        let backend = DispatchFixture()
+        let result = await SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(Call(name, raw), Offered(name),
+            backend, CancellationToken.None).ConfigureAwait(false)
+        Assert.Equal(ToolResultType.Failure, result.ToolResult.ResultType)
+        Assert.StartsWith("Invalid input: \"$path\": ", result.ToolResult.TextResultForLlm)
+        Assert.Null(backend.PermissionRequest)
+    }
+
+    @Theory
+    @InlineData("write_agent", "{\"message\":\"hello\",\"agent_ids\":[\"x\",\"y\"]}")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"args\":null}")
+    @InlineData("run_dynamic_workflow", "{\"resumeFromRunId\":\"x\"}")
+    public async func AcceptsSupportedNativeAlternatives(name string, raw string) Task {
+        let backend = DispatchFixture()
+        let pending = SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(Call(name, raw), Offered(name),
+            backend, CancellationToken.None)
+        Assert.Equal(ToolDispatchRoute.Native, backend.Request!!.Route)
         backend.Complete()
         let _ = await pending.ConfigureAwait(false)
     }

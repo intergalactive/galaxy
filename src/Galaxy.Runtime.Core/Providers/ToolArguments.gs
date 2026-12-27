@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Events
+import Galaxy.Shared
 import Json.Schema
 import System
 import System.Collections.Generic
@@ -16,7 +17,8 @@ internal enum ToolArgumentStatus {
 }
 
 internal data class CheckedToolCall(Status ToolArgumentStatus, Call ToolCall, Failure CanonicalMessage? = nil,
-                                  AddedClosingDelimiter bool = false, ArgumentError string? = nil)
+                                  AddedClosingDelimiter bool = false, ArgumentError string? = nil,
+                                  Arguments JsonElement = default(JsonElement))
 
 internal class ToolArguments {
     shared {
@@ -28,6 +30,7 @@ internal class ToolArguments {
 
         internal func CheckOffered(checked CheckedToolCall, offeredTools JsonElement) CheckedToolCall {
             if checked.Failure != nil || checked.Call.Input is not FunctionInput input ||
+                checked.Arguments.ValueKind != JsonValueKind.Object ||
                 offeredTools.ValueKind != JsonValueKind.Array { return checked }
             for tool in offeredTools.EnumerateArray() {
                 if ProjectionField.Text(tool, "name") != input.Name { continue }
@@ -36,8 +39,13 @@ internal class ToolArguments {
                 var error = "Arguments do not match the offered tool schema"
                 try {
                     let schema = JsonSchema.FromText(definition.GetRawText(), BuildOptions{SchemaRegistry: SchemaRegistry()})
-                    let result = schema.Evaluate(JsonElement.Parse(input.Arguments), EvaluationOptions{OutputFormat: OutputFormat.List})
+                    let options = EvaluationOptions{OutputFormat: OutputFormat.List}
+                    let result = schema.Evaluate(checked.Arguments, options)
                     if result.IsValid { return checked }
+                    // Projected wire schemas do not identify their source. Try the runtime
+                    // leniencies without changing the admitted payload for external handlers.
+                    let normalized = ToolArgumentJson.Normalize(input.Name, checked.Arguments)
+                    if !normalized.Equals(checked.Arguments) && schema.Evaluate(normalized, options).IsValid { return checked }
                     if let findings = result.Details {
                         for finding in findings {
                             if finding.IsValid || finding.Errors == nil { continue }
@@ -79,18 +87,20 @@ internal class ToolArguments {
                 var error = "Expected a JSON object"
                 try {
                     try {
-                        let value = JsonElement.Parse(raw)
+                        let value = ToolArgumentJson.Parse(raw)
                         if value.ValueKind == JsonValueKind.Object {
-                            ValidateStrings(value)
-                            return CheckedToolCall(ToolArgumentStatus.Ready, call)
+                            return CheckedToolCall(ToolArgumentStatus.Ready, call with {
+                                Input = FunctionInput(function.Name, value.GetRawText())
+                            }, Arguments: value)
                         }
                     } catch (exception JsonException) {
                         error = exception.Message
                         var addedClosingDelimiter = false
                         if let arguments = TryRepair(raw, ref addedClosingDelimiter) {
+                            let value = ToolArgumentJson.Parse(arguments)
                             return CheckedToolCall(ToolArgumentStatus.Repaired, call with {
-                                Input = FunctionInput(function.Name, arguments)
-                            }, AddedClosingDelimiter: addedClosingDelimiter)
+                                Input = FunctionInput(function.Name, value.GetRawText())
+                            }, AddedClosingDelimiter: addedClosingDelimiter, Arguments: value)
                         }
                     }
                 } catch (exception InvalidOperationException) {
@@ -111,22 +121,6 @@ internal class ToolArguments {
             CheckedToolCall(ToolArgumentStatus.Failed, call,
                 CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, Caller: call.Caller),
                 ArgumentError: argumentError)
-
-        // Parsing can succeed before a property name or string value is decoded.
-        private func ValidateStrings(value JsonElement) {
-            switch value.ValueKind {
-                case JsonValueKind.Object: {
-                    for property in value.EnumerateObject() {
-                        let _ = property.Name
-                        ValidateStrings(property.Value)
-                    }
-                }
-                case JsonValueKind.Array: {
-                    for item in value.EnumerateArray() { ValidateStrings(item) }
-                }
-                case JsonValueKind.String: { let _ = value.GetString() }
-            }
-        }
 
         private func TryRepair(raw string, ref addedClosingDelimiter bool) string? {
             let closes = Stack[char]()
@@ -167,7 +161,6 @@ internal class ToolArguments {
                 // Validate before deleting commas so missing values (such as [,]) are never repaired.
                 let value = JsonElement.Parse(text, JsonDocumentOptions{AllowTrailingCommas: true})
                 if value.ValueKind != JsonValueKind.Object { return nil }
-                ValidateStrings(value)
                 if commas.Count == 0 { return text }
                 let repaired = StringBuilder(text.Length - commas.Count)
                 var start = 0

@@ -3,26 +3,30 @@ package Galaxy.Runtime.Tools
 import Galaxy.Base.Strings
 import Galaxy.Shared
 import System
-import System.Buffers
-import System.Text
+import System.Collections.Generic
 import System.Text.Json
 
 internal shared class ToolInvocationInput {
-    private let options JsonDocumentOptions = JsonDocumentOptions{MaxDepth: JsonNesting.RuntimeLimit}
-
     internal func Prepare(call ToolCall, name string, route ToolDispatchRoute, entry ToolMetadataEntry?)
         (ToolDispatchRequest?, ToolResult?) {
         if call.Input is CustomInput custom {
+            if route != ToolDispatchRoute.External && name != "apply_patch" {
+                return Invalid(InterfaceStrings.Format("SX-060", 2, []StringSlot{StringSlot("type", "string")}))
+            }
             return (ToolDispatchRequest(call, route, nil, custom.Input), nil)
         }
         let function = (call.Input as FunctionInput) ?? throw InvalidOperationException("Unknown tool input type.")
         let raw = function.Arguments
         let barePatch = route == ToolDispatchRoute.External && name == "apply_patch" && entry != nil &&
             Text(Field(entry.Value, "input_schema"), "type") == "string"
-        let (parsed, parseError) = Parse(raw, barePatch)
-        if parseError != nil { return Invalid(parseError) }
+        var parsed JsonElement = default(JsonElement)
+        try { parsed = ToolArgumentJson.Parse(raw, barePatch) }
+        catch (JsonException) { return Invalid("Invalid JSON") }
         if barePatch && parsed.ValueKind == JsonValueKind.String {
             return (ToolDispatchRequest(call, route, nil, parsed.GetString()), nil)
+        }
+        if parsed.ValueKind != JsonValueKind.Object {
+            return Invalid(InterfaceStrings.Format("SX-028", []StringSlot{StringSlot("kind", Kind(parsed))}))
         }
         if route == ToolDispatchRoute.External {
             if barePatch {
@@ -33,91 +37,18 @@ internal shared class ToolInvocationInput {
             return (ToolDispatchRequest(call, route, parsed, nil), nil)
         }
 
-        let (normalized, validationError) = Validate(name, route, parsed)
-        if validationError != nil { return Invalid(validationError) }
+        let normalized = ToolArgumentJson.Normalize(name, parsed)
+        if let validationError = Validate(name, route, normalized) { return Invalid(validationError) }
         return (ToolDispatchRequest(call, route, normalized, nil), nil)
     }
 
     private func Invalid(reason string) (ToolDispatchRequest?, ToolResult?) ->
         (nil, ToolResult("Invalid input: " + reason, ToolResultType.Failure))
 
-    private func Parse(raw string, allowBareString bool) (JsonElement, string?) {
-        if raw.Length == 0 { return (JsonElement.Parse("{}"), nil) }
-        var text = raw
-        var wrapped = false
-        while true {
-            let safe = ReplaceLoneSurrogates(text)
-            var value JsonElement = default(JsonElement)
-            try { value = JsonElement.Parse(safe, options) }
-            catch (JsonException) {
-                return (default(JsonElement), if wrapped { ExpectedObject("string") } else { "Invalid JSON" })
-            }
-            if value.ValueKind == JsonValueKind.Object || (allowBareString && value.ValueKind == JsonValueKind.String) {
-                return (value, nil)
-            }
-            if value.ValueKind != JsonValueKind.String { return (default(JsonElement), ExpectedObject(Kind(value))) }
-            let inner = value.GetString() ?? ""
-            // Each valid string wrapper must shrink the input, ensuring progress.
-            if inner.Length >= text.Length { return (default(JsonElement), ExpectedObject("string")) }
-            text = inner
-            wrapped = true
-        }
-    }
-
-    private func ExpectedObject(kind string) string ->
-        InterfaceStrings.Format("SX-028", []StringSlot{StringSlot("kind", kind)})
-
-    private func ReplaceLoneSurrogates(raw string) string {
-        var builder StringBuilder? = nil
-        var start = 0
-        var i = 0
-        while i < raw.Length {
-            let c = raw[i]
-            let escaped = if c == '\\' { EscapedUnit(raw, i) } else { c }
-            let width = if c == '\\' { if escaped != '\0' { 6 } else { 2 } } else { 1 }
-            if char.IsHighSurrogate(escaped) {
-                let next = i + width
-                if next < raw.Length {
-                    let low = if c == '\\' { EscapedUnit(raw, next) } else { raw[next] }
-                    if char.IsLowSurrogate(low) {
-                        i = next + width
-                        continue
-                    }
-                }
-            }
-            if char.IsSurrogate(escaped) {
-                let output = builder ?? StringBuilder(raw.Length)
-                builder = output
-                let _ = output.Append(raw, start, i - start).Append('\uFFFD')
-                start = i + width
-            }
-            i += width
-        }
-        if builder == nil { return raw }
-        return builder.Append(raw, start, raw.Length - start).ToString()
-    }
-
-    private func EscapedUnit(raw string, start int32) char {
-        if start + 5 >= raw.Length || raw[start] != '\\' || raw[start + 1] != 'u' { return '\0' }
-        var value = 0
-        for offset in 2 ... 6 {
-            let c = raw[start + offset]
-            let digit = switch c {
-                case >= '0' and <= '9': int32(c) - int32('0')
-                case >= 'a' and <= 'f': int32(c) - int32('a') + 10
-                case >= 'A' and <= 'F': int32(c) - int32('A') + 10
-                default: -1
-            }
-            if digit < 0 { return '\0' }
-            value = value * 16 + digit
-        }
-        return char(value)
-    }
-
-    private func Validate(name string, route ToolDispatchRoute, args JsonElement) (JsonElement, string?) {
+    private func Validate(name string, route ToolDispatchRoute, args JsonElement) string? {
         if route == ToolDispatchRoute.Shell { return ValidateShell(name, args) }
         if name == "view" { return ValidateView(args) }
-        let error = switch name {
+        return switch name {
             case "create": Check(args, "path", "string", true) ?? Check(args, "file_text", "string", true)
             case "edit": ValidateEdit(args)
             case "apply_patch": Check(args, PatchField(args), "string", true)
@@ -141,8 +72,8 @@ internal shared class ToolInvocationInput {
                 Check(args, "timeout", "number") ?? Check(args, "since_turn", "integer")
             case "stop_agent": Check(args, "agent_id", "string", true)
             case "list_agents": Check(args, "include_completed", "boolean") ?? Check(args, "scope", "string")
-            case "write_agent": Check(args, "message", "string", true) ?? Check(args, "agent_id", "string") ??
-                Check(args, "agent_ids", "array") ?? Check(args, "scope", "string")
+            case "write_agent": ValidateWriteAgent(args)
+            case "run_dynamic_workflow": ValidateWorkflow(args)
             case "read_inbox": Check(args, "entry_id", "string") ?? Check(args, "mark_as_read", "boolean")
             case "search_code_subagent": Check(args, "query", "string", true) ?? Check(args, "details", "string") ??
                 Check(args, "thoroughness", "string")
@@ -155,65 +86,46 @@ internal shared class ToolInvocationInput {
                 Check(args, "extensionId", "string") ?? CheckNullableObject(args, "input")
             case "invoke_canvas_action": Check(args, "instanceId", "string", true) ??
                 Check(args, "actionName", "string", true) ?? CheckNullableObject(args, "input")
-            default: nil
+            default: throw InvalidOperationException("No validator for $name.")
         }
-        return (args, error)
     }
 
-    private func ValidateView(args JsonElement) (JsonElement, string?) {
+    private func ValidateView(args JsonElement) string? {
         if let error = Check(args, "path", "string", true) ?? Check(args, "forceReadLargeFiles", "boolean") {
-            return (args, error)
+            return error
         }
         let direct = Field(args, "view_range")
         var hasFlat = false
         for member in args.EnumerateObject() {
             let key = member.Name
             if !key.StartsWith("view_range[", StringComparison.Ordinal) { continue }
-            if key != "view_range[0]" && key != "view_range[1]" { return (args, "\"$key\": Unexpected index") }
+            if key != "view_range[0]" && key != "view_range[1]" { return "\"$key\": Unexpected index" }
             hasFlat = true
         }
         if hasFlat {
-            if direct.ValueKind != JsonValueKind.Undefined { return (args, "\"view_range\": Cannot combine array and indexed fields") }
+            if direct.ValueKind != JsonValueKind.Undefined { return "\"view_range\": Cannot combine array and indexed fields" }
             for key in []string{"view_range[0]", "view_range[1]"} {
-                if let error = Check(args, key, "integer", true) { return (args, error) }
+                if let error = Check(args, key, "integer", true) { return error }
             }
-            let buffer = ArrayBufferWriter[byte]()
-            using let writer = Utf8JsonWriter(buffer)
-            writer.WriteStartObject()
-            for member in args.EnumerateObject() {
-                if member.Name != "view_range[0]" && member.Name != "view_range[1]" { member.WriteTo(writer) }
-            }
-            writer.WriteStartArray("view_range")
-            Field(args, "view_range[0]").WriteTo(writer)
-            Field(args, "view_range[1]").WriteTo(writer)
-            writer.WriteEndArray()
-            writer.WriteEndObject()
-            writer.Flush()
-            return (JsonElement.Parse(buffer.WrittenSpan, options), nil)
         }
-        if let error = Check(args, "view_range", "array") { return (args, error) }
+        if let error = Check(args, "view_range", "array") { return error }
         if direct.ValueKind == JsonValueKind.Array {
             let count = direct.GetArrayLength()
-            if count < 2 { return (args, Required("view_range.$count")) }
-            if count > 2 { return (args, "\"view_range.2\": Unexpected index") }
+            if count < 2 { return Required("view_range.$count") }
+            if count > 2 { return "\"view_range.2\": Unexpected index" }
             for index in 0 ... 2 {
-                if let error = Match(direct[index], "view_range.$index", "integer", true) { return (args, error) }
+                if let error = Match(direct[index], "view_range.$index", "integer", true) { return error }
             }
         }
-        return (args, nil)
+        return nil
     }
 
-    private func ValidateShell(name string, args JsonElement) (JsonElement, string?) {
+    private func ValidateShell(name string, args JsonElement) string? {
         let run = name is "bash" or "powershell"
-        if name is "list_bash" or "list_powershell" { return (args, nil) }
-        let id = Field(args, "shellId")
-        let description = Field(args, "description")
-        let numericId = id.ValueKind == JsonValueKind.Number
-        let emptyDescription = run && description.ValueKind is (JsonValueKind.Null or JsonValueKind.Undefined)
-        let error = if numericId { nil } else { Check(args, "shellId", "string", !run) }
-        if error != nil { return (args, error) }
-        let fields = if run {
-            Check(args, "command", "string", true) ?? (if emptyDescription { nil } else { Check(args, "description", "string") }) ??
+        if name is "list_bash" or "list_powershell" { return nil }
+        if let error = Check(args, "shellId", "string", !run) { return error }
+        return if run {
+            Check(args, "command", "string", true) ?? Check(args, "description", "string") ??
                 Check(args, "mode", "string") ?? Check(args, "detach", "boolean") ??
                 Check(args, "initial_wait", "number") ?? Check(args, "pty", "boolean")
         } else if name is "read_bash" or "read_powershell" or "write_bash" or "write_powershell" {
@@ -221,20 +133,50 @@ internal shared class ToolInvocationInput {
             (if read { nil } else { Check(args, "input", "string", true) }) ??
                 Check(args, "delay", "number", read) ?? Check(args, "until", "string")
         } else { nil }
-        if fields != nil { return (args, fields) }
-        if !numericId && !emptyDescription { return (args, nil) }
-        let buffer = ArrayBufferWriter[byte]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        for member in args.EnumerateObject() {
-            if (numericId && member.Name == "shellId") || (emptyDescription && member.Name == "description") { continue }
-            member.WriteTo(writer)
+    }
+
+    private func ValidateWriteAgent(args JsonElement) string? {
+        if let error = Check(args, "message", "string", true) { return error }
+        let keys = []string{"agent_id", "agent_ids", "scope"}
+        if let error = ExactlyOne(args, keys, "agent_id") { return error }
+        if let error = Check(args, "agent_id", "string") ?? Check(args, "agent_ids", "array") ??
+            Check(args, "scope", "string") { return error }
+        if Has(args, "scope") && Text(args, "scope") is not ("siblings" or "children") {
+            return "\"scope\": Expected siblings or children"
         }
-        if numericId { writer.WriteString("shellId", id.GetRawText()) }
-        if emptyDescription { writer.WriteString("description", "") }
-        writer.WriteEndObject()
-        writer.Flush()
-        return (JsonElement.Parse(buffer.WrittenSpan, options), nil)
+        let ids = Field(args, "agent_ids")
+        if ids.ValueKind != JsonValueKind.Array { return nil }
+        let count = ids.GetArrayLength()
+        if count < 1 || count > 16 { return "\"agent_ids\": Expected 1 to 16 entries" }
+        let seen = HashSet[string](StringComparer.Ordinal)
+        for index in 0 ... count {
+            let path = "agent_ids.$index"
+            if let error = Match(ids[index], path, "string", true) { return error }
+            let id = ids[index].GetString() ?? ""
+            if id == "" { return "\"$path\": Expected a non-empty string" }
+            if !seen.Add(id) { return "\"$path\": Duplicate agent ID" }
+        }
+        return nil
+    }
+
+    private func ValidateWorkflow(args JsonElement) string? {
+        if let error = ExactlyOne(args, []string{"name", "resumeFromRunId"}, "name") ??
+            Check(args, "name", "string") ?? Check(args, "resumeFromRunId", "string") ??
+            CheckNullableObject(args, "args") ?? Check(args, "limits", "object") { return error }
+        if Has(args, "resumeFromRunId") && Has(args, "args") { return "\"args\": Not allowed when resuming" }
+        let limits = Field(args, "limits")
+        return Check(limits, "maxConcurrentSubagents", "integer") ?? Check(limits, "maxTotalSubagents", "number") ??
+            Check(limits, "timeoutSeconds", "number")
+    }
+
+    private func ExactlyOne(args JsonElement, keys []string, path string) string? {
+        var found = false
+        for key in keys {
+            if !Has(args, key) { continue }
+            if found { return "\"$path\": Exactly one of ${string.Join(", ", keys)} is required" }
+            found = true
+        }
+        return if found { nil } else { "\"$path\": Exactly one of ${string.Join(", ", keys)} is required" }
     }
 
     private func ValidateEdit(args JsonElement) string? {

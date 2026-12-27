@@ -85,10 +85,8 @@ internal shared class ToolDispatch {
                  "powershell" or "read_powershell" or "write_powershell" or "stop_powershell" or "list_powershell":
                 ToolDispatchRoute.Shell
             case "exit_plan_mode" or "list_canvas_capabilities" or "open_canvas" or "invoke_canvas_action" or
-                 "extensions_reload" or "extensions_manage" or "run_dynamic_workflow" or
-                 "tool_search_tool" or "read_inbox" or "send_inbox" or "manage_schedule" or "read_agent" or
-                 "list_agents" or "write_agent" or "stop_agent" or "list_sessions" or "create_session" or
-                 "send_session_message" or "close_session" or "rename_session" or "skill" or "read_resource" or
+                 "run_dynamic_workflow" or "tool_search_tool" or "read_inbox" or "manage_schedule" or "read_agent" or
+                 "list_agents" or "write_agent" or "stop_agent" or "skill" or "read_resource" or
                  "task" or "search_code_subagent" or "execution_subagent": ToolDispatchRoute.Native
             default: nil
         }

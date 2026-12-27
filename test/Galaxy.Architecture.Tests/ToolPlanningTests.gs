@@ -85,7 +85,13 @@ public class ToolPlanningTests {
         }
         if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" {
             if owner == "System.ValueTuple`2" { return target.MethodName == ".ctor" }
+        }
+        if caller == "Galaxy.Shared.ToolArgumentJson" {
             if owner == "System.Text.Json.JsonDocumentOptions" { return target.MethodName == "set_MaxDepth" }
+        }
+        if caller == "Galaxy.Shared.JsonWholeNumbers" {
+            if owner == "System.Globalization.CultureInfo" { return target.MethodName == "get_InvariantCulture" }
+            if owner == "System.Int64" { return target.MethodName is "TryParse" or "ToString" }
         }
         if owner == "System.Func`2" {
             if caller == "Galaxy.Base.Tools.BuiltinToolPlan" { return target.MethodName == ".ctor" }

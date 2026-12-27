@@ -244,6 +244,28 @@ public class AnthropicStreamTests {
         Assert.Equal(diagnostic, Assert.Single(Replay([]RecordedSessionEvent{recorded}).ChatMessages[0].ToolCalls!!).PrecomputedFailure)
     }
 
+    @Fact
+    public func CompleteLenientCallSurvivesSchemaCheckBesideTruncatedSibling() {
+        let reducer = AnthropicStreamReducer("stream", offeredTools: JsonElement.Parse(
+            "[{\"name\":\"bash\",\"input_schema\":{\"type\":\"object\",\"required\":[\"command\",\"description\"]," +
+            "\"properties\":{\"command\":{\"type\":\"string\"},\"shellId\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"}}}}]"))
+        let _ = Start(reducer)
+        let raw = JsonSerializer.Serialize("{\"command\":\"echo \\uD800\",\"shellId\":1e1,\"description\":null}")
+        AddToolBlock(reducer, 0, "complete", ",\"name\":\"bash\"", raw, true)
+        AddToolBlock(reducer, 1, "truncated", ",\"name\":\"bash\"", "{\"shellId\":false,", false)
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let result = reducer.Finish()
+        let complete = Assert.Single(result.RunnableTools)
+        Assert.Equal("complete", complete.Id)
+        let args = JsonElement.Parse(Assert.IsType[FunctionInput](complete.Input).Arguments)
+        Assert.Equal("echo �", args.GetProperty("command").GetString())
+        let failure = Assert.Single(result.ToolFailures)
+        Assert.Equal("truncated", failure.ToolCallId)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", "bash")}),
+            Assert.IsType[TextContent](failure.Content).Value)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

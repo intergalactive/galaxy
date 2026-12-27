@@ -1,13 +1,16 @@
 {
   "08a-U028": [
+    "xunit:Galaxy.Base.Tests.ToolDispatchTests.AcceptsSupportedNativeAlternatives",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.FirstMatchingDispatchRowWins",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.UnknownToolListsCallableNamesFromAllThreeInventories"
   ],
   "08a-U029": [
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.CompleteLenientCallSurvivesSchemaCheckBesideTruncatedSibling",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.ForwardsRawFreeformWithoutParsing",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.NormalizesModelQuirksBeforePermissions",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.ParsesNestedStringsAndReplacesOnlyLoneSurrogates",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.RejectsIncompleteOrMistypedViewRange",
+    "xunit:Galaxy.Base.Tests.ToolDispatchTests.RejectsInvalidNativeAlternativesBeforePermission",
     "xunit:Galaxy.Base.Tests.ToolDispatchTests.RejectsNonObjectsWithCatalogKind"
   ],
   "19-U008": [

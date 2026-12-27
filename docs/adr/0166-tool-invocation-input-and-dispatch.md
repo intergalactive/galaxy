@@ -22,20 +22,23 @@ separate responsibility for wire diagnostics and output-limit truncation
   Live metadata takes precedence for route
   selection when an entry appears in both inventories. Absent inventories do not
   establish an allowlist; an explicitly empty inventory does. Rows without a
-  fixture route, including deferred memory handlers, are not callable;
-  an external name is handled according to the earlier external rows.
-  Normalize even an empty available list in replay.
-- Decode execution input once, requiring progress when unwrapping strings.
+  fixture route or a supported native input shape are not callable. An
+  external name is handled according to the earlier external rows. Normalize
+  even an empty available list in replay.
+- Share JSON preparation between the provider and the invoker without
+  introducing a Core dependency on the tool leaf. Decode execution input
+  once, requiring progress when unwrapping strings.
   Replace lone surrogate code units without changing valid pairs or escaped
   literal backslashes. Retain the parsed object for permissions and dispatch;
   when compatibility rules change fields, rebuild only the normalized object.
   External JSON is not subjected to built-in field validation. Freeform calls
   keep their original input and a string-schema patch override gets bare text.
-- Keep provider output-limit handling ahead of invoker preparation. The provider
-  can classify truncation and apply its existing wire diagnostics without
-  invoking a driver. This slice does not change provider completion handling;
-  the production batch bridge must not let provider shape checks preempt
-  execution-time leniencies when transferring a complete call.
+- Keep provider output-limit handling ahead of offered schema checks. Reuse
+  the parsed object for the schema check, preserving genuine wire diagnostics.
+  If the projected schema rejects the object as sent, also check the shared
+  normalized form. Projected wire schemas do not identify their source, so
+  keep field coercions out of the admitted payload; the invoker applies
+  them only after selecting a built-in route.
 
 ## Open wording and ordering
 
@@ -44,6 +47,11 @@ list, or spell out which path to quote for incomplete flattened keys. Until
 clarified, preserve inventory order, format the empty join with S08-001, and
 name the missing literal key (`"view_range[1]": Required`). Use dotted paths
 for parsed arrays. Use `Invalid input: Invalid JSON` for malformed JSON at
-this boundary; the provider keeps its own diagnostics. Numeric shell IDs
-retain the JSON token's spelling to avoid rounding. Shape checks here do not
-replace backend-specific constraints, runtime admission, or mode exceptions.
+this boundary; the provider keeps its own diagnostics. Integral numeric shell
+IDs use invariant decimal digits without rounding, so `10`, `10.0`, and `1e1`
+refer to the same ID. String IDs are unchanged. Fractional numeric IDs retain
+their exact token instead of rounding to a different shell. Retain compact
+exponent notation when expansion would append more than 1,024 zeroes, using
+the same bound as provider JSON. The spec does not define a bound for numeric
+IDs. Shape checks here do not replace
+backend-specific constraints, runtime admission, or mode exceptions.

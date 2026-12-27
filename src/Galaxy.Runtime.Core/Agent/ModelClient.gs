@@ -226,7 +226,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             ReadAnthropicAsync(turn, attempt, response, context, observation, httpToken)
         } else { throw ProviderHttpConfigurationException("No stream reader is available for the provider route.") }
         let result = await pendingResult.ConfigureAwait(false)
-        turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
+        if response.ResponseOrigin == nil { turn.ObserveUsage(count, result.Usage, result.ProviderSubInference) }
         return result
     }
 

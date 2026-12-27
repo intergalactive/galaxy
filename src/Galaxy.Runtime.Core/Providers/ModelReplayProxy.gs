@@ -39,7 +39,7 @@ internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelRe
             for value in field.Value { headers.Add(FetchHeader(field.Key, value)) }
         }
         return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode(reply.Status),
-            headers, MemoryStream(reply.Body, writable: false)))
+            headers, MemoryStream(reply.Body, writable: false), responseOrigin: "replay"))
     }
 
     private async func HoldAsync(token CancellationToken) Task[ProviderHttpResponse] {

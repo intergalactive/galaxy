@@ -522,6 +522,14 @@ public partial class MessageResponsesReasoning {
     }
 }
 
+public partial class ModelCallFailureData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
 public partial class ModelMetric {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -6007,6 +6015,16 @@ public partial class AssistantUsageEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithPartial(value bool?) AssistantUsageEventBuilder {
+        data.Partial = value
+        return this
+    }
+
+    public func WithResponseOrigin(value string?) AssistantUsageEventBuilder {
+        data.ResponseOrigin = value
+        return this
+    }
+
     public func WithPhase(value string?) AssistantUsageEventBuilder {
         data.Phase = value
         return this
@@ -6084,6 +6102,50 @@ public partial class AssistantUsageEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantUsageData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.usage", raw, "envelope")
         return AssistantUsageEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class ModelCallFailureEventBuilder : SessionEventBuilder {
+    private let data ModelCallFailureData = ModelCallFailureData()
+
+    public init() : base("model.call_failure", true) { }
+
+    public func WithResponseOrigin(value string?) ModelCallFailureEventBuilder {
+        data.ResponseOrigin = value
+        return this
+    }
+
+    public func BuildData() ModelCallFailureData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "model.call_failure" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelCallFailureData)
+        let validation = SessionEventRecordValidator.ValidatePayload("model.call_failure", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "model.call_failure" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ModelCallFailureData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ModelCallFailureData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ModelCallFailureEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "model.call_failure" {
+            throw ArgumentException("Expected envelope type '" + "model.call_failure" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "model.call_failure" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ModelCallFailureData)
+        let wireEnvelope = envelope.CopyWithPayload("model.call_failure", raw, "envelope")
+        return ModelCallFailureEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

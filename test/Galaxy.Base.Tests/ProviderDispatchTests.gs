@@ -507,7 +507,10 @@ public class ProviderDispatchTests {
         Assert.Contains("powershell", toolNames)
         Assert.Contains("read_powershell", toolNames)
         let chunks = List[StreamingChunk]()
-        let result = await client.AttemptAsync(ModelContext() with { ReplayEnvironment = capture.Replay }, chunk -> {
+        using let events = SessionEventCore(RegistryKey.Issue("replay-usage"), RecursiveReadWriteLock.CreateSessionLock(fixture.Clock),
+            fixture.Clock, () -> true)
+        using let writer = events.AdmitRun()!!
+        let result = await client.AttemptAsync(ModelContext() with { ReplayEnvironment = capture.Replay, UsageWriter = writer }, chunk -> {
             chunks.Add(chunk)
             return ValueTask.CompletedTask
         }, CancellationToken.None)
@@ -528,6 +531,10 @@ public class ProviderDispatchTests {
         Assert.Equal(0, connections)
         Assert.Equal(0, handler.Attempts)
         Assert.Empty(fixture.Target.Requests)
+        let usage = Assert.Single(events.TailEphemeral(), item -> item.Type == "assistant.usage").Snapshot().Data
+        Assert.Equal("replay", usage.GetProperty("responseOrigin").GetString())
+        Assert.False(usage.TryGetProperty("partial", out _))
+        Assert.DoesNotContain(events.TailEphemeral(), item -> item.Type == "model.call_failure")
     }
 
     @Fact
@@ -599,6 +606,64 @@ public class ProviderDispatchTests {
         }
     }
 
+    @Theory
+    @InlineData("fixture-error", true)
+    @InlineData("script-error", true)
+    @InlineData("script-error", false)
+    public async func ReplayedErrorsMarkFailureAndOnlyPublishUsageForABody(mode string, hasBody bool) Task {
+        using let directory = TestTempDirectory()
+        let path = directory.ChildPath("error.galaxy-replay.yaml")
+        File.WriteAllText(path, "format: 1\nruntimeVersion: fixture\nconversations:\n" +
+            "  - messages: [{role: user, content: Run the example}]\n" +
+            "    error: {status: 500, code: fixture_error, message: Fixture error}\n")
+        let clock = ManualTimeProvider()
+        let redaction = RedactionFilter(clock)
+        using let secret = redaction.Register("replay")
+        let script = mode == "script-error"
+        let factory IModelReplayFactory = if script { ScriptedReplayError(hasBody) } else { ReplayTransportFactory() }
+        using let fetch = EngineFetch(ReplayLaunch(directory, path), clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."), replayFactory: factory)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        using let scriptTurn = if script { ReplayAnthropicTurn(fetch, registry, key) } else { nil }
+        let hooks = if script {
+            ModelRequestHooks(Dispatch: (context TurnAttemptContext, attempt ProviderAttempt, token CancellationToken) ->
+                scriptTurn!!.ReplayProxy!!.DispatchAsync(scriptTurn!!, attempt, context, token))
+        } else { nil }
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key),
+            _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Run the example\"}]}"), nil, hooks)
+        using let events = SessionEventCore(RegistryKey.Issue("replay-failure"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: redaction)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false))
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(10))
+        let failure = Assert.IsType[RunResult.Failed](result)
+        Assert.IsType[AttemptOutcome.ApiError](failure.Failure.LastAttempt)
+        let records = events.TailEphemeral()
+        let diagnostic = Assert.Single(records, item -> item.Type == "model.call_failure").Snapshot().Data
+        Assert.Equal("replay", diagnostic.GetProperty("responseOrigin").GetString())
+        Assert.Equal("top_level", diagnostic.GetProperty("source").GetString())
+        if hasBody {
+            let usage = Assert.Single(records, item -> item.Type == "assistant.usage").Snapshot().Data
+            Assert.Equal("replay", usage.GetProperty("responseOrigin").GetString())
+            Assert.True(usage.GetProperty("partial").GetBoolean())
+        } else {
+            Assert.DoesNotContain(records, item -> item.Type == "assistant.usage")
+        }
+        await events.EmitShutdownAsync(clock.GetUtcNow(), "routine", "replay-test")
+        let shutdown = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.shutdown").Snapshot().Data
+        Assert.Empty(shutdown.GetProperty("modelMetrics").EnumerateObject())
+    }
+
+    private sealed class ScriptedReplayError(hasBody bool) : IModelReplayFactory {
+        public prop FeatureId string -> "replay"
+
+        public func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]? ->
+            _ -> ModelReplayReply(500, ImmutableDictionary[string, []string].Empty,
+                if hasBody { Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"Script error\"}}") } else { Array.Empty[uint8]() })
+    }
+
     @Fact
     public async func ReplayMissEmitsExactTerminalErrorWithoutRetry() Task {
         using let directory = TestTempDirectory()
@@ -631,6 +696,7 @@ public class ProviderDispatchTests {
         Assert.Equal(expected, data.GetProperty("message").GetString())
         Assert.Equal("replay", data.GetProperty("errorType").GetString())
         Assert.DoesNotContain(records, item -> item.Type == "assistant.turn_retry")
+        Assert.DoesNotContain(events.TailEphemeral(), item -> item.Type is ("assistant.usage" or "model.call_failure" or "assistant.turn_retry"))
         Assert.Equal(1, dispatches)
         Assert.Equal(0, handler.Attempts)
     }

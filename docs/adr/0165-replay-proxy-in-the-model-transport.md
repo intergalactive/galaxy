@@ -22,8 +22,14 @@ and no existing dispatch table accepts a replay response before the HTTP send.
 Replay does not open the live model transport, obtain credentials, or send an
 Anthropic token-count request. A miss is a non-retryable configuration failure.
 The terminal error planner emits a `session.error` with `errorType: "replay"`
-and the unwrapped replay message. With `--replay` in any mode, providers outside
-the model transport fail before request preparation.
+and the unwrapped replay message, without usage or a provider failure event.
+Matched and scripted responses carry the optional, experimental
+`responseOrigin: "replay"` on `assistant.usage` and `model.call_failure`, including
+when a dispatch hook delivers the response. The runtime sets this independently
+of `source` or `initiator`. A failed response whose body began still produces
+partial usage; replay usage does not contribute to live accounting. Forwarded
+live requests are unmarked. With `--replay` in any mode, providers outside the
+model transport fail before request preparation.
 
 ## Limits
 

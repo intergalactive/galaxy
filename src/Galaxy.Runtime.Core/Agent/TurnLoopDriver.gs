@@ -462,7 +462,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 chunk -> ForwardChunkAsync(context, work, chunk), attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
             return AttemptResult(result, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched,
-                OutputObserved: dispatch.OutputObserved)
+                OutputObserved: dispatch.OutputObserved, ResponseOrigin: dispatch.ResponseOrigin)
         } catch (OperationCanceledException) {
             let source = dispatch.Source
             if source == TurnCancellationSource.None && !attempt.HttpToken.IsCancellationRequested { rethrow }
@@ -471,7 +471,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
             return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
-                ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved)
+                ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved,
+                ResponseOrigin: dispatch.ResponseOrigin)
         }
     }
 
@@ -508,8 +509,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {
-        if outcome.ResultClass == "offline" { return nil }
-        if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched { return nil }
+        if outcome.ResultClass == "offline" || outcome.ResultClass == ModelReplayFailure.ResultClass { return nil }
+        if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched && attempt.ResponseOrigin == nil { return nil }
         let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")
             case retry is AttemptOutcome.NonApiRetry: (retry.LastErrorMessage, "transport")
@@ -522,6 +523,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if message == nil { return nil }
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         fields.Add("source", EventEmissionFields.StringValue(if work.AgentId == nil { "top_level" } else { "subagent" }))
+        if let origin = attempt.ResponseOrigin { fields.Add("responseOrigin", EventEmissionFields.StringValue(origin)) }
         fields.Add("errorMessage", EventEmissionFields.StringValue(message))
         if let model = work.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
         if kind != nil { fields.Add("failureKind", EventEmissionFields.StringValue(kind)) }
@@ -535,7 +537,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
                                      Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false,
-                                     ProviderDispatched bool = false, OutputObserved bool = false)
+                                     ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

@@ -1861,6 +1861,50 @@ public class SessionKernelTests {
         }
     }
 
+    @Fact
+    public async func PendingCreateCannotBeResumedOrAttachedBeforeItsReplyFails() Task {
+        let beforeReply = CreateSignal()
+        let releaseReply = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), ManualTimeProvider(),
+            requestHooks: hooks)
+        using let creator = engine.OpenConnection(authenticated: true)
+        using let peer = engine.OpenConnection(authenticated: true)
+        let name = "uncommitted-create"
+        let creatorFrames = Channel.CreateUnbounded[JsonElement]()
+        let peerFrames = Channel.CreateUnbounded[JsonElement]()
+        let creatorOutput = creator.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(creatorFrames), UnexpectedWriterFailure)
+        let peerOutput = peer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(peerFrames), UnexpectedWriterFailure)
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name)))
+        let pending = engine.Requests.Start(creator, request, creatorOutput)
+        try {
+            await beforeReply.Task.WaitAsync(watchdog)
+            let session = Assert.IsType[SessionScope](engine.FindSession(name))
+            Assert.True(creatorOutput.Complete())
+
+            await StartResume(engine, peer, peerOutput, 2, "{\"sessionId\":\"$name\"}").WaitAsync(watchdog)
+            let reply = await ReadCreateFrameAsync(peerFrames)
+            let attached = await engine.AttachLiveSessionAsync(name, peer, CancellationToken.None).WaitAsync(watchdog)
+
+            releaseReply.SetResult()
+            await pending.Completion.WaitAsync(watchdog)
+            await creatorOutput.Completion.WaitAsync(watchdog)
+            Assert.Equal(2, reply.GetProperty("id").GetInt32())
+            Assert.Contains("Session not found for sessionId: $name", reply.GetProperty("error").GetProperty("message").GetString())
+            Assert.Equal("not_found", attached.Status)
+            Assert.Null(attached.Handle)
+            Assert.False(peer.HasOwningAttachment(session))
+            Assert.False(creatorFrames.Reader.TryRead(out _))
+            Assert.Null(engine.FindSession(name))
+            Assert.Equal(LiveSessionPhase.Disposed, session.Route!!.Phase)
+        } finally {
+            releaseReply.TrySetResult()
+        }
+    }
+
     @Theory
     @InlineData(false, false)
     @InlineData(true, false)

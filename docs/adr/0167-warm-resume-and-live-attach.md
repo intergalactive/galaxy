@@ -37,6 +37,9 @@ registrations of attached connections under the shared tool policy. Retry
 and host streaming overrides update the run configuration; an extension's
 streaming flag only changes its delivery interest.
 
+Resume and attach treat a create generation as live only after its create
+reply is accepted. A pending create resolves as not found, and neither
+operation can commit that generation (spec 04 §7.2.1 and §7.3).
 Attach looks up only the live registry; a missing ID returns `not_found`.
 Attach serializes with resume for the same session ID.
 Refreshing an existing attachment keeps its single owning reference and

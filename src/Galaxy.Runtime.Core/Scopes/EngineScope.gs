@@ -542,6 +542,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
+    internal func FindOpenableSession(publicId string) SessionScope? {
+        lock SessionGate { return FindOpenableSessionLocked(publicId) }
+    }
+
+    private func FindOpenableSessionLocked(publicId string) SessionScope? {
+        let session = FindSessionLocked(publicId)
+        return if session != nil && session.CreateGenerationLocked == CreateGeneration.Committed &&
+            !session.AttachmentCloseClaimed { session } else { nil }
+    }
+
     internal func AttachLiveSessionAsync(id string, owner ConnectionScope, token CancellationToken) Task[SessionAttachResult] ->
         Routes.Lifecycle.RunSessionAsync[SessionAttachResult](id, false, false,
             _ -> Task.FromResult(AttachLiveSessionLocked(id, owner, token)), token)
@@ -549,8 +559,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func AttachLiveSessionLocked(id string, owner ConnectionScope, token CancellationToken) SessionAttachResult {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
-            let session = FindSessionLocked(id)
-            return if session == nil || session.AttachmentCloseClaimed {
+            let session = FindOpenableSessionLocked(id)
+            return if session == nil {
                 SessionAttachResult("not_found")
             } else { SessionAttachResult("opened", owner.AttachLiveSessionLocked(session)) }
         }
@@ -558,7 +568,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func RequireResumeTargetLocked(session SessionScope, owner ConnectionScope, token CancellationToken) {
         RequireSessionConstructionLocked(owner, token)
-        if FindSessionLocked(session.PublicId) != session || session.AttachmentCloseClaimed {
+        if FindOpenableSessionLocked(session.PublicId) != session {
             throw InvalidOperationException("active session handle changed")
         }
     }

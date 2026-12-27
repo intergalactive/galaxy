@@ -40,7 +40,7 @@ internal shared class SessionResume {
                                        dispatch RequestDispatch?, token CancellationToken) Task[JsonElement] {
         let engine = connection.Engine
         let host = engine.Process.SessionHost
-        let session = engine.FindSession(id) ?? throw StructuredRequestException(SessionPreparation.UnknownSession(Method, id))
+        let session = engine.FindOpenableSession(id) ?? throw StructuredRequestException(SessionPreparation.UnknownSession(Method, id))
         let route = session.Route!!
         let nativeId = route.NativeId
         let local = route.LocalContext

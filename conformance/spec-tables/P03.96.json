@@ -1,5 +1,4 @@
 {
-  "otherSections": ["S06-089"],
   "testCoverage": {
     "06-1-U078": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SizeLimitFollowsProviderAndWireWithoutGuessingForCustomHosts"
@@ -11,6 +10,9 @@
     ],
     "06-1-U080": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.PayloadTooLargeRetriesAtThirtyThenTwentyMegabytes"
+    ],
+    "S06-089": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SizeGuardRetriesAfterOneSecondWithExactImageNotice"
     ]
   }
 }

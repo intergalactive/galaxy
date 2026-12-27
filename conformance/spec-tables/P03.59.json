@@ -1,0 +1,21 @@
+{
+  "testCoverage": {
+    "03-U044": [
+      "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.Terminal429PausesQueuedRunsUntilRetryAfterOrAbort",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderMetadataOmitsNonIdentifiers",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderRowsUseFirstMatch"
+    ],
+    "05a-U011": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderRowsUseFirstMatch"
+    ],
+    "05a-U035": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineModelCallEndsTheTurnWithAnOfflineSessionError",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderContextLimitReadsAllEnvelopeMessages",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderRowsUseFirstMatch"
+    ],
+    "05a-U036": [
+      "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.ExpiringRateLimitAfterRemovingLastItemDoesNotPublishIdleAgain",
+      "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.Terminal429PausesQueuedRunsUntilRetryAfterOrAbort"
+    ]
+  }
+}

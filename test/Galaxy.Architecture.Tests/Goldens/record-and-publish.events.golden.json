@@ -100,19 +100,29 @@
   },
   {
     "data": {
+      "errorType": "query",
+      "message": "Execution failed: scripted failure"
+    },
+    "ephemeral": false,
+    "id": "__id_14__",
+    "parentId": "__id_13__",
+    "type": "session.error"
+  },
+  {
+    "data": {
       "infoType": "test",
       "message": "publication"
     },
     "ephemeral": true,
-    "id": "__id_14__",
-    "parentId": "__id_13__",
+    "id": "__id_15__",
+    "parentId": "__id_14__",
     "type": "session.info"
   },
   {
     "data": {},
     "ephemeral": true,
-    "id": "__id_15__",
-    "parentId": "__id_13__",
+    "id": "__id_16__",
+    "parentId": "__id_14__",
     "type": "assistant.idle"
   },
   {
@@ -120,8 +130,8 @@
       "mode": "interactive"
     },
     "ephemeral": true,
-    "id": "__id_16__",
-    "parentId": "__id_13__",
+    "id": "__id_17__",
+    "parentId": "__id_14__",
     "type": "session.idle"
   },
   {
@@ -129,8 +139,8 @@
       "mode": "interactive"
     },
     "ephemeral": false,
-    "id": "__id_17__",
-    "parentId": "__id_13__",
+    "id": "__id_18__",
+    "parentId": "__id_14__",
     "type": "session.run_settled"
   }
 ]

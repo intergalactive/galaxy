@@ -17,6 +17,61 @@ public class HistoryPreparationTests {
     private const Interrupted string = "The execution of this tool, or a previous tool was interrupted."
     private const ImageOmitted string = "<an image attachment was omitted from this request because image input is unavailable for the current model>"
 
+    @Theory
+    @InlineData("anthropic", "blocks", "first|tail")
+    @InlineData("responses", "blocks", "first|tail")
+    @InlineData("websocket_responses", "blocks", "first|tail")
+    @InlineData("interactions", "blocks", "first\n\ntail")
+    @InlineData("anthropic", "string", "plain text")
+    @InlineData("interactions", "string", "plain text")
+    @InlineData("anthropic", "empty-blocks", "")
+    @InlineData("interactions", "empty-blocks", "")
+    @InlineData("anthropic", "empty-string", "")
+    @InlineData("interactions", "missing", "")
+    public func PreparedSystemPrefixFollowsWireKind(wire string, input string, expected string) {
+        let binding = switch wire {
+            case "anthropic": ProviderBinding("anthropic", ProviderKind.Anthropic, "messages", "http")
+            case "interactions": ProviderBinding("google", ProviderKind.Google, "completions", "http")
+            default: ProviderBinding("openai", ProviderKind.OpenAi, "responses",
+                if wire == ClientKind.WebSocketResponses { "websockets" } else { "http" })
+        }
+        let route = ProviderPlanning.Route(binding)
+        Assert.Equal(wire, route.ClientKind)
+        let converter = AnthropicConverter(_ -> throw System.NotSupportedException())
+        let kind = if wire == "anthropic" { converter.SystemMessages } else { route.SystemMessages }
+        let prompt MessageContent? = switch input {
+            case "blocks": SegmentedSystemContent([]SystemBlock{
+                SystemBlock.Create("", true), SystemBlock.Create("first", true), SystemBlock.Create("", false),
+                SystemBlock.Create("tail", false), SystemBlock.Create("", false)
+            })
+            case "empty-blocks": SegmentedSystemContent([]SystemBlock{SystemBlock.Create("", true)})
+            case "string": TextContent("plain text")
+            case "empty-string": TextContent("")
+            default: nil
+        }
+        let expectedPrefix = if expected.Length == 0 { System.Array.Empty[string]() } else { expected.Split('|') }
+        let body = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":\"question\"}]}")
+        let request = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(route.ClientKind!!, binding.Type, "fixture", false), prompt, kind)
+        let messages = request.GetProperty("messages")
+        Assert.Equal(expectedPrefix.Length, HistoryPreparation.SystemPrefixLength(request))
+        Assert.Equal(expectedPrefix.Length + 1, messages.GetArrayLength())
+        for i in 0 ... expectedPrefix.Length {
+            Assert.Equal("system", messages[i].GetProperty("role").GetString())
+            Assert.Equal(expectedPrefix[i], messages[i].GetProperty("content").GetString())
+        }
+        Assert.Equal("user", messages[expectedPrefix.Length].GetProperty("role").GetString())
+        if wire == "anthropic" {
+            let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+            let sent = converter.ToWireRequest(request, ProviderWireOptions(42.0, nil, caps))
+            if expectedPrefix.Length == 0 { Assert.False(sent.TryGetProperty("system", out _)) }
+            else {
+                Assert.Equal[string](expectedPrefix,
+                    sent.GetProperty("system").EnumerateArray().Select(block -> block.GetProperty("text").GetString()!!))
+            }
+        }
+    }
+
     @Fact
     public async func RequestSynthesizesDanglingResultWithoutChangingTheEventLog() Task {
         let session = RegistryKey.Issue("history")

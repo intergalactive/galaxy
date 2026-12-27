@@ -25,7 +25,8 @@ internal shared class SystemPromptAssembler {
         AddIdentity(segments, input)
         AddSection(segments, "code_change_instructions", nil, "code_change_instructions")
         AddSection(segments, "dynamic_guidelines", nil)
-        AddSection(segments, "environment_limitations", nil, "environment_limitations")
+        // Reserve the static-prefix boundary without emitting deferred sandbox guidance.
+        Add(segments, "environment_limitations", Wrap("environment_limitations", ""), "\n\n")
         AddSection(segments, "tool_intro", nil)
         AddSection(segments, "tool_instructions", nil, "tools")
         AddSection(segments, "custom_instructions", nil)

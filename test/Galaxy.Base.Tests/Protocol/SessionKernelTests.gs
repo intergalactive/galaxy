@@ -10,6 +10,7 @@ import SessionEventsJsonContext = Galaxy.Contracts.SessionEventsJsonContext
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -284,13 +285,10 @@ public class SessionKernelTests {
 
     @Theory
     @InlineData("{\"sessionId\":\"create-test\"}", "Missing required field 'availableTools'.", -32602)
-    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools': tool policy is not available in this build.", -32602)
-    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[],\"tools\":[{\"name\":\"custom\"}]}", "Unsupported value for 'tools': external tools are not available in this build.", -32602)
     @InlineData("{\"permissionMode\":\"unknown\",\"sessionId\":\"invalid/id\"}", "Invalid permissionMode 'unknown'. Supported values are: manual, assisted, allow-all.", -32602)
     @InlineData("{\"sessionId\":\"a/b\",\"availableTools\":[]}", "Rejected session.create request with invalid sessionId: a/b", -32602)
     @InlineData("{\"availableTools\":[],\"verbosity\":\"loud\"}", "Invalid verbosity 'loud'. Supported values are: low, medium, high.", -32602)
     @InlineData("{\"availableTools\":[],\"errorCodesToRetry\":[\"x\"]}", "errorCodesToRetry[0] must be an HTTP status or an ascending HTTP status range.", -32602)
-    @InlineData("{\"availableTools\":[],\"tools\":[{\"name\":\"custom\"},{\"name\":\"custom\"}]}", "Request session.create failed with message: Duplicate external tool name 'custom'.", -32603)
     public async func CreateRejectsInvalidOptionsWithoutBuilding(body string, message string, code int32) Task {
         using let host = GatedConstructionHost(false)
         using let directory = TestTempDirectory("create-validation")
@@ -318,6 +316,62 @@ public class SessionKernelTests {
             pipe.Writer.Complete()
             await serving.WaitAsync(watchdog)
         }
+    }
+
+    @Theory
+    @InlineData("[]", nil)
+    @InlineData("[\"builtin:view\"]", "view")
+    public async func CreateAppliesTheExplicitToolPolicy(available string, expected string?) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let options = "{\"sessionId\":\"tool-policy\",\"availableTools\":$available,\"infiniteSessions\":false}"
+        let result = await CreateAsync(connection, options)
+        let route = engine.FindSession("tool-policy")!!.Route!!
+        let clock = engine.Clock
+        let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(clock, []ModelScript{}), ContinuationState())
+        let captured = SessionPromptInputs(route, JsonElement.Parse(options), _ -> nil).Capture(work)
+        let offered = PreparedPromptCache().Prepare(captured).Tools.GetValueOrDefault()
+        let active = result.GetProperty("sessionConfiguration").GetProperty("activeTools")
+        Assert.Equal(JsonValueKind.Array, offered.ValueKind)
+        if expected == nil {
+            Assert.Empty(offered.EnumerateArray())
+            Assert.Empty(active.EnumerateArray())
+        } else {
+            Assert.Equal(expected, Assert.Single(offered.EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+            Assert.Equal(expected, Assert.Single(active.EnumerateArray()).GetString())
+        }
+    }
+
+    @Fact
+    public async func ReportsUnknownToolEntryOnceAsEphemeralConfiguration() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let name = "tool-diagnostics"
+        let options = "{\"sessionId\":\"$name\",\"availableTools\":[\"builtin:*\",\"no_such_tool\",\"no_such_tool\"]," +
+            "\"excludedTools\":[\"builtin:view\"]}"
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames, configuration: true), UnexpectedWriterFailure)
+        let json = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":$options}"
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(json))))
+        await engine.Requests.Start(connection, request, output).Completion.WaitAsync(watchdog)
+        let reply = await ReadCreateFrameAsync(frames)
+        Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText())
+        Assert.Equal(name, AssertCreateReply(reply).GetProperty("sessionId").GetString())
+        AssertSessionEvent(await ReadCreateFrameAsync(frames), name, "session.start")
+        for expected in []string{"Disabled tools: view", "Unknown tool name in the tool allowlist: \"no_such_tool\""} {
+            let frame = await ReadCreateFrameAsync(frames)
+            AssertSessionEvent(frame, name, "session.info")
+            let info = frame.GetProperty("params").GetProperty("event")
+            Assert.True(info.GetProperty("ephemeral").GetBoolean())
+            let data = info.GetProperty("data")
+            Assert.Equal("configuration", data.GetProperty("infoType").GetString())
+            Assert.Equal(expected, data.GetProperty("message").GetString())
+        }
+        let _ = await CreateAsync(connection, options)
+        await AssertCreateBoundaryAsync(output, frames)
+        let events = engine.FindSession(name)!!.Route!!.Events
+        Assert.Equal(2, events.TailEphemeral().Count(record -> record.Type == "session.info"))
+        Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "session.info")
     }
 
     @Theory
@@ -353,15 +407,11 @@ public class SessionKernelTests {
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         await using let engine = process.OpenEngine(LaunchConfiguration(offline: true), knobs: knobs)
         using let connection = engine.OpenConnection(authenticated: true)
-        let _ = await CreateAsync(connection,
-            "{\"sessionId\":\"builtin-offline\",\"availableTools\":[],\"infiniteSessions\":false}")
-        let route = engine.FindSession("builtin-offline")!!.Route!!
-        // The current build rejects nonempty policies at session.create; exercise the report without replacing that gate.
-        route.Tools.Policy = SessionToolPolicy(ImmutableArray.Create(available),
-            if excluded == nil { ImmutableArray[string].Empty } else { ImmutableArray.Create(excluded) })
-        let config = SessionCreatePlan.Describe(route).GetProperty("sessionConfiguration")
+        let deny = if excluded == nil { "[]" } else { "[\"$excluded\"]" }
+        let result = await CreateAsync(connection,
+            "{\"sessionId\":\"builtin-offline\",\"availableTools\":[\"$available\"],\"excludedTools\":$deny,\"infiniteSessions\":false}")
+        let config = result.GetProperty("sessionConfiguration")
         Assert.Equal(expected, config.GetProperty("offline").GetProperty("removedTools").GetRawText())
-        Assert.Empty(config.GetProperty("activeTools").EnumerateArray())
     }
 
     @Fact
@@ -1037,7 +1087,7 @@ public class SessionKernelTests {
             await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
             Assert.Equal(baseline + (streaming ? 2L * types.Length : 0L), core.LastRecordedSequence)
             let expected = if streaming { types.Concat(types).ToArray() } else { Array.Empty[string]() }
-            Assert.Equal[string](expected, core.TailEphemeral().Select(record -> record.Type))
+            Assert.Equal[string](expected, core.TailEphemeral().Where(record -> record.Ordinal > baseline).Select(record -> record.Type))
             for type in expected {
                 Assert.True(subscription.Reader.TryRead(out let record))
                 Assert.Equal(type, record.Type)
@@ -1592,12 +1642,19 @@ public class SessionKernelTests {
             "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[],\"streaming\":$stream$filter}}\n"))
     }
 
-    private func CaptureFrames(frames Channel[JsonElement], lifecycle bool = false) IOutboundFrameSink ->
+    private func CaptureFrames(frames Channel[JsonElement], lifecycle bool = false,
+                               configuration bool = false) IOutboundFrameSink ->
         InProcessFrameSink(frame -> {
             let body = JsonElement.Parse(frame.Span)
-            if lifecycle || !body.TryGetProperty("method", out let method) || method.GetString() != "session.lifecycle" {
-                let _ = frames.Writer.TryWrite(body)
+            if body.TryGetProperty("method", out let method) {
+                if !lifecycle && method.ValueEquals("session.lifecycle") { return }
+                if !configuration && method.ValueEquals("session.event") {
+                    let item = body.GetProperty("params").GetProperty("event")
+                    if item.GetProperty("type").ValueEquals("session.info") &&
+                        item.GetProperty("data").GetProperty("infoType").ValueEquals("configuration") { return }
+                }
             }
+            let _ = frames.Writer.TryWrite(body)
         })
 
     private func UnexpectedWriterFailure(error Exception) { throw InvalidOperationException("Writer failed.", error) }

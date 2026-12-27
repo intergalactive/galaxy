@@ -36,6 +36,45 @@ public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
     @Fact
+    public async func OneToolInputChangeRefreshesThePrefixAndDefinitionsTogether() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let options = JsonElement.Parse(
+            "{\"sessionId\":\"tool-snapshot\",\"infiniteSessions\":false,\"availableTools\":[\"custom:first\"]," +
+            "\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}," +
+            "\"model\":\"claude-sonnet-5.5\"," +
+            "\"tools\":[{\"name\":\"first\",\"description\":\"First tool\",\"instructions\":\"First guidance.\"}," +
+            "{\"name\":\"second\",\"description\":\"Second tool\",\"instructions\":\"Second guidance.\"}]}")
+        let _ = await SessionCreate.CreateAsync(connection, options, CancellationToken.None)
+        let session = engine.FindSession("tool-snapshot")!!
+        let route = session.Route!!
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let client = ProviderModelClient(fetch, session.Providers, _ -> AnthropicConverter(_ -> throw NotSupportedException()),
+            _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader())
+        for name in []string{"first", "second"} {
+            if name == "second" { route.Tools.Policy = route.Tools.Policy with { Available = ImmutableArray.Create("custom:second") } }
+            Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())))
+            let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
+            Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        }
+        let wires = handler.Requests.Select(item -> JsonElement.Parse(item.BodyBytes)).ToArray()
+        Assert.Equal(2, wires.Length)
+        let names = []string{"first", "second"}
+        for i in 0 ... wires.Length {
+            let name = names[i]
+            let prefix = string.Join("\n\n", wires[i].GetProperty("system").EnumerateArray()
+                .Select(block -> block.GetProperty("text").GetString()!!))
+            Assert.Contains("<$name>", prefix)
+            let other = names[1 - i]
+            Assert.DoesNotContain("<$other>", prefix)
+            Assert.Equal(name, Assert.Single(wires[i].GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+        }
+    }
+
+    @Fact
     public async func WireSystemPrefixStaysStableAndRefreshesOnPromptInputChange() Task {
         let clock = ManualTimeProvider()
         let handler = CaptureHandler()

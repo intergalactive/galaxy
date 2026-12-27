@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
+import Galaxy.Base.Tests.Protocol
 import Galaxy.Runtime.Tools
 import Galaxy.Testing.Common
 import System
@@ -193,9 +194,14 @@ public class ToolVocabularyTests {
             let mapping = catalogMap.RootElement.GetProperty(entries[i].Id)
             Assert.Equal("P03." + owners[i], mapping.GetProperty("sliceId").GetString())
             Assert.Equal("Galaxy.Base.Tests", mapping.GetProperty("testAssembly").GetString())
-            Assert.Equal("Galaxy.Base.Tests.ToolVocabularyTests", mapping.GetProperty("testType").GetString())
-            let test = if entries[i].Id == "SX-027" { nameof(UnresolvableNameFailsWithoutDispatching) }
-                else { nameof(ToolCatalogUsesExactTextsAndNamesTheirOwners) }
+            let typeName = if entries[i].Id == "SX-025" { typeof(SessionKernelTests).FullName }
+                else { typeof(ToolVocabularyTests).FullName }
+            Assert.Equal(typeName, mapping.GetProperty("testType").GetString())
+            let test = switch entries[i].Id {
+                case "SX-025": nameof(SessionKernelTests.ReportsUnknownToolEntryOnceAsEphemeralConfiguration)
+                case "SX-027": nameof(UnresolvableNameFailsWithoutDispatching)
+                default: nameof(ToolCatalogUsesExactTextsAndNamesTheirOwners)
+            }
             Assert.Equal(test, mapping.GetProperty("testMethod").GetString())
         }
         Assert.Equal("\"item\": Expected string, received number",

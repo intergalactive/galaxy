@@ -43,8 +43,6 @@ public interface INotificationPayloads : IFeatureHook { }
 public interface ILsp : IFeatureHook { }
 public interface IToolHandlers : IFeatureHook {
     func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement);
-    func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
-                                 external JsonElement) IReadOnlyList[string];
 }
 public interface IVcs : IFeatureHook { }
 public interface IPrompts : IFeatureHook { }

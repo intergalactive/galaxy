@@ -74,7 +74,10 @@ internal sealed class PreparedPromptCache {
                 content = redaction?.RedactText(flattened, true) ?? flattened
                 if content != flattened { blocks = nil }
             }
-            let next = PreparedPromptContext(fingerprint, content, nil,
+            let tools JsonElement? = if inputs.TryGetProperty("toolDefinitions", out let definitions) {
+                JsonElement.Parse(definitions.GetString()!!, JsonDocumentOptions{MaxDepth: MaxDocumentDepth})
+            } else { nil }
+            let next = PreparedPromptContext(fingerprint, content, tools,
                 inputs.GetProperty("variables").Clone(), blocks)
             prepared = next
             return next

@@ -87,6 +87,12 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["ambient"] = Node(features.Ambient)
         document["allowTools"] = Strings(tools.Available)
         document["denyTools"] = Strings(tools.Excluded)
+        if let toolInputs = session.Tools.Inputs {
+            let (surface, _) = toolInputs.Build(session, effective, tools)
+            assembler["toolInstructionBlocks"] = JsonValue.Create(surface.PromptBlocks())
+            // Fingerprint the exact wire definitions, including parameter property order.
+            document["toolDefinitions"] = JsonValue.Create(surface.Definitions())
+        }
         document["requestedTools"] = Node(requestedTools)
         document["externalToolsDigest"] = JsonValue.Create(externalToolsDigest)
         document["systemMessageConfig"] = Node(config)

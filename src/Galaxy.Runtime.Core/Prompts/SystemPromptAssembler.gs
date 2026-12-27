@@ -48,7 +48,7 @@ internal shared class SystemPromptAssembler {
         if let version = input.Version {
             if version.Length > 0 {
                 Add(segments, "version_information",
-                    Wrap("version_information", "Version number: " + Escape(OneLine(version), false)), "\n\n")
+                    Wrap("version_information", "Version number: " + PromptXml.Text(OneLine(version))), "\n\n")
             }
         }
         if let model = input.ModelId {
@@ -116,9 +116,9 @@ internal shared class SystemPromptAssembler {
         let name = OneLine(if string.IsNullOrEmpty(displayName) { id } else { displayName }, 80)
         let safeId = OneLine(id)
         return Wrap("model_information",
-            "Powered by <model name=\"${Escape(name, true)}\" id=\"${Escape(safeId, true)}\" />.\n" +
+            "Powered by <model name=\"${PromptXml.Attribute(name)}\" id=\"${PromptXml.Attribute(safeId)}\" />.\n" +
             "When asked which model is running, give both its display name and model ID. " +
-            "For example: \"I'm running ${Escape(name, false)} (${Escape(safeId, false)}).\" " +
+            "For example: \"I'm running ${PromptXml.Text(name)} (${PromptXml.Text(safeId)}).\" " +
             "If the model changed during this conversation, mention the switch and identify the current model.")
     }
 
@@ -136,10 +136,5 @@ internal shared class SystemPromptAssembler {
             } else { rune.ToString() })
         }
         return result.ToString()
-    }
-
-    private func Escape(text string, attribute bool) string {
-        let escaped = text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
-        return if attribute { escaped.Replace("\"", "&quot;").Replace("'", "&apos;") } else { escaped }
     }
 }

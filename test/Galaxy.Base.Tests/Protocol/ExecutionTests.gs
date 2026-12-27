@@ -452,7 +452,8 @@ internal sealed class ExecutionSessionHooks : ISessionConstruction, ISessionCont
     public prop FeatureId string -> "execution-tests"
 }
 
-internal sealed class RecordingExecutionTarget : IExecutionTarget, IWorkspaceFiles {
+internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
+    stat Func[string, CancellationToken, ValueTask[WorkspaceStat?]]? = nil) : IExecutionTarget, IWorkspaceFiles {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
@@ -472,6 +473,8 @@ internal sealed class RecordingExecutionTarget : IExecutionTarget, IWorkspaceFil
     }
     public func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?] {
         Calls.Add("stat:$path")
+        if let inspect = stat { return inspect(path, token) }
+        if let files = backing { return files.StatAsync(path, token) }
         return ValueTask.FromResult[WorkspaceStat?](nil)
     }
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
@@ -484,6 +487,7 @@ internal sealed class RecordingExecutionTarget : IExecutionTarget, IWorkspaceFil
     }
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {
         Calls.Add("list:$path")
+        if let files = backing { return files.ListAsync(path, token) }
         return ValueTask.FromResult[IReadOnlyList[string]](Array.Empty[string]())
     }
     public func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask {

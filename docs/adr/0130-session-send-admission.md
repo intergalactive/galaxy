@@ -12,11 +12,12 @@ writer. Under the queue writer, admission validates the fence against local
 session state without reacquiring the registry lock. Even idle sends must
 enter the FIFO before the single-flight drainer can invoke the run driver.
 
-An immediate send can join a published, incomplete run task. The queue checks
-that task again at commit and uses the FIFO if it has completed. When there is
-no consumer and an older send is still preparing, the immediate send waits for
-the earlier admission decision rather than buffering steering for a turn that
-might never start. It checks the fence again on retry.
+An immediate send can join a published, incomplete run task. After staging
+the queue event, the drainer checks the same task and appends the steering
+entry under the lock used to retire that consumer. If the task has completed
+or retired, the send falls back to FIFO. When an older send is still
+preparing, the fallback waits for the earlier admission decision and checks
+the fence again on retry.
 
 An idle send with `wait: true` starts the drain inline under session ownership;
 an idle send without a wait schedules it. The caller observes its receipt

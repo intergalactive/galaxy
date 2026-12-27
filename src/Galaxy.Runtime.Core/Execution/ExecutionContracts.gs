@@ -112,7 +112,7 @@ public sealed class ExecutionLaunchers {
     }
 }
 
-public enum WorkspaceEntryKind { File, Directory, Link }
+public enum WorkspaceEntryKind { File, Directory, Link, Pipe, Socket, Device, Other }
 
 public sealed class WorkspaceStat {
     public let Kind WorkspaceEntryKind

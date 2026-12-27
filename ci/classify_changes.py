@@ -88,12 +88,12 @@ def select_rids(paths, labels, platform_source=lambda _: False):
     return tuple(rid for rid in RIDS if rid in requested)
 
 
-def git_platform_source(base, head, paths):
+def git_platform_source(base, head, paths, *, cwd=None):
     # Inspect the old and new blobs, including deleted tags and rename sources.
     result = subprocess.run(
         ["git", "--literal-pathspecs", "grep", "-q", "-a", "-E",
          PLATFORM_SOURCE, base, head, "--", *paths],
-        check=False,
+        check=False, cwd=cwd,
     )
     if result.returncode not in (0, 1):
         result.check_returncode()

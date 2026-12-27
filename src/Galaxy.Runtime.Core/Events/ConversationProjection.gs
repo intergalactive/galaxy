@@ -40,7 +40,8 @@ internal data class ConversationProjection(
     Selection ConversationSelection? = nil,
     TurnOutput ConversationTurnOutput? = nil,
     PermissionRecoveryRunState JsonElement? = nil,
-    RejectedTools ReplayToolIntake? = nil
+    RejectedTools ReplayToolIntake? = nil,
+    UserBoundary int64 = 0
 ) {
     shared {
         internal let Empty ConversationProjection = ConversationProjection(
@@ -175,6 +176,7 @@ internal class ConversationReducer {
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
                 ChatMessages = state.ChatMessages.Add(message),
+                UserBoundary = state.UserBoundary + (if ModelConversation.HasContent(message.Content) { 1 } else { 0 }),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
                 AutoApprovalHumanUserMessages = if original && human {
                     state.AutoApprovalHumanUserMessages.Add(entry)
@@ -254,7 +256,8 @@ internal class ConversationReducer {
                     let call = ReadCall(request, details, id)
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
-                    index = ToolCompletionMatching.Issue(index, call, correlation.TurnId, correlation.InteractionId, phase, occurrence)
+                    index = ToolCompletionMatching.Issue(index, call, correlation.TurnId, correlation.InteractionId, phase, occurrence,
+                        state.UserBoundary)
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
                     let refusal = ProjectionField.Text(data, "refusal")
@@ -335,6 +338,7 @@ internal class ConversationReducer {
             if ProjectionField.Flag(data, "isUserRequested") == true {
                 let content = ToolResultProjection.RenderUserShell(data, state.UserRequestedCommands.GetValueOrDefault(id))
                 return state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(MessageRole.User, content)),
+                    UserBoundary = state.UserBoundary + 1,
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
             let callerData = ProjectionField.Member(data, "responses_caller")
@@ -352,7 +356,7 @@ internal class ConversationReducer {
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id, Caller: caller)
                 let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
                     correlation.TurnId, ProjectionField.Flag(data, "success") == true, state.ChatMessages,
-                    correlation.InteractionId, strict: rejected?.HasRejected(key) == true)
+                    correlation.InteractionId, strict: rejected?.HasRejected(key) == true, userBoundary: state.UserBoundary)
                 if object.ReferenceEquals(remaining, pending) { return state }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
                 let index = if remaining.Groups.IsEmpty && remaining.SuppressedTurns.IsEmpty { state.PendingToolCalls.Remove(key) }

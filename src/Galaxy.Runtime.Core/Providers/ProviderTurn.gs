@@ -100,10 +100,11 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
                                  reasoning ProviderReasoningOptions?, prompt PreparedPromptContext? = nil) JsonElement {
-        if Route.ClientKind == ClientKind.Anthropic {
-            AnthropicRequest.ValidateHistory(request, WireOptions(reasoning, true, true, nil))
-        }
-        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, prompt?.ModelContent,
+        let validation = if Route.ClientKind == ClientKind.Anthropic {
+            AnthropicRequest.PrepareHistoryValidation(request, WireOptions(reasoning, true, true, nil))
+        } else { nil }
+        let options = if validation == nil { HistoryOptions } else { HistoryOptions with { ValidateToolHistory = validation } }
+        return HistoryPreparation.PrepareRequest(request, conversation, options, prompt?.ModelContent,
             SystemMessages, prompt?.Tools ?? default(JsonElement))
     }
 

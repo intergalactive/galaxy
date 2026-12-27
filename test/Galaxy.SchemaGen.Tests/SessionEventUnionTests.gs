@@ -196,6 +196,7 @@ public class SessionEventUnionTests {
     @InlineData("assistant.turn_start", "{\"phase\":\"turnStart\"}", "turnId")
     @InlineData("assistant.turn_start", "{\"turnId\":\"0\",\"phase\":\"answer\"}", "phase")
     @InlineData("assistant.turn_end", "{\"turnId\":0}", "turnId")
+    @InlineData("assistant.turn_retry", "{\"turnId\":\"0\"}", "reason")
     public func TurnEventsRejectInvalidPayloads(tag string, payload string, field string) {
         let validation = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(payload))
         Assert.Equal(SessionEventPayloadStatus.Invalid, validation.Status)
@@ -929,7 +930,15 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(18, branches.Count)
+        Assert.Equal(20, branches.Count)
+
+        for tag in []string{"assistant.turn_retry", "session.binary_removed"} {
+            let branch = branches[tag]
+            Assert.Equal("internal", branch.GetProperty("visibility").GetString())
+            Assert.False(branch.TryGetProperty("stability", out _))
+            Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
+            Assert.Equal(JsonValueKind.True, branch.GetProperty("properties").GetProperty("ephemeral").GetProperty("const").ValueKind)
+        }
 
         for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified",
                            "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",

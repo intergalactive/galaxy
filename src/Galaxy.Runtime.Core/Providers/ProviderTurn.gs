@@ -59,7 +59,10 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let Policy ResolvedModelPolicy = policy
     internal let HistoryOptions HistoryPreparationOptions = historyOptions
     internal let Redaction RedactionFilter? = redaction
+    internal prop ErrorRedaction RedactionFilter -> provider.Configuration.Redaction
     internal prop Origin ProviderOrigin -> provider.Configuration.Origin
+    internal prop Kind ProviderKind -> provider.Configuration.Binding.Kind
+    internal prop BaseUrl string -> provider.Configuration.BaseUrl
     internal prop ProviderName string -> provider.Configuration.ProviderName ?? provider.Key.Id
     internal prop ModelProvider string -> provider.Configuration.ModelProvider
     internal prop ProviderType string -> provider.Configuration.Type

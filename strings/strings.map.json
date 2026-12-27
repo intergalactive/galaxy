@@ -311,6 +311,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   },
+  "S01-073": {
+    "sliceId": "P03.46",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "OfflineModelCallEndsTheTurnWithAnOfflineSessionError"
+  },
   "S01-074": {
     "sliceId": "P02.12",
     "testAssembly": "Galaxy.Base.Tests",
@@ -526,6 +532,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WireTransportTests",
     "testMethod": "WireErrorsPreserveCauseAndExactMessages"
+  },
+  "S06-088": {
+    "sliceId": "P03.46",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ProviderErrorRewritesUseExactCatalogText"
   },
   "S06-090": {
     "sliceId": "P03.22",
@@ -917,6 +929,12 @@
     "testType": "Galaxy.Base.Tests.AnthropicStreamTests",
     "testMethod": "OnlyRunnableCallsCanReachTheExecutor"
   },
+  "SX-014": {
+    "sliceId": "P03.46",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "AuthenticationUsesExactCatalogText"
+  },
   "SX-017": {
     "sliceId": "P03.29",
     "testAssembly": "Galaxy.Base.Tests",
@@ -934,6 +952,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.TokenBudgetTests",
     "testMethod": "AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail"
+  },
+  "SX-020": {
+    "sliceId": "P03.46",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ErrorSummaryOutOfCreditsIsNeverRetried"
   },
   "SX-021": {
     "sliceId": "P03.121",

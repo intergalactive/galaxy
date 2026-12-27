@@ -152,11 +152,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
-                if failed.Failure.LastAttempt is AttemptOutcome.NonRetryableError terminal &&
-                    terminal.Transport?.Kind == TransportFailureKind.TlsVersionUnsupported {
-                    let builder = SessionErrorEventBuilder(SessionErrorType(SessionErrorType.Query), terminal.Message)
-                        .WithErrorCode(TlsVersionUnsupportedException.ErrorCode).WithOriginatingMessageId(work.OriginatingMessageId)
-                    await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
+                if failed.Failure.LastAttempt is AttemptOutcome.NonRetryableError terminal {
+                    if terminal.ResultClass == "offline" && cancellation.MainToken.IsCancellationRequested {
+                        let abort = (Abort(context).Outcome as AttemptOutcome.UserAbort)!!
+                        return RunResult.Failed(FailedRun.AbortedRun(abort), AbortMessage(abort), failed.Continuation)
+                    }
+                    let builder = TerminalProviderError(terminal, work.OriginatingMessageId)
+                    if builder != nil { await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false) }
                 }
                 return RunResult.Failed(failed.Failure, failed.Message, failed.Continuation)
             }
@@ -400,7 +402,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent?] ->
         writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId))
 
+    private func TerminalProviderError(error AttemptOutcome.NonRetryableError, origin string?) SessionErrorEventBuilder? {
+        if error.ResultClass == "offline" {
+            return SessionErrorEventBuilder(SessionErrorType(SessionErrorType.Offline), error.Message).WithOriginatingMessageId(origin)
+        }
+        return if error.Transport?.Kind == TransportFailureKind.TlsVersionUnsupported {
+            SessionErrorEventBuilder(SessionErrorType(SessionErrorType.Query), error.Message)
+                .WithErrorCode(TlsVersionUnsupportedException.ErrorCode).WithOriginatingMessageId(origin)
+        } else { nil }
+    }
+
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {
+        if outcome.ResultClass == "offline" { return nil }
         if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched { return nil }
         let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")
@@ -417,6 +430,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         fields.Add("errorMessage", EventEmissionFields.StringValue(message))
         if let model = work.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
         if kind != nil { fields.Add("failureKind", EventEmissionFields.StringValue(kind)) }
+        if let failure = (outcome as AttemptOutcome.ApiError)?.ProviderFailure {
+            fields.Add("errorCode", EventEmissionFields.StringValue(failure.DiagnosticCode))
+            fields.Add("errorType", EventEmissionFields.StringValue(failure.Class))
+            if let status = failure.Status { fields.Add("statusCode", JsonElement.Parse(status.ToString(CultureInfo.InvariantCulture))) }
+        }
         return EventEmission("model.call_failure", EventEmissionFields.Payload(fields), true, work.AgentId)
     }
 

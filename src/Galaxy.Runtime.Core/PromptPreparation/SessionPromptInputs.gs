@@ -104,7 +104,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["capabilities"] = Strings(features.Capabilities.Distinct(StringComparer.Ordinal).OrderBy(name -> name, StringComparer.Ordinal))
         document["ambient"] = Node(features.Ambient)
         let allowLists = JsonArray()
-        for list in tools.AllowLists { allowLists.Add(Strings(list)) }
+        for list in tools.AllowLists { allowLists.Insert(allowLists.Count, Strings(list)) }
         document["allowTools"] = allowLists
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil

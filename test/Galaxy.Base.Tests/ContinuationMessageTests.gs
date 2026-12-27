@@ -2,7 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Agent
-import Galaxy.Runtime.Core.Prompts
+import Galaxy.Runtime.Tools
 import Galaxy.Testing.Common
 import System
 import Xunit

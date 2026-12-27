@@ -1,4 +1,4 @@
-package Galaxy.Runtime.Core.Prompts
+package Galaxy.Runtime.Tools
 
 import Galaxy.Base.Strings
 import System

@@ -335,15 +335,13 @@ internal class AnthropicResponse {
 
         internal func NormalizeUsage(message JsonElement) (JsonElement?, ProviderReportedUsage) {
             if Property(message, "usage") is not JsonElement usage { return (nil, ProviderReportedUsage()) }
-            let input = Count(usage, "input_tokens")
-            let output = Count(usage, "output_tokens")
-            let read = Count(usage, "cache_read_input_tokens")
-            let write = Count(usage, "cache_creation_input_tokens")
+            let reported = ReadReportedUsage(key -> Property(usage, key), true)
+            let input = reported.InputTokens
+            let output = reported.OutputTokens
+            let read = reported.CacheReadTokens
+            let write = reported.CacheWriteTokens
             let ttl = CacheCreationTtl(usage, write)
-            let reasoning = if let details = Property(usage, "output_tokens_details") {
-                Count(details, "thinking_tokens")
-            } else { nil }
-            let reported = ProviderReportedUsage(input, output, read, write, reasoning)
+            let reasoning = reported.ReasoningTokens
             let normalized = Render(writer -> {
                 writer.WriteStartObject()
                 if let count = input {
@@ -368,6 +366,14 @@ internal class AnthropicResponse {
                 writer.WriteEndObject()
             })
             return (normalized, reported)
+        }
+
+        internal func ReadReportedUsage(read Func[string, JsonElement?], strict bool) ProviderReportedUsage {
+            let details = read("output_tokens_details")
+            return ProviderReportedUsage(
+                ReportedCount(read("input_tokens"), strict), ReportedCount(read("output_tokens"), strict),
+                ReportedCount(read("cache_read_input_tokens"), strict), ReportedCount(read("cache_creation_input_tokens"), strict),
+                ReportedCount(if let value = details { Property(value, "thinking_tokens") } else { nil }, strict))
         }
 
         private func CacheCreationTtl(usage JsonElement, write int64?) string? {
@@ -470,10 +476,12 @@ internal class AnthropicResponse {
                 if field.ValueKind == JsonValueKind.String { field.GetString() } else { nil }
             } else { nil }
 
-        private func Count(value JsonElement, key string) int64? {
-            if let count = Property(value, key) {
+        private func Count(value JsonElement, key string) int64? -> ReportedCount(Property(value, key), true)
+
+        private func ReportedCount(field JsonElement?, strict bool) int64? {
+            if let count = field {
                 if count.ValueKind == JsonValueKind.Number && count.TryGetInt64(out let result) && result >= 0L { return result }
-                throw JsonException("Invalid Anthropic token count.")
+                if strict { throw JsonException("Invalid Anthropic token count.") }
             }
             return nil
         }

@@ -178,7 +178,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
         await EmitAsync(writer, start, work.AgentId).ConfigureAwait(false)
         try {
-            let pending = RetryLoopAsync(work, context with { ModelTurn = modelTurn }, cancellation, writer)
+            let pending = RetryLoopAsync(work, context with { ModelTurn = modelTurn, UsageWriter = writer }, cancellation, writer)
             return await pending.ConfigureAwait(false)
         } finally {
             let end = AssistantTurnEndEventBuilder(context.TurnId).WithModel(work.Config.Model)
@@ -231,6 +231,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                         if let indices = api?.RejectedInlineIndices { current = current with { HoistedInlineIndices = indices } }
                         let reporting = EmitRetryAsync(work, current, writer, plan.Reason)
                         await reporting.ConfigureAwait(false)
+                        current = current with { UserInitiated = current.UserInitiated && !attempt.OutputObserved }
                         continue
                     }
                 }
@@ -366,7 +367,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         try {
             let pending = work.Model.AttemptAsync(context with { DispatchState = dispatch }, work.OnChunk ?? IgnoreChunk, attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
-            return AttemptResult(result, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched)
+            return AttemptResult(result, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched,
+                OutputObserved: dispatch.OutputObserved)
         } catch (OperationCanceledException) {
             let source = dispatch.Source
             if source == TurnCancellationSource.None && !attempt.HttpToken.IsCancellationRequested { rethrow }
@@ -374,7 +376,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let result = if origin == TurnCancellationSource.Main {
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
-            return AttemptResult(result, origin, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched)
+            return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
+                ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved)
         }
     }
 
@@ -414,7 +417,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
                                      Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false,
-                                     ProviderDispatched bool = false)
+                                     ProviderDispatched bool = false, OutputObserved bool = false)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

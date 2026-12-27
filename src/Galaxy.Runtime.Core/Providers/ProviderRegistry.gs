@@ -26,8 +26,8 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
     internal func ResolveBaseUrl() Uri -> Uri(config.BaseUrl)
 
     internal func ResolveHeaders(target Uri, extras IEnumerable[FetchHeader], defaults []FetchHeader,
-                                 wire []FetchHeader, requestId string, messagesWire bool) []FetchHeader ->
-        config.BuildHeaders(target, extras, defaults, wire, requestId, messagesWire)
+                                 wire []FetchHeader, requestId string, messagesWire bool, interactionType string?) []FetchHeader ->
+        config.BuildHeaders(target, extras, defaults, wire, requestId, messagesWire, interactionType)
 
     internal func CatalogModel(ordering int32, catalog ModelCatalog, admission NetworkAdmission?) CataloguedProviderModel? ->
         if let model = SessionModel ?? config.DeclaredModelId {
@@ -162,10 +162,9 @@ internal sealed class ProviderRegistry : IDisposable {
         return CatalogModel(provider, provider.FindRow(selection))
     }
 
-    internal func CatalogOutputLimit(provider ProviderInstance, selection ModelIdentity, row NamedModelRow?) int64? {
+    internal func CatalogEntry(provider ProviderInstance, selection ModelIdentity, row NamedModelRow?) ModelCatalogEntry? {
         let entry = CatalogModel(provider, row)?.Entry
-        if entry == nil || entry.Id != (selection.CatalogSelectionId ?? selection.SelectionId) { return nil }
-        return entry.Capabilities?.Limits?.MaxOutputTokens
+        return if entry?.Id == (selection.CatalogSelectionId ?? selection.SelectionId) { entry } else { nil }
     }
 
     private func CatalogModel(provider ProviderInstance, row NamedModelRow?) CataloguedProviderModel? {

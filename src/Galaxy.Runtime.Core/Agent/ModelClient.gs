@@ -73,8 +73,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
                 context.PreparedPrompt?.SystemMessage)
             let attempt = turn.PrepareAttempt(canonicalRequest, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
-                logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil, turnOptions: context.Config,
-                interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated))
+                logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil,
+                turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
+                dispatchState: context.DispatchState)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(attempt.CanonicalBody).BaseCount
@@ -97,8 +98,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         } catch (TimeoutException) {
             return Failure(context, TransportFailure.Classify("Provider HTTP request timed out.", timeout: true))
         } catch (OperationCanceledException) {
-            if httpToken.IsCancellationRequested || (context.DispatchState?.PreparingToDispatch == true &&
-                context.DispatchState?.Source != TurnCancellationSource.None) { rethrow }
+            if httpToken.IsCancellationRequested { rethrow }
+            if let state = context.DispatchState {
+                if state.Source != TurnCancellationSource.None { rethrow }
+            }
             let abort = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
             return ModelAttemptResult(AttemptOutcome.UserAbort(abort.Category, abort.Message), context.Continuation)
         }
@@ -129,9 +132,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         hooks?.Guard?.Invoke(attempt.CanonicalBody, attempt.BodyLength)
         CheckBeforeDispatch(context, httpToken)
         let pendingResponse = if let dispatch = hooks?.Dispatch {
+            // Starting the hook ends preparation, but does not establish a provider write.
             context.DispatchState?.BeginDispatch(httpToken)
             dispatch(context, attempt, httpToken)
-        } else { attempt.OpenAsync(httpToken, dispatchState: context.DispatchState) }
+        } else { attempt.OpenAsync(httpToken) }
         using let response = await pendingResponse.ConfigureAwait(false)
         observation.ObserveResponse(response)
         if response.Status < 200 || response.Status >= 300 {

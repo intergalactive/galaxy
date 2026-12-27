@@ -87,6 +87,7 @@ internal sealed class SystemPromptInput {
     internal prop LspLanguages ImmutableArray[string] { get; }
     internal prop SystemMessageContentBlocks ImmutableArray[JsonElement]? { get; }
     internal prop Tools ImmutableArray[JsonElement] { get; }
+    internal prop ToolInstructionBlocks string? { get; }
     internal prop McpServerInstructions ImmutableArray[JsonElement] { get; }
     internal prop ConnectedIde JsonElement? { get; }
     internal prop GithubLayer JsonElement? { get; }
@@ -182,6 +183,7 @@ internal sealed class SystemPromptInput {
         LspLanguages = Texts(value, "lspLanguages")
         SystemMessageContentBlocks = OptionalItems(value, "systemMessageContentBlocks")
         Tools = Items(value, "tools")
+        ToolInstructionBlocks = Text(value, "toolInstructionBlocks")
         McpServerInstructions = Items(value, "mcpServerInstructions")
         ConnectedIde = Object(value, "connectedIde")
         GithubLayer = Object(value, "githubLayer")

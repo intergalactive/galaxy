@@ -12,7 +12,8 @@ internal data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle 
                                    CustomTools bool, RequestedTools ImmutableArray[string])
 
 internal data class BuiltinToolDefinition(Name string, Description string, IsCustom bool = false,
-                                          Grammar string? = nil, InputSchema JsonElement? = nil)
+                                          Grammar string? = nil, InputSchema JsonElement? = nil,
+                                          Instructions string? = nil)
 
 internal data class BuiltinToolPlanResult(Tools ImmutableArray[BuiltinToolDefinition], OfflineRemoved ImmutableArray[string])
 

@@ -22,5 +22,11 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.SystemPromptAssemblerTests",
     "testMethod": "TaskInstructionsDescribeTheJob"
+  },
+  "tool_instructions_intro": {
+    "sliceId": "P03.77",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.SystemPromptAssemblerTests",
+    "testMethod": "ToolInstructionsMatchGoldenInOfferOrder"
   }
 }

@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
@@ -77,8 +78,20 @@ internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved 
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
     internal var Policy SessionToolPolicy = SessionToolPolicy.Empty
-    internal var Active ImmutableArray[string] = ImmutableArray[string].Empty
+    internal var Inputs SessionToolInputs? = nil
+    internal var InitialSurface SessionToolSurface? = nil
     internal var Builtins SessionBuiltinTools? = nil
+
+    internal async func ReportConfigurationAsync(route LiveSession) Task {
+        if let surface = InitialSurface {
+            for message in surface.Diagnostics {
+                let info = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Configuration), message)
+                let pending Task = route.Events.TryEmitAsync(route.Key.Id,
+                    EventEmission(info.EventType, info.BuildRawData(), true), CancellationToken.None)
+                await pending.ConfigureAwait(false)
+            }
+        }
+    }
 }
 internal sealed class SessionPermissionState {
     internal let Slots ScopeSlots = ScopeSlots()

@@ -14,13 +14,15 @@ import System.Threading.Tasks
 internal class SessionEventDelivery(session SessionScope) {
     private data class Entry(Record RecordedSessionEvent?, Start int64, Barrier TaskCompletionSource? = nil,
                              PayloadBytes int64 = 0, EvaluationOnly bool = false)
-    private class Pending(ordinal int64, start int64, body []uint8, id string, type string, ephemeral bool) {
+    private class Pending(ordinal int64, start int64, body []uint8, id string, type string, ephemeral bool,
+                          configuration bool) {
         internal prop Ordinal int64 -> ordinal
         internal prop Start int64 -> start
         internal prop Body []uint8 -> body
         internal prop Id string -> id
         internal prop Type string -> type
         internal prop Ephemeral bool -> ephemeral
+        internal prop Configuration bool -> configuration
         internal var References int32
         internal var FanningOut bool = true
     }
@@ -417,8 +419,11 @@ internal class SessionEventDelivery(session SessionScope) {
         }
         OnEncodeForTest?.Invoke()
         let publicEnvelope = envelope!!
+        let configuration = record.Type == "session.info" &&
+            EventEmissionFields.Text(publicEnvelope.Data, "infoType") == SessionInfoType.Configuration
         return Fanout(publicEnvelope, ownerRecipient, recipients,
-            Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope), record.Id, record.Type, record.Ephemeral))
+            Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope), record.Id, record.Type,
+                record.Ephemeral, configuration))
     }
 
     private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) bool {
@@ -476,7 +481,7 @@ internal class SessionEventDelivery(session SessionScope) {
         }
         // Check the same session-wide deadline at the actual enqueue, not just at the start of the drain.
         return target.Connection.HandoffSessionEventLocked(target, delivery.Ordinal, delivery.Body,
-            delivery.Id, delivery.Type, delivery.Ephemeral, clock, start)
+            delivery.Id, delivery.Type, delivery.Ephemeral, clock, start, configuration: delivery.Configuration)
     }
 
     private func OnDeadline() {

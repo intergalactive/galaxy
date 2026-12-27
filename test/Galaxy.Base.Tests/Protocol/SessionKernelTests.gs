@@ -600,12 +600,13 @@ public class SessionKernelTests {
             let second = engine.Requests.Start(connection, Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(names[1], id: 2))), output)
             await Task.WhenAll(entered[0].Task, entered[1].Task).WaitAsync(watchdog)
             for name in names {
-                let core = engine.FindSession(name)!!.Route!!.Events
+                let session = engine.FindSession(name)!!
+                let core = session.Route!!.Events
                 let _ = await core.EmitAsync(name, FixtureEmission("fixture.discard") with { Ephemeral = true }, CancellationToken.None)
                 for type in snapshots {
                     let _ = await core.EmitAsync(name, EventEmission(type, JsonElement.Parse("{\"revision\":1}")), CancellationToken.None)
                 }
-                let _ = await core.EmitAsync(name, FixtureEmission("fixture.keep"), CancellationToken.None)
+                await EmitWhileDeliveryContendsWithSessionWriteAsync(session, FixtureEmission("fixture.keep"))
                 for type in snapshots {
                     let _ = await core.EmitAsync(name, EventEmission(type, JsonElement.Parse("{\"revision\":2}")), CancellationToken.None)
                 }
@@ -746,9 +747,10 @@ public class SessionKernelTests {
         AssertSessionEvent(await ReadCreateFrameAsync(replies), name, "session.start")
         AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
 
-        let route = engine.FindSession(name)!!.Route!!
+        let session = engine.FindSession(name)!!
+        let route = session.Route!!
         let primary = EventEmission("user.message", JsonElement.Parse("{\"content\":\"example\",\"interactionId\":\"run\"}"))
-        let _ = await route.Events.EmitAsync(name, primary, CancellationToken.None)
+        await EmitWhileDeliveryContendsWithSessionWriteAsync(session, primary)
         let model = ScriptedModelClient(engine.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
         let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), InteractionId: "run")
         using let run = route.QueueAndTurn.Cancellation.BeginRun()
@@ -763,6 +765,35 @@ public class SessionKernelTests {
         let updated = AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
         Assert.Equal(recorded.GetProperty("timestamp").GetString(), updated.GetProperty("modifiedTime").GetString())
         AssertSessionEvent(await ReadCreateFrameAsync(replies), name, "assistant.turn_start")
+    }
+
+    private async func EmitWhileDeliveryContendsWithSessionWriteAsync(session SessionScope, emission EventEmission) Task {
+        let route = session.Route!!
+        let delivery = session.EventDelivery
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        await delivery.DrainForCreateAsync().WaitAsync(watchdog)
+        let selecting = CreateSignal()
+        let release = CreateSignal()
+        let failed = CreateSignal()
+        delivery.BeforeSelectionForTest = () -> {
+            selecting.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        delivery.BeforeFailureCloseForTest = () -> { failed.TrySetResult() }
+        try {
+            let _ = await route.Events.EmitAsync(session.PublicId, emission, CancellationToken.None)
+            await selecting.Task.WaitAsync(watchdog)
+            using let owner = LockOwnerScope.Enter()
+            using let write = route.StateLock.TryAcquireWrite("overlap lifecycle delivery")!!
+            release.SetResult()
+            let drained = delivery.DrainForCreateAsync()
+            let _ = await Task.WhenAny(drained, failed.Task).WaitAsync(watchdog)
+            Assert.False(delivery.HasFailed, "Lifecycle delivery must not fail while session state is being written.")
+        } finally {
+            release.TrySetResult()
+            delivery.BeforeSelectionForTest = nil
+            delivery.BeforeFailureCloseForTest = nil
+        }
     }
 
     @Fact

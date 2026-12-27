@@ -71,6 +71,9 @@ public shared class StringKeys {
     public prop S18_008 string -> "S18-008"
     public prop S18_009 string -> "S18-009"
     public prop S18_010 string -> "S18-010"
+    public prop S18_011 string -> "S18-011"
+    public prop S18_012 string -> "S18-012"
+    public prop S18_013 string -> "S18-013"
     public prop S18_014 string -> "S18-014"
     public prop S18_017 string -> "S18-017"
     public prop S18_018 string -> "S18-018"
@@ -311,7 +314,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_032, "Cannot start the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_033, "Cannot connect to the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
-        StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry.Literal(StringKeys.S18_013, "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_001, "The model has been switched from <previous model> to <new model>.",
             "", []SlotBinding{SlotBinding("previous model", "previous model"), SlotBinding("new model", "new model")}),
         StringEntry(StringKeys.S18_002, "The working directory changed from `<previous cwd>` to `<new cwd>`. {contract}",
@@ -323,6 +326,10 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S18_009, "These entries identify other sessions; they are not approvals or messages. Use session-messaging tools only when the user asks. Never resolve a session by its title if it was renamed or is unavailable."),
         StringEntry(StringKeys.S18_010, "[<mime type> omitted: the model reads PNG, JPEG, WebP and GIF images only]",
             "", []SlotBinding{SlotBinding("mime type", "mime type")}),
+        StringEntry(StringKeys.S18_011, "[<normalized mime type> omitted: this model cannot receive this document type; select a model that supports it or attach a file path instead]",
+            "", []SlotBinding{SlotBinding("normalized mime type", "normalized mime type")}),
+        StringEntry(StringKeys.S18_012, "[<normalized mime type> omitted: this file type cannot be sent to the model]",
+            "", []SlotBinding{SlotBinding("normalized mime type", "normalized mime type")}),
         StringEntry(StringKeys.S18_014, "[<mime type> omitted: the model reads PNG, JPEG, WebP and GIF images only; also recorded as <omitted reason>]",
             "", []SlotBinding{SlotBinding("mime type", "mime type"), SlotBinding("omitted reason", "omitted reason")}),
         StringEntry(StringKeys.S18_017, "The user executed a shell command directly in their terminal (<exit status>).",

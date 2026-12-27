@@ -1,0 +1,14 @@
+{
+  "testCoverage": {
+    "18-U022": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.BlobPartsMatchGolden",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.InlineTextOneByteOverRenderedBudgetKeepsOnlyTheLabel",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.NativeDocumentMimeTypesIgnoreCaseButFallbackPathsDoNot",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LocalImageUsesWorkspaceBytesAndVisionGatesRequest"
+    ],
+    "18-U037": [
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.AdmittedPdfWithNoTrustedMimeFallsBackToPath",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LocalImageUsesWorkspaceBytesAndVisionGatesRequest"
+    ]
+  }
+}

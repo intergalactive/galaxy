@@ -113,7 +113,7 @@ internal shared class ModelCatalogSynthesis {
         let effectiveSupports = ModelCatalogSupports(
             declaredSupports?.Streaming ?? ReadBool(supports, "streaming"),
             declaredSupports?.ToolCalls ?? ReadBool(supports, "tool_calls"),
-            declaredSupports?.Vision ?? ReadBool(supports, "vision") ?? false,
+            declaredSupports?.Vision ?? ReadBool(supports, "vision"),
             declaredSupports?.AdaptiveThinking ?? adaptive,
             if efforts.IsDefaultOrEmpty { ReasoningPolicy.Names(fallbackEfforts) } else { efforts })
         let vendor = row?.Line ?? CatalogVendor.Unknown

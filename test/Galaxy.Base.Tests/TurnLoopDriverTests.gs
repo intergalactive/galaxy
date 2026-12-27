@@ -127,12 +127,73 @@ public class TurnLoopDriverTests {
         if wire && catalog {
             Assert.Equal("application/pdf", Assert.Single(supported.EnumerateArray()).GetString())
         } else { Assert.Equal(0, supported.GetArrayLength()) }
+        let transformed = recorded.GetProperty("transformedContent").GetString()!!
+        Assert.Equal(wire && catalog, transformed.Contains("<system_reminder>\nRead any attached documents directly", StringComparison.Ordinal))
         let attachment = recorded.GetProperty("attachments")[0]
         Assert.Equal("* /work/document.pdf", attachment.GetProperty("taggedFilesEntry").GetString())
         Assert.False(attachment.TryGetProperty("assetId", out _))
         let projected = Assert.Single(rig.Events.ReadConversation().ChatMessages)
         Assert.EndsWith("<tagged_files>\n* /work/document.pdf\n</tagged_files>", Assert.IsType[TextContent](projected.Content).Value)
         Assert.Equal("stat:/work/document.pdf", Assert.Single(files.Calls))
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    @InlineData(nil)
+    public async func LocalImageUsesWorkspaceBytesAndVisionGatesRequest(vision bool?) Task {
+        let provider = ProviderPlanning.Bind("openai", nil, nil, _ -> {})
+        let primary = "/main"
+        let path = "/other/diagram.PNG"
+        let remote = "/remote/reference.png"
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 1L, DateTimeOffset.UnixEpoch)),
+            read: (_ string) -> MemoryStream([]uint8{97}))
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture(primary) with {
+            UserModel = UserMessageModel(ProviderPlanning.Route(provider), ImmutableArray[string].Empty, vision)
+        }, localFiles: (selected string) -> if selected == path { files } else { nil })
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"$path\"},{\"type\":\"file\",\"path\":\"$remote\"}]}"), "turns", false)
+        let queued = await queue.EnqueueMessageAsync(request)
+        let chunks = StreamingChunkBuilder("test-stream")
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil),
+            []ModelStep{ModelStep.Chunk(chunks.Build(true, content: "answer"))})})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with {
+            Input = FifoWork(queued),
+            OnChunk = _ -> {
+                let context = Assert.Single(model.Calls)
+                let prepared = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), context.Conversation,
+                    HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "test", vision == true))
+                let user = Assert.Single(prepared.GetProperty("messages").EnumerateArray().Where(
+                    row -> row.GetProperty("role").GetString() == "user"))
+                let content = user.GetProperty("content")
+                let text = content[0].GetProperty("text").GetString()!!
+                Assert.Equal(vision == true, text.Contains("<system_reminder>\nThe images the user referred to", StringComparison.Ordinal))
+                Assert.EndsWith("<tagged_files>\n* $remote\n</tagged_files>", text)
+                Assert.Equal("Image file at path $path", content[1].GetProperty("text").GetString())
+                Assert.Equal(3, content.GetArrayLength())
+                if vision == true {
+                    Assert.Equal("data:image/png;base64,YQ==", content[2].GetProperty("image_url").GetProperty("url").GetString())
+                } else {
+                    Assert.Equal("text", content[2].GetProperty("type").GetString())
+                    Assert.Equal("<an image attachment was omitted from this request because image input is unavailable for the current model>",
+                        content[2].GetProperty("text").GetString())
+                }
+                return ValueTask.CompletedTask
+            }
+        }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        let rows = rig.Events.Read(nil, 100).Where(row -> row.Type is "session.binary_asset" or "user.message").ToArray()
+        Assert.Equal([]string{"session.binary_asset", "user.message"}, rows.Select(row -> row.Type).ToArray())
+        let attachment = rows[1].Snapshot().Data.GetProperty("attachments")[0]
+        Assert.Equal(rows[0].Snapshot().Data.GetProperty("assetId").GetString(), attachment.GetProperty("assetId").GetString())
+        Assert.False(attachment.TryGetProperty("taggedFilesEntry", out _))
+        let replayed = ConversationReducer.Replay(rows.Select(row -> row.Snapshot()))
+        let replayedParts = Assert.IsType[PartsContent](Assert.Single(replayed.ChatMessages).Content).Value
+        Assert.Equal("data:image/png;base64,YQ==", Assert.IsType[ImagePart](replayedParts[2]).Url)
+        Assert.Equal([]string{"stat:$path", "stat:$remote", "stat:$path", "read:$path"}, files.Calls.ToArray())
     }
 
     @Fact
@@ -976,10 +1037,11 @@ public class TurnLoopDriverTests {
         internal let Driver TurnLoopDriver
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
-                      stamp Func[EventEmission, JsonElement]? = nil) {
+                      stamp Func[EventEmission, JsonElement]? = nil, localFiles Func[string, IWorkspaceFiles?]? = nil) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp)
-            Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs)
+            Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs,
+                userMessages: UserMessagePreparation(Clock, localFiles: localFiles))
         }
 
         public func Dispose() {

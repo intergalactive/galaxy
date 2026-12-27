@@ -5,7 +5,7 @@ import System
 
 internal enum SdkCallbackScope { Unhandled, ClientGlobal, ClientSession }
 
-// The request routes are the implemented subset of the delivery registry in ADR-0152.
+// The request routes are the implemented subset of the delivery registry in ADR-0153.
 internal shared class SdkCallbackRoutes {
     internal func Scope(method string) SdkCallbackScope -> switch method {
         case "userInput.request": SdkCallbackScope.ClientSession

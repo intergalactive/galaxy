@@ -181,7 +181,7 @@ public partial class GalaxyClient : IAsyncDisposable {
             await candidate.OpenTcpAsync(configuration.ExternalAddress, configuration.BindHost, connectTcp, token).ConfigureAwait(false)
         }
         candidate.AttachRpc(Connection.Framing, logger,
-            (method, parameters, cancel) -> Dispatch(attempt.Epoch, method, parameters, cancel),
+            (method, parameters) -> ResolveCallback(attempt.Epoch, method, parameters),
             (method, parameters) -> Notify(attempt.Epoch, method, parameters),
             error -> RecordWriteLoss(attempt.Epoch, error), sessionInitialization)
         let reply = await candidate.StartupCallAsync("connect",
@@ -447,15 +447,41 @@ public partial class GalaxyClient : IAsyncDisposable {
 
     public func CallAsync(method string, parameters JsonElement? = nil,
                           cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] {
-        let rpc = ActiveRpc(nil)
         if method is "session.create" or "session.resume" or "session.delete" {
             if let id = SdkJsonMembers.ReadSessionId(parameters) {
-                let owned = parameters?.Clone()
-                return sessionInitialization.RunAsync(id, cancellationToken,
-                    () -> rpc.CallAsync(method, owned, cancellationToken))
+                var rpc SdkRpcRequests
+                var capturedGeneration int64
+                var connectionToken CancellationToken
+                lock gate {
+                    rpc = ActiveRpc(nil)
+                    capturedGeneration = generation
+                    connectionToken = lifetime!!.Token
+                }
+                return CallRawLifecycleAsync(method, id, parameters!!.Clone(), cancellationToken,
+                    rpc, capturedGeneration, connectionToken)
             }
         }
-        return rpc.CallAsync(method, parameters, cancellationToken)
+        return ActiveRpc(nil).CallAsync(method, parameters, cancellationToken)
+    }
+
+    private async func CallRawLifecycleAsync(method string, id string, parameters JsonElement, token CancellationToken,
+                                             rpc SdkRpcRequests, capturedGeneration int64,
+                                             connectionToken CancellationToken) Task[JsonElement] {
+        using let signal = CancellationTokenSource.CreateLinkedTokenSource(token, connectionToken)
+        try {
+            return await sessionInitialization.RunAsync(id, signal.Token, holdSlot -> {
+                lock gate {
+                    if !Object.ReferenceEquals(rpc, InitializationRpc(capturedGeneration)) {
+                        throw SdkErrorMessages.InitializationInterrupted()
+                    }
+                    return rpc.CallLifecycleAsync(method, parameters, token, holdSlot)
+                }
+            }).ConfigureAwait(false)
+        } catch (OperationCanceledException) {
+            token.ThrowIfCancellationRequested()
+            if connectionToken.IsCancellationRequested { throw SdkErrorMessages.InitializationInterrupted() }
+            rethrow
+        }
     }
 
     internal async func CallFeatureAsync(feature string, method string, parameters JsonElement? = nil,
@@ -481,13 +507,13 @@ public partial class GalaxyClient : IAsyncDisposable {
         }
     }
 
-    private func Dispatch(sourceEpoch int64, method string, parameters JsonElement?, token CancellationToken) Task[JsonElement]? {
+    private func ResolveCallback(sourceEpoch int64, method string, parameters JsonElement?) Func[CancellationToken, Task[JsonElement]]? {
         let routeScope = SdkCallbackRoutes.Scope(method)
         if routeScope == SdkCallbackScope.Unhandled || !IsCurrent(sourceEpoch) { return nil }
         if routeScope == SdkCallbackScope.ClientGlobal {
             let globalHandler = configuration.Options.OnInstallationConfirmation ??
                 throw SdkCallbackRoutingError(SdkErrorMessages.RequestFailedWithoutDetails(method))
-            return globalHandler.Invoke(parameters, token)
+            return token -> globalHandler.Invoke(parameters, token)
         }
         let id = SdkJsonMembers.ReadSessionId(parameters) ?? throw SdkCallbackRoutes.MissingSessionId(method)
         var session GalaxySession?
@@ -497,7 +523,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         }
         if session == nil { throw SdkCallbackRoutes.UnknownSession(id) }
         let sessionHandler = session.OnUserInputRequest ?? throw SdkCallbackRoutes.MissingUserInputHandler()
-        return sessionHandler.Invoke(parameters, token)
+        return token -> sessionHandler.Invoke(parameters, token)
     }
 
     internal func Notify(sourceEpoch int64, method string, parameters JsonElement?) {

@@ -20,7 +20,7 @@ public partial class GalaxyClient {
         using let signal = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime)
         try {
             return await sessionInitialization.RunAsync(id, signal.Token,
-                () -> CreateSessionCoreAsync(id, supplied, generation, signal.Token)).ConfigureAwait(false)
+                settle -> CreateSessionCoreAsync(id, supplied, generation, signal.Token, settle)).ConfigureAwait(false)
         } catch (OperationCanceledException) {
             cancellationToken.ThrowIfCancellationRequested()
             if lifetime.IsCancellationRequested { throw SdkErrorMessages.InitializationInterrupted() }
@@ -29,7 +29,7 @@ public partial class GalaxyClient {
     }
 
     private async func CreateSessionCoreAsync(id string, supplied SdkSessionConfiguration, expectedGeneration int64,
-                                              token CancellationToken) Task[GalaxySession] {
+                                              token CancellationToken, holdSlot Action[Task]) Task[GalaxySession] {
         let parameters = supplied.CreatePayload(id)
         var rpc SdkRpcRequests
         var session GalaxySession
@@ -43,7 +43,7 @@ public partial class GalaxyClient {
         }
         var restoredOnSettlement bool? = nil
         try {
-            let _ = await rpc.CallWithResponseAsync("session.create", parameters, token, SdkRpcSettlement(gate, (reply JsonElement?) -> {
+            let _ = await rpc.CallLifecycleAsync("session.create", parameters, token, holdSlot, SdkRpcSettlement(gate, (reply JsonElement?) -> {
                 // Update routing before processing more events. Session cleanup stays off the reader.
                 if let result = reply {
                     StoreCreation(session, result, expectedGeneration)

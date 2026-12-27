@@ -3,12 +3,15 @@
     "callbacks-001",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.HungCallbackCancelsWithoutWaitingForHandlerOrSubscriber",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.InvalidCallbackTargetsReturnExactCatalogErrors",
+    "xunit:Galaxy.Sdk.Tests.SdkRpcCallbacksTests.CancellationDuringRoutingSkipsHandlerInvocation",
     "xunit:Galaxy.Sdk.Tests.SdkRpcCallbacksTests.RemovalBeforeTheWorkerClaimsStartSkipsDispatch"
   ],
   "16b-U037@P03": [
     "callbacks-001",
+    "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.GracefulStopInterruptsQueuedLifecycleCallWithoutSendingIt",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.HungCallbackCancelsWithoutWaitingForHandlerOrSubscriber",
     "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.RawResumeAndDeleteShareManagedCreationOrdering",
+    "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.TimedOutLifecycleCallCancelsButKeepsSessionSlotUntilReply",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BlockedSubscriberDoesNotDelayLaterPermissionBroadcast"
   ],
   "S16-017": [

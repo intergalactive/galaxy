@@ -13,6 +13,12 @@ Galaxy.Runtime.Core "Autopilot"
 # The JSON-RPC invalid-params fallback also appears in the host-protocol catalog.
 Galaxy.Runtime.Core "Invalid params"
 
+# Upstream context-limit signals are matched, not emitted as interface copy.
+Galaxy.Runtime.Core "input length and `max_tokens` exceed context limit"
+Galaxy.Runtime.Core "input length exceeds context limit"
+Galaxy.Runtime.Core "prompt is too long"
+Galaxy.Runtime.Core "your input exceeds the context window of this model"
+
 # JSON source generation records the CLR member names for the model and mode wire fields.
 Galaxy.Contracts "Mode"
 Galaxy.Contracts "Model"

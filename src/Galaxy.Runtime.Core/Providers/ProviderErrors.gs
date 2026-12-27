@@ -8,9 +8,12 @@ import System
 import System.Globalization
 import System.Text.RegularExpressions
 
+internal data class ProviderErrorFields(Code string?, Type string?, Param string?)
+
 internal data class ProviderFailure(Class string, Message string, Status int32? = nil, Code string? = nil,
                                     DiagnosticCode string = "other", Url string? = nil,
-                                    RetryAfterSeconds float64? = nil, NeverRetry bool = false)
+                                    RetryAfterSeconds float64? = nil, NeverRetry bool = false,
+                                    Fields ProviderErrorFields? = nil, ContextLimit bool = false)
 
 internal shared class ProviderErrors {
     private let urlPattern Regex = Regex("https?://[^\\s<>\"']+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
@@ -18,6 +21,17 @@ internal shared class ProviderErrors {
 
     internal func Classify(error WireError, provider ProviderKind, baseUrl string, wireModel string?,
                            clock TimeProvider, sanitize Func[string, string]? = nil) ProviderFailure {
+        let publish = sanitize ?? ((text string) -> ProviderErrorSanitizer().Redact(text, RedactionFilter(TimeProvider.System)))
+        let failure = ClassifySignal(error, provider, baseUrl, wireModel, clock, publish)
+        return failure with {
+            Fields = ProviderErrorFields(PublishField(error.Code ?? error.DetailsCode, publish), PublishField(error.Type, publish),
+                PublishField(error.Param, publish)),
+            ContextLimit = IsContextLimit(error)
+        }
+    }
+
+    private func ClassifySignal(error WireError, provider ProviderKind, baseUrl string, wireModel string?,
+                                clock TimeProvider, publish Func[string, string]) ProviderFailure {
         let status = error.Status
         let headers = if let raw = error.Headers { ResponseMetadata(raw) } else { nil }
         let retryAfter = headers?.Get("retry-after")
@@ -29,7 +43,18 @@ internal shared class ProviderErrors {
             (HasAnthropicCreditMessage(error.RawStructuredMessage) || HasAnthropicCreditMessage(error.StructuredMessage) ||
                 HasAnthropicCreditMessage(error.RawTopLevelMessage) ||
                 HasAnthropicCreditMessage(error.EmbeddedMessage) || HasAnthropicCreditMessage(error.UnstructuredBody))
-        let publish = sanitize ?? ((text string) -> ProviderErrorSanitizer().Redact(text, RedactionFilter(TimeProvider.System)))
+        if signal == "subscription_sharing_usage_limit_exceeded" {
+            return ProviderFailure("out_of_credits", InterfaceStrings.Format(StringKeys.S06_021), status, code,
+                diagnostic, NeverRetry: true)
+        }
+        if signal == "subscription_sharing_user_not_eligible" {
+            return ProviderFailure("authentication", InterfaceStrings.Format(StringKeys.S06_022), status, code,
+                diagnostic, NeverRetry: true)
+        }
+        if signal == "cyber_policy" {
+            return ProviderFailure("content_policy", PassThrough(Display(error, publish)), status, code,
+                diagnostic, NeverRetry: true)
+        }
         if status == 402 || anthropicCreditMessage || (status == 429 &&
             (IsOpenAiCredit(signal) || (signal == "enforced_spend_limit_reached" && !hasRetryHint))) {
             let message = Display(error, publish, credits: true)
@@ -98,6 +123,7 @@ internal shared class ProviderErrors {
     private func Signal(error WireError, provider ProviderKind) string? {
         let code = error.Code
         let kind = error.Type
+        if code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") { return code }
         if provider == ProviderKind.Anthropic {
             if error.DetailsCode == "enforced_spend_limit_reached" { return error.DetailsCode }
             if code is ("billing_error" or "ramp_limit_exceeded" or "overloaded_error") { return code }
@@ -122,4 +148,19 @@ internal shared class ProviderErrors {
 
     private func IsContentPolicy(code string?) bool ->
         code is ("content_filter" or "content_policy_violation" or "cyber_policy" or "invalid_prompt")
+
+    private func PublishField(value string?, publish Func[string, string]) string? ->
+        if value == nil || value.Length > 256 || value.AsSpan().IndexOfAny("?#\"{}\\`=&%".AsSpan()) >= 0 {
+            nil
+        } else { publish(value) }
+
+    private func IsContextLimit(error WireError) bool ->
+        error.Code == "context_length_exceeded" || error.Type == "context_length_exceeded" ||
+            IsContextLimitText(error.StructuredMessage ?? error.TopLevelMessage ?? error.EmbeddedMessage)
+
+    private func IsContextLimitText(message string?) bool ->
+        message != nil && (message.Contains("input length and `max_tokens` exceed context limit", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("input length exceeds context limit", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("your input exceeds the context window of this model", StringComparison.OrdinalIgnoreCase))
 }

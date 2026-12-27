@@ -298,10 +298,6 @@ internal class EventValidationEmitter {
             let present = string.Join(" && ", forbidden.Select(name -> "value.TryGetProperty(${Quote(name)}, out _)"))
             source.Line("        if value.ValueKind == JsonValueKind.Object && $present { return \"Mutually exclusive members at '\" + path + \"'.\" }")
         }
-        if let reserved = ReservedExtensionMembers(schema) {
-            let present = string.Join(" || ", reserved.Select(name -> "value.TryGetProperty(${Quote(name)}, out _)"))
-            source.Line("        if value.ValueKind == JsonValueKind.Object && ($present) { return \"Reserved member at '\" + path + \"'.\" }")
-        }
         if let constraint = ConditionalStringMember(schema) {
             let key = Quote(constraint.Discriminator)
             let tag = Quote(constraint.Tag)

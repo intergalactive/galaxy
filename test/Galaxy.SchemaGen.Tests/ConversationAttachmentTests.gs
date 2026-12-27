@@ -9,8 +9,8 @@ import Xunit
 
 public class ConversationAttachmentTests {
     @Theory
-    @InlineData("file", "\"path\":\"/log.txt\",\"lineRange\":{\"start\":1,\"end\":2,\"extra\":true}")
-    @InlineData("directory", "\"path\":\"/docs\"")
+    @InlineData("file", "\"path\":\"/log.txt\",\"lineRange\":{\"start\":1,\"end\":2,\"extra\":true},\"taggedFilesEntry\":\"* log.txt (1 line)\"")
+    @InlineData("directory", "\"path\":\"docs\",\"taggedFilesEntry\":\"* docs (2 items)\"")
     @InlineData("selection", "\"filePath\":\"log.txt\",\"displayName\":\"Log\",\"startLine\":\"client metadata\",\"selection\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":1,\"character\":2}}")
     @InlineData("github_reference", "\"number\":42,\"referenceType\":\"issue\",\"title\":\"Title\",\"state\":\"open\",\"url\":\"https://example.test\"")
     @InlineData("github_commit", "\"owner\":\"team\",\"repo\":\"repo\",\"oid\":\"abc\",\"message\":\"Change\",\"url\":\"https://example.test\"")
@@ -22,7 +22,7 @@ public class ConversationAttachmentTests {
     @InlineData("github_url", "\"url\":\"https://github.com/team/repo\"")
     @InlineData("github_file", "\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"README.md\",\"ref\":\"main\",\"url\":\"https://example.test\"")
     @InlineData("github_snippet", "\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"README.md\",\"ref\":\"main\",\"startLine\":1,\"endLine\":3,\"url\":\"https://example.test\"")
-    @InlineData("blob", "\"assetId\":\"example\",\"mimeType\":\"application/pdf\"")
+    @InlineData("blob", "\"assetId\":\"example\",\"mimeType\":\"application/pdf\",\"byteLength\":20")
     @InlineData("extension_context", "\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":[\"client metadata\"],\"payload\":{\"value\":true}")
     @InlineData("session_reference", "\"sessionId\":\"session\",\"label\":\"Earlier conversation\"")
     public func EveryAttachmentRoundTripsThroughGeneratedDto(tag string, members string) {
@@ -43,36 +43,6 @@ public class ConversationAttachmentTests {
         let rebuilt = UserMessageEventBuilder(recorded.Content).WithAttachments(recorded.Attachments)
             .WithGalaxyAttachmentShapes(recorded.GalaxyAttachmentShapes).BuildRawData()
         Assert.True(JsonElement.DeepEquals(encoded, rebuilt))
-    }
-
-    @Theory
-    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"taggedFilesEntry\":\"* /log.txt\"}")
-    @InlineData("{\"type\":\"directory\",\"path\":\"/docs\",\"taggedFilesEntry\":\"* /docs\"}")
-    @InlineData("{\"type\":\"blob\",\"assetId\":\"example\",\"mimeType\":\"application/pdf\",\"byteLength\":20}")
-    public func RuntimeOwnedAttachmentFieldsAreRecordedButCannotBeSent(attachment string) {
-        let path = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
-        let source = JsonElement.Parse(File.ReadAllText(path))
-        let definitions = source.GetProperty("definitions").GetRawText()
-        let schema = JsonSchema.FromText("{\"$$schema\":" + source.GetProperty("$$schema").GetRawText() +
-            ",\"definitions\":$definitions,\"$$ref\":\"#/definitions/SendAttachment\"}",
-            BuildOptions{SchemaRegistry: SchemaRegistry()})
-        Assert.False(schema.Evaluate(JsonElement.Parse(attachment)).IsValid)
-        let _ = Assert.Throws[JsonException](() -> { let _ = JsonSerializer.Deserialize(attachment, SessionEventsJsonContext.Default.SendAttachment) })
-        let raw = "{\"content\":\"prompt\",\"attachments\":[$attachment],\"__galaxyAttachmentShapes\":1}"
-        let value = JsonElement.Parse(raw)
-        Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", value).IsValid)
-        let recorded = JsonSerializer.Deserialize(raw, SessionEventsJsonContext.Default.UserMessageData)!!
-        Assert.True(JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(recorded, SessionEventsJsonContext.Default.UserMessageData)))
-    }
-
-    @Fact
-    public func SendAttachmentCannotWriteAReservedExtensionMember() {
-        let data = SendAttachmentDirectoryData{Path: "/docs"}
-        data.AdditionalProperties.Add("taggedFilesEntry", JsonElement.Parse("\"* /docs\""))
-        let attachment = SendAttachmentDirectory(data)
-        let _ = Assert.Throws[JsonException](() -> {
-            let _ = JsonSerializer.SerializeToElement(attachment, SessionEventsJsonContext.Default.SendAttachment)
-        })
     }
 
     @Fact

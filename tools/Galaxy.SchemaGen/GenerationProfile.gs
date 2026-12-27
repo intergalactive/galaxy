@@ -571,7 +571,7 @@ internal shared class GenerationProfile {
                 }
                 continue
             }
-            if key == "not" && (ForbiddenRequiredMembers(node) != nil || ReservedExtensionMembers(node) != nil) { continue }
+            if key == "not" && ForbiddenRequiredMembers(node) != nil { continue }
             if (key is "if" or "then" or "else") &&
                path.StartsWith("session-events.schema.json#/events/", StringComparison.Ordinal) &&
                path.Split('/').Length == 3 && VersionedEventArray(node) != nil {
@@ -954,29 +954,6 @@ func ForbiddenRequiredMembers(node JsonElement) List[string]? {
         if member.ValueKind != JsonValueKind.String { return nil }
         let name = member.GetString()!!
         if !fields.TryGetProperty(name, out _) || names.Contains(name) { return nil }
-        names.Add(name)
-    }
-    return names
-}
-
-func ReservedExtensionMembers(node JsonElement) List[string]? {
-    let rule = Field(node, "not")
-    let fields = Field(node, "properties")
-    if Text(node, "type") != "object" || Field(node, "additionalProperties").ValueKind != JsonValueKind.True ||
-       fields.ValueKind != JsonValueKind.Object || rule.ValueKind != JsonValueKind.Object ||
-       rule.GetPropertyCount() != 1 { return nil }
-    let choices = Field(rule, "anyOf")
-    if choices.ValueKind != JsonValueKind.Undefined &&
-       (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) { return nil }
-    let arms = if choices.ValueKind == JsonValueKind.Array { choices.EnumerateArray().ToArray() } else { []JsonElement{rule} }
-    let names = List[string]()
-    for arm in arms {
-        let required = Field(arm, "required")
-        if arm.ValueKind != JsonValueKind.Object || arm.GetPropertyCount() != 1 ||
-           required.ValueKind != JsonValueKind.Array || required.GetArrayLength() != 1 ||
-           required[0].ValueKind != JsonValueKind.String { return nil }
-        let name = required[0].GetString()!!
-        if fields.TryGetProperty(name, out _) || names.Contains(name) { return nil }
         names.Add(name)
     }
     return names

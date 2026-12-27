@@ -150,7 +150,8 @@ public class SendAdmissionTests {
         })
         using let feed = fixture.Events.SubscribeBroadcast()
         let sending = Task.Run(() -> fixture.Send("stale",
-            ",\"attachments\":[{\"type\":\"session_reference\",\"sessionId\":\"other\"}]"))
+            ",\"attachments\":[{\"type\":\"session_reference\",\"sessionId\":\"other\"}]",
+            SendAdmissionOptions(Experimental: true)))
         try {
             await entered.Task.WaitAsync(timeout)
             if rebuild { fixture.Current = false }
@@ -484,11 +485,11 @@ public class SendAdmissionTests {
     @Fact
     public async func BoundSendPreservesRawAttachmentFieldsWhenAddingLabels() Task {
         await using let fixture = Fixture(_ -> "Original name")
-        let directory = "{\"type\":\"directory\", \"path\":\"dir\", \"opaque\":\"\\ud800\"}"
+        let directory = "{\"type\":\"directory\", \"path\":\"/dir\", \"opaque\":\"\\ud800\"}"
         let opaque = "{\"text\":\"\\ud800\", \"number\":1e+2}"
         let reference = "{\"type\":\"session_reference\",\"sessionId\":\"other\",\"opaque\":$opaque}"
         let id = await fixture.Send("deferred", ",\"mode\":null,\"attachments\":[$directory,$reference]",
-            SendAdmissionOptions(DeferInitialProcessing: true)).WaitAsync(timeout)
+            SendAdmissionOptions(DeferInitialProcessing: true, Experimental: true)).WaitAsync(timeout)
         let item = Assert.IsType[FifoItem.Message](Assert.Single((await fixture.Queue.SnapshotAsync()).Items).Item)
         Assert.Equal(id, item.MessageId)
         Assert.False(item.ParamsJson.TryGetProperty("mode", out _))
@@ -509,7 +510,8 @@ public class SendAdmissionTests {
             return "name"
         })
         let first = Task.Run(() -> fixture.Send("first",
-            ",\"attachments\":[{\"type\":\"session_reference\",\"sessionId\":\"other\"}]"))
+            ",\"attachments\":[{\"type\":\"session_reference\",\"sessionId\":\"other\"}]",
+            SendAdmissionOptions(Experimental: true)))
         var immediate Task[string]
         try {
             await entered.Task.WaitAsync(timeout)

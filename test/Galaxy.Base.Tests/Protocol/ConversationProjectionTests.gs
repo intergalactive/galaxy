@@ -1621,7 +1621,7 @@ public class ConversationProjectionTests {
         let replay = ReplayLiveLog(core)
         Assert.Equal[uint8](Bytes(core.ReadConversation()), Bytes(replay))
         Assert.Equal("$prompt\n\n\n\n<tagged_files>\n* legacy.txt\n* legacy-dir\n* dir (2 items)\n* fallback\uFFFD.pdf\n</tagged_files>\n\n" +
-            "<github_references>\n#7 -  [issue&lt;] [open&gt;] (https://example.test/?x=1&amp;y=2)\n</github_references>",
+            "<github_references>\n#7 -  [issue<] [open>] (https://example.test/?x=1&y=2)\n</github_references>",
             Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value)
     }
 

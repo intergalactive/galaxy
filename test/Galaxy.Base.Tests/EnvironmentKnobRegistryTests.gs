@@ -60,7 +60,6 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_DISABLE_WEBSOCKET_HTTP_FALLBACK", EnvironmentKnobQualifier.None, "false", nil),
             ("GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", EnvironmentKnobQualifier.None, "false", nil),
             ("TERM_PROGRAM", EnvironmentKnobQualifier.None, "unset", nil),
-            ("THINKING_DISPLAY_UPDATES", EnvironmentKnobQualifier.None, "off", nil),
             ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil),
             ("GALAXY_BASH_PATH", EnvironmentKnobQualifier.None, "unset", nil),
             ("USE_BUILTIN_RIPGREP", EnvironmentKnobQualifier.None, "true", nil),
@@ -101,7 +100,7 @@ public class EnvironmentKnobRegistryTests {
             Assert.Contains(name, error.Message, StringComparison.Ordinal)
         }
         for entry in FeatureFlagCatalog.Entries {
-            Assert.Equal(entry.Name == "THINKING_DISPLAY_UPDATES", EnvironmentKnobRegistry.IsRegistered(entry.Name))
+            Assert.False(EnvironmentKnobRegistry.IsRegistered(entry.Name))
             for alias in entry.Aliases {
                 Assert.False(EnvironmentKnobRegistry.IsRegistered(alias))
             }

@@ -34,33 +34,33 @@ import Xunit
 public class EmbeddedHostStartTests {
     private let limit TimeSpan = TimeSpan.FromSeconds(5)
 
-    @Theory
-    @InlineData(nil, false)
-    @InlineData("true", true)
-    @InlineData("1", true)
-    @InlineData("false", false)
-    @InlineData("0", false)
-    public async func StartupDisplayUpdatesKnobReachesSessionPolicy(value string?, enabled bool) Task {
+    @Fact
+    public async func InheritedDisplayUpdatesDoesNotReachFlagResolution() Task {
         using let temp = TestTempDirectory("thinking-display")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
         let name = "THINKING_DISPLAY_UPDATES"
-        var inherited = value
-        let knobs = EnvironmentKnobRegistry(ObservedEnvironment((key string) -> if key == name { inherited } else { nil }), TimeProvider.System)
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]{[name] = "true"}), TimeProvider.System)
         let process = NewProcess()
         using let errors = StringWriter()
         let id = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs)
         Assert.NotEqual(0U, id)
         await using let engine = process.FindServer(id)!!
-        inherited = if enabled { "false" } else { "true" }
+        using let connection = engine.OpenConnection(authenticated: true)
+        let resolve = connection.Dispatch("featureFlags.resolve", JsonElement.Parse("{}"), nil, CancellationToken.None)
+        let resolved = await Assert.IsType[NativeResult](resolve).Response.WaitAsync(limit)
+        Assert.False(resolved.GetProperty("flags").GetProperty(name).GetBoolean())
         let options = JsonElement.Parse("{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"},\"model\":\"claude-opus-5.5\"}")
-        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, owner: connection)
+        let read = connection.Dispatch("session.featureFlags.read", JsonElement.Parse("{}"), session, CancellationToken.None)
+        let state = await Assert.IsType[NativeResult](read).Response.WaitAsync(limit)
+        Assert.False(state.GetProperty("flags").GetProperty(name).GetBoolean())
         let provider = session.Providers.Resolve(ProviderKey("anthropic", ProviderKind.Anthropic))
         let thinking = provider.Configuration.ResolvePolicy("claude-opus-5.5", nil).Reasoning.Anthropic
-        Assert.Equal(enabled, thinking.DisplayUpdates)
-        Assert.Single(knobs.SnapshotReads().Reads.Where(read -> read.Name == name))
-        let overrides = Dictionary[string, bool]{[name] = !enabled}
+        Assert.False(thinking.DisplayUpdates)
+        Assert.DoesNotContain(knobs.SnapshotReads().Reads, read -> read.Name == name)
+        let overrides = Dictionary[string, bool]{[name] = true}
         using let overridden = engine.OpenSession(CancellationToken.None, overrides: overrides)
-        Assert.Equal(!enabled, overridden.FeatureFlags.Snapshot().IsEnabled(name))
+        Assert.True(overridden.FeatureFlags.Snapshot().IsEnabled(name))
     }
 
     @Fact

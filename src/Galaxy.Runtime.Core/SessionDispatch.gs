@@ -13,7 +13,7 @@ internal shared class SessionDispatch {
 
     internal func BypassesBarrier(method string, args JsonElement) bool {
         if method is "session.permissions.pendingRequests" or "session.permissions.handlePendingPermissionRequest" or
-                     "session.tools.handlePendingToolCall" or "session.mcp.oauth.cancelFlow" or "session.featureFlags.read" {
+                     "session.tools.handlePendingToolCall" or "session.mcp.oauth.cancelFlow" or FeatureFlagRpc.ReadMethod {
             return true
         }
         return method == "session.eventLog.read" && args.ValueKind == JsonValueKind.Object &&

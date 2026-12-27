@@ -45,7 +45,8 @@ internal abstract class QueueDrainResult {
 }
 
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
-                                    promptInputs Func[TurnRunWork, PromptCapture]? = nil) {
+                                    promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture]? = nil,
+                                    flags SessionFeatureFlags? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -127,11 +128,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private async func TurnLoopAsync(work TurnRunWork, cancellation RunCancellation,
                                     writer SessionEventCore.RunWriter,
                                     conversation SessionEventCore.RunConversation?) Task[RunResult] {
+        let flagSnapshot = flags?.Snapshot()
         var number = work.Config.FirstTurn
         var state = work.Continuation
         let origin = ModelCallOrigin(events.SessionId, work.AgentId, work.InteractionId)
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
-        let captured = promptInputs?.Invoke(work)
+        let captured = promptInputs?.Invoke(work, flagSnapshot)
         var prompt PreparedPromptContext? = nil
         if captured != nil {
             let publication = PromptPublication(promptCache, captured, work.InteractionId)
@@ -145,7 +147,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
                 CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
                 Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
-                Origin: origin)
+                Origin: origin, FlagSnapshot: flagSnapshot)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

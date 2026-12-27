@@ -26,7 +26,7 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
             tag is "user.message" or "tool.execution_complete" or "hook.start" or "hook.end"
 
         internal func IsScratch(tag string) bool ->
-            (tag is "session.subagent_bridge_flush" or "session.subagent_bridge_close") ||
+            (tag is "session.subagent_bridge_flush" or "session.subagent_bridge_close" or "session.binary_removed") ||
             (tag.StartsWith("model.", StringComparison.Ordinal) && !catalogTags.Contains(tag))
 
         internal func RequireSkillBody(event SessionEventEnvelope, resolve Func[string, string?]?) string {

@@ -18,6 +18,10 @@ internal class WeakConnectionIndex {
     private var collection int32 = GC.CollectionCount(0)
     private var owners int32
     internal prop HasOwners bool -> owners != 0
+    internal func IsLastOwner(connection ConnectionScope) bool {
+        PruneCollected()
+        return owners == 1 && entries.TryGetValue(connection.ConnectionId, out let entry) && entry.Reference != nil
+    }
     // Keep the cause of ownerlessness even when a registry query prunes before connection cleanup.
     internal prop LastOwnerWasCollected bool { get; private set; }
 

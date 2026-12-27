@@ -138,6 +138,13 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         return FindForDelivery(expected) != nil
     }
 
+    internal func MatchesGeneration(expected RegistryKey) bool {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            return FindGeneration(expected) != nil
+        }
+    }
+
     internal func DrainEventsAsync(key RegistryKey) Task {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
@@ -172,7 +179,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             using let owner = LockOwnerScope.Enter()
             using let write = mapLock.TryAcquireWrite("reference session")!!
             let entry = Match(expected)
-            if entry == nil || entry.Retiring || entry.Scope.IsClosing ||
+            if entry == nil || entry.Retiring || entry.Scope.IsClosing || entry.Scope.AttachmentCloseClaimed ||
                 entry.Phase != (if constructing { LiveSessionPhase.Constructing } else { LiveSessionPhase.LiveUnsaved }) { return nil }
             if retain { entry.Retentions++ } else { entry.ActiveReferences++ }
             return SessionRouteReference(() -> ReleaseReference(expected, retain))
@@ -186,6 +193,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             let entry = Match(expected)
             if entry == nil { return }
             if retain { entry.Retentions-- } else { entry.ActiveReferences-- }
+            if entry.ResourcesDisposed && entry.ActiveReferences == 0 { RemoveLocked(entry) }
         }
     }
 
@@ -196,6 +204,13 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             using let read = mapLock.TryAcquireRead()!!
             let entry = Match(expected)
             return entry != nil && (entry.ActiveReferences != 0 || entry.Retentions != 0)
+        }
+    }
+
+    internal func HasRetentions(expected RegistryKey) bool {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            return (FindGeneration(expected)?.Retentions ?? 0) != 0
         }
     }
 
@@ -263,10 +278,15 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             try { entry.Dispose() }
             finally {
                 using let write = mapLock.TryAcquireWrite("unregister session")!!
-                let _ = publicByNative.Remove(entry.NativeId)
-                let _ = routes.Remove(expected.Id)
+                entry.ResourcesDisposed = true
+                if entry.ActiveReferences == 0 { RemoveLocked(entry) }
             }
         }
+    }
+
+    private func RemoveLocked(entry LiveSession) {
+        let _ = publicByNative.Remove(entry.NativeId)
+        let _ = routes.Remove(entry.Key.Id)
     }
 
     private func FindGeneration(expected RegistryKey) LiveSession? {

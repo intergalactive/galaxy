@@ -1,0 +1,37 @@
+{
+  "id": "sessions-003",
+  "title": "p03-session-lifecycle: close and reuse a session, then shut down the stdio runtime",
+  "tier": "wire",
+  "covers": ["04a-U021", "04a-U022", "02-U030", "03-U009@P03"],
+  "steps": [
+    { "op": "runtime.open" },
+    { "op": "rpc", "args": { "method": "connect", "params": { "supportedTaskKinds": ["agent"] } },
+      "expect": { "result": { "ok": true } } },
+    { "op": "rpc", "args": { "method": "session.create", "replyFirst": true, "params": { "sessionId": "checkpoint", "availableTools": [] } },
+      "expect": { "result": { "sessionId": "checkpoint" } } },
+    { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "checkpoint", "event": { "type": "session.start" }
+    } } } },
+    { "op": "rpc", "args": { "method": "session.detach", "params": { "sessionId": "checkpoint", "closeIfIdle": true } },
+      "expect": { "result": { "success": true } } },
+    { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "checkpoint", "event": { "type": "session.shutdown", "data": {
+        "shutdownType": "routine", "totalApiDurationMs": 0,
+        "codeChanges": { "linesAdded": 0, "linesRemoved": 0, "filesModified": [] }, "modelMetrics": { "$exact": true }
+      } }
+    } } } },
+    { "op": "rpc", "args": { "method": "session.destroy", "params": { "sessionId": "checkpoint" } },
+      "expect": { "result": { "success": false } } },
+    { "op": "rpc", "args": { "method": "session.create", "replyFirst": true, "params": { "sessionId": "checkpoint", "availableTools": [] } },
+      "expect": { "result": { "sessionId": "checkpoint" } } },
+    { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "checkpoint", "event": { "type": "session.start" }
+    } } } },
+    { "op": "rpc", "args": { "method": "runtime.shutdown", "params": {} },
+      "expect": { "result": { "$exact": true } } },
+    { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "checkpoint", "event": { "type": "session.shutdown", "data": { "shutdownType": "routine" } }
+    } } } },
+    { "op": "runtime.exit", "expect": { "result": 0 } }
+  ]
+}

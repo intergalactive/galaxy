@@ -15,8 +15,10 @@ The CI check is **`gate`**. It requires the selected product jobs and evidence
 from exited phases: structured verdicts, schema lint, compatibility, golden and
 byte-identical regeneration, passing `checkpoint-p01` wire self-test JUnit
 for selected legs among `linux-x64`, `osx-arm64`, and `win-x64`, and passing
-`checkpoint-p02` JUnit on every selected product RID. Reduced and docs-only
-PRs can satisfy `gate` but are not full phase-exit evidence. See
+`checkpoint-p02` and `p03-session-lifecycle` JUnit on every selected product
+RID. The lifecycle scenario launches `galaxy-runtime` over stdio from the
+existing .NET conformance run; it requires no extra runner jobs. Reduced and
+docs-only PRs can satisfy `gate` but are not full phase-exit evidence. See
 [ADR-0114](../adr/0114-pr-rid-selection.md) for selection and overrides.
 
 To retry failures without repeating successful jobs, choose **Re-run failed

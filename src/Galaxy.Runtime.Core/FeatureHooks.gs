@@ -43,8 +43,9 @@ public interface INotificationPayloads : IFeatureHook { }
 public interface ILsp : IFeatureHook { }
 public interface IToolHandlers : IFeatureHook {
     func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement);
+    // Supplies ordered MCP candidates: name, server, serverTool, optional serverDisplayName, and wire definition.
     func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
-                                 external JsonElement) IReadOnlyList[string];
+                                 external JsonElement) JsonElement;
 }
 public interface IVcs : IFeatureHook { }
 public interface IPrompts : IFeatureHook { }

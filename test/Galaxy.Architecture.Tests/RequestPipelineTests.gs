@@ -1154,6 +1154,8 @@ public class RequestPipelineTests {
             steps.Add("{\"expect\":{\"method\":\"session.lifecycle\",\"params\":{\"sessionId\":\"$name\",\"type\":\"session.created\"}}}")
             steps.Add("{\"expect\":{\"method\":\"session.event\",\"params\":{\"sessionId\":\"$name\",\"event\":{\"type\":\"session.start\"}}}}")
             steps.Add("{\"expect\":{\"method\":\"session.lifecycle\",\"params\":{\"sessionId\":\"$name\",\"type\":\"session.updated\"}}}")
+            steps.Add("{\"expect\":{\"method\":\"session.event\",\"params\":{\"sessionId\":\"$name\",\"event\":" +
+                "{\"type\":\"session.info\",\"ephemeral\":true,\"data\":{\"infoType\":\"configuration\"}}}}}")
         }
         steps.Add("{\"exit\":{\"code\":0}}")
         let peer = PeerEngine(schema, transport, nil, engine.Clock, waitForEof: false)

@@ -36,6 +36,59 @@ public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
     @Fact
+    public async func OneToolInputChangeRefreshesThePrefixAndDefinitionsTogether() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            tools: FixtureToolHandlers()))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let options = JsonElement.Parse(
+            "{\"sessionId\":\"tool-snapshot\",\"infiniteSessions\":false,\"availableTools\":[\"builtin:view\",\"mcp:fixtures/*\"]," +
+            "\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}," +
+            "\"model\":\"claude-sonnet-5.5\"}")
+        let created = await SessionCreate.CreateAsync(connection, options, CancellationToken.None)
+        Assert.Equal[string]([]string{"view", "fixture_mcp"}, created.GetProperty("sessionConfiguration").GetProperty("activeTools")
+            .EnumerateArray().Select(tool -> tool.GetString()!!))
+        let session = engine.FindSession("tool-snapshot")!!
+        let route = session.Route!!
+        route.Tools.Inputs = route.Tools.Inputs!!.WithBuiltinInstructions(
+            ImmutableDictionary[string, string].Empty.Add("view", "Read guidance.").Add("glob", "Search guidance."))
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let client = ProviderModelClient(fetch, session.Providers, _ -> AnthropicConverter(_ -> throw NotSupportedException()),
+            _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader())
+        let names = []string{"view", "glob", "glob"}
+        for name in names {
+            if name == "glob" { route.Tools.Policy = route.Tools.Policy with { Available = ImmutableArray.Create("builtin:glob", "mcp:fixtures/*") } }
+            Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())))
+            let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
+            Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        }
+        let wires = handler.Requests.Select(item -> JsonElement.Parse(item.BodyBytes)).ToArray()
+        Assert.Equal(names.Length, wires.Length)
+        for i in 0 ... wires.Length {
+            let name = names[i]
+            let prefix = string.Join("\n\n", wires[i].GetProperty("system").EnumerateArray()
+                .Select(block -> block.GetProperty("text").GetString()!!))
+            Assert.Contains("<$name>", prefix)
+            let other = if name == "view" { "glob" } else { "view" }
+            Assert.DoesNotContain("<$other>", prefix)
+            Assert.Equal[string]([]string{name, "fixture_mcp"}, wires[i].GetProperty("tools").EnumerateArray()
+                .Select(tool -> tool.GetProperty("name").GetString()!!))
+        }
+    }
+
+    private class FixtureToolHandlers : IToolHandlers {
+        public prop FeatureId string -> "fixture-tools"
+        public func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement) {}
+        public func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
+                                            external JsonElement) JsonElement -> JsonElement.Parse(
+            "[{\"name\":\"fixture_mcp\",\"server\":\"fixtures\",\"serverTool\":\"lookup\"," +
+            "\"definition\":{\"type\":\"function\",\"function\":{\"name\":\"fixture_mcp\",\"description\":\"Fixture MCP lookup\"," +
+            "\"parameters\":{\"type\":\"object\",\"properties\":{}}}}}]")
+    }
+
+    @Fact
     public async func WireSystemPrefixStaysStableAndRefreshesOnPromptInputChange() Task {
         let clock = ManualTimeProvider()
         let handler = CaptureHandler()

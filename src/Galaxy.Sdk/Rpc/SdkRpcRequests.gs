@@ -35,6 +35,7 @@ internal class SdkRpcRequests {
     private var nextId int64
     private var started bool
     private var closed Exception?
+    private var lifecycleWritesInvalidated bool
 
     shared {
         private let parseError []uint8 = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}")
@@ -71,6 +72,13 @@ internal class SdkRpcRequests {
     internal let Termination Task[Exception?]
     internal prop ClosedError Exception? { get { lock gate { return closed } } }
     internal prop WriterCompletion Task? { get; private set; }
+
+    internal func InvalidateLifecycleWrites() {
+        lock gate { lifecycleWritesInvalidated = true }
+    }
+
+    private func LifecycleWritesUnavailableLocked() bool ->
+        lifecycleWritesInvalidated || closed != nil || suppressWrites.IsCancellationRequested
 
     internal func SuppressWrites() {
         try { suppressWrites.Cancel() }
@@ -127,7 +135,7 @@ internal class SdkRpcRequests {
         var call PendingSdkRequest
         lock gate {
             if escalation?.Requested == true { throw OperationCanceledException(escalation.Token) }
-            if holdSlot != nil && (closed != nil || suppressWrites.IsCancellationRequested) {
+            if holdSlot != nil && LifecycleWritesUnavailableLocked() {
                 throw SdkErrorMessages.InitializationInterrupted()
             }
             if let error = closed { throw error }
@@ -162,7 +170,7 @@ internal class SdkRpcRequests {
 
     private func ScheduleCancellation(call PendingSdkRequest) {
         lock gate {
-            if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return }
+            if !IsPending(call) || RejectBeforeAdmissionLocked(call) { return }
             EnqueueCancellationLocked(call)
         }
     }
@@ -179,20 +187,25 @@ internal class SdkRpcRequests {
         }
     }
 
-    private func CancelledBeforeAdmission(call PendingSdkRequest) CancellationToken? {
-        if call.Admitted { return nil }
-        if call.Token.IsCancellationRequested { return call.Token }
-        if call.Escalation?.Requested == true { return call.Escalation.Token }
-        return nil
-    }
-
     // Called with the gate held and only while this call owns its pending entry.
-    private func CancelBeforeAdmissionLocked(call PendingSdkRequest) bool {
-        let cancellation = CancelledBeforeAdmission(call)
-        if !cancellation.HasValue { return false }
+    private func RejectBeforeAdmissionLocked(call PendingSdkRequest) bool {
+        if !TryCompleteUnsentLocked(call) { return false }
         let _ = pending.Remove(call.Id)
         RemoveQueuedWriteLocked(call)
-        let _ = call.Completion.TrySetCanceled(cancellation.Value)
+        return true
+    }
+
+    private func TryCompleteUnsentLocked(call PendingSdkRequest) bool {
+        if call.Admitted { return false }
+        if call.Token.IsCancellationRequested {
+            let _ = call.Completion.TrySetCanceled(call.Token)
+        } else if call.Escalation?.Requested == true {
+            let _ = call.Completion.TrySetCanceled(call.Escalation.Token)
+        } else if call.WireSettled != nil && LifecycleWritesUnavailableLocked() {
+            let _ = call.Completion.TrySetException(SdkErrorMessages.InitializationInterrupted())
+        } else {
+            return false
+        }
         call.FinishWire()
         return true
     }
@@ -224,7 +237,7 @@ internal class SdkRpcRequests {
     private func FailPendingRequest(call PendingSdkRequest, error Exception, retainAdmittedLifecycle bool) {
         var retained bool
         lock gate {
-            if !IsPending(call) || call.TimedOut || CancelBeforeAdmissionLocked(call) { return }
+            if !IsPending(call) || call.TimedOut || RejectBeforeAdmissionLocked(call) { return }
             retained = retainAdmittedLifecycle && call.Admitted && call.WireSettled != nil
             if retained {
                 // The caller is done, but the runtime still owns this session's operation.
@@ -263,12 +276,8 @@ internal class SdkRpcRequests {
             remaining = List[PendingSdkRequest]()
             for call in pending.Values {
                 call.QueuedWrite = nil
-                let cancellation = CancelledBeforeAdmission(call)
-                if cancellation.HasValue {
-                    let _ = call.Completion.TrySetCanceled(cancellation.Value)
-                    call.FinishWire()
-                }
-                else if call.Handshake?.MissedCutoff() == true { let _ = call.Completion.TrySetException(SdkHandshakeTimeoutException()) }
+                if TryCompleteUnsentLocked(call) { continue }
+                if call.Handshake?.MissedCutoff() == true { let _ = call.Completion.TrySetException(SdkHandshakeTimeoutException()) }
                 else { remaining.Add(call) }
             }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
@@ -350,7 +359,7 @@ internal class SdkRpcRequests {
                 case _ is InvalidRequestWrite { frame = transport.PrepareFrame(invalidRequest) }
                 default { throw InvalidOperationException("Unknown SDK writer item.") }
             }
-            // Claim against close and confirmed exit without holding the gate during I/O.
+            // Claim against close, confirmed exit and lifecycle invalidation without holding the gate during I/O.
             var exited bool
             lock gate {
                 if closed != nil { return }
@@ -358,7 +367,7 @@ internal class SdkRpcRequests {
                 if !exited {
                     if let write = request {
                         let call = write.Call
-                        if !IsPending(call) || CancelBeforeAdmissionLocked(call) { continue }
+                        if !IsPending(call) || RejectBeforeAdmissionLocked(call) { continue }
                         if write.Request != nil {
                             call.Admitted = true
                             if let handshake = call.Handshake {
@@ -388,7 +397,7 @@ internal class SdkRpcRequests {
     private func TryPrepareRequest(work SdkRequestWrite, out frame ReadOnlyMemory[uint8]) bool {
         let call = work.Call
         frame = ReadOnlyMemory[uint8].Empty
-        lock gate { if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return false } }
+        lock gate { if !IsPending(call) || RejectBeforeAdmissionLocked(call) { return false } }
         if let request = work.Request {
             try {
                 let serializer = serializeRequest

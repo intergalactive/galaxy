@@ -356,6 +356,34 @@ public class SdkCreateSessionTests {
     }
 
     @Fact
+    public async func GracefulStopRejectsLifecycleRequestQueuedBehindBlockedWriter() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        try {
+            let start = sdk.StartAsync()
+            await HandshakeAsync(peer)
+            await start.WaitAsync(timeout)
+
+            // Leave the ping unread so its frame exceeds the pipe's backpressure limit.
+            let message = String('x', 256 * 1024)
+            let ping = sdk.CallAsync("ping", JsonElement.Parse("{\"message\":\"$message\"}"))
+            let delete = sdk.CallAsync("session.delete", JsonElement.Parse("{\"sessionId\":\"one\"}"))
+            let stop = sdk.StopAsync()
+
+            await ReplyAsync(peer, await ReadAsync(peer, "ping"), "true")
+            let shutdown = await ReadAsync(peer, "runtime.shutdown")
+            Assert.True((await ping.WaitAsync(timeout)).GetBoolean())
+            let interrupted = await Assert.ThrowsAsync[GalaxyStartupException](() -> delete.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_009), interrupted.Message)
+            await ReplyAsync(peer, shutdown, "{}")
+            Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(timeout))
+            peer.Exit(0)
+            Assert.Empty(await stop.WaitAsync(timeout))
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    @Fact
     public async func TimedOutLifecycleCallCancelsButKeepsSessionSlotUntilReply() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()

@@ -29,7 +29,9 @@ with the session object before sending its creation request. For operations
 with a session ID, raw create, resume and delete share the same per-ID
 initialization queue as managed creation. Raw calls do not publish or mutate
 managed session objects. A queued raw operation is bound to its original
-connection and cannot enqueue after stop begins. If an admitted operation
+connection and cannot enqueue after stop begins. The writer also rejects
+lifecycle requests not yet admitted when the connection is invalidated;
+requests that already passed writer admission still settle. If an admitted operation
 times out, send a cancellation notification and return the timeout to the
 caller, but hold the session's queue entry until a reply or connection close.
 The managed resume and delete APIs can use the same

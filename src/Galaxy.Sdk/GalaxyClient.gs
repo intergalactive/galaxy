@@ -263,6 +263,7 @@ public partial class GalaxyClient : IAsyncDisposable {
     private func BeginLoss(attempt SdkStartAttempt) bool {
         lock gate {
             if stopping != nil || activeEpoch != attempt.Epoch { return false }
+            connected?.Rpc.InvalidateLifecycleWrites()
             losing = true
             return true
         }
@@ -355,6 +356,7 @@ public partial class GalaxyClient : IAsyncDisposable {
             if let existing = stopping { stop = existing }
             else {
                 stop = SdkStopAttempt(graceful)
+                connected?.Rpc.InvalidateLifecycleWrites()
                 stopping = stop
                 activeEpoch = 0
                 source = lifetime

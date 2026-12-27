@@ -9,6 +9,7 @@
     ],
     "16b-U037@P03": [
       "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.GracefulStopInterruptsQueuedLifecycleCallWithoutSendingIt",
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.GracefulStopRejectsLifecycleRequestQueuedBehindBlockedWriter",
       "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.HungCallbackCancelsWithoutWaitingForHandlerOrSubscriber",
       "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.RawResumeAndDeleteShareManagedCreationOrdering",
       "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.TimedOutLifecycleCallCancelsButKeepsSessionSlotUntilReply",

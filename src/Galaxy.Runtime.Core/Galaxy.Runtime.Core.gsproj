@@ -7,6 +7,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/JsonNesting.gs" Link="JsonNesting.gs" />
+    <Compile Include="../Shared/JsonWholeNumbers.gs" Link="JsonWholeNumbers.gs" />
+    <Compile Include="../Shared/ToolArgumentJson.gs" Link="ToolArgumentJson.gs" />
     <EmbeddedResource Include="FeatureFlags/catalog.txt" LogicalName="Galaxy.FeatureFlags.catalog" />
     <EmbeddedResource Include="Providers/model-catalog.txt" LogicalName="Galaxy.Providers.model-catalog" />
     <EmbeddedResource Include="Providers/model-policy.txt" LogicalName="Galaxy.Providers.model-policy" />

@@ -42,6 +42,31 @@ public class FormatterTests {
     }
 
     @Fact
+    public func DeferredToolPipelineRowsFormatExactly() {
+        let name = StringSlot("name value", "view")
+        Assert.Equal("This tool is not applicable in the current mode. Continue working.", InterfaceStrings.Format("S08-002"))
+        Assert.Equal("Memory mutation tools are only available to the root agent.", InterfaceStrings.Format("S08-003"))
+        Assert.Equal("Tool result withheld: post-tool processing failed before the result could be finalized.",
+            InterfaceStrings.Format("S08-004"))
+        Assert.Equal("Tool 'view' must be called directly, outside run_program.", InterfaceStrings.Format("S08-005", []StringSlot{name}))
+        Assert.Equal("Note: tool 'rg' is not available, so this call ran as 'grep'. Use 'grep' for later searches.",
+            InterfaceStrings.Format("S08-006", []StringSlot{StringSlot("from", "rg"), StringSlot("to", "grep")}))
+        let repair = InterfaceStrings.Format("S08-007") + InterfaceStrings.Format("S08-007", 1, []StringSlot{
+            StringSlot("arg", "paths"), StringSlot("how", InterfaceStrings.Format("S08-007", 2))
+        }) + InterfaceStrings.Format("S08-007", 7)
+        Assert.Equal("Note: this tool call was repaired before it ran. Argument 'paths' was sent as a string and was parsed as a JSON array." +
+            " Use the exact tool names and argument types from the tool schemas.", repair)
+        Assert.Equal("External tool 'view' is no longer available", InterfaceStrings.Format("S08-008", []StringSlot{name}))
+        Assert.Equal("External tool request was cancelled", InterfaceStrings.Format("S08-009"))
+        Assert.Same(InterfaceStrings.Resolve(StringKeys.S03_004), InterfaceStrings.Resolve("S08-010"))
+        Assert.Equal("Extension disconnected before responding to tool call", InterfaceStrings.Format("S08-011"))
+        Assert.Equal("Ignored verifier entry view from settings.json: bad rule", InterfaceStrings.Format("S08-109",
+            []StringSlot{name, StringSlot("source", "settings.json"), StringSlot("reason", "bad rule")}))
+        Assert.Equal("Verifier entry view did not run: deny matches its command.", InterfaceStrings.Format("S08-110",
+            []StringSlot{name, StringSlot("rule", "deny")}))
+    }
+
+    @Fact
     public func OmissionProseIsLiteral() {
         Assert.Equal("<tool result has no content this model can read>", InterfaceStrings.Format("S06-003"))
         Assert.Same(InterfaceStrings.Resolve("S06-004"), InterfaceStrings.Resolve("S18-013"))

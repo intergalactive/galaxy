@@ -10,7 +10,7 @@
     "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
     "version.props"
   ],
-  "inputs": "c3f8a8f449a77e1136bfb08bf9d75f3ed91756d6f42b8aa5068d4c5d58c764e0",
+  "inputs": "c852c5226b2291d6ed887ebe7f440e54a457beb4076525c7c3b13f3050efdc89",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [

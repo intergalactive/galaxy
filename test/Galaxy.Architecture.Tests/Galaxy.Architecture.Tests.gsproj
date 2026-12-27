@@ -16,7 +16,8 @@
     <ProjectReference Include="..\Fixtures\Architecture\NetworkDialFixture\NetworkDialFixture.csproj" />
     <ProjectReference Include="..\Fixtures\Architecture\ExecutionBypassFixture\ExecutionBypassFixture.csproj" />
     <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
-    <ProjectReference Include="..\..\conformance\**\*.gsproj" />
+    <ConformanceProject Include="..\..\conformance\**\*.gsproj" />
+    <ProjectReference Include="@(ConformanceProject)" />
     <RegistrationGuardProductProject Include="..\..\src\**\*.gsproj;..\..\src\**\*.csproj"
                                      Exclude="..\..\src\**\bin\**;..\..\src\**\obj\**" />
     <ProjectReference Include="@(RegistrationGuardProductProject)" OutputItemType="RegistrationGuardProductOutput" />
@@ -34,6 +35,35 @@
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <FileWrites Include="$(TargetDir)registration-guard-products.txt" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="WriteNullableGuardAlternateOutputs" AfterTargets="CopyFilesToOutputDirectory">
+    <!-- Resolve paths through each inner build so custom output layouts and assembly names are respected. -->
+    <MSBuild Projects="@(RegistrationGuardProductProject);@(ConformanceProject)" Targets="GetTargetFrameworks"
+             RemoveProperties="TargetFramework" BuildInParallel="$(BuildInParallel)">
+      <Output TaskParameter="TargetOutputs" ItemName="_NullableGuardProject" />
+    </MSBuild>
+    <ItemGroup>
+      <_NullableGuardFramework Include="%(_NullableGuardProject.TargetFrameworks)"
+                               Condition="'%(_NullableGuardProject.HasSingleTargetFramework)' == 'false'">
+        <Project>%(_NullableGuardProject.Identity)</Project>
+      </_NullableGuardFramework>
+      <_NullableGuardFramework Remove="$(TargetFramework)" />
+      <_NullableGuardBuild Include="@(_NullableGuardFramework->'%(Project)')">
+        <AdditionalProperties>TargetFramework=%(_NullableGuardFramework.Identity)</AdditionalProperties>
+      </_NullableGuardBuild>
+    </ItemGroup>
+    <MSBuild Projects="@(_NullableGuardBuild)" Targets="GetTargetPath" BuildInParallel="$(BuildInParallel)">
+      <Output TaskParameter="TargetOutputs" ItemName="_NullableGuardOutput" />
+    </MSBuild>
+    <Error Condition="'@(_NullableGuardBuild->Count())' != '@(_NullableGuardOutput->Count())'"
+           Text="Could not resolve one assembly output per alternate product target framework." />
+    <WriteLinesToFile File="$(TargetDir)nullable-guard-alternate-outputs.txt"
+                      Lines="@(_NullableGuardOutput->'%(FullPath)')"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)nullable-guard-alternate-outputs.txt" />
     </ItemGroup>
   </Target>
 </Project>

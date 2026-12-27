@@ -299,7 +299,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 } else { budget.TryRetry(current.Config, plan.Delay.TotalSeconds, processorRecovery: false) }
                 if current.Continuation.RetryBudgetRemaining && next != nil {
                     if plan.Delay > TimeSpan.Zero {
-                        let retry = WaitForRetryAsync(cancellation.MainToken, plan.Delay)
+                        let retry = WaitForRetryAsync(cancellation, plan.Delay)
                         waited += await retry.ConfigureAwait(false)
                     }
                     if !cancellation.MainToken.IsCancellationRequested {
@@ -360,22 +360,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return RetryResult.Failed(failure, AttemptResults.ExhaustionMessage(failure), state, waited)
     }
 
-    private async func WaitForRetryAsync(token CancellationToken, delay TimeSpan) Task[TimeSpan] {
-        let started = clock.GetTimestamp()
-        var cancelledAt = started
-        using let sleepCancellation = CancellationTokenSource()
-        using let registration = token.UnsafeRegister((_ object?) -> {
-            // Record the end before releasing the sleep's asynchronous continuation.
-            cancelledAt = clock.GetTimestamp()
-            sleepCancellation.Cancel()
-        }, nil)
-        try {
-            let sleep = RetryDelay.SleepAsync(delay, clock, sleepCancellation.Token)
-            await sleep.ConfigureAwait(false)
-        } catch (OperationCanceledException) when (sleepCancellation.IsCancellationRequested) {
-            return clock.GetElapsedTime(started, cancelledAt)
+    private async func WaitForRetryAsync(cancellation RunCancellation, delay TimeSpan) Task[TimeSpan] {
+        if let started = cancellation.TryStartBackoff(clock) {
+            let token = cancellation.MainToken
+            try {
+                let sleep = RetryDelay.SleepAsync(delay, clock, token)
+                await sleep.ConfigureAwait(false)
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {}
+            let resumedAt = clock.GetTimestamp()
+            let endedAt = Math.Min(resumedAt, cancellation.CancelledAt ?? resumedAt)
+            return clock.GetElapsedTime(started, endedAt)
         }
-        return clock.GetElapsedTime(started)
+        return TimeSpan.Zero
     }
 
     private async func EmitRetryAsync(work TurnRunWork, context TurnAttemptContext, writer SessionEventCore.RunWriter,

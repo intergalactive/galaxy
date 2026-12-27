@@ -10,8 +10,8 @@
   use the shared retry helper and the injected clock. Delay rejection returns
   the raw API failure; an accepted delay without retry budget uses the
   catalog exhaustion format. Cancellation wins over either result and
-  preserves the elapsed backoff, including a partial sleep. The cancellation
-  callback records the end before the retry loop can resume.
+  preserves the elapsed backoff, including a partial sleep. The first run
+  cancellation signal records the end before callbacks are queued.
 - A provider retry veto precedes scheduling. Otherwise processor delay wins
   over a credential refresh, which wins over status policy and the bounded
   transient 401 fallback. Request-changing recoveries share one extra

@@ -141,6 +141,9 @@ internal sealed class RunCancellation : IDisposable {
     internal func CancelAsync() Task -> main.CancelAsync()
     internal func RequestCancellation() -> main.Request()
 
+    internal func TryStartBackoff(clock TimeProvider) int64? -> main.TryStartTiming(clock)
+    internal prop CancelledAt int64? -> main.CancelledAt
+
     internal func InterruptAttemptAsync() Task {
         lock gate {
             if let attempt = active { return attempt.InterruptAsync() }
@@ -211,10 +214,24 @@ internal sealed class TurnCancellationSignal : IDisposable {
     private let source CancellationTokenSource = CancellationTokenSource()
     private let gate object = Object()
     private var stopping Task? = nil
+    private var timingClock TimeProvider? = nil
+    private var cancelledAt int64? = nil
     private var disposed bool
     internal let Token CancellationToken
 
     internal init() { Token = source.Token }
+
+    internal func TryStartTiming(clock TimeProvider) int64? {
+        lock gate {
+            if disposed || stopping != nil { return nil }
+            timingClock = clock
+            return clock.GetTimestamp()
+        }
+    }
+
+    internal prop CancelledAt int64? {
+        get { lock gate { return cancelledAt } }
+    }
 
     internal func Link(parent CancellationToken) NonblockingCancellationRegistration ->
         NonblockingCancellationRegistration(parent.Register(Request))
@@ -222,17 +239,22 @@ internal sealed class TurnCancellationSignal : IDisposable {
     internal func CancelAsync() Task {
         lock gate {
             if disposed { return Task.CompletedTask }
-            if let existing = stopping { return existing }
-            let pending = source.CancelAsync()
-            stopping = pending
-            return pending
+            Signal()
+            return stopping!!
         }
     }
 
     internal func Request() {
         lock gate {
-            if !disposed && stopping == nil { stopping = source.CancelAsync() }
+            if !disposed { Signal() }
         }
+    }
+
+    private func Signal() {
+        if stopping != nil { return }
+        // CancelAsync marks the token before its callbacks are delivered.
+        cancelledAt = timingClock?.GetTimestamp()
+        stopping = source.CancelAsync()
     }
 
     public func Dispose() {

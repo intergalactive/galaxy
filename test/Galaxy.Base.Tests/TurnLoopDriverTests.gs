@@ -1017,14 +1017,24 @@ public class TurnLoopDriverTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func CancellingLongBackoffReportsOnlyElapsedWaitAndNeverDispatchesAgain(delayedResumption bool) Task {
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func CancellingLongBackoffReportsOnlyElapsedWaitAndNeverDispatchesAgain(delayedResumption bool,
+                                                                                       delayedCallback bool) Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
         let waited = TimeSpan.FromMilliseconds(35)
         let beforeTimerReturns Action? = if delayedResumption { () -> {
             rig.Clock.Advance(waited)
+            using let blocker = if delayedCallback {
+                run.MainToken.Register(() -> {
+                    // This newer registration runs before the backoff cancellation callback.
+                    Assert.True(run.MainToken.IsCancellationRequested)
+                    rig.Clock.Advance(TimeSpan.FromSeconds(5))
+                    run.RequestCancellation()
+                })
+            } else { CancellationTokenRegistration() }
             run.CancelAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
             // Task.Delay cannot resume the turn until CreateTimer returns.
             rig.Clock.Advance(TimeSpan.FromSeconds(5))

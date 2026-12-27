@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -34,6 +35,8 @@ internal class ConversationAttachments {
             for i in 0 ... Tags.Length { lines.Add(List[string]()) }
             let fallbackLines = List[string]()
             let historicalPaths = List[(string, bool, bool)]()
+            let historicalReferences = List[string]()
+            let historicalSnippets = List[string]()
             let hasFrozenLine = attachments.Any(attachment ->
                 (Field(attachment, "type") is "file" or "directory") && Field(attachment, "taggedFilesEntry") != "")
             let parts = ImmutableList.CreateBuilder[ContentPart]()
@@ -65,13 +68,22 @@ internal class ConversationAttachments {
                     case "blob" { let _ = AppendBinary(parts, assets, native, attachment, i + 1, ref inlineBytes) }
                     case "extension_context" { lines[11].Add(Extension(attachment, currentShape, ref extensionBytes)) }
                     case "session_reference" {
-                        lines[12].Add("<session id=\"${Xml(Field(attachment, "sessionId"), true)}\">${Xml(Field(attachment, "label"))}</session>")
+                        lines[12].Add("<session id=\"${PromptXml.Attribute(Field(attachment, "sessionId"))}\">${Escaped(attachment, "label")}</session>")
+                    }
+                    case "github_reference" {
+                        lines[1].Add(GithubReference(attachment, false))
+                        historicalReferences.Add(GithubReference(attachment, true))
+                    }
+                    case "github_snippet" {
+                        lines[10].Add(GithubSnippet(attachment, false))
+                        historicalSnippets.Add(GithubSnippet(attachment, true))
                     }
                     default { AddGithub(lines, attachment) }
                 }
             }
             lines[0].AddRange(fallbackLines)
             let blocks = List[string]()
+            let historicalGithub = List[string]()
             var historicalSessions string? = nil
             for i in 0 ... Tags.Length {
                 if lines[i].Count == 0 { continue }
@@ -80,9 +92,20 @@ internal class ConversationAttachments {
                 if tag == "session_references" {
                     historicalSessions = "<$tag>\n$body\n$HistoricalSessionGuard\n</$tag>"
                     let guardLine = InterfaceStrings.Format(StringKeys.S18_009)
-                    blocks.Add("<$tag>\n$body\n$guardLine\n</$tag>")
+                    let block = "<$tag>\n$body\n$guardLine\n</$tag>"
+                    blocks.Add(block)
+                    historicalGithub.Add(block)
                 } else {
-                    blocks.Add(if tag == "" { body } else { "<$tag>\n$body\n</$tag>" })
+                    let block = if tag == "" { body } else { "<$tag>\n$body\n</$tag>" }
+                    blocks.Add(block)
+                    let oldLines = switch tag {
+                        case "github_references": historicalReferences
+                        case "github_snippets": historicalSnippets
+                        default: nil
+                    }
+                    historicalGithub.Add(if oldLines == nil { block } else {
+                        "<$tag>\n${string.Join("\n", oldLines)}\n</$tag>"
+                    })
                 }
             }
             let rendered = string.Join("\n\n", blocks)
@@ -90,10 +113,18 @@ internal class ConversationAttachments {
                 let tagged = blocks[0]
                 // Older prompts omitted unfrozen paths when any attachment had a frozen line.
                 let historicalTagged = HistoricalTaggedFiles(historicalPaths)
+                let suffixes = List[string]([]string{rendered, tagged, historicalTagged})
+                let hasHistoricalGithub = historicalReferences.Count > 0 || historicalSnippets.Count > 0
+                if hasHistoricalGithub { suffixes.Add(string.Join("\n\n", historicalGithub)) }
                 blocks[0] = historicalTagged
                 if historicalSessions != nil { blocks[blocks.Count - 1] = historicalSessions }
-                let historical = string.Join("\n\n", blocks)
-                UnrenderedPrompt(prompt, []string{rendered, historical, tagged, historicalTagged}, rejectRenderedAttachments)
+                suffixes.Add(string.Join("\n\n", blocks))
+                if hasHistoricalGithub {
+                    historicalGithub[0] = historicalTagged
+                    if historicalSessions != nil { historicalGithub[historicalGithub.Count - 1] = historicalSessions }
+                    suffixes.Add(string.Join("\n\n", historicalGithub))
+                }
+                UnrenderedPrompt(prompt, suffixes, rejectRenderedAttachments)
             } else { prompt }
             let text = if blocks.Count == 0 { baseText } else {
                 baseText + (if baseText == "" { "\n\n" } else { "\n\n\n\n" }) + rendered
@@ -117,7 +148,7 @@ internal class ConversationAttachments {
             return "<tagged_files>\n${string.Join("\n", lines)}\n</tagged_files>"
         }
 
-        private func UnrenderedPrompt(prompt string, suffixes []string, rejectRenderedAttachments bool) string {
+        private func UnrenderedPrompt(prompt string, suffixes List[string], rejectRenderedAttachments bool) string {
             // Match only the block derived from these attachments, as a standalone suffix.
             let trimmed = prompt.TrimEnd()
             var start int32? = nil
@@ -141,18 +172,25 @@ internal class ConversationAttachments {
             return if start == 0 || prompt[start - 1] == '\n' { start } else { nil }
         }
 
+        private func GithubReference(attachment JsonElement, historical bool) string {
+            let kind = if historical { Escaped(attachment, "referenceType") } else { Field(attachment, "referenceType") }
+            let state = if historical { Escaped(attachment, "state") } else { Field(attachment, "state") }
+            let url = if historical { Escaped(attachment, "url") } else { Field(attachment, "url") }
+            return "#${Number(attachment, "number", historical)} - ${Escaped(attachment, "title")} [$kind] [$state] ($url)"
+        }
+
+        private func GithubSnippet(attachment JsonElement, historical bool) string ->
+            "${FileRef(attachment)}#L${Number(attachment, "startLine", historical)}-L${Number(attachment, "endLine", historical)} (${Escaped(attachment, "url")})"
+
         private func AddGithub(lines List[List[string]], attachment JsonElement) {
             let repo = Repo(attachment)
             let url = Escaped(attachment, "url")
             switch Field(attachment, "type") {
-                case "github_reference" {
-                    lines[1].Add("#${Number(attachment, "number")} - ${Escaped(attachment, "title")} [${Escaped(attachment, "referenceType")}] [${Escaped(attachment, "state")}] ($url)")
-                }
                 case "github_commit" { lines[2].Add("$repo - ${Escaped(attachment, "oid")} - ${Escaped(attachment, "message")} ($url)") }
                 case "github_release" { lines[3].Add("$repo - ${Escaped(attachment, "name")} (${Escaped(attachment, "tagName")}) ($url)") }
                 case "github_actions_job" {
                     let conclusion = ProjectionField.Text(attachment, "conclusion") ?? "in_progress"
-                    lines[4].Add("$repo - ${Escaped(attachment, "jobName")} [${Escaped(attachment, "workflowName")}] [${Xml(conclusion)}] ($url)")
+                    lines[4].Add("$repo - ${Escaped(attachment, "jobName")} [${Escaped(attachment, "workflowName")}] [${PromptXml.Text(conclusion)}] ($url)")
                 }
                 case "github_repository" {
                     let revision = Escaped(attachment, "ref")
@@ -177,16 +215,13 @@ internal class ConversationAttachments {
                 }
                 case "github_url" { lines[8].Add(url) }
                 case "github_file" { lines[9].Add("${FileRef(attachment)} ($url)") }
-                case "github_snippet" {
-                    lines[10].Add("${FileRef(attachment)}#L${Number(attachment, "startLine")}-L${Number(attachment, "endLine")} ($url)")
-                }
             }
         }
 
         private func Extension(attachment JsonElement, currentShape bool, ref bytes int32) string {
             let canvas = Attribute(attachment, "canvasId")
             let instance = Attribute(attachment, "instanceId")
-            let opening = "<extension_context extensionId=\"${Xml(Field(attachment, "extensionId"), true)}\"$canvas$instance title=\"${Xml(Field(attachment, "title"), true)}\" capturedAt=\"${Xml(Field(attachment, "capturedAt"), true)}\">"
+            let opening = "<extension_context extensionId=\"${PromptXml.Attribute(Field(attachment, "extensionId"))}\"$canvas$instance title=\"${PromptXml.Attribute(Field(attachment, "title"))}\" capturedAt=\"${PromptXml.Attribute(Field(attachment, "capturedAt"))}\">"
             let payload = ProjectionField.Member(attachment, "payload")
             let value = if payload.ValueKind == JsonValueKind.Undefined {
                 if !currentShape && Field(attachment, "omittedReason") == "size_exceeded" {
@@ -199,7 +234,7 @@ internal class ConversationAttachments {
                 if size > 30 * 1024 || bytes + size > 128 * 1024 { "<placeholder reason=\"size_exceeded\"/>" }
                 else {
                     bytes += size
-                    "<payload>${Xml(raw)}</payload>"
+                    "<payload>${PromptXml.Text(raw)}</payload>"
                 }
             }
             return "$opening$value</extension_context>"
@@ -245,7 +280,7 @@ internal class ConversationAttachments {
                 if data != nil && data.Length <= 6 * 1024 * 1024 {
                     try {
                         let decoded = UTF8Encoding(false, true).GetString(Convert.FromBase64String(data))
-                        let inline = "<attachment mimeType=\"${Xml(mime, true)}\" name=\"${Xml(label, true)}\">\n${Xml(decoded)}\n</attachment>"
+                        let inline = "<attachment mimeType=\"${PromptXml.Attribute(mime)}\" name=\"${PromptXml.Attribute(label)}\">\n${PromptXml.Text(decoded)}\n</attachment>"
                         let size = Encoding.UTF8.GetByteCount(inline)
                         if inlineBytes + size <= 4 * 1024 * 1024 {
                             parts.Add(TextPart(inline))
@@ -271,17 +306,18 @@ internal class ConversationAttachments {
             return strings
         }
 
-        private func Number(value JsonElement, name string) string -> ProjectionField.Int(value, name)?.ToString(CultureInfo.InvariantCulture) ?? ""
+        private func Number(value JsonElement, name string, historical bool) string {
+            if historical { return ProjectionField.Int(value, name)?.ToString(CultureInfo.InvariantCulture) ?? "" }
+            let member = ProjectionField.Member(value, name)
+            return if member.ValueKind == JsonValueKind.Number && member.TryGetInt64(out let number) {
+                number.ToString(CultureInfo.InvariantCulture)
+            } else { "" }
+        }
         private func Field(value JsonElement, name string) string -> ProjectionField.Text(value, name) ?? ""
-        private func Escaped(value JsonElement, name string) string -> Xml(Field(value, name))
+        private func Escaped(value JsonElement, name string) string -> PromptXml.Text(Field(value, name))
         private func Repo(value JsonElement) string -> "${Escaped(value, "owner")}/${Escaped(value, "repo")}"
         private func FileRef(value JsonElement) string -> "${Repo(value)}:${Escaped(value, "path")}@${Escaped(value, "ref")}"
         private func Attribute(value JsonElement, name string) string ->
-            if let text = ProjectionField.Text(value, name) { " $name=\"${Xml(text, true)}\"" } else { "" }
-
-        private func Xml(value string, attribute bool = false) string {
-            let escaped = value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
-            return if attribute { escaped.Replace("\"", "&quot;").Replace("'", "&apos;") } else { escaped }
-        }
+            if let text = ProjectionField.Text(value, name) { " $name=\"${PromptXml.Attribute(text)}\"" } else { "" }
     }
 }

@@ -59,6 +59,11 @@ internal shared class RequestAdmission {
             else { connection.HasExperimentalOptIn }
         if !optedIn && route.Stability == "experimental" { return Experimental(route.WireName, nil) }
         if !optedIn {
+            if route.WireName is "session.send" or "session.sendAndWait" or "session.sendMessages" {
+                if let field = SendRequests.ExperimentalAttachmentField(args, route.WireName == "session.sendMessages") {
+                    return Experimental(route.WireName, field)
+                }
+            }
             if let hit = FindRestricted(route.ParamRules, args, "", connection.Engine.Router, true) {
                 return Experimental(route.WireName, hit)
             }
@@ -108,7 +113,7 @@ internal shared class RequestAdmission {
         return FindRestricted(rule.Children, value, path, router, experimental)
     }
 
-    private func Experimental(method string, field string?) RequestErrorEnvelope {
+    internal func Experimental(method string, field string?) RequestErrorEnvelope {
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()

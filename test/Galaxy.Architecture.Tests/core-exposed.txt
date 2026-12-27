@@ -79,9 +79,13 @@ field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.FeatureFlagAvailab
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.FeatureFlagAvailability::On:Galaxy.Runtime.Core.FeatureFlagAvailability
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Posix:Galaxy.Runtime.Core.SessionPathStyle
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Windows:Galaxy.Runtime.Core.SessionPathStyle
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::Device:Galaxy.Runtime.Core.WorkspaceEntryKind
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::Directory:Galaxy.Runtime.Core.WorkspaceEntryKind
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::File:Galaxy.Runtime.Core.WorkspaceEntryKind
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::Link:Galaxy.Runtime.Core.WorkspaceEntryKind
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::Other:Galaxy.Runtime.Core.WorkspaceEntryKind
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::Pipe:Galaxy.Runtime.Core.WorkspaceEntryKind
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.WorkspaceEntryKind::Socket:Galaxy.Runtime.Core.WorkspaceEntryKind
 method Public Galaxy.Runtime.Core.Events.EnvelopeReadResult::get_Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::.ctor():Void
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::Classify([System.Text.Json]System.Text.Json.JsonElement, Int64):Galaxy.Runtime.Core.Events.RecordReadResult

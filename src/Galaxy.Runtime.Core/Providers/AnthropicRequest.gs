@@ -46,7 +46,7 @@ internal shared class AnthropicRequest {
 
     private func ValidateUnrepairedHistory(messages JsonElement, documents IReadOnlySet[string]?) {
         let turns = ConvertTurns(messages, documents)
-        PreserveSignedToolChunks(turns)
+        RestoreSignedResponseChunks(turns)
         if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
     }
 
@@ -86,6 +86,7 @@ internal shared class AnthropicRequest {
                 }
             }
         }
+        ApplyCacheBreakpoints(tools, system, turns, options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl)
 
         return Build(writer -> {
             writer.WriteStartObject()
@@ -95,6 +96,7 @@ internal shared class AnthropicRequest {
                 writer.WritePropertyName("system")
                 WriteBlocks(writer, system)
             }
+
             writer.WriteStartArray("messages")
             for turn in turns {
                 writer.WriteStartObject()
@@ -133,10 +135,126 @@ internal shared class AnthropicRequest {
         })
     }
 
+    private let cacheMarker JsonElement = JsonElement.Parse("{\"type\":\"ephemeral\"}")
+    private let longCacheMarker JsonElement = JsonElement.Parse("{\"type\":\"ephemeral\",\"ttl\":\"1h\"}")
+
+    private func ApplyCacheBreakpoints(tools List[ToolDefinition], system List[JsonElement],
+                                       turns List[AnthropicTurn], automatic bool) {
+        var remaining = 4
+        let marker = if UsesLongCache(tools, system, turns) { longCacheMarker } else { cacheMarker }
+        if tools.Count != 0 {
+            let last = tools.Count - 1
+            tools[last] = tools[last] with { CacheControl = ChooseMarker(tools[last].CacheControl, automatic, marker, ref remaining) }
+        }
+        if system.Count != 0 {
+            MarkBlock(system, 0, automatic, marker, ref remaining)
+            if system.Count > 1 { MarkBlock(system, system.Count - 1, automatic, marker, ref remaining) }
+        }
+        var latestTurn = -1
+        var latestBlock = -1
+        if automatic {
+            for var i = turns.Count - 1; i >= 0 && latestTurn < 0; i-- {
+                let turn = turns[i]
+                if turn.Role != MessageRole.User { continue }
+                let blocks = turn.Blocks
+                for var j = blocks.Count - 1; j >= 0; j-- {
+                    let block = blocks[j]
+                    let kind = ProjectionField.Text(block, "type")
+                    if kind is ("text" or "image" or "document" or "tool_result") &&
+                        ProjectionField.Flag(block, "cache_control") != false {
+                        latestTurn = i
+                        latestBlock = j
+                        MarkBlock(blocks, j, true, marker, ref remaining)
+                        break
+                    }
+                }
+            }
+        }
+        for var i = turns.Count - 1; i >= 0; i-- {
+            let blocks = turns[i].Blocks
+            for var j = blocks.Count - 1; j >= 0; j-- {
+                if i != latestTurn || j != latestBlock { MarkBlock(blocks, j, false, marker, ref remaining) }
+                BoundToolResultContent(blocks, j, marker, ref remaining)
+            }
+        }
+        for var i = system.Count - 2; i > 0; i-- { MarkBlock(system, i, false, marker, ref remaining) }
+        for var i = tools.Count - 2; i >= 0; i-- {
+            tools[i] = tools[i] with { CacheControl = ChooseMarker(tools[i].CacheControl, false, marker, ref remaining) }
+        }
+    }
+
+    private func UsesLongCache(tools List[ToolDefinition], system List[JsonElement], turns List[AnthropicTurn]) bool {
+        for tool in tools {
+            if tool.CacheControl is JsonElement marker && ProjectionField.Text(marker, "ttl") == "1h" { return true }
+        }
+        for block in system {
+            if IsLongCacheBlock(block) { return true }
+        }
+        for turn in turns {
+            for block in turn.Blocks {
+                if IsLongCacheBlock(block) { return true }
+                if ProjectionField.Text(block, "type") == "tool_result" {
+                    for part in ProjectionField.Items(block, "content") {
+                        if IsLongCacheBlock(part) { return true }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func IsLongCacheBlock(block JsonElement) bool ->
+        ProjectionField.Text(ProjectionField.Member(block, "cache_control"), "ttl") == "1h"
+
+    private func BoundToolResultContent(blocks List[JsonElement], index int32, marker JsonElement, ref remaining int32) {
+        let block = blocks[index]
+        if ProjectionField.Text(block, "type") != "tool_result" { return }
+        let content = ProjectionField.Member(block, "content")
+        if content.ValueKind != JsonValueKind.Array { return }
+        let parts = List[JsonElement](content.EnumerateArray())
+        for var i = parts.Count - 1; i >= 0; i-- { MarkBlock(parts, i, false, marker, ref remaining) }
+        let rendered = Build(writer -> WriteBlocks(writer, parts))
+        if rendered.GetRawText() != content.GetRawText() {
+            blocks[index] = ProviderRequestJson.RewriteMembers(block, []KeyValuePair[string, string?]{
+                KeyValuePair[string, string?]("content", rendered.GetRawText())
+            })
+        }
+    }
+
+    private func MarkBlock(blocks List[JsonElement], index int32, automatic bool, marker JsonElement, ref remaining int32) {
+        let block = blocks[index]
+        let previous = ProjectionField.Member(block, "cache_control")
+        let chosen = ChooseMarker(if previous.ValueKind == JsonValueKind.Undefined { nil } else { previous },
+            automatic, marker, ref remaining)
+        if chosen?.ValueKind == JsonValueKind.Object && chosen.Value.Equals(previous) { return }
+        if chosen == nil && previous.ValueKind == JsonValueKind.Undefined { return }
+        blocks[index] = ProviderRequestJson.RewriteMembers(block, []KeyValuePair[string, string?]{
+            KeyValuePair[string, string?]("cache_control", chosen?.GetRawText())
+        })
+    }
+
+    private func ChooseMarker(previous JsonElement?, automatic bool, marker JsonElement, ref remaining int32) JsonElement? {
+        if remaining == 0 || previous?.ValueKind == JsonValueKind.False { return nil }
+        if previous is JsonElement explicit && explicit.ValueKind == JsonValueKind.Object {
+            remaining--
+            let ttl = ProjectionField.Member(marker, "ttl")
+            let existing = ProjectionField.Member(explicit, "ttl")
+            if ttl.ValueKind == existing.ValueKind && (ttl.ValueKind == JsonValueKind.Undefined || existing.ValueEquals("1h")) {
+                return explicit
+            }
+            return ProviderRequestJson.RewriteMembers(explicit, []KeyValuePair[string, string?]{
+                KeyValuePair[string, string?]("ttl", if ttl.ValueKind == JsonValueKind.Undefined { nil } else { ttl.GetRawText() })
+            })
+        }
+        if !automatic { return nil }
+        remaining--
+        return marker
+    }
+
     private func ArrangeTurns(candidates List[AnthropicTurn], system List[JsonElement],
                               options ProviderWireOptions, manual bool, out manualThinking bool) List[AnthropicTurn] {
         let turns = List[AnthropicTurn]()
-        if manual { PreserveSignedToolChunks(candidates) }
+        RestoreSignedResponseChunks(candidates)
         manualThinking = manual && !LastAssistantToolUseLacksThinking(candidates)
         if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
         let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
@@ -278,7 +396,9 @@ internal shared class AnthropicRequest {
             let shape ToolShape = if kind == "custom" { CustomTool(name, description, nil) }
                 else { FunctionTool(name, description, if inputSchema.ValueKind == JsonValueKind.Object { inputSchema }
                     else { JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}") }, nil, nil) }
-            definitions.Add(ToolDefinition(shape, nil, nil, nil))
+            let marker = ProjectionField.Member(tool, "cache_control")
+            definitions.Add(ToolDefinition(shape, nil, nil,
+                if marker.ValueKind == JsonValueKind.Undefined { nil } else { marker }))
         }
         return definitions
     }
@@ -482,7 +602,7 @@ internal shared class AnthropicRequest {
         return true
     }
 
-    private func PreserveSignedToolChunks(turns List[AnthropicTurn]) {
+    private func RestoreSignedResponseChunks(turns List[AnthropicTurn]) {
         var start = 0
         while start < turns.Count {
             let first = turns[start]
@@ -492,30 +612,40 @@ internal shared class AnthropicRequest {
             }
             var end = start
             var signed = false
-            var results = false
-            var supported = true
-            let plain = List[int32]()
+            let siblings = List[AnthropicTurn]()
+            let results = List[AnthropicTurn]()
+            let pending = HashSet[ToolPairKey]()
             while end < turns.Count {
                 let current = turns[end]
-                if current.ToolResults && signed {
-                    // Pair repair may already have moved results ahead of a plain sibling.
-                    results = true
+                if current.ToolResults {
+                    // Pair repair may already have moved results ahead of a sibling.
+                    if !pending.Remove(current.ToolPairs!![0]) { break }
+                    results.Add(current)
                 } else if current.Role != MessageRole.Assistant ||
                     current.ApiCallId != first.ApiCallId || current.ProviderId != first.ProviderId { break }
-                else if !signed && HasSignedToolCall(current) { signed = true }
-                else if IsPlainAssistant(current) { plain.Add(end) }
-                else { supported = false }
+                else {
+                    siblings.Add(current)
+                    pending.UnionWith(current.ToolPairs!!)
+                    signed = signed || current.UnsignedBlocks != nil || current.RebuiltSignedToolTurn
+                }
                 end++
             }
-            if supported && results {
-                // Plain siblings stay in durable history, but on the wire they would
-                // rebuild the signed message or introduce an assistant prefill.
-                var i = plain.Count
-                while i > 0 {
-                    i--
-                    turns.RemoveAt(plain[i])
+            if signed && siblings.Count > 1 {
+                let blocks = List[JsonElement]()
+                let fallback = List[JsonElement]()
+                let pairs = List[ToolPairKey]()
+                var rebuilt = false
+                for sibling in siblings {
+                    blocks.AddRange(sibling.Blocks)
+                    fallback.AddRange(sibling.UnsignedBlocks ?? sibling.Blocks)
+                    pairs.AddRange(sibling.ToolPairs!!)
+                    rebuilt = rebuilt || sibling.RebuiltSignedToolTurn
                 }
-                end -= plain.Count
+                turns.RemoveRange(start, end - start)
+                turns.Insert(start, first with { Blocks = blocks, UnsignedBlocks = fallback, ToolPairs = pairs,
+                    RebuiltSignedToolTurn = rebuilt })
+                turns.InsertRange(start + 1, results)
+                end = start + 1 + results.Count
             }
             start = end
         }
@@ -663,7 +793,7 @@ internal shared class AnthropicRequest {
         })
 
     private func CopyMarker(writer Utf8JsonWriter, value JsonElement) {
-        if ProjectionField.Member(value, "cache_control").ValueKind == JsonValueKind.Object {
+        if ProjectionField.Member(value, "cache_control").ValueKind is (JsonValueKind.Object or JsonValueKind.False) {
             Copy(writer, value, "cache_control")
         }
     }

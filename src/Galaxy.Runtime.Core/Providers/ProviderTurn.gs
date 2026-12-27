@@ -28,7 +28,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
                                                 FetchCancellation.Registration?, ModelDispatchState?,
                                                 Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil,
-                                      dispatchState ModelDispatchState? = nil) {
+                                      dispatchState ModelDispatchState? = nil, projectedTools JsonElement = default(JsonElement)) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -37,6 +37,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal prop WireBody ReadOnlyMemory[uint8] -> body.AsMemory()
     internal prop BodyLength int32 -> body.Length
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
+    internal let ProjectedTools JsonElement = projectedTools
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
@@ -167,7 +168,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)
-        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem, dispatchState)
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
+            dispatchState, ProjectionField.Member(wire, "tools"))
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
@@ -189,7 +191,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             RequestToolOptions.ValidateModel(Model, provider.Configuration.Type)
             RequestToolOptions.ValidateOffers(forcedChoice, tools, Route.ClientKind)
         }
-        let filteredTools = if allowedTools != nil { tools } else { nil }
+        let filteredTools = if tools == nil { Array.Empty[JsonElement]() }
+            else if allowedTools != nil || tools.Count == 0 { tools } else { nil }
         observe?.Invoke(ModelRequestStep.CompletionOptions)
         let request = ChatRequestOptions.Prepare(canonicalRequest, Route.ClientKind == ClientKind.Chat,
             MaxOutputTokens, filteredTools, Model.WireModel, turnOptions)

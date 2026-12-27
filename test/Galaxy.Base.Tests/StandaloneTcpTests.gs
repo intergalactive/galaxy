@@ -225,17 +225,16 @@ public class StandaloneTcpTests {
     public async func Connection129IsClosedWithoutBytes() Task {
         using let dir = TestTempDirectory("tcp-cap")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0"},
-            observe: true, connectionToken: nil, useManualClock: false)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0"}, connectionToken: nil)
         let port = await ReadyAsync(tcp)
-        await tcp.ExpectStageAsync("tcp-ready")
         let clients = List[TcpPeer]()
         try {
             for var i = 0; i < 128; i++ {
-                clients.Add(await TcpPeer.ConnectAsync(port, tcp.Watchdog))
-                await tcp.ExpectStageAsync("tcp-opened")
+                let peer = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+                clients.Add(peer)
+                // Confirm admission on this socket, not on the shared test observer stream.
+                await AssertPongAsync(peer, 1)
             }
-            await AssertPongAsync(clients[127], 1)
             using let extra = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
             await extra.AssertNoBytesAsync()
             await AssertShutdownAsync(clients[0])

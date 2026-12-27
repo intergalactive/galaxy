@@ -97,7 +97,12 @@ if [ "$RUNNER_MODE" = "native" ]; then
   dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
 
   phase test
-  echo "==> Running dotnet test Galaxy.slnx (Release)"
+  test_workers=1
+  if [ "$TARGET_RID" = "linux-arm64" ] && cores="$(nproc 2>/dev/null)" \
+      && [[ "$cores" =~ ^[0-9]+$ ]] && [ "$cores" -ge 4 ]; then
+    test_workers=2
+  fi
+  echo "==> Running dotnet test Galaxy.slnx (Release; ${test_workers} MSBuild test worker(s))"
   test_filter=()
   case "${CI_CLEAN_BUILD_TIER:-full}" in
     full) ;;
@@ -116,7 +121,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   GalaxyGitCommit="$COMMIT_SHA" \
   GALAXY_EXPECTED_CI_RUN_ID="$CI_RUN_ID" \
   GALAXY_EXPECTED_VERSION="$EFFECTIVE_VERSION" \
-  dotnet test Galaxy.slnx -c Release --no-build -m:1 \
+  dotnet test Galaxy.slnx -c Release --no-build "-m:$test_workers" \
     ${test_filter[@]+"${test_filter[@]}"} \
     --blame-hang-timeout 10m --blame-hang-dump-type none \
     --logger "trx;LogFileName=results-${TARGET_RID}.trx" \

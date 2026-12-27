@@ -78,7 +78,82 @@ internal shared class RecordingReader {
         let response = if let value = Optional(fields, "responseFormat") { ReadResponseFormat(value) } else { nil }
         let error = if let value = Optional(fields, "error") { ReadError(value) } else { nil }
         let hold = OptionalBoolean(fields, "hold")
-        return Conversation(ReadArray(Required(fields, "messages", node), ReadMessage), response, error, hold)
+        return Conversation(ReadMessages(Required(fields, "messages", node)), response, error, hold)
+    }
+
+    private func ReadMessages(node YamlNode) ImmutableArray[RecordedMessage] {
+        guard let items = node.Sequence else { throw Invalid(node, "expected an array") }
+        let messages = ImmutableArray.CreateBuilder[RecordedMessage](items.Count)
+        let origins = HashSet[RelocatedImageOrigin]()
+        let callIds = List[string]()
+        let resultIds = List[string]()
+        let imageCounts = List[int32?]()
+        var sourceOrder ([]int32)? = nil
+        var previousWasTool = false
+        for item in items {
+            let message = ReadMessage(item)
+            let isTool = message.Role == RecordedRole.Tool
+            if isTool {
+                if !previousWasTool {
+                    resultIds.Clear()
+                    imageCounts.Clear()
+                    sourceOrder = nil
+                    origins.Clear()
+                }
+                resultIds.Add(message.ToolCallId ?? "")
+                imageCounts.Add(message.SourceImageCount)
+            } else if let origin = message.RelocatedImage {
+                if origin.ResultIndex >= resultIds.Count {
+                    throw Invalid(item, "'relocatedImage.resultIndex' has no source in the preceding tool group")
+                }
+                let order = sourceOrder ?? OrderSourceResults(callIds, resultIds)
+                sourceOrder = order
+                guard let count = imageCounts[order[origin.ResultIndex]] else {
+                    throw Invalid(item, "'relocatedImage' source result is missing 'sourceImageCount'")
+                }
+                if origin.ImageIndex >= count {
+                    throw Invalid(item, "'relocatedImage.imageIndex' is outside the source result's image count")
+                }
+                if !origins.Add(origin) { throw Invalid(item, "duplicate 'relocatedImage' origin") }
+            } else {
+                resultIds.Clear()
+                if message.Role == RecordedRole.Assistant {
+                    callIds.Clear()
+                    for call in message.ToolCalls { callIds.Add(call.Id) }
+                }
+            }
+            previousWasTool = isTool
+            messages.Add(message)
+        }
+        return messages.MoveToImmutable()
+    }
+
+    // This order is only for provenance. Format-1 tool text keeps its legacy ordering.
+    private func OrderSourceResults(calls List[string], results List[string]) []int32 {
+        let ranks = Dictionary[string, Queue[int32]](StringComparer.Ordinal)
+        for i in 0 ... calls.Count {
+            let id = calls[i]
+            let queue = if ranks.TryGetValue(id, out let existing) { existing } else {
+                let added = Queue[int32]()
+                ranks.Add(id, added)
+                added
+            }
+            queue.Enqueue(i)
+        }
+        let sorted = List[(int32, int32)](results.Count)
+        for i in 0 ... results.Count {
+            let rank = if ranks.TryGetValue(results[i], out let queue) && queue.TryDequeue(out let next) {
+                next
+            } else { int32.MaxValue }
+            sorted.Add((rank, i))
+        }
+        sorted.Sort((a, b) -> {
+            let difference = a.Item1.CompareTo(b.Item1)
+            return if difference != 0 { difference } else { a.Item2.CompareTo(b.Item2) }
+        })
+        let positions = [results.Count]int32
+        for i in 0 ... sorted.Count { positions[i] = sorted[i].Item2 }
+        return positions
     }
 
     private func ReadMessage(node YamlNode) RecordedMessage {
@@ -102,14 +177,32 @@ internal shared class RecordingReader {
         let usage = if let value = Optional(fields, "usage") { ReadUsage(value) } else { nil }
         let stamps = if let value = Optional(fields, "stamps") { ReadStamps(value) } else { nil }
         let content = if let value = Get(fields, "content") { Text(value) } else { "" }
-        let relocatedToolImage = role == RecordedRole.User && OptionalBoolean(fields, "relocatedToolImage")
+        let relocatedImage = if let value = Get(fields, "relocatedImage") {
+            if role != RecordedRole.User { throw Invalid(value, "'relocatedImage' requires a user message") }
+            let origin = Fields(value)
+            RelocatedImageOrigin(NonnegativeIndex(Required(origin, "resultIndex", value), "relocatedImage.resultIndex"),
+                NonnegativeIndex(Required(origin, "imageIndex", value), "relocatedImage.imageIndex"))
+        } else { nil }
+        let sourceImageCount = if let value = Get(fields, "sourceImageCount") {
+            if role != RecordedRole.Tool { throw Invalid(value, "'sourceImageCount' requires a tool message") }
+            NonnegativeIndex(value, "sourceImageCount")
+        } else { nil }
         var toolInterrupted bool? = nil
         if role == RecordedRole.Tool && Get(fields, "toolInterrupted") is YamlNode value {
             toolInterrupted = Boolean(value)
         }
         return RecordedMessage(role, content, ReadArray(Get(fields, "toolCalls"), ReadToolCall),
             OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps,
-            relocatedToolImage, toolInterrupted)
+            relocatedImage, toolInterrupted, sourceImageCount)
+    }
+
+    private func NonnegativeIndex(node YamlNode, key string) int32 {
+        if node.ScalarKind == YamlScalarKind.Integer &&
+           int32.TryParse(node.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let index) &&
+           index >= 0 {
+            return index
+        }
+        throw Invalid(node, "'$key' must be a nonnegative integer in range")
     }
 
     private func ReadToolCall(node YamlNode) RecordedToolCall {

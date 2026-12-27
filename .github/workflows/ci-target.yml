@@ -49,9 +49,9 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
+    timeout-minutes: 45
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ fromJSON(inputs.target).rid == 'linux-arm64' && 35 || 45 }}
+      CI_JOB_TIMEOUT_MINUTES: 45
       CI_METRICS: "1"
       CI_CLEAN_BUILD_TIER: ${{ ((github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced') || (inputs.validation_mode == 'pilot' && fromJSON(inputs.target).rid != 'osx-arm64')) && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
       EXPECTED_SHA: ${{ inputs.validation_sha || github.sha }}

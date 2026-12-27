@@ -1,0 +1,24 @@
+{
+  "testCoverage": {
+    "03-U019": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptPublishesOrderedAssistantChunksAndResolvesToolsBeforeDispatch"
+    ],
+    "03-U042": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptPublishesOrderedAssistantChunksAndResolvesToolsBeforeDispatch"
+    ],
+    "05a-U017": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicChecksCanonicalKindAndFinalChoiceSyntax",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptPublishesOrderedAssistantChunksAndResolvesToolsBeforeDispatch",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UnavailableForcedToolFailsBeforeOmission"
+    ],
+    "05a-U020": [
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.FilteredFallbackFollowsSignedThinkingInNativeReplay",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.MissingNamesBeforeTruncationSurviveDurableChunks",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptPublishesOrderedAssistantChunksAndResolvesToolsBeforeDispatch",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.FinalizedMissingToolIdFailsBeforeAppendOrDispatch"
+    ],
+    "05b-U013": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UsageFollowsDeltasAndRequiresAResponseBody"
+    ]
+  }
+}

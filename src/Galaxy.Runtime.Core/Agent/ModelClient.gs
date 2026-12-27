@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Network
 import Galaxy.Base.Tokens
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
@@ -21,7 +22,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        BoundModel ModelIdentity? = nil, ModelTurn ModelTurnScope? = nil,
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
                                        Origin ModelCallOrigin? = nil, UserInitiated bool = true,
-                                       UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil) {
+                                       UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil,
+                                       StreamProgress RunStreamProgress? = nil, Streaming AttemptStreaming? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -72,6 +74,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if bound != nil && bound != turn.Model {
                 throw ProviderHttpConfigurationException("The provider turn does not match the run's bound model.")
             }
+            PreRequestPipeline.Run(hooks?.ObserveStage)
             observe?.Invoke(ModelRequestStep.PrepareHistory)
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
                 context.PreparedPrompt)
@@ -123,15 +126,35 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                              token CancellationToken) Task[ModelAttemptResult] {
         let observation = ModelUsageObservation(turn, attempt, context, onChunk)
         var result ModelAttemptResult? = nil
+        var dispatchFailed = true
         try {
             let pending = SendAsync(turn, attempt, count, context, observation, token)
             let received = await pending.ConfigureAwait(false)
             result = received
+            dispatchFailed = received.Response == nil
             return received
         } finally {
+            await FinalizeDispatchAsync(context, observation, result, dispatchFailed).ConfigureAwait(false)
+        }
+    }
+
+    private async func FinalizeDispatchAsync(context TurnAttemptContext, observation ModelUsageObservation,
+                                             result ModelAttemptResult?, preserveFailure bool) Task {
+        try {
+            if let streaming = context.Streaming {
+                await streaming.CompleteAsync().ConfigureAwait(false)
+            }
+        } catch (Exception) {
+            // Delivery must not replace a dispatch failure already in flight.
+            if !preserveFailure { rethrow }
+        } finally {
             if let writer = context.UsageWriter {
-                let delivery = writer.PublishUsageAsync(() -> observation.Build(result))
-                await delivery.ConfigureAwait(false)
+                try {
+                    let delivery = writer.PublishUsageAsync(() -> observation.Build(result))
+                    await delivery.ConfigureAwait(false)
+                } catch (Exception) {
+                    if !preserveFailure { rethrow }
+                }
             }
         }
     }
@@ -139,8 +162,15 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     private async func SendAsync(turn ProviderTurn, attempt ProviderAttempt, count TokenCount, context TurnAttemptContext,
                                 observation ModelUsageObservation, httpToken CancellationToken) Task[ModelAttemptResult] {
         CheckBeforeDispatch(context, httpToken)
-        hooks?.Observe?.Invoke(ModelRequestStep.Dispatch)
         hooks?.Guard?.Invoke(attempt.CanonicalBody, attempt.BodyLength)
+        CheckBeforeDispatch(context, httpToken)
+        let model = turn.Model.SelectionId
+        if context.UsageWriter is SessionEventCore.RunWriter writer && writer.ToolsChanged(model, attempt.ProjectedTools) {
+            let builder = SessionToolsUpdatedEventBuilder(model)
+            let pending = writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), true, context.Origin?.AgentId))
+            await pending.ConfigureAwait(false)
+        }
+        hooks?.Observe?.Invoke(ModelRequestStep.Dispatch)
         CheckBeforeDispatch(context, httpToken)
         let pendingResponse = if let dispatch = hooks?.Dispatch {
             // Starting the hook ends preparation, but does not establish a provider write.
@@ -181,14 +211,12 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     private async func ReadAnthropicAsync(turn ProviderTurn, attempt ProviderAttempt, response ProviderHttpResponse,
                                          context TurnAttemptContext, observation ModelUsageObservation,
                                          token CancellationToken) Task[ModelAttemptResult] {
-        using let parser = SseParser()
-        let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction)
+        let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction,
+            attempt.ProjectedTools)
         observation.Anthropic = reducer
-        let onChunk Func[StreamingChunk, ValueTask] = observation.ForwardChunk
-        let pending = response.ReadWireAsync(parser, frame -> PublishChunksAsync(reducer, frame, onChunk), token,
-            () -> reducer.IsStopped)
-        let wire = await pending.ConfigureAwait(false)
-        if let error = wire.Error { return ApiFailure(error, turn, attempt, context, response) }
+        let chunks = AnthropicChunks(response, reducer)
+        await ReadChunksAsync(chunks, observation, token).ConfigureAwait(false)
+        if let error = chunks.Error { return ApiFailure(error, turn, attempt, context, response) }
         token.ThrowIfCancellationRequested()
         if !reducer.IsStopped {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream",
@@ -203,47 +231,44 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         internal func CompleteResponse(completion AnthropicStreamResult, context TurnAttemptContext,
                                        callId string) ModelAttemptResult {
             let processed = CompletionPostProcessing.ResolveResponse(completion)
+            let choice = processed.Completion.Choices[0]
+            if let calls = choice.Message.ToolCalls {
+                for call in calls {
+                    if string.IsNullOrEmpty(call.Id) { throw MissingToolCallIdException() }
+                }
+            }
+            let empty = CompletionPostProcessing.IsEmpty(choice)
             let ids = ImmutableArray.CreateBuilder[string]()
             for call in processed.RunnableTools { ids.Add(call.Id) }
-            let outcome AttemptOutcome = if ids.Count != 0 {
+            let toolsReady = ids.Count != 0 || processed.ToolFailures.Count != 0
+            let outcome AttemptOutcome = if !empty && toolsReady {
                 AttemptOutcome.ToolCallsReady(nil, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
-            } else if processed.ToolFailures.Count != 0 { AttemptOutcome.ContinuationAdded(nil) }
-            else { AttemptOutcome.ResponseEmitted(nil) }
+            } else { AttemptOutcome.ResponseEmitted(nil) }
             let events = AnthropicResponse.AssistantEvents(completion, processed, context.TurnId,
-                context.Origin?.InteractionId, callId)
+                context.Origin?.InteractionId, callId, context.Streaming)
             let result = ModelCompletionResult(processed.Completion, events, processed.RunnableTools, processed.ToolFailures)
             return ModelAttemptResult(outcome, context.Continuation, result.Completion.ProviderReportedUsage, Response: result)
         }
     }
 
-    private async func PublishChunksAsync(reducer AnthropicStreamReducer, frame SseEvent,
-                                         onChunk Func[StreamingChunk, ValueTask]) ValueTask {
-        let chunks = ReduceFrame(reducer, frame)
-        for chunk in chunks {
-            let delivery = onChunk(chunk)
-            await delivery.ConfigureAwait(false)
-        }
-    }
-
-    private func ReduceFrame(reducer AnthropicStreamReducer, frame SseEvent) IReadOnlyList[StreamingChunk] {
-        try { return reducer.Push(frame) }
-        catch (error Exception) when (IsInvalidProviderData(error)) {
-            throw InvalidProviderStreamException()
+    private async func ReadChunksAsync(chunks IAsyncEnumerable[StreamingChunk], observation ModelUsageObservation,
+                                      token CancellationToken) Task {
+        let source = chunks.GetAsyncEnumerator(token)
+        try {
+            while await source.MoveNextAsync().ConfigureAwait(false) {
+                await observation.ForwardChunk(source.Current).ConfigureAwait(false)
+            }
+        } finally {
+            await source.DisposeAsync().ConfigureAwait(false)
         }
     }
 
     private func FinishResponse(reducer AnthropicStreamReducer) AnthropicStreamResult {
         try { return reducer.Finish() }
-        catch (error Exception) when (IsInvalidProviderData(error)) {
+        catch (error Exception) when (AnthropicChunks.IsInvalidProviderStreamData(error)) {
             throw InvalidProviderStreamException()
         }
     }
-
-    private func IsInvalidProviderData(error Exception) bool ->
-        error is not MissingToolCallIdException && (error is JsonException || error is InvalidOperationException ||
-            error is FormatException || error is KeyNotFoundException)
-
-    private sealed class InvalidProviderStreamException : Exception("Anthropic stream returned an invalid event.") {}
 
     private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                             response ProviderHttpResponse,

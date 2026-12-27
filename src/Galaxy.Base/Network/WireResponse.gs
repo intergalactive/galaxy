@@ -10,6 +10,7 @@ import System.Net.Http.Headers
 import System.Net.Sockets
 import System.Threading
 import System.Text.Json
+import System.Text.RegularExpressions
 
 public sealed class ResponseMetadata {
     public let Headers IReadOnlyDictionary[string, string]
@@ -64,6 +65,8 @@ public sealed class WireError {
     public let TopLevelMessage string?
     public let DetailsCode string?
     internal let EmbeddedMessage string?
+    internal let RawStructuredMessage string?
+    internal let RawTopLevelMessage string?
     internal let UnstructuredBody string?
     internal prop EnvelopeMessage string? -> if let envelope = Error { Field(envelope, "message") } else { nil }
 
@@ -92,23 +95,25 @@ public sealed class WireError {
         Param = nested.Param ?? Field(root, "param") ?? recovered.Param ?? Field(embedded.Body, "param")
         Type = nested.Type ?? recovered.Type ?? Field(embedded.Body, "type") ?? Field(root, "type")
         DetailsCode = nested.DetailsCode ?? recovered.DetailsCode
-        StructuredMessage = nested.Message
-        TopLevelMessage = ExtractMessage(Field(root, "message"))
-        EmbeddedMessage = recovered.Message ?? ExtractMessage(Field(embedded.Body, "message"))
-        let detail = StructuredMessage ?? TopLevelMessage
-        let prefix = Status?.ToString(CultureInfo.InvariantCulture)
+        RawStructuredMessage = nested.Message
+        RawTopLevelMessage = Field(root, "message")
+        StructuredMessage = nested.DisplayMessage
+        TopLevelMessage = ExtractMessage(RawTopLevelMessage)
+        EmbeddedMessage = recovered.Message ?? Field(embedded.Body, "message")
         UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Body.ValueKind == JsonValueKind.Undefined {
             body
         } else { nil }
-        let message = if Category == "user_abort" { InterfaceStrings.Format(StringKeys.S05_006) }
-            else if string.IsNullOrWhiteSpace(detail) {
-                if prefix == nil { InterfaceStrings.Format(StringKeys.S06_087, 1) }
+        Message = Display(StructuredMessage ?? TopLevelMessage)
+    }
+
+    internal func Display(detail string?) string {
+        if Category == "user_abort" { return InterfaceStrings.Format(StringKeys.S05_006) }
+        let prefix = Status?.ToString(CultureInfo.InvariantCulture)
+        if string.IsNullOrWhiteSpace(detail) {
+            return if prefix == nil { InterfaceStrings.Format(StringKeys.S06_087, 1) }
                 else { InterfaceStrings.Format(StringKeys.S06_087, []StringSlot{StringSlot("status", prefix)}) }
-            } else if prefix == nil { detail } else { "$prefix $detail" }
-        let suffix = "(Request ID: $RequestId)"
-        Message = if Category == "user_abort" || RequestId == nil || message.IndexOf(suffix, StringComparison.Ordinal) >= 0 {
-            message
-        } else { "$message $suffix" }
+        }
+        return if prefix == nil { detail } else { "$prefix $detail" }
     }
 
     shared {
@@ -125,10 +130,18 @@ public sealed class WireError {
             default: if status.Value >= 500 { "internal_server" } else { "other" }
         }
     }
+
+    private let statusLine Regex = Regex("\\bHTTP(?:/[0-9.]+)?[ \\t]+(?<status>[1-5][0-9]{2})\\b|^(?<status>[1-5][0-9]{2})(?:[: \\t]|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let httpVersion Regex = Regex("\\bHTTP/[0-9]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let headerName Regex = Regex("^[!#$%&'*+.^_`|~a-z0-9-]+[ \\t]*:",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     }
 
     private func ReadEnvelopes(root JsonElement) EnvelopeFields {
         var message string? = nil
+        var display string? = nil
         var code string? = nil
         var param string? = nil
         var kind string? = nil
@@ -136,14 +149,16 @@ public sealed class WireError {
         var current = Member(root, "error")
         for depth in 0 ... 4 {
             if current.ValueKind != JsonValueKind.Object { break }
-            message = ExtractMessage(Field(current, "message")) ?? message
+            let field = Field(current, "message")
+            message = field ?? message
+            display = ExtractMessage(field) ?? display
             code = Field(current, "code") ?? code
             param = Field(current, "param") ?? param
             kind = Field(current, "type") ?? kind
             details = Field(Member(current, "details"), "error_code") ?? details
             current = Member(current, "error")
         }
-        return EnvelopeFields(message, code, param, kind, details)
+        return EnvelopeFields(message, display, code, param, kind, details)
     }
 
     private func FindEmbedded(root JsonElement, body string?) EmbeddedError {
@@ -159,49 +174,26 @@ public sealed class WireError {
 
     private func Embedded(message string?) EmbeddedError {
         if message == nil || message.Length > 16 * 1024 { return default(EmbeddedError) }
-        let remainder = WrappedRemainder(message.TrimStart())
-        if remainder == nil || remainder.StartsWith("\"", StringComparison.Ordinal) || remainder.StartsWith("[", StringComparison.Ordinal) {
-            return default(EmbeddedError)
-        }
-        let start = ContainerStart(message)
+        let start = message.AsSpan().IndexOfAny('{', '[', '"')
         if start < 0 || message[start] != '{' { return default(EmbeddedError) }
+        let prefix = message.Substring(0, start).Trim()
+        let line = statusLine.Match(prefix)
+        if !line.Success && !prefix.EndsWith(':') { return default(EmbeddedError) }
         let json = Parse(message.Substring(start), 16)
-        if json.ValueKind != JsonValueKind.Object { return default(EmbeddedError) }
-        let prefix = message.Substring(0, start).Trim().TrimEnd(':').TrimEnd()
-        let code = if prefix.StartsWith("HTTP ", StringComparison.OrdinalIgnoreCase) { prefix.Substring(5).TrimStart() } else { prefix }
-        let status = if code.Length == 3 && int32.TryParse(code, NumberStyles.None, CultureInfo.InvariantCulture, out let value) &&
-            value >= 100 && value <= 599 { value } else { nil }
+        let status = if line.Success && int32.TryParse(line.Groups["status"].Value, NumberStyles.None,
+            CultureInfo.InvariantCulture, out let value) { value } else { nil }
         return EmbeddedError(status, json)
     }
 
     private func ExtractMessage(message string?) string? {
-        if message == nil || ContainerStart(message) >= 0 { return nil }
-        let remainder = WrappedRemainder(message.TrimStart())
-        return if remainder == nil || IsSerializedValue(remainder) { nil } else { message }
-    }
-
-    private func WrappedRemainder(text string) string? {
-        var remainder = text
-        for depth in 0 ... 4 {
-            if IsSerializedValue(remainder) { return remainder }
-            guard let body = AfterWrapper(remainder) else { return remainder }
-            remainder = body.TrimStart()
+        if string.IsNullOrWhiteSpace(message) || message.AsSpan().IndexOfAny("{}[]\\".AsSpan()) >= 0 { return nil }
+        for c in message {
+            if char.IsControl(c) || c is ('\u2028' or '\u2029') { return nil }
         }
-        return nil
-    }
-
-    private func AfterWrapper(text string) string? {
-        let statusOffset = if text.StartsWith("HTTP ", StringComparison.OrdinalIgnoreCase) { 5 } else { 0 }
-        let end = statusOffset + 3
-        if text.Length > end && char.IsAsciiDigit(text[statusOffset]) && char.IsAsciiDigit(text[statusOffset + 1]) &&
-            char.IsAsciiDigit(text[statusOffset + 2]) && (text[end] == ':' || char.IsWhiteSpace(text[end])) {
-            let afterStatus = text.Substring(end).TrimStart()
-            if afterStatus.StartsWith(":", StringComparison.Ordinal) { return afterStatus.Substring(1) }
-            return afterStatus
-        }
-        let colon = text.IndexOf(':')
-        return if colon < 0 || text.AsSpan(0, colon).IndexOfAny('"', '{', '[') >= 0 ||
-            text.AsSpan(colon).StartsWith("://".AsSpan(), StringComparison.Ordinal) { nil } else { text.Substring(colon + 1) }
+        let text = message.Trim()
+        if headerName.IsMatch(text) && !text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) { return nil }
+        return if httpVersion.IsMatch(text) || statusLine.IsMatch(text) || IsSerializedValue(text) { nil } else { text }
     }
 
     private func IsSerializedValue(text string) bool {
@@ -213,34 +205,6 @@ public sealed class WireError {
             using let _ = JsonDocument.Parse(text)
             return true
         } catch (JsonException) { return false }
-    }
-
-    private func ContainerStart(text string) int32 {
-        var offset = 0
-        while offset < text.Length {
-            let match = text.AsSpan(offset).IndexOfAny('{', '[')
-            if match < 0 { break }
-            let start = offset + match
-            if text[start] == '{' { return start }
-            let end = text.IndexOf(']', start + 1)
-            // Field paths such as messages[1].role and IPv6 URL hosts are not JSON arrays.
-            if end <= start + 1 || !(IsIndexedField(text, start, end) ||
-                (start >= 3 && text.AsSpan(start - 3, 3).SequenceEqual("://".AsSpan()) &&
-                 Uri.CheckHostName(text.Substring(start, end - start + 1)) == UriHostNameType.IPv6)) {
-                return start
-            }
-            offset = end + 1
-        }
-        return -1
-    }
-
-    private func IsIndexedField(text string, start int32, end int32) bool {
-        if start == 0 || end + 2 >= text.Length || !char.IsAsciiLetterOrDigit(text[start - 1]) ||
-            text[end + 1] != '.' || !char.IsAsciiLetter(text[end + 2]) { return false }
-        for i in start + 1 ... end {
-            if !char.IsAsciiDigit(text[i]) { return false }
-        }
-        return true
     }
 
     private func Parse(text string?, maxDepth int32 = 0) JsonElement {
@@ -272,7 +236,8 @@ public sealed class WireError {
     }
 
     private data struct EmbeddedError(Status int32?, Body JsonElement)
-    private data struct EnvelopeFields(Message string?, Code string?, Param string?, Type string?, DetailsCode string?)
+    private data struct EnvelopeFields(Message string?, DisplayMessage string?, Code string?, Param string?, Type string?,
+                                       DetailsCode string?)
 }
 
 public enum TransportFailureKind { Configuration, Timeout, Connection, Cancelled, TlsVersionUnsupported }

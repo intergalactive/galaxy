@@ -18,8 +18,11 @@
   diagnostic field; map the rest to `other`. User-facing rewrites use the
   configured base URL without userinfo or query parameters. Collect endpoint
   secrets from each followed URL in an attempt-local sanitizer, never in the
-  shared redactor. Mask them in error text before extracting any links. Show
-  a redacted plain-text message or a status-only fallback, never a raw body.
+  shared redactor. Match both sets of credentials against the original text
+  and render their union once, omitting URL userinfo, queries, and fragments
+  before extracting billing links. Only structured plain-text messages can
+  reach users; serialized bodies, HTTP status lines and headers get a
+  status-only fallback. Request IDs remain separate from error messages.
 - Carry the retry veto into the existing retry policy. Preserve the separate
   inline-system recovery and do not change rate-limit scheduling.
 - Translate the network gate's typed offline refusal into a terminal

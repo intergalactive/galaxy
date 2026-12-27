@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Network
+import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import System
@@ -25,12 +26,14 @@ internal shared class ProviderErrors {
         let diagnostic = signal ?? "other"
         let code = signal ?? error.Code ?? error.Type
         let anthropicCreditMessage = provider == ProviderKind.Anthropic && status == 400 &&
-            (HasAnthropicCreditMessage(error.StructuredMessage) || HasAnthropicCreditMessage(error.TopLevelMessage) ||
+            (HasAnthropicCreditMessage(error.RawStructuredMessage) || HasAnthropicCreditMessage(error.StructuredMessage) ||
+                HasAnthropicCreditMessage(error.RawTopLevelMessage) ||
                 HasAnthropicCreditMessage(error.EmbeddedMessage) || HasAnthropicCreditMessage(error.UnstructuredBody))
+        let publish = sanitize ?? ((text string) -> ProviderErrorSanitizer().Redact(text, RedactionFilter(TimeProvider.System)))
         if status == 402 || anthropicCreditMessage || (status == 429 &&
             (IsOpenAiCredit(signal) || (signal == "enforced_spend_limit_reached" && !hasRetryHint))) {
             let detail = error.StructuredMessage ?? error.TopLevelMessage
-            let message = if detail == nil { InterfaceStrings.Format(StringKeys.SX_020) } else { sanitize?.Invoke(detail) ?? detail }
+            let message = if detail == nil { InterfaceStrings.Format(StringKeys.SX_020) } else { publish(detail) }
             let url = urlPattern.Match(message)
             return ProviderFailure("out_of_credits", message, status, code, diagnostic,
                 if url.Success { url.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') } else { nil }, NeverRetry: true)
@@ -44,10 +47,11 @@ internal shared class ProviderErrors {
             let url = DisplayUrl(Uri(baseUrl))
             if string.IsNullOrWhiteSpace(wireModel) { At(5, url) }
             else { InterfaceStrings.Format(StringKeys.S06_088, 4, []StringSlot{StringSlot("model", wireModel), StringSlot("url", url)}) }
-        } else { PassThrough(sanitize?.Invoke(error.Message) ?? error.Message) }
+        } else { PassThrough(Display(error, publish)) }
         if IsContentPolicy(signal) {
             return ProviderFailure("content_policy", message, status, code, diagnostic, NeverRetry: true)
         }
+
         if status == 429 || (status == 529 && signal == "overloaded_error") ||
             (status == 503 && signal == "server_is_overloaded") {
             let seconds = RetryDelay.ReadRetryAfterSeconds(retryAfter, clock)
@@ -59,6 +63,11 @@ internal shared class ProviderErrors {
         }
         return ProviderFailure(if status == 400 { "bad_request" } else { error.Category },
             message, status, code, diagnostic, NeverRetry: status == 400)
+    }
+
+    internal func Display(error WireError, sanitize Func[string, string]) string {
+        let detail = error.StructuredMessage ?? error.TopLevelMessage
+        return error.Display(if detail == nil { nil } else { sanitize(detail) })
     }
 
     internal func Offline(target string, model string) ProviderFailure ->

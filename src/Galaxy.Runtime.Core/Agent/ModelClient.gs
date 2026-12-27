@@ -212,20 +212,28 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                             response ProviderHttpResponse,
                             placement ([]int32)? = nil) ModelAttemptResult {
-        let sanitize Func[string, string] = text -> turn.ErrorRedaction.RedactLogText(response.SanitizeError(text))
+        let sanitize Func[string, string] = text -> response.SanitizeError(text, turn.ErrorRedaction)
         let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System,
             sanitize)
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         if let effectiveStatus = failure.Status { fields.Add("status", JsonElement.Parse(effectiveStatus.ToString(CultureInfo.InvariantCulture))) }
-        fields.Add("message", EventEmissionFields.StringValue(sanitize(error.Message)))
+        fields.Add("message", EventEmissionFields.StringValue(ProviderErrors.Display(error, sanitize)))
         if let code = failure.Code { fields.Add("code", EventEmissionFields.StringValue(code)) }
         if let details = error.Error { fields.Add("error", details) }
         let payload = EventEmissionFields.Payload(fields)
-        let requestId = error.RequestId ?? attempt.Metadata.RequestId
+        let requestId = SafeRequestId(error.RequestId ?? attempt.Metadata.RequestId)
         return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload, nil, nil, false, false, false,
-            sanitize(requestId), failure.Message, wire: error, rejectedInlineIndices: placement,
+            if requestId == nil { nil } else { sanitize(requestId) }, failure.Message, wire: error, rejectedInlineIndices: placement,
             providerFailure: failure, responseStatus: response.Status),
             context.Continuation)
+    }
+
+    private func SafeRequestId(value string?) string? {
+        if string.IsNullOrEmpty(value) || value.Length > 128 { return nil }
+        for c in value {
+            if !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_' && c != '.' { return nil }
+        }
+        return value
     }
 
     private func NetworkFailure(context TurnAttemptContext, turn ProviderTurn?, error Exception, fallback string) ModelAttemptResult ->

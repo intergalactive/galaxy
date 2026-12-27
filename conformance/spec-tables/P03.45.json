@@ -1,0 +1,14 @@
+{
+  "testCoverage": {
+    "03-U023": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UsageFollowsDeltasAndRequiresAResponseBody"
+    ],
+    "06-4-U015": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InteractionHeaderIsRuntimeOwnedAndCopilotOnly",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UsageFollowsDeltasAndRequiresAResponseBody"
+    ],
+    "06-4-U027": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.UsageFollowsDeltasAndRequiresAResponseBody"
+    ]
+  }
+}

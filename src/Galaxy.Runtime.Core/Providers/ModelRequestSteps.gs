@@ -20,6 +20,7 @@ internal data class ModelCallOrigin(SessionId string, AgentId string?, Interacti
 
 internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
     internal var PreparingToDispatch bool
+    internal var OutputObserved bool
 
     // The transport token is notified asynchronously; check the sources before opening HTTP.
     internal prop Source TurnCancellationSource ->

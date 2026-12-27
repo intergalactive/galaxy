@@ -65,6 +65,15 @@ internal data class ProviderUserAgent(Version string, ClientName string?, Platfo
 
 internal class ProviderHeaders {
     shared {
+        private const InteractionType string = "X-Interaction-Type"
+
+        internal func ApplyInteractionType(headers Dictionary[string, FetchHeader], providerType string, value string?) {
+            let _ = headers.Remove(InteractionType)
+            if providerType == ProviderType.GitHubCopilot && value != nil {
+                headers[InteractionType] = FetchHeader(InteractionType, value)
+            }
+        }
+
         internal func MessagesOwned(name string) bool -> name.ToLowerInvariant() is ("anthropic-version" or "anthropic-beta")
 
         internal func RuntimeOwnedName(name string, credentialHeader string) string? ->
@@ -72,6 +81,7 @@ internal class ProviderHeaders {
             else {
                 switch name.ToLowerInvariant() {
                     case "x-request-id": "X-Request-Id"
+                    case "x-interaction-type": InteractionType
                     case "accept": "Accept"
                     case "content-type": "Content-Type"
                     case "content-length": "Content-Length"

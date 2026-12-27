@@ -402,6 +402,66 @@ maxima back above 85%. Keep the other three RIDs at 45 minutes. Use the
 same ceiling for the job and its advisory cutoffs. Revisit after measuring
 the upper tail with bounded test-project concurrency.
 
+## Update (2026-12-27): Extend bounded test-project overlap to native runners
+
+Supersede the Linux ARM64-only scheduling rule. Run up to two MSBuild
+test projects on native Unix runners and `win-x64` with at least four
+effective logical CPUs; otherwise use one worker. Keep `win-arm64` serial:
+the [two-worker Windows ARM64 trial][win-arm64-embedded-timeout] timed out
+in an embedded-host startup test and failed the required gate.
+
+Unix uses `nproc` without OpenMP overrides or macOS `sysctl`. On Linux,
+including Alpine, map the process cgroup through its controller mount and
+use one worker if any visible ancestor's v2 `cpu.max` or v1 CFS quota is
+below four CPUs, even if the affinity mask is larger. Windows jobs run
+directly on a hosted VM, not in a Linux cgroup, and this workflow sets no
+fractional Windows Job Object CPU limit. On `win-x64`, .NET's process-visible
+logical CPU count measures that integer allocation. If Windows jobs gain a
+fractional cap, revisit this check: [.NET rounds detected limits up][dotnet-cpu-count]
+rather than applying Linux's floor.
+
+Keep the `--no-build` solution invocation, tier checks, per-project TRX,
+hang sequences, and failure propagation. The lifecycle event NativeAOT
+probe uses a unique build tree for the JIT build and the NativeAOT publish,
+including referenced projects. Product publishing still follows testing.
+The Windows TCP admission and PID-reuse tests retain their assertions
+after [#596](https://github.com/intergalactive/galaxy/pull/596) and
+[#600](https://github.com/intergalactive/galaxy/pull/600).
+
+In the [initial Windows x64 full PR run][windows-two-workers], testing took
+17:02 versus 21:30 on a slow serial success. It was 45 seconds slower than
+a same-base serial PR on a runner that built 4:06 faster. Both PR jobs
+reported 5,408 cases in ten readable TRX files and verified both publish
+forms. This is evidence of overlap, not a controlled estimate of average
+savings. Keep the ceilings above while collecting more matched samples;
+restore serial scheduling on an affected platform if contention or
+flakiness offsets the benefit.
+
+## Update (2026-12-27): Windows x64 tests run serially again
+
+This update supersedes the Windows x64 part of the previous update. Windows
+x64 runs test projects with one MSBuild worker again; Windows ARM64 was
+already serial. Linux and musl legs keep the quota-aware overlap.
+
+The first `main` run after the overlap landed failed on Windows x64. A
+recorded-session event-order test hit its 15-second real-time drain bound;
+the whole test took 36.84 seconds ([main failure][win-x64-overlap-main]).
+On the same merged base, a PR run on the same leg failed two
+provider-variable cases in 22.79 and 38.39 seconds. Each expected a
+successful runtime startup with a nonzero server ID and observed zero; the
+logs do not record a timeout ([PR failure][win-x64-overlap-pr]). Two other PR runs on that base
+passed with two workers, so overlap is not an established cause. Neither
+test has failed on serial Windows runs, and a red `main` outweighs the
+saving. Restore serial scheduling until Windows contention is understood.
+Re-enable overlap only with repeated green Windows runs and tests that do
+not depend on short real-time bounds.
+
+[win-x64-overlap-main]: https://github.com/intergalactive/galaxy/actions/runs/52147561089/job/161254672875
+[win-x64-overlap-pr]: https://github.com/intergalactive/galaxy/actions/runs/52149189175/job/161255957153
+
+[windows-two-workers]: https://github.com/intergalactive/galaxy/actions/runs/52125887064/job/161181341019
+[win-arm64-embedded-timeout]: https://github.com/intergalactive/galaxy/actions/runs/52137303614/job/161217893418
+[dotnet-cpu-count]: https://learn.microsoft.com/dotnet/api/system.environment.processorcount#remarks
 [win-x64-timeout-594]: https://github.com/intergalactive/galaxy/actions/runs/52110311666/job/161134531353
 [arm64-serial]: https://github.com/intergalactive/galaxy/actions/runs/52087445004/job/161058267431
 [arm64-serial-advisory]: https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281768

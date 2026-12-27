@@ -150,7 +150,8 @@ internal data class CanonicalMessage(
     ReplayPlaceholder bool = false,
     PairedCall ToolCall? = nil,
     PrecomputedPlaceholder bool = false,
-    GalaxyCompactionInstruction bool = false
+    GalaxyCompactionInstruction bool = false,
+    CrossedUserBoundary bool = false
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

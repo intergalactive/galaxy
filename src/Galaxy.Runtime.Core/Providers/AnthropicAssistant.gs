@@ -7,12 +7,16 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal shared class AnthropicAssistant {
-    internal func Blocks(message JsonElement, text List[JsonElement]) (List[JsonElement], List[JsonElement]?, bool) {
+    internal func Blocks(message JsonElement, text List[JsonElement], toolPairs List[ToolPairKey])
+        (List[JsonElement], List[JsonElement]?, bool) {
         let calls = List[JsonElement]()
         var matchable = true
         for call in ProjectionField.Items(message, "tool_calls") {
             let (block, validInput) = ToolUse(call)
-            if let tool = block { calls.Add(tool) }
+            if let tool = block {
+                calls.Add(tool)
+                toolPairs.Add(ToolPairKey(tool.GetProperty("id").GetString()!!, ToolRecords.ReadCaller(call, "caller")?.CallerId))
+            }
             matchable = matchable && validInput
         }
         let blocks = List[JsonElement]()

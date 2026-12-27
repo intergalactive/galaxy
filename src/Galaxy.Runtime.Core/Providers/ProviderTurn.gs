@@ -98,7 +98,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let validation = if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.PrepareHistoryValidation(request, WireOptions(reasoning, true, true, nil))
         } else { nil }
-        let options = if validation == nil { HistoryOptions } else { HistoryOptions with { ValidateUnrepaired = validation } }
+        let options = if validation == nil { HistoryOptions } else { HistoryOptions with { ValidateToolHistory = validation } }
         return HistoryPreparation.PrepareRequest(request, conversation, options, publishedPrompt)
     }
 

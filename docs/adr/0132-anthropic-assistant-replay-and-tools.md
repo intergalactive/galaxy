@@ -42,8 +42,11 @@ the projected message.
   disable manual thinking to make the request sendable.
 - Validate supplied and conversation-backed manual-thinking history before general tool-pair repair
   so it cannot move a signed tool result across user text, insert a missing
-  result or discard a duplicate. Reject a required signed tool turn if its
-  ordered blocks no longer match, even if the result IDs still match.
+  result or discard a duplicate. Conversation projection retains whether a
+  completion crossed a user boundary, even when it relocates the result.
+  Pair results by call ID and caller scope; synthetic replacements do not
+  satisfy signed calls. Reject a required signed tool turn if its ordered
+  blocks no longer match, even if the result IDs still match.
   Validate the final wire turns as well: each
   signed client tool call needs exactly one result in the leading result
   blocks of the immediately following user turn.

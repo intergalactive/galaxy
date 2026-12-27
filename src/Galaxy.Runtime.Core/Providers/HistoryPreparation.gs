@@ -13,16 +13,19 @@ internal data class HistoryPreparationOptions(Wire string, ProviderType string, 
                                               CustomTools bool = false,
                                               IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard,
                                               SourceProviderType Func[string, string?]? = nil,
-                                              ValidateUnrepaired Action[IReadOnlyList[CanonicalMessage]]? = nil)
+                                              ValidateToolHistory Action[IReadOnlyList[CanonicalMessage]]? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
 
     internal func WriteMessages(writer Utf8JsonWriter, history ImmutableList[CanonicalMessage],
                                 options HistoryPreparationOptions) {
-        options.ValidateUnrepaired?.Invoke(history)
+        let validate = options.ValidateToolHistory
+        validate?.Invoke(history)
+        let prepared = Prepare(history, options)
+        if validate != nil && prepared.Any(message -> message.Synthetic) { validate(prepared) }
         writer.WriteStartArray()
-        for message in Prepare(history, options) { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+        for message in prepared { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
         writer.WriteEndArray()
     }
 

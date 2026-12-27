@@ -958,6 +958,7 @@ public class ProviderDispatchTests {
     @InlineData("missing")
     @InlineData("separated")
     @InlineData("duplicate")
+    @InlineData("different-caller")
     @InlineData("changed-input")
     @InlineData("dropped-call")
     @InlineData("remapped-call")
@@ -967,11 +968,12 @@ public class ProviderDispatchTests {
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
         let id = if kind == "remapped-call" { "old id" } else { "call_read" }
-        let result = "{\"role\":\"tool\",\"tool_call_id\":\"$id\",\"content\":\"ok\"}"
+        let caller = if kind == "different-caller" { ",\"responses_caller\":{\"type\":\"program\",\"callerId\":\"other\"}" } else { "" }
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"$id\",\"content\":\"ok\"$caller}"
         let suffix = switch kind {
             case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
             case "duplicate": ",$result,$result"
-            case "changed-input" or "dropped-call" or "remapped-call": ",$result"
+            case "changed-input" or "dropped-call" or "remapped-call" or "different-caller": ",$result"
             default: ""
         }
         let stale = kind is ("changed-input" or "dropped-call" or "remapped-call")
@@ -1006,9 +1008,10 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func ManualThinkingChecksConversationResultsBeforeRepair(completed bool) Task {
+    @InlineData("missing")
+    @InlineData("adjacent")
+    @InlineData("separated")
+    public async func ManualThinkingChecksConversationResultsBeforeRepair(resultPosition string) Task {
         let clock = ManualTimeProvider()
         let session = RegistryKey.Issue("signed-history")
         using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
@@ -1019,7 +1022,11 @@ public class ProviderDispatchTests {
             "\"toolRequests\":[{\"toolCallId\":\"call_read\",\"name\":\"read\",\"arguments\":{}}]}")
         let token = CancellationToken.None
         let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", durable), token)
-        if completed {
+        if resultPosition == "separated" {
+            let user = JsonElement.Parse("{\"content\":\"intervening text\"}")
+            let _ = await core.EmitAsync(session.Id, EventEmission("user.message", user), token)
+        }
+        if resultPosition != "missing" {
             let result = JsonElement.Parse("{\"toolCallId\":\"call_read\",\"success\":true,\"result\":{\"content\":\"ok\"}}")
             let _ = await core.EmitAsync(session.Id, EventEmission("tool.execution_complete", result), token)
         }
@@ -1033,7 +1040,7 @@ public class ProviderDispatchTests {
         using let turn = fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
             "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
             _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
-        if !completed {
+        if resultPosition != "adjacent" {
             let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareHistory(request, run) })
             Assert.Contains("every signed tool call needs one matching tool result", error.Message)
             Assert.Equal(0, handler.Attempts)

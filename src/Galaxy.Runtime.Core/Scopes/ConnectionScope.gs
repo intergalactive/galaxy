@@ -101,6 +101,7 @@ internal class SessionAttachment : IDisposable {
         Session.PendingCreateClaimsLocked -= pendingClaims!!.Count
         pendingClaims = nil
         committedLifecycle = nil
+        Session.NotifyOwnershipChangedLocked()
         Session.EventDelivery.RoutingChangedLocked()
         return true
     }
@@ -184,6 +185,7 @@ internal class ConnectionScope : IDisposable {
     private var transportClock TimeProvider?
     private var teardownReport Action[TeardownDiagnostic]?
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
+    private let releasingSessions HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let closingOwners Dictionary[SessionScope, OrphanRetirementClaim?] = Dictionary[SessionScope, OrphanRetirementClaim?]()
     private let pendingHostEvents Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
     private let settlements HashSet[SettlementRegistration] = HashSet[SettlementRegistration]()
@@ -398,9 +400,11 @@ internal class ConnectionScope : IDisposable {
                 }
                 callbackId = id
                 callbacks.Add(id, waiter)
+                if target != nil { Registry.PendingCallbackOwnership.Add(id, target.Session) }
                 queued = writer!!.TryEnqueue(body)
                 if !queued {
                     let _ = callbacks.Remove(id)
+                    let _ = Registry.PendingCallbackOwnership.Remove(id)
                     waiter.SetResult(CallbackClosed())
                     closeWriter = RefuseCallbackWriterLocked()
                 }
@@ -420,6 +424,7 @@ internal class ConnectionScope : IDisposable {
         var closeWriter = false
         lock Engine.SessionGate {
             if closeReason == nil && callbacks.Remove(id, out let waiter) {
+                let _ = Registry.PendingCallbackOwnership.Remove(id)
                 waiter.SetCanceled(token)
                 if !writer!!.TryEnqueue(frame) { closeWriter = RefuseCallbackWriterLocked() }
             }
@@ -461,7 +466,10 @@ internal class ConnectionScope : IDisposable {
 
     private func SettleReply(id int64, reply CallbackReply) {
         lock Engine.SessionGate {
-            if closeReason == nil && callbacks.Remove(id, out let waiter) { waiter.SetResult(reply) }
+            if closeReason == nil && callbacks.Remove(id, out let waiter) {
+                let _ = Registry.PendingCallbackOwnership.Remove(id)
+                waiter.SetResult(reply)
+            }
         }
     }
 
@@ -473,6 +481,7 @@ internal class ConnectionScope : IDisposable {
         callbackInputClosed = true
         for waiter in callbacks.Values { waiter.SetResult(CallbackClosed()) }
         callbacks.Clear()
+        Registry.PendingCallbackOwnership.Clear()
     }
 
     internal func TryRegisterInbound(id (JsonValueKind, string), request InboundRequestLifetime) bool {
@@ -668,6 +677,7 @@ internal class ConnectionScope : IDisposable {
                                       dispatch RequestDispatch? = nil, streaming bool = false,
                                       includeSubAgentStreamingEvents bool = true,
                                       callbackFlags ImmutableHashSet[string]? = nil) SessionAttachment {
+        if session.AttachmentCloseClaimed { throw ObjectDisposedException(nameof(SessionScope)) }
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
@@ -736,16 +746,54 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
-        let _ = DetachSessionCore(session, expected, nil)
+    internal async func ReleaseSessionAttachmentAsync(id string, kind SessionShutdownKind,
+                                                      token CancellationToken) Task[bool] {
+        var target SessionAttachment? = nil
+        lock Engine.SessionGate {
+            if releasingSessions.Contains(id) { return false }
+            for entry in attachments {
+                if entry.Key.PublicId == id {
+                    target = entry.Value
+                    break
+                }
+            }
+            if target == nil { return kind == SessionShutdownKind.LastOwnerDetached }
+            let _ = releasingSessions.Add(id)
+        }
+        let attachment = target!!
+        try {
+            let pending = attachment.Session.ReleaseAttachmentAsync(attachment, kind, token)
+            return await pending.ConfigureAwait(false)
+        } finally {
+            lock Engine.SessionGate { let _ = releasingSessions.Remove(id) }
+        }
     }
 
-    internal func DiscardAttachmentClaimAsync(attachment SessionAttachment, dispatch RequestDispatch) Task ->
-        if DetachSessionCore(attachment.Session, attachment, dispatch) { attachment.Session.CloseAfterRejectedCreateAsync() }
-        else { Task.CompletedTask }
+    internal func HasAttachmentLocked(target SessionAttachment) bool ->
+        attachments.TryGetValue(target.Session, out let current) && Object.ReferenceEquals(current, target)
 
-    private func DetachSessionCore(session SessionScope, expected SessionAttachment?, failedClaim RequestDispatch?) bool {
-        var orphaned = false
+    internal func IsProvisionalOwnerLocked(session SessionScope) bool ->
+        attachments.TryGetValue(session, out let attachment) && attachment.IsProvisional
+
+    internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
+        let _ = DetachSessionCore(session, expected, nil, out let orphaned)
+        if orphaned { NotifyOrphaned(session) }
+    }
+
+    internal func DiscardAttachmentClaimAsync(attachment SessionAttachment, dispatch RequestDispatch) Task {
+        let retire = DetachSessionCore(attachment.Session, attachment, dispatch, out let orphaned)
+        if orphaned { NotifyOrphaned(attachment.Session) }
+        return if retire { attachment.Session.CloseAfterRejectedCreateAsync() } else { Task.CompletedTask }
+    }
+
+    internal func DetachLifecycleAttachmentLocked(target SessionAttachment) bool {
+        let _ = DetachSessionCore(target.Session, target, nil, out let orphaned)
+        return orphaned
+    }
+
+    private func DetachSessionCore(session SessionScope, expected SessionAttachment?, failedClaim RequestDispatch?,
+                                   out orphaned bool) bool {
+        orphaned = false
         var retireCreate = false
         lock Engine.SessionGate {
             if failedClaim != nil {
@@ -756,6 +804,7 @@ internal class ConnectionScope : IDisposable {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 if attachments.Remove(session, out let removed) {
                     WithdrawSessionEventsLocked(removed)
+                    RejectOwnedCallbacksLocked(session)
                     if ReleaseOwnerLocked(session) { orphaned = ClaimOrphanNoticeLocked(session) }
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
@@ -763,8 +812,15 @@ internal class ConnectionScope : IDisposable {
             }
             if failedClaim != nil { retireCreate = session.TryClaimFailedCreateReplyLocked() }
         }
-        if orphaned { NotifyOrphaned(session) }
         return retireCreate
+    }
+
+    private func RejectOwnedCallbacksLocked(session SessionScope) {
+        for entry in Registry.PendingCallbackOwnership {
+            if !Object.ReferenceEquals(entry.Value, session) { continue }
+            let _ = Registry.PendingCallbackOwnership.Remove(entry.Key)
+            if callbacks.Remove(entry.Key, out let waiter) { waiter.SetResult(CallbackClosed()) }
+        }
     }
 
     internal func StartWriter(encoder IFrameEncoder, sink IOutboundFrameSink, onFatal Action[Exception]) OutboundFrameWriter {
@@ -1015,6 +1071,7 @@ internal class ConnectionScope : IDisposable {
 
     private func ReleaseOwnerLocked(session SessionScope) bool {
         if !session.Attachments.ReleaseReference(this) { return false }
+        session.NotifyOwnershipChangedLocked()
         let orphaned = session.CreateGenerationLocked == CreateGeneration.Committed &&
             Engine.IsSessionLiveLocked(session) && !session.Attachments.HasOwners
         if closeReason != nil {
@@ -1035,7 +1092,7 @@ internal class ConnectionScope : IDisposable {
         return true
     }
 
-    private func NotifyOrphaned(session SessionScope) {
+    internal func NotifyOrphaned(session SessionScope) {
         using let work = Engine.EnterWork()
         try { Engine.Process.SessionHost.SessionOrphaned(session) }
         catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }

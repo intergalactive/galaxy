@@ -35,11 +35,14 @@ public open class SessionHost {
     internal open func ShutdownSessionAsync(session SessionScope, token CancellationToken) Task ->
         session.ReleaseHostResourceAsync(SessionShutdownKind.ServerShutdown, token)
     internal open func DetachSessionAsync(session SessionScope, token CancellationToken) Task ->
-        session.ReleaseHostResourceAsync(SessionShutdownKind.Detach, token)
+        session.ReleaseHostResourceAsync(SessionShutdownKind.LastOwnerDetached, token)
     internal open func DestroySessionAsync(session SessionScope, token CancellationToken) Task ->
         session.ReleaseHostResourceAsync(SessionShutdownKind.Destroy, token)
     internal open func CleanupSessionAsync(session SessionScope) Task -> Task.CompletedTask
+    internal open func CleanupLargeOutputAsync(session SessionScope) Task -> Task.CompletedTask
     internal open func FinalizeSessionCloseAsync(session SessionScope) Task -> Task.CompletedTask
+    internal open func DisposeSessionStageAsync(session SessionScope, stage SessionDisposalStage) Task -> Task.CompletedTask
+    internal open func ResolveDetachedPromptsAsync(attachment SessionAttachment) Task -> Task.CompletedTask
     internal open func AuthorizeRuntimeShutdownAsync(connection ConnectionScope, token CancellationToken) Task -> Task.CompletedTask
     internal open func PrepareServerShutdownAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask
     internal open func ShutdownServerAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask

@@ -46,6 +46,7 @@ public shared class ContractMetadataTable {
         result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.create", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
         result.Add(("session.event", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("session.lifecycle", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.resume", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))

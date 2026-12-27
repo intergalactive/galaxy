@@ -289,25 +289,25 @@ public class ServerShutdownTests {
         Assert.NotEqual(0U, connection)
         try {
             await SendTrackedAsync(process, connection, RequestBody(1, "connect"))
-            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetProperty("ok").GetBoolean())
+            Assert.True((await ReadShutdownReplyAsync(replies.Reader)).GetProperty("result").GetProperty("ok").GetBoolean())
             await SendTrackedAsync(process, connection, RequestBody(2, "runtime.shutdown"))
             await host.Preparing.Task.WaitAsync(watchdog)
             await SendTrackedAsync(process, connection, RequestBody(3, "runtime.shutdown", "{\"force\":true}"))
             await host.SecondAuthorization.Task.WaitAsync(watchdog)
 
             await SendTrackedAsync(process, connection, RequestBody(4, "status.get"))
-            let status = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            let status = await ReadShutdownReplyAsync(replies.Reader)
             Assert.Equal(4, status.GetProperty("id").GetInt32())
             let _ = status.GetProperty("result").GetProperty("version")
             await SendTrackedAsync(process, connection, RequestBody(5, "ping"))
-            let ping = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            let ping = await ReadShutdownReplyAsync(replies.Reader)
             Assert.Equal(5, ping.GetProperty("id").GetInt32())
             Assert.Equal(-32000, ping.GetProperty("error").GetProperty("code").GetInt32())
             Assert.False(engine.Shutdown.ReplyFlushed.IsCompleted)
 
             host.ReleasePreparation.SetResult()
-            let first = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
-            let second = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            let first = await ReadShutdownReplyAsync(replies.Reader)
+            let second = await ReadShutdownReplyAsync(replies.Reader)
             Assert.NotEqual(first.GetProperty("id").GetInt32(), second.GetProperty("id").GetInt32())
             Assert.Equal("{}", first.GetProperty("result").GetRawText())
             Assert.Equal("{}", second.GetProperty("result").GetRawText())
@@ -323,6 +323,15 @@ public class ServerShutdownTests {
         } finally {
             let _ = host.ReleasePreparation.TrySetResult()
         }
+    }
+
+    private async func ReadShutdownReplyAsync(reader ChannelReader[JsonElement]) Task[JsonElement] {
+        var message = await reader.ReadAsync().AsTask().WaitAsync(watchdog)
+        while !message.TryGetProperty("id", out _) {
+            Assert.Equal("session.lifecycle", message.GetProperty("method").GetString())
+            message = await reader.ReadAsync().AsTask().WaitAsync(watchdog)
+        }
+        return message
     }
 
     @Fact

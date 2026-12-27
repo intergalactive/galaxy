@@ -759,12 +759,17 @@ internal sealed class StdioChild : IDisposable {
 
     internal async func ExchangeAsync(id int32, method string, args string = "{}") Task[(JsonElement, []uint8)] {
         await SendAsync(id, method, args)
-        let frame = Assert.IsType[Frame](await ReadNextAsync())
+        var frame = Assert.IsType[Frame](await ReadNextAsync())
+        var parsed = JsonElement.Parse(frame.Body.Span)
+        while !parsed.TryGetProperty("id", out _) {
+            Assert.Equal("session.lifecycle", parsed.GetProperty("method").GetString())
+            frame = Assert.IsType[Frame](await ReadNextAsync())
+            parsed = JsonElement.Parse(frame.Body.Span)
+        }
         if id == 1 && framing == FramingKind.ContentLength {
             let header = "Content-Length: ${frame.Body.Length}\r\n\r\n"
             Assert.Equal(int64(header.Length + frame.Body.Length), frame.WireLength)
         }
-        let parsed = JsonElement.Parse(frame.Body.Span)
         Assert.Equal(id, parsed.GetProperty("id").GetInt32())
         return (parsed, frame.Body.ToArray())
     }

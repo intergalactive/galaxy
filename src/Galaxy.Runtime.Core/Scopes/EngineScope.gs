@@ -193,13 +193,53 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
     private func ForwardSessionEvent(record RecordedSessionEvent) {
-        if Router.FindOutbound(SessionEventDelivery.Method) == nil { return }
+        if Router.FindOutbound(SessionEventDelivery.Method) == nil &&
+            Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
         let start = Clock.GetTimestamp()
         let payloadBytes = record.DeliveryPayloadBytes
         lock SessionGate {
             if let route = Routes.FindForDelivery(record.Key) {
                 route.Scope.EventDelivery.OfferLocked(record, start, payloadBytes)
             }
+        }
+    }
+
+    internal func BroadcastSessionUpdate(record RecordedSessionEvent) {
+        lock SessionGate {
+            if let route = Routes.FindForDelivery(record.Key) {
+                BroadcastLifecycleLocked(route, "session.updated", record.Timestamp)
+            }
+        }
+    }
+
+    private func BroadcastLifecycleLocked(route LiveSession, type string, modifiedTime string) {
+        if route.Scope.CreateGenerationLocked == CreateGeneration.Aborted ||
+            Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
+        if let pending = route.Scope.PendingCreateLifecycleLocked {
+            let body = SessionLifecycleNotification.Encode(route, type, modifiedTime)
+            if !pending.TryAdd(body) {
+                route.Scope.EventDelivery.FailCreateGateLocked()
+                return
+            }
+            for connection in Connections.Snapshot() { connection.StageLifecycleForClaimLocked(route.Scope, body) }
+            return
+        }
+        var body ReadOnlyMemory[uint8]? = nil
+        for connection in Connections.Snapshot() {
+            if connection.ReceivesLifecycleLocked {
+                body ??= SessionLifecycleNotification.Encode(route, type, modifiedTime)
+                connection.HandoffLifecycleLocked(route.Scope, body.Value)
+            }
+        }
+    }
+
+    internal func CommitCreateLifecycleLocked(session SessionScope, creator ConnectionScope) {
+        if session.CreateGenerationLocked != CreateGeneration.AwaitingReply { return }
+        session.CreateGenerationLocked = CreateGeneration.Committed
+        let pending = session.PendingCreateLifecycleLocked!!
+        session.PendingCreateLifecycleLocked = nil
+        for connection in Connections.Snapshot() {
+            if !Object.ReferenceEquals(connection, creator) { connection.CommitObservedLifecycleLocked(session, pending) }
         }
     }
 
@@ -415,10 +455,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
                         dispatch, sessionOptions, operation))
                     let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd,
-                        creatingClientName, sessionOptions ?? default(JsonElement))
+                        creatingClientName, sessionOptions ?? default(JsonElement), streaming: construction?.Streaming ?? true)
                     staged.Route = route
                     if construction != nil && owner != nil && !owner.IsDirect {
-                        staged.AwaitingFirstCreateReplyLocked = dispatch != nil
+                        if dispatch != nil {
+                            staged.CreateGenerationLocked = CreateGeneration.AwaitingReply
+                            staged.PendingCreateLifecycleLocked = CreateEventGate()
+                        }
                         owner.AddCreatedAttachmentLocked(staged, sessionOptions, dispatch, constructing: true,
                             callbackFlags: construction.CallbackFlags)
                     }
@@ -470,6 +513,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     let _ = operation?.ClaimRollback()
                     rethrow
                 }
+                BroadcastLifecycleLocked(route, "session.created",
+                    route.Events.LastDurableTimestamp() ?? SessionLifecycleNotification.FormatTime(startedAt))
             }
         }
     }

@@ -78,7 +78,36 @@ internal shared class RecordingReader {
         let response = if let value = Optional(fields, "responseFormat") { ReadResponseFormat(value) } else { nil }
         let error = if let value = Optional(fields, "error") { ReadError(value) } else { nil }
         let hold = OptionalBoolean(fields, "hold")
-        return Conversation(ReadArray(Required(fields, "messages", node), ReadMessage), response, error, hold)
+        return Conversation(ReadMessages(Required(fields, "messages", node)), response, error, hold)
+    }
+
+    private func ReadMessages(node YamlNode) ImmutableArray[RecordedMessage] {
+        guard let items = node.Sequence else { throw Invalid(node, "expected an array") }
+        let messages = ImmutableArray.CreateBuilder[RecordedMessage](items.Count)
+        let origins = HashSet[RelocatedImageOrigin]()
+        var resultCount = 0
+        var previousWasTool = false
+        for item in items {
+            let message = ReadMessage(item)
+            let isTool = message.Role == RecordedRole.Tool
+            if isTool {
+                if !previousWasTool {
+                    resultCount = 0
+                    origins.Clear()
+                }
+                resultCount++
+            } else if let origin = message.RelocatedImage {
+                if origin.ResultIndex >= resultCount {
+                    throw Invalid(item, "'relocatedImage.resultIndex' has no source in the preceding tool group")
+                }
+                if !origins.Add(origin) { throw Invalid(item, "duplicate 'relocatedImage' origin") }
+            } else {
+                resultCount = 0
+            }
+            previousWasTool = isTool
+            messages.Add(message)
+        }
+        return messages.MoveToImmutable()
     }
 
     private func ReadMessage(node YamlNode) RecordedMessage {
@@ -102,14 +131,28 @@ internal shared class RecordingReader {
         let usage = if let value = Optional(fields, "usage") { ReadUsage(value) } else { nil }
         let stamps = if let value = Optional(fields, "stamps") { ReadStamps(value) } else { nil }
         let content = if let value = Get(fields, "content") { Text(value) } else { "" }
-        let relocatedToolImage = role == RecordedRole.User && OptionalBoolean(fields, "relocatedToolImage")
+        let relocatedImage = if let value = Get(fields, "relocatedImage") {
+            if role != RecordedRole.User { throw Invalid(value, "'relocatedImage' requires a user message") }
+            let origin = Fields(value)
+            RelocatedImageOrigin(OriginIndex(origin, "resultIndex", value), OriginIndex(origin, "imageIndex", value))
+        } else { nil }
         var toolInterrupted bool? = nil
         if role == RecordedRole.Tool && Get(fields, "toolInterrupted") is YamlNode value {
             toolInterrupted = Boolean(value)
         }
         return RecordedMessage(role, content, ReadArray(Get(fields, "toolCalls"), ReadToolCall),
             OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps,
-            relocatedToolImage, toolInterrupted)
+            relocatedImage, toolInterrupted)
+    }
+
+    private func OriginIndex(fields Dictionary[string, YamlNode], key string, origin YamlNode) int32 {
+        let node = Required(fields, key, origin)
+        if node.ScalarKind == YamlScalarKind.Integer &&
+           int32.TryParse(node.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let index) &&
+           index >= 0 {
+            return index
+        }
+        throw Invalid(node, "'relocatedImage.$key' must be a nonnegative integer in range")
     }
 
     private func ReadToolCall(node YamlNode) RecordedToolCall {

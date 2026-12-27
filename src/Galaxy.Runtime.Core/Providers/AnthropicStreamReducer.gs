@@ -25,6 +25,20 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
     private var lastBlockIndex int32 = -1
 
     internal prop IsStopped bool -> stopped
+    internal prop ReportedFinishReason string? {
+        get {
+            if let reason = stopReason {
+                if reason.ValueKind == JsonValueKind.String {
+                    try { return AnthropicResponse.FinishReason(reason.GetString()) }
+                    catch (InvalidOperationException) { return nil }
+                }
+            }
+            return nil
+        }
+    }
+
+    internal func ReportedUsage() ProviderReportedUsage ->
+        AnthropicResponse.ReadReportedUsage(key -> if usage.TryGetValue(key, out let value) { value } else { nil }, false)
 
     internal func Push(frame SseEvent) IReadOnlyList[StreamingChunk] {
         let name = frame.Name

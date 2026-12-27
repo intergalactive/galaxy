@@ -7359,6 +7359,11 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithToolCallOccurrence(value string?) ToolExecutionCompleteEventBuilder {
+        data.ToolCallOccurrence = value
+        return this
+    }
+
     public func WithSuccess(value bool) ToolExecutionCompleteEventBuilder {
         data.Success = value
         hasSuccess = true

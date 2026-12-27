@@ -131,11 +131,12 @@ internal sealed class SessionToolState {
                 }
             }
         }
+        let owned = definitions.Select(tool -> tool with { ExternalOwnerId = owner.ExternalToolOwnerId }).ToImmutableArray()
         if index < 0 {
-            if !definitions.IsEmpty { next.Add(ExternalToolRegistration(WeakReference[ConnectionScope](owner), definitions)) }
+            if !owned.IsEmpty { next.Add(ExternalToolRegistration(WeakReference[ConnectionScope](owner), owned)) }
             else if Inputs != nil { return }
-        } else if definitions.IsEmpty { next.RemoveAt(index) }
-        else { next[index] = ExternalToolRegistration(WeakReference[ConnectionScope](owner), definitions) }
+        } else if owned.IsEmpty { next.RemoveAt(index) }
+        else { next[index] = ExternalToolRegistration(WeakReference[ConnectionScope](owner), owned) }
         PublishLocked(next.ToImmutable())
     }
 
@@ -157,10 +158,19 @@ internal sealed class SessionToolState {
         }
     }
 
-    internal func ClaimExternalLocked(name string) ExternalToolClaim? {
+    internal func ClearExternalLocked(session SessionScope) {
+        if registrations.IsEmpty { return }
+        for registration in registrations {
+            if registration.Owner.TryGetTarget(out let owner) { owner.TrackDirectExternalToolsLocked(session, false) }
+        }
+        PublishLocked(ImmutableArray[ExternalToolRegistration].Empty)
+    }
+
+    internal func ClaimExternalLocked(name string, offeredOwner string?) ExternalToolClaim? {
         PruneDeadLocked()
         for registration in registrations {
             if let owner = registration.LiveOwner() {
+                if owner.ExternalToolOwnerId != offeredOwner { continue }
                 for tool in registration.Tools {
                     if tool.Name == name { return ExternalToolClaim(owner, tool) }
                 }

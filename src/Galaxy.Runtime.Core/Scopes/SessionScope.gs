@@ -575,6 +575,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         } finally {
             EventDelivery.Stop()
             lock Engine.SessionGate {
+                Route?.Tools.ClearExternalLocked(this)
                 for connection in Attachments.Snapshot() { connection.DetachSession(this) }
             }
             await Engine.Routes.CompleteDisposalAsync(key).ConfigureAwait(false)

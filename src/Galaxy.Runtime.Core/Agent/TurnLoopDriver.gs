@@ -410,11 +410,17 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func PersistToolFailuresAsync(response ModelCompletionResult, first int32, context TurnAttemptContext,
                                                 work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
+        var occurrences Dictionary[ToolCall, string]? = nil
         for index in first ... response.ToolFailures.Count {
             let failure = response.ToolFailures[index]
             let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value)
             let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
                 .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
+            if let paired = failure.PairedCall {
+                let ids = occurrences ?? response.CallOccurrences()
+                occurrences = ids
+                if ids.TryGetValue(paired, out let occurrence) { result.WithToolCallOccurrence(occurrence) }
+            }
             await writer.EmitCompletionAsync(EventEmission(result.EventType, result.BuildRawData(), AgentId: work.AgentId), token).ConfigureAwait(false)
         }
     }

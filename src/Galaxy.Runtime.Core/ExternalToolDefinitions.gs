@@ -32,13 +32,13 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
                     throw SessionCreate.Invalid("External tool name must be non-empty and contain only ASCII letters, digits, '_' or '-'.")
                 }
                 if !names.Add(name) { throw SessionCreate.Invalid("Duplicate external tool name '$name'.") }
-                if let invalid = InvalidField(tool) {
-                    warnings.Add("External tool '$name' was dropped: $invalid.")
-                    continue
-                }
                 let overrides = OverridesBuiltin(tool)
                 if !overrides && name is ("tool_search_tool" or "run_program") {
                     throw SessionCreate.Invalid("External tool name '$name' is reserved.")
+                }
+                if let invalid = InvalidField(tool) {
+                    warnings.Add("External tool '$name' was dropped: $invalid.")
+                    continue
                 }
                 if tool.TryGetProperty("parameters", out let parameters) &&
                     (parameters.ValueKind != JsonValueKind.Object || HasReference(parameters) ||

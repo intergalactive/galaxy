@@ -15,7 +15,7 @@ import System.Text.Json
 internal data class SessionTool(Name string, Source SessionToolSource, Definition JsonElement,
                                 Instructions string? = nil, OverridesBuiltin bool = false,
                                 Server string? = nil, ServerTool string? = nil, ServerDisplayName string? = nil,
-                                ExternalMetadata JsonElement? = nil)
+                                ExternalMetadata JsonElement? = nil, ExternalOwnerId string? = nil)
 
 internal data class SessionToolSelection(AgentTools ImmutableArray[string], DefaultExcluded ImmutableArray[string],
                                          InternalExcluded ImmutableArray[string], CustomAgent bool = false) {
@@ -187,6 +187,7 @@ internal shared class SessionToolComposition {
                 writer.WriteStringValue(tool.ServerTool)
                 writer.WriteStringValue(tool.ServerDisplayName)
                 writer.WriteBooleanValue(tool.OverridesBuiltin)
+                if let owner = tool.ExternalOwnerId { writer.WriteStringValue(owner) }
                 // The exact schema order is part of the wire surface.
                 writer.WriteStringValue(tool.Definition.GetRawText())
                 if let metadata = tool.ExternalMetadata { writer.WriteStringValue(metadata.GetRawText()) }

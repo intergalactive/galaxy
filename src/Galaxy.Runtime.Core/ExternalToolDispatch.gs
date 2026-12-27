@@ -18,7 +18,7 @@ internal shared class ExternalToolDispatch {
             lock route.Scope.Engine.SessionGate {
                 let prior = offered.Tools.FirstOrDefault(tool -> tool.Name == call.Input.Name)
                 if prior != nil && prior.Source == SessionToolSource.Custom {
-                    let claimed = route.Tools.ClaimExternalLocked(prior.Name)
+                    let claimed = route.Tools.ClaimExternalLocked(prior.Name, prior.ExternalOwnerId)
                     error = if claimed == nil { "External tool '${prior.Name}' is no longer available" }
                         else { "External tool '${prior.Name}' has no available handler." }
                 }

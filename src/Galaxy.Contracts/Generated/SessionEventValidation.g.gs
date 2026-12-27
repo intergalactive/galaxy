@@ -512,38 +512,41 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "success" + "'."
             }
             if !(ContractValidation.IsBoolean(req_1)) { return "Expected boolean at '" + path + "." + "success" + "'." }
-            if value.TryGetProperty("result", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_46(opt_2, path + "." + "result") { return err }
+            if value.TryGetProperty("toolCallOccurrence", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "toolCallOccurrence" + "'." }
             }
-            if value.TryGetProperty("error", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_47(opt_3, path + "." + "error") { return err }
+            if value.TryGetProperty("result", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_46(opt_3, path + "." + "result") { return err }
             }
-            if value.TryGetProperty("isUserRequested", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsBoolean(opt_4)) { return "Expected boolean at '" + path + "." + "isUserRequested" + "'." }
+            if value.TryGetProperty("error", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_47(opt_4, path + "." + "error") { return err }
             }
-            if value.TryGetProperty("model", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
-                if !(opt_5.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "model" + "'." }
+            if value.TryGetProperty("isUserRequested", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
+                if !(ContractValidation.IsBoolean(opt_5)) { return "Expected boolean at '" + path + "." + "isUserRequested" + "'." }
             }
-            if value.TryGetProperty("interactionId", out let opt_6) && opt_6.ValueKind != JsonValueKind.Null {
-                if !(opt_6.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "interactionId" + "'." }
+            if value.TryGetProperty("model", out let opt_6) && opt_6.ValueKind != JsonValueKind.Null {
+                if !(opt_6.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "model" + "'." }
             }
-            if value.TryGetProperty("turnId", out let opt_7) && opt_7.ValueKind != JsonValueKind.Null {
-                if !(opt_7.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "turnId" + "'." }
+            if value.TryGetProperty("interactionId", out let opt_7) && opt_7.ValueKind != JsonValueKind.Null {
+                if !(opt_7.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "interactionId" + "'." }
             }
-            if value.TryGetProperty("sandboxed", out let opt_8) && opt_8.ValueKind != JsonValueKind.Null {
-                if !(ContractValidation.IsBoolean(opt_8)) { return "Expected boolean at '" + path + "." + "sandboxed" + "'." }
+            if value.TryGetProperty("turnId", out let opt_8) && opt_8.ValueKind != JsonValueKind.Null {
+                if !(opt_8.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "turnId" + "'." }
             }
-            if value.TryGetProperty("fileEdits", out let opt_9) && opt_9.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_48(opt_9, path + "." + "fileEdits") { return err }
+            if value.TryGetProperty("sandboxed", out let opt_9) && opt_9.ValueKind != JsonValueKind.Null {
+                if !(ContractValidation.IsBoolean(opt_9)) { return "Expected boolean at '" + path + "." + "sandboxed" + "'." }
             }
-            if value.TryGetProperty("causalDependencies", out let opt_10) && opt_10.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_49(opt_10, path + "." + "causalDependencies") { return err }
+            if value.TryGetProperty("fileEdits", out let opt_10) && opt_10.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_48(opt_10, path + "." + "fileEdits") { return err }
             }
-            if value.TryGetProperty("programToolCallId", out let opt_11) && opt_11.ValueKind != JsonValueKind.Null {
-                if !(opt_11.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "programToolCallId" + "'." }
+            if value.TryGetProperty("causalDependencies", out let opt_11) && opt_11.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_49(opt_11, path + "." + "causalDependencies") { return err }
             }
-            if value.TryGetProperty("parentToolCallId", out let opt_12) && opt_12.ValueKind != JsonValueKind.Null {
-                if !(opt_12.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "parentToolCallId" + "'." }
+            if value.TryGetProperty("programToolCallId", out let opt_12) && opt_12.ValueKind != JsonValueKind.Null {
+                if !(opt_12.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "programToolCallId" + "'." }
+            }
+            if value.TryGetProperty("parentToolCallId", out let opt_13) && opt_13.ValueKind != JsonValueKind.Null {
+                if !(opt_13.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "parentToolCallId" + "'." }
             }
         }
         return nil

@@ -16,20 +16,26 @@ fall through to a native handler for the same name.
   the new registration. Validate a create collision against the offering
   computed for the staged session, so construction can roll back. A rejected
   replacement leaves every client's registration unchanged.
-- The live session owns its registrations, keyed by weak connection identities;
-  detach and close remove that connection's entries, including direct
-  registrations. Prune dead owners before conflict checks, offering and call
-  start. Reserve a per-session FIFO slot
+- The live session owns its registrations, keyed by weak connection identities.
+  Detach and connection close remove that owner's entries. Session teardown
+  clears its registrations and untracks them from direct connections without
+  affecting their other sessions. Prune dead owners before conflict checks,
+  offering and call start. Reserve a per-session FIFO slot
   when each replacement frame arrives, before scheduling its handler.
   Publish the complete replacement as one immutable prompt input.
 - Keep the ordered provider schema separate from client metadata. Preserve
   JSON member order; retain the original string schema for dispatch while
   advertising a required `input` field for a string-typed patch override.
   Capture the current offering before each model attempt, including retries.
-- At call start, check the request's external offering and claim the live
-  registration under the same lock. Settle removed calls as S08-008 and
-  surviving external calls as a no-handler failure; neither falls through
-  to a native handler.
+- At call start, claim the live registration only if its connection identity
+  matches the request's offering. Same-owner updates remain eligible; another
+  connection taking the same name does not inherit an in-flight call. Settle
+  removed calls as S08-008 and surviving external calls as a no-handler failure;
+  neither falls through to a native handler.
+- Record the assistant message ID and call position on paired tool failures
+  using the optional `toolCallOccurrence` event field. Replay uses the field
+  to distinguish duplicate call IDs; older events retain the existing
+  matching behavior.
 
 ## Scope and interim behavior
 

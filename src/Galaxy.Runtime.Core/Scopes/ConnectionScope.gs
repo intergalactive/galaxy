@@ -138,6 +138,7 @@ internal enum HostEventWriterHandoff { NotRecipient, Queued, BeforeWriter, Expir
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
+    internal let ExternalToolOwnerId string = Guid.NewGuid().ToString("N")
     internal prop IsDirect bool -> ConnectionId == 0U
     internal prop Authenticated bool {
         get { lock Engine.SessionGate { return authenticated } }

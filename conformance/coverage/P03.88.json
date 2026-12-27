@@ -8,6 +8,8 @@
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalOverrideIsClaimedAtCallStartAndNeverFallsThrough",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolOwnersArePrunedWhenClosedOrCollected",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolReplacementIsAtomicAndScopedToItsConnection",
-    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolReplacementIsFifoWithoutBlockingAnotherSession"
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolReplacementIsFifoWithoutBlockingAnotherSession",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.NextModelRequestPairsExternalFailureWithItsDuplicateCallOccurrence",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.SessionTeardownClearsDirectRegistrationsOnlyForThatSession"
   ]
 }

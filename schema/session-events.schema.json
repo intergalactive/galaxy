@@ -170,6 +170,7 @@
       "required": ["toolCallId", "success"],
       "properties": {
         "toolCallId": {"type": "string", "minLength": 1},
+        "toolCallOccurrence": {"type": "string", "description": "Identifies the specific assistant message and call position when tool call IDs repeat."},
         "success": {"type": "boolean"},
         "result": {"$ref": "#/definitions/ToolExecutionResult"},
         "error": {"$ref": "#/definitions/ToolExecutionError"},

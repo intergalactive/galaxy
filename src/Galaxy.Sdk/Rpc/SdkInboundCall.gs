@@ -93,6 +93,8 @@ internal class SdkInboundCall {
                 Publish(SdkCallbackReply(Id, nil, SdkCallbackError(-32601,
                     InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", Method)}))))
             }
+        } catch (error SdkCallbackRoutingError) {
+            Publish(SdkCallbackReply(Id, nil, SdkCallbackError(-32603, error.Message)))
         } catch (Exception) {
             // Self-cancellation is a handler failure; only the connection can abandon the call.
             Publish(SdkCallbackReply.Failure(Id, Method))

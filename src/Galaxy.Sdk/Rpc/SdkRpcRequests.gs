@@ -551,7 +551,10 @@ internal class SdkRpcRequests {
         var call SdkInboundCall
         lock gate {
             if closed != nil || callbacks.ContainsKey(key) { return }
-            call = SdkInboundCall(key, id, method, FinishCallback, initialization?.CaptureCallback(payload))
+            let context = if SdkCallbackRoutes.Scope(method) == SdkCallbackScope.ClientSession {
+                initialization?.CaptureCallback(payload)
+            } else { nil }
+            call = SdkInboundCall(key, id, method, FinishCallback, context)
             callbacks.Add(key, call)
         }
         call.Start(dispatch, payload, TryClaimCallbackStart, scheduleCallback, timing)

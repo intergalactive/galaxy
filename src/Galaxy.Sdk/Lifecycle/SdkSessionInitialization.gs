@@ -51,12 +51,7 @@ internal sealed class SdkSessionInitialization {
     }
 
     internal func CaptureCallback(parameters JsonElement?) CallbackContext? {
-        guard let payload = parameters, let rawId = SdkJsonMembers.FindLast(payload, "sessionId") else { return nil }
-        if rawId.ValueKind != JsonValueKind.String { return nil }
-        var id string?
-        try { id = rawId.GetString() }
-        catch (InvalidOperationException) { return nil }
-        if id == nil { return nil }
+        guard let id = SdkJsonMembers.ReadSessionId(parameters) else { return nil }
         let dependencies = HashSet[Entry]()
         lock gate {
             for entry in pending {

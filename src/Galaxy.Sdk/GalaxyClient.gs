@@ -23,7 +23,6 @@ public partial class GalaxyClient : IAsyncDisposable {
     private let spawn Func[ISdkStdioChild]?
     private let spawnTcp Func[string, ISdkStdioChild]
     private let connectTcp Func[Socket, string, int32, Task]
-    private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
     private let notify Action[string, JsonElement?]?
     private let stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?
     private let beforeReadiness Action?
@@ -77,7 +76,6 @@ public partial class GalaxyClient : IAsyncDisposable {
 
     internal init(options GalaxyClientOptions, clock TimeProvider, recoverySupervisor IGalaxyRecoverySupervisor? = nil,
                   logger ILogger? = nil, spawn Func[ISdkStdioChild]? = nil,
-                  dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? = nil,
                   notify Action[string, JsonElement?]? = nil,
                   registrations IReadOnlyList[SdkConnectionRegistration]? = nil,
                   stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]? = nil,
@@ -94,7 +92,6 @@ public partial class GalaxyClient : IAsyncDisposable {
         this.spawn = spawn
         this.spawnTcp = spawnTcp ?? (token -> SdkStdioLaunch.Spawn(configuration, logger, tcpToken: token))
         this.connectTcp = connectTcp ?? SdkTcpSocket.Connect
-        this.dispatch = dispatch
         this.notify = notify
         this.stderrEcho = stderrEcho
         this.beforeReadiness = beforeReadiness
@@ -449,8 +446,17 @@ public partial class GalaxyClient : IAsyncDisposable {
     }
 
     public func CallAsync(method string, parameters JsonElement? = nil,
-                          cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] ->
-        ActiveRpc(nil).CallAsync(method, parameters, cancellationToken)
+                          cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] {
+        let rpc = ActiveRpc(nil)
+        if method is "session.create" or "session.resume" or "session.delete" {
+            if let id = SdkJsonMembers.ReadSessionId(parameters) {
+                let owned = parameters?.Clone()
+                return sessionInitialization.RunAsync(id, cancellationToken,
+                    () -> rpc.CallAsync(method, owned, cancellationToken))
+            }
+        }
+        return rpc.CallAsync(method, parameters, cancellationToken)
+    }
 
     internal async func CallFeatureAsync(feature string, method string, parameters JsonElement? = nil,
                                          token CancellationToken = default(CancellationToken)) Task[JsonElement] ->
@@ -476,8 +482,22 @@ public partial class GalaxyClient : IAsyncDisposable {
     }
 
     private func Dispatch(sourceEpoch int64, method string, parameters JsonElement?, token CancellationToken) Task[JsonElement]? {
-        if !IsCurrent(sourceEpoch) { return nil }
-        return dispatch?.Invoke(method, parameters, token)
+        let routeScope = SdkCallbackRoutes.Scope(method)
+        if routeScope == SdkCallbackScope.Unhandled || !IsCurrent(sourceEpoch) { return nil }
+        if routeScope == SdkCallbackScope.ClientGlobal {
+            let globalHandler = configuration.Options.OnInstallationConfirmation ??
+                throw SdkCallbackRoutingError(SdkErrorMessages.RequestFailedWithoutDetails(method))
+            return globalHandler.Invoke(parameters, token)
+        }
+        let id = SdkJsonMembers.ReadSessionId(parameters) ?? throw SdkCallbackRoutes.MissingSessionId(method)
+        var session GalaxySession?
+        lock gate {
+            if losing || activeEpoch != sourceEpoch { return nil }
+            let _ = sessions.TryGetValue(id, out session)
+        }
+        if session == nil { throw SdkCallbackRoutes.UnknownSession(id) }
+        let sessionHandler = session.OnUserInputRequest ?? throw SdkCallbackRoutes.MissingUserInputHandler()
+        return sessionHandler.Invoke(parameters, token)
     }
 
     internal func Notify(sourceEpoch int64, method string, parameters JsonElement?) {

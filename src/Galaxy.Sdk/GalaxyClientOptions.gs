@@ -3,6 +3,7 @@ package Galaxy.Sdk
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -20,6 +21,7 @@ public class GalaxyClientOptions {
     public prop Providers IReadOnlyList[NamedProvider]?
     public prop Models IReadOnlyList[ProviderModel]?
     public prop OnListModels Func[CancellationToken, Task[ModelsListResult]]?
+    internal prop OnInstallationConfirmation Func[JsonElement?, CancellationToken, Task[JsonElement]]?
     public prop Testing GalaxyTestingOptions?
     public prop Connection RuntimeConnection?
     public prop WorkingDirectory string?

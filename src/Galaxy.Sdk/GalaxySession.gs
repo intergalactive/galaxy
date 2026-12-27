@@ -37,10 +37,14 @@ public class GalaxySession {
 
     internal func StoreCreation(result SessionCreateResult) { Volatile.Write(ref creation, result) }
 
-    internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?) {
+    internal let OnUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]?
+
+    internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?,
+                  onUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]? = nil) {
         Id = id
         this.eventLog = eventLog
         this.detach = detach
+        OnUserInputRequest = onUserInputRequest
         InvocationCancellation = invocationStop.Token
         StopSession = StopAdapter(this)
         SdkClientConnection.Observe(ConsumeAsync())

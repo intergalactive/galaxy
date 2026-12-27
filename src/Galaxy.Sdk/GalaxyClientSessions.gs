@@ -37,8 +37,7 @@ public partial class GalaxyClient {
         lock gate {
             rpc = InitializationRpc(expectedGeneration)
             let _ = sessions.TryGetValue(id, out prior)
-            session = GalaxySession(id, sessionEventLog, nil)
-            // Earlier registration slots have no public callback in this slice.
+            session = GalaxySession(id, sessionEventLog, nil, supplied.OnUserInputRequest)
             if let subscriber = supplied.OnEvent { let _ = session.On[SessionEvent](subscriber) }
             sessions[id] = session
         }

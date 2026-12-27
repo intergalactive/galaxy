@@ -235,9 +235,44 @@
         "originatingMessageId": { "type": "string" },
         "outcome": { "type": "string", "enum": ["completed", "aborted", "failed", "halted", "interrupted", "closed"] }
       }
+    },
+    "session.context_message": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "Durable receipt for model-facing context added to the working conversation.",
+      "required": ["kind", "role", "content", "source"],
+      "properties": {
+        "kind": { "type": "string", "description": "An open set of context kinds, including continuationNudge." },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string" },
+        "source": { "type": "string" },
+        "toolCallId": { "type": "string" },
+        "interactionId": { "type": "string" },
+        "replacesLastAssistant": { "type": "boolean" }
+      }
     }
   },
   "definitions": {
+    "AssistantTurnRetryRecord": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "An additional inference attempt in the same turn.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.turn_retry"},
+        "data": {
+          "type": "object",
+          "required": ["turnId", "reason"],
+          "properties": {
+            "turnId": {"type": "string"},
+            "model": {"type": "string"},
+            "reason": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
     "AssistantMessageStartRecord": {
       "type": "object",
       "stability": "stable",
@@ -447,7 +482,8 @@
         { "$ref": "#/definitions/AssistantReasoningDeltaRecord" },
         { "$ref": "#/definitions/AssistantToolCallDeltaRecord" },
         { "$ref": "#/definitions/AssistantStreamingDeltaRecord" },
-        { "$ref": "#/definitions/SessionToolsUpdatedRecord" }
+        { "$ref": "#/definitions/SessionToolsUpdatedRecord" },
+        { "$ref": "#/definitions/AssistantTurnRetryRecord" }
       ]
     },
     "MessageResponsesReasoning": {

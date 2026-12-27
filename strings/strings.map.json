@@ -438,16 +438,16 @@
     "testMethod": "UnknownToolCatalogTextsAndRecognizerNormalizeEqual"
   },
   "S05-003": {
-    "sliceId": "P03.39",
+    "sliceId": "P03.95",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
-    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+    "testType": "Galaxy.Base.Tests.TurnLoopDriverTests",
+    "testMethod": "RateLimitExhaustionUsesOnlyActualBackoffAndTheCatalogFormat"
   },
   "S05-004": {
-    "sliceId": "P03.39",
+    "sliceId": "P03.95",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
-    "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
+    "testType": "Galaxy.Base.Tests.TurnLoopDriverTests",
+    "testMethod": "RateLimitExhaustionUsesOnlyActualBackoffAndTheCatalogFormat"
   },
   "S05-005": {
     "sliceId": "P03.39",
@@ -959,11 +959,23 @@
     "testType": "Galaxy.Base.Tests.AnthropicStreamTests",
     "testMethod": "InterruptedProgressNeverDisplaysAndReplaysByteForByte"
   },
+  "S18-024": {
+    "sliceId": "P03.57",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ContinuationMessageTests",
+    "testMethod": "OrdinaryNudgesUseExactCatalogText"
+  },
+  "S18-025": {
+    "sliceId": "P03.57",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ContinuationMessageTests",
+    "testMethod": "ExhaustedReasoningNudgeUsesExactContractAndRequestsReplacement"
+  },
   "S18-027": {
-    "sliceId": "P03.102",
-    "testAssembly": "Galaxy.StringCatalog.Tests",
-    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
-    "testMethod": "PreviewFollowsBlankLine"
+    "sliceId": "P03.57",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ContinuationMessageTests",
+    "testMethod": "LargeOutputMessageKeepsExactEnvelopeAndInspectionContract"
   },
   "S18-029": {
     "sliceId": "P01.14",

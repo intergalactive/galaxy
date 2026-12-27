@@ -6,23 +6,26 @@ import System.Collections.Immutable
 import System.Linq
 
 internal shared class ExternalToolDispatch {
-    internal func RejectRemoved(route LiveSession, context TurnAttemptContext, result ModelAttemptResult) ModelAttemptResult {
+    internal func SettleAtCallStart(route LiveSession, context TurnAttemptContext, result ModelAttemptResult) ModelAttemptResult {
         let response = result.Response
         let ready = result.Outcome as AttemptOutcome.ToolCallsReady
         let offered = context.PreparedPrompt?.Surface
         if ready == nil || response == nil || offered == nil { return result }
         let runnable = List[ToolCall]()
         let failures = List[CanonicalMessage](response.ToolFailures)
-        lock route.Scope.Engine.SessionGate {
-            for call in response.RunnableTools {
+        for call in response.RunnableTools {
+            var error string? = nil
+            lock route.Scope.Engine.SessionGate {
                 let prior = offered.Tools.FirstOrDefault(tool -> tool.Name == call.Input.Name)
-                if prior != nil && prior.Source == SessionToolSource.Custom &&
-                    route.Tools.ResolveExternalLocked(prior.Name) == nil {
-                    // S08-008; the dispatch catalog registers this string in the per-call dispatch slice.
-                    let text = "External tool '${prior.Name}' is no longer available"
-                    failures.Add(CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, PairedCall: call))
-                } else { runnable.Add(call) }
+                if prior != nil && prior.Source == SessionToolSource.Custom {
+                    let claimed = route.Tools.ClaimExternalLocked(prior.Name)
+                    error = if claimed == nil { "External tool '${prior.Name}' is no longer available" }
+                        else { "External tool '${prior.Name}' has no available handler." }
+                }
             }
+            if error != nil {
+                failures.Add(CanonicalMessage(MessageRole.Tool, TextContent(error), ToolCallId: call.Id, PairedCall: call))
+            } else { runnable.Add(call) }
         }
         if failures.Count == response.ToolFailures.Count { return result }
         let outcome AttemptOutcome = if runnable.Count == 0 { AttemptOutcome.ContinuationAdded(ready.ResultClass) }

@@ -7,7 +7,9 @@
     ],
     "08a-U021": [
       "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolReplacementIsAtomicAndScopedToItsConnection",
-      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.RemovedExternalToolCannotFallThroughToItsBuiltin"
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolReplacementIsFifoWithoutBlockingAnotherSession",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalToolOwnersArePrunedWhenClosedOrCollected",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ExternalOverrideIsClaimedAtCallStartAndNeverFallsThrough"
     ]
   }
 }

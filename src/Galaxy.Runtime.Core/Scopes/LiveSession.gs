@@ -76,7 +76,12 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
 
 internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
 
-internal data class ExternalToolRegistration(Owner ConnectionScope, Tools ImmutableArray[SessionTool])
+internal data class ExternalToolRegistration(Owner WeakReference[ConnectionScope], Tools ImmutableArray[SessionTool]) {
+    internal func LiveOwner() ConnectionScope? ->
+        if Owner.TryGetTarget(out let target) && target.IsExternalToolOwnerLiveLocked { target } else { nil }
+}
+
+internal data class ExternalToolClaim(Owner ConnectionScope, Tool SessionTool)
 
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
@@ -97,18 +102,27 @@ internal sealed class SessionToolState {
     internal var InitialSurface SessionToolSurface? = nil
     internal var Builtins SessionBuiltinTools? = nil
 
+    internal func ReadInputs(route LiveSession) SessionToolInputs? {
+        lock route.Scope.Engine.SessionGate {
+            PruneDeadLocked()
+            return Inputs
+        }
+    }
+
     internal func InitializeExternal(initial SessionToolInputs, owner ConnectionScope, definitions ImmutableArray[SessionTool]) {
         baseInputs = initial
         ReplaceExternalLocked(owner, definitions)
     }
 
     internal func ReplaceExternalLocked(owner ConnectionScope, definitions ImmutableArray[SessionTool]) {
+        PruneDeadLocked()
         let names = HashSet[string](definitions.Select(tool -> tool.Name), StringComparer.Ordinal)
         let next = registrations.ToBuilder()
         var index = -1
         for i in 0 ... next.Count {
             let registration = next[i]
-            if registration.Owner == owner { index = i }
+            guard let target = registration.LiveOwner() else { continue }
+            if target == owner { index = i }
             else {
                 for tool in registration.Tools {
                     if names.Contains(tool.Name) {
@@ -118,11 +132,14 @@ internal sealed class SessionToolState {
             }
         }
         if index < 0 {
-            if !definitions.IsEmpty { next.Add(ExternalToolRegistration(owner, definitions)) }
+            if !definitions.IsEmpty { next.Add(ExternalToolRegistration(WeakReference[ConnectionScope](owner), definitions)) }
             else if Inputs != nil { return }
         } else if definitions.IsEmpty { next.RemoveAt(index) }
-        else { next[index] = ExternalToolRegistration(owner, definitions) }
-        let effective = next.ToImmutable()
+        else { next[index] = ExternalToolRegistration(WeakReference[ConnectionScope](owner), definitions) }
+        PublishLocked(next.ToImmutable())
+    }
+
+    private func PublishLocked(effective ImmutableArray[ExternalToolRegistration]) {
         let basis = baseInputs ?? throw SessionCreate.Invalid("Session tools have not been initialized.")
         let combined = basis.WithExternal(ImmutableArray.CreateRange(effective.SelectMany(item -> item.Tools)))
         registrations = effective
@@ -130,11 +147,27 @@ internal sealed class SessionToolState {
     }
 
     internal func RemoveExternalLocked(owner ConnectionScope) {
-        if registrations.Any(item -> item.Owner == owner) { ReplaceExternalLocked(owner, ImmutableArray[SessionTool].Empty) }
+        let remaining = registrations.Where(item -> item.LiveOwner() is ConnectionScope target && target != owner).ToImmutableArray()
+        if remaining.Length != registrations.Length { PublishLocked(remaining) }
     }
 
-    internal func ResolveExternalLocked(name string) ExternalToolRegistration? ->
-        registrations.FirstOrDefault(item -> item.Tools.Any(tool -> tool.Name == name))
+    private func PruneDeadLocked() {
+        if registrations.Any(item -> item.LiveOwner() == nil) {
+            PublishLocked(registrations.Where(item -> item.LiveOwner() != nil).ToImmutableArray())
+        }
+    }
+
+    internal func ClaimExternalLocked(name string) ExternalToolClaim? {
+        PruneDeadLocked()
+        for registration in registrations {
+            if let owner = registration.LiveOwner() {
+                for tool in registration.Tools {
+                    if tool.Name == name { return ExternalToolClaim(owner, tool) }
+                }
+            }
+        }
+        return nil
+    }
 
     internal func OfferedBuiltinsLocked(route LiveSession, model ModelIdentity?) SessionToolSurface {
         let basis = baseInputs ?? throw SessionCreate.Invalid("Session tools have not been initialized.")
@@ -323,7 +356,7 @@ internal sealed class LiveSession : IDisposable {
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
                 SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags,
                 prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult) ->
-                    ExternalToolDispatch.RejectRemoved(this, context, result)), queue, drainer, admission)
+                    ExternalToolDispatch.SettleAtCallStart(this, context, result)), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

@@ -223,8 +223,8 @@
       "list": {
         "rpcMethod": "tools.list",
         "description": "List built-in tools for the selected or default model.",
-        "stability": "stable",
-        "feature": "core",
+        "stability": "experimental",
+        "feature": "tools",
         "params": { "type": "object", "properties": { "model": { "type": "string" } } },
         "result": { "$ref": "#/definitions/ToolMetadataList" }
       }
@@ -440,8 +440,8 @@
       "set": {
         "rpcMethod": "session.tools.set",
         "description": "Atomically replace this connection's external tool definitions.",
-        "stability": "stable",
-        "feature": "core",
+        "stability": "experimental",
+        "feature": "session.tools",
         "params": {
           "type": "object",
           "required": ["sessionId", "tools"],
@@ -455,8 +455,8 @@
       "getCurrentMetadata": {
         "rpcMethod": "session.tools.getCurrentMetadata",
         "description": "Read the session's current initialized tool metadata.",
-        "stability": "stable",
-        "feature": "core",
+        "stability": "experimental",
+        "feature": "session.tools",
         "params": {
           "type": "object",
           "required": ["sessionId"],

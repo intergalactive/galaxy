@@ -185,6 +185,7 @@ internal class ConnectionScope : IDisposable {
     private var transportClock TimeProvider?
     private var teardownReport Action[TeardownDiagnostic]?
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
+    private let directToolSessions List[WeakReference[SessionScope]] = List[WeakReference[SessionScope]]()
     private let releasingSessions HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let closingOwners Dictionary[SessionScope, OrphanRetirementClaim?] = Dictionary[SessionScope, OrphanRetirementClaim?]()
     private let pendingHostEvents Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
@@ -702,7 +703,15 @@ internal class ConnectionScope : IDisposable {
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
 
     internal func CanSetExternalToolsLocked(session SessionScope) bool ->
-        !closed && CanRouteHostCapabilityLocked && PassesTokenGateLocked && (IsDirect || attachments.ContainsKey(session))
+        IsExternalToolOwnerLiveLocked && CanRouteHostCapabilityLocked && PassesTokenGateLocked && (IsDirect || attachments.ContainsKey(session))
+
+    internal prop IsExternalToolOwnerLiveLocked bool -> !closed && closeReason == nil
+
+    internal func TrackDirectExternalToolsLocked(session SessionScope, registered bool) {
+        if !IsDirect { return }
+        let _ = directToolSessions.RemoveAll(item -> !item.TryGetTarget(out let target) || target == session)
+        if registered { directToolSessions.Add(WeakReference[SessionScope](session)) }
+    }
 
     internal func AddCreatedAttachmentLocked(session SessionScope, options JsonElement?, dispatch RequestDispatch?,
                                              constructing bool = false, callbackFlags ImmutableHashSet[string]? = nil) {
@@ -1039,6 +1048,10 @@ internal class ConnectionScope : IDisposable {
         let candidates = List[KeyValuePair[SessionScope, OrphanRetirementClaim]]()
         lock Engine.SessionGate {
             SignalLifetimeLocked()
+            for tracked in directToolSessions {
+                if tracked.TryGetTarget(out let session) { session.Route?.Tools.RemoveExternalLocked(this) }
+            }
+            directToolSessions.Clear()
             let former = List[SessionAttachment](attachments.Values)
             attachments.Clear()
             pendingHostEvents.Clear()

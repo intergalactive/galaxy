@@ -89,7 +89,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["allowTools"] = Strings(tools.Available)
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
-        if let toolInputs = session.Tools.Inputs {
+        if let toolInputs = session.Tools.ReadInputs(session) {
             let facts = toolInputs.ResolveFacts(session, effective)
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()

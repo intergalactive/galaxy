@@ -386,6 +386,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func OpenServerProviderRegistry() ProviderRegistry ->
         BuildNamedRegistry(nil, RuntimeSettings, nil, nil, warning -> WriteProviderWarning(warning, nil))
 
+    internal func SelectServerToolModel(providers ProviderRegistry, requested string?) ModelIdentity? ->
+        if requested == nil { providers.BindRunModel(providers.SelectInitial(nil, settingsResolution.NamedModel).Identity, nil) }
+        else { providers.BindRunModel(nil, requested) }
+
     private func BuildNamedRegistry(options JsonElement?, settings SettingsSnapshot, flags SessionFeatureFlags?,
                                     id string?, warning Action[string]) ProviderRegistry {
         let requestWarning = if id == nil { warning } else { Action[string](SessionProviderWarnings(this, id).Write) }

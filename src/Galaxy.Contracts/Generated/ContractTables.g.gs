@@ -69,10 +69,10 @@ public shared class ContractMetadataTable {
         result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.resume", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
-        result.Add(("session.tools.getCurrentMetadata", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
-        result.Add(("session.tools.set", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.tools.getCurrentMetadata", true), ContractMetadata("experimental", "session.tools", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.tools.set", true), ContractMetadata("experimental", "session.tools", "public", ContractAccess(false, false, false), "router"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
-        result.Add(("tools.list", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("tools.list", true), ContractMetadata("experimental", "tools", "public", ContractAccess(false, false, false), "router"))
         return result
     }
 }

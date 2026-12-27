@@ -32,13 +32,13 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
                     throw SessionCreate.Invalid("External tool name must be non-empty and contain only ASCII letters, digits, '_' or '-'.")
                 }
                 if !names.Add(name) { throw SessionCreate.Invalid("Duplicate external tool name '$name'.") }
+                if let invalid = InvalidField(tool) {
+                    warnings.Add("External tool '$name' was dropped: $invalid.")
+                    continue
+                }
                 let overrides = OverridesBuiltin(tool)
                 if !overrides && name is ("tool_search_tool" or "run_program") {
                     throw SessionCreate.Invalid("External tool name '$name' is reserved.")
-                }
-                if SessionCreate.Text(tool, "description") == nil {
-                    warnings.Add("External tool '$name' was dropped: description must be a string.")
-                    continue
                 }
                 if tool.TryGetProperty("parameters", out let parameters) &&
                     (parameters.ValueKind != JsonValueKind.Object || HasReference(parameters) ||
@@ -94,6 +94,22 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
 
         internal func IsStringPatch(name string, overrides bool, schema JsonElement) bool ->
             name == "apply_patch" && overrides && SessionCreate.Text(schema, "type") == "string"
+
+        private func InvalidField(tool JsonElement) string? {
+            if SessionCreate.Text(tool, "description") == nil { return "description must be a string" }
+            if tool.TryGetProperty("title", out let title) && title.ValueKind != JsonValueKind.String {
+                return "title must be a string"
+            }
+            for flag in []string{"isTerminal", "idempotent", "skipPermission", "overridesBuiltInTool", "hasHandler"} {
+                if tool.TryGetProperty(flag, out let value) && value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) {
+                    return "$flag must be a boolean"
+                }
+            }
+            if tool.TryGetProperty("defer", out _) && SessionCreate.Text(tool, "defer") is not ("auto" or "never") {
+                return "defer must be 'auto' or 'never'"
+            }
+            return nil
+        }
 
         private func HasReference(value JsonElement) bool {
             if value.ValueKind == JsonValueKind.Object {

@@ -75,8 +75,9 @@ internal sealed class SessionCreatePlan(
             ExternalToolDefinitions.ValidateClashes(external.Tools, offered.Tools)
         }
         lock session.Engine.SessionGate {
-            route.Tools.InitializeExternal(baseInputs, owner,
-                if owner.CanSetExternalToolsLocked(session) { external.Tools } else { ImmutableArray[SessionTool].Empty })
+            let definitions = if owner.CanSetExternalToolsLocked(session) { external.Tools } else { ImmutableArray[SessionTool].Empty }
+            route.Tools.InitializeExternal(baseInputs, owner, definitions)
+            owner.TrackDirectExternalToolsLocked(session, !definitions.IsEmpty)
         }
         let (surface, builtins) = route.Tools.Inputs!!.Build(facts, Tools, root)
         route.Tools.InitialSurface = surface with { Diagnostics = surface.Diagnostics.AddRange(external.Warnings) }

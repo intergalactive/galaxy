@@ -339,10 +339,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             AttemptStreaming(writer, context.StreamProgress!!, work.AgentId, work.ParentToolCallId)
         } else { nil }
         let current = context with { Streaming = streaming }
-        let dispatched = await DispatchAsync(work, current, cancellation).ConfigureAwait(false)
-        let attempt = if !cancellation.MainToken.IsCancellationRequested {
-            dispatched with { Result = prepareDispatch?.Invoke(current, dispatched.Result) ?? dispatched.Result }
-        } else { dispatched }
+        let attempt = await DispatchAsync(work, current, cancellation).ConfigureAwait(false)
         if attempt.Skipped { return attempt }
         let outcome = if attempt.ProviderDispatched { attempt.Result.Outcome }
             else { ApplyAbort(context, cancellation, attempt.Result.Outcome) }
@@ -358,6 +355,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             }
         }
         if work.FinishAttempt != nil { BeforeFinishAttemptForTest?.Invoke(attempt.Result.Outcome) }
+        let started = await StartExternalCallsAsync(attempt.Result, current, work, writer, mainToken).ConfigureAwait(false)
         let interrupted = attempt.Result.Outcome is AttemptOutcome.SteeringInterrupted
         let cancelled = cancellation.MainToken.IsCancellationRequested
         let handoff = if cancelled &&
@@ -365,7 +363,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             attempt.Result with { Outcome = ApplyAbort(context, cancellation, outcome), Response = nil }
         } else if !Object.ReferenceEquals(outcome, attempt.Result.Outcome) {
             attempt.Result with { Outcome = outcome }
-        } else { attempt.Result }
+        } else { started }
         let source = if cancelled && interrupted && attempt.TransportSource == TurnCancellationSource.Interrupt {
             TurnCancellationSource.Main
         } else { attempt.TransportSource }
@@ -373,6 +371,24 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             await finish(context, handoff).ConfigureAwait(false)
         } else { handoff }
         return attempt with { Result = result, TransportSource = source, FailureReported = failure != nil }
+    }
+
+    private async func StartExternalCallsAsync(result ModelAttemptResult, context TurnAttemptContext, work TurnRunWork,
+                                              writer SessionEventCore.RunWriter, token CancellationToken) Task[ModelAttemptResult] {
+        if token.IsCancellationRequested { return result }
+        guard let dispatch = prepareDispatch else { return result }
+        guard let previous = result.Response else { return result }
+        let started = dispatch(context, result)
+        if Object.ReferenceEquals(started, result) { return result }
+        if let response = started.Response {
+            try {
+                await PersistToolFailuresAsync(response, previous.ToolFailures.Count, context, work, writer, token)
+                    .ConfigureAwait(false)
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                // The handoff observes the same cancellation.
+            }
+        }
+        return started
     }
 
     private async func PersistCompletionAsync(response ModelCompletionResult, context TurnAttemptContext,
@@ -389,7 +405,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             }
             index++
         }
-        for failure in response.ToolFailures {
+        await PersistToolFailuresAsync(response, 0, context, work, writer, token).ConfigureAwait(false)
+    }
+
+    private async func PersistToolFailuresAsync(response ModelCompletionResult, first int32, context TurnAttemptContext,
+                                                work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
+        for index in first ... response.ToolFailures.Count {
+            let failure = response.ToolFailures[index]
             let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value)
             let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
                 .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)

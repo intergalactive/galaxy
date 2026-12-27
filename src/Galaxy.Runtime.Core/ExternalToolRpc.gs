@@ -37,6 +37,7 @@ internal shared class ExternalToolRpc {
                 ExternalToolDefinitions.ValidateClashes(definitions.Tools, offered.Tools)
             }
             route.Tools.ReplaceExternalLocked(connection, definitions.Tools)
+            connection.TrackDirectExternalToolsLocked(session, !definitions.Tools.IsEmpty)
         }
         let builder = SessionToolsUpdatedEventBuilder(model ?? "")
         let updated = route.Events.TryEmitAsync(route.Key.Id,
@@ -51,7 +52,7 @@ internal shared class ExternalToolRpc {
     private func GetMetadata(session SessionScope, _ JsonElement, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let route = session.Route!!
-        if let inputs = route.Tools.Inputs {
+        if let inputs = route.Tools.ReadInputs(route) {
             let selected = session.ModelSelection.Identity
             let model = route.Tools.EffectiveModel ?? (if selected == nil { nil } else { session.Providers.BindModel(selected) })
             let (surface, _) = inputs.Build(inputs.ResolveFacts(route, model), route.Tools.Policy, route.AgentTree.Depth == 0,
@@ -72,7 +73,7 @@ internal shared class ExternalToolRpc {
         }
         token.ThrowIfCancellationRequested()
         using let providers = connection.Engine.OpenServerProviderRegistry()
-        let identity = providers.BindRunModel(nil, model)
+        let identity = connection.Engine.SelectServerToolModel(providers, model)
         let facts = SessionToolComposition.ResolveServerFacts(providers, identity, connection.Engine.Fetch.Admission.Offline)
         let tools = BuiltinToolPlan.Assemble(facts).Tools
         return Task.FromResult(WriteMetadata(SessionToolComposition.Builtins(tools, BuiltinToolPlan.Serialize(tools))))

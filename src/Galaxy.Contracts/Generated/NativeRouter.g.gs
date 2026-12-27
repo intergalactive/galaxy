@@ -86,10 +86,10 @@ public shared class NativeRouterTable {
         NativeContractRoute("session.model.getCurrent", "session", "model.getCurrent", true, nil, ContractAccess(false, false, false), "experimental", "session.model", "public", false),
         NativeContractRoute("session.model.list", "session", "model.list", true, nil, ContractAccess(false, false, false), "experimental", "session.model", "public", false),
         NativeContractRoute("session.resume", "server", "session.resume", true, nil, ContractAccess(false, true, false), "stable", "core", "public", true, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("providers", false, nil, nil, false, nil, []NativeParamRule{NativeParamRule(nil, true, nil, nil, false, nil, []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{NativeParamRule("hasBearerTokenProvider", false, nil, nil, true, nil), NativeParamRule("transport", false, nil, nil, true, nil), NativeParamRule("azure", false, nil, nil, true, nil), NativeParamRule("vertex", false, nil, nil, true, nil), NativeParamRule("modelId", false, nil, nil, true, nil), NativeParamRule("modelCapabilities", false, nil, nil, true, nil), NativeParamRule("providerName", false, nil, nil, true, nil), NativeParamRule("modelProvider", false, nil, nil, true, nil), NativeParamRule("serverKind", false, nil, nil, true, nil), NativeParamRule("slotAffinity", false, nil, nil, true, nil), NativeParamRule("maxConcurrentRequests", false, nil, nil, true, nil), NativeParamRule("messageThreads", false, nil, nil, true, nil), NativeParamRule("aws", false, nil, nil, true, nil)})})}), NativeParamRule("models", false, nil, nil, true, nil)})}),
-        NativeContractRoute("session.tools.getCurrentMetadata", "session", "tools.getCurrentMetadata", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
-        NativeContractRoute("session.tools.set", "session", "tools.set", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
+        NativeContractRoute("session.tools.getCurrentMetadata", "session", "tools.getCurrentMetadata", true, nil, ContractAccess(false, false, false), "experimental", "session.tools", "public", false),
+        NativeContractRoute("session.tools.set", "session", "tools.set", true, nil, ContractAccess(false, false, false), "experimental", "session.tools", "public", false),
         NativeContractRoute("status.get", "server", "status.get", true, nil, ContractAccess(false, false, false), "stable", "core", "public", true),
-        NativeContractRoute("tools.list", "server", "tools.list", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
+        NativeContractRoute("tools.list", "server", "tools.list", true, nil, ContractAccess(false, false, false), "experimental", "tools", "public", false),
     })
 
     public let RequiredCore IReadOnlyList[(bool, string)] = Array.AsReadOnly([](bool, string){
@@ -118,13 +118,10 @@ public shared class NativeRouterTable {
         (true, "session.resume"),
         (false, "session.resyncRequired"),
         (true, "session.send"),
-        (true, "session.tools.getCurrentMetadata"),
         (true, "session.tools.handlePendingToolCall"),
         (true, "session.tools.listPendingRequests"),
-        (true, "session.tools.set"),
         (true, "sessions.open"),
         (true, "status.get"),
-        (true, "tools.list"),
     })
 
     public let InProcessOnly IReadOnlyList[string] = Array.AsReadOnly([]string{

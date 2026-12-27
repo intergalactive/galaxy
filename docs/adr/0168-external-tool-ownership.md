@@ -41,7 +41,10 @@ metadata, not projected as deferred provider namespaces in this slice.
 Permit explicit overrides of `run_program` and `tool_search_tool` by
 reconciling the reserved-name rule with SDK tool-search override behavior.
 Before any run binds an effective model, use the session's selected model
-for metadata and updates. An update without either model reports JSON null.
+for metadata and updates. An update without either model uses an empty string
+because the event requires a string. Registration and provider projection
+can each publish an update: the former confirms the client replacement,
+whereas the latter reports which model actually received a changed offering.
 
 The production per-call dispatch bridge and string catalog entry build on
 [intergalactive/galaxy#601](https://github.com/intergalactive/galaxy/pull/601).

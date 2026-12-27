@@ -367,8 +367,9 @@ public class SessionKernelTests {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let first = engine.OpenConnection(authenticated: true)
         using let second = engine.OpenConnection(authenticated: true)
+        let provider = providerOptions.GetProperty("provider").GetRawText()
         let _ = await CreateAsync(first, "{\"sessionId\":\"external-owners\",\"availableTools\":[\"custom:*\"]," +
-            "\"model\":\"fixture\",\"tools\":[{\"name\":\"lookup\",\"description\":\"first\"}]}")
+            "\"model\":\"gpt-4o\",\"provider\":$provider,\"tools\":[{\"name\":\"lookup\",\"description\":\"first\"}]}")
         let session = engine.FindSession("external-owners")!!
         using let attached = second.AttachSession(session)
         let pending = ExternalToolCall(second, session, ExternalToolRpc.SetMethod,
@@ -380,7 +381,7 @@ public class SessionKernelTests {
         let removed = await ExternalToolCall(first, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}")
         Assert.Equal("{}", removed.GetRawText())
         let update = Assert.Single(session.Route!!.Events.TailEphemeral().Where(record -> record.Type == "session.tools_updated"))
-        Assert.Equal("fixture", update.Snapshot().Data.GetProperty("model").GetString())
+        Assert.Equal("gpt-4o", update.Snapshot().Data.GetProperty("model").GetString())
         let after = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
         Assert.Empty(after.GetProperty("tools").EnumerateArray())
         let _ = await ExternalToolCall(second, session, ExternalToolRpc.SetMethod,

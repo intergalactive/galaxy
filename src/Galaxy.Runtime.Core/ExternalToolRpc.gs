@@ -5,7 +5,6 @@ import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System.Buffers
-import System.Collections.Generic
 import System.Collections.Immutable
 import System.Text.Json
 import System.Threading
@@ -39,10 +38,9 @@ internal shared class ExternalToolRpc {
             }
             route.Tools.ReplaceExternalLocked(connection, definitions.Tools)
         }
-        let fields = Dictionary[string, JsonElement]()
-        fields.Add("model", if model == nil { JsonElement.Parse("null") } else { EventEmissionFields.StringValue(model) })
-        let data = EventEmissionFields.Payload(fields)
-        let updated = route.Events.TryEmitAsync(route.Key.Id, EventEmission("session.tools_updated", data, true), CancellationToken.None)
+        let builder = SessionToolsUpdatedEventBuilder(model ?? "")
+        let updated = route.Events.TryEmitAsync(route.Key.Id,
+            EventEmission(builder.EventType, builder.BuildRawData(), true), CancellationToken.None)
         let _ = await updated.ConfigureAwait(false)
         for warning in definitions.Warnings {
             await SessionToolState.ReportWarningAsync(route, warning).ConfigureAwait(false)

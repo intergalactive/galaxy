@@ -1010,8 +1010,8 @@
   "SX-025": {
     "sliceId": "P03.77",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
-    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+    "testType": "Galaxy.Base.Tests.Protocol.SessionKernelTests",
+    "testMethod": "ReportsUnknownToolEntryOnceAsEphemeralConfiguration"
   },
   "SX-027": {
     "sliceId": "P03.74",

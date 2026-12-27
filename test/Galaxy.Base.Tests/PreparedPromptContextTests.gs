@@ -16,6 +16,17 @@ import System.Threading
 import Xunit
 
 public class PreparedPromptContextTests {
+    @Fact
+    public func CacheHitDoesNotBuildTheToolSurfaceAgain() {
+        let cache = PreparedPromptCache()
+        let document = JsonElement.Parse(
+            "{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"},\"variables\":{}}")
+        let first = cache.Prepare(PromptCapture(document, BuildTools: () ->
+            SessionToolSurface(ImmutableArray[SessionTool].Empty, ImmutableArray[string].Empty)))
+        let second = cache.Prepare(PromptCapture(document, BuildTools: () -> throw InvalidOperationException("Cache miss")))
+        Assert.Same(first, second)
+    }
+
     @Theory
     @InlineData("mode", "mode")
     @InlineData("cwd", "assembler.currentWorkingDirectory")

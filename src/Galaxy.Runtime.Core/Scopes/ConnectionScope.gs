@@ -868,10 +868,11 @@ internal class ConnectionScope : IDisposable {
         attachments.TryGetValue(target.Session, out let current) && Object.ReferenceEquals(current, target)
 
     internal func HandoffSessionEventLocked(target SessionAttachment, ordinal int64, body []uint8,
-                                            id string, type string, ephemeral bool, clock TimeProvider?, start int64) bool {
+                                            id string, type string, ephemeral bool, clock TimeProvider?, start int64,
+                                            configuration bool = false) bool {
         if !IsEventRecipientLocked(target) || ordinal <= target.LastDeliveredSequence { return true }
         if target.IsProvisional {
-            if CreateEventGate.Survives(type, ephemeral) {
+            if configuration || CreateEventGate.Survives(type, ephemeral) {
                 let _ = target.TryGateLocked(ReadOnlyMemory[uint8](body), CreateEventGate.SnapshotKey(type, ephemeral), id)
             }
             target.LastDeliveredSequence = ordinal

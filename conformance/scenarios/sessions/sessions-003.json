@@ -12,6 +12,9 @@
     { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
       "sessionId": "checkpoint", "event": { "type": "session.start" }
     } } } },
+    { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "checkpoint", "event": { "type": "session.info", "data": { "infoType": "configuration" } }
+    } } } },
     { "op": "rpc", "args": { "method": "session.detach", "params": { "sessionId": "checkpoint", "closeIfIdle": true } },
       "expect": { "result": { "success": true } } },
     { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
@@ -26,6 +29,9 @@
       "expect": { "result": { "sessionId": "checkpoint" } } },
     { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
       "sessionId": "checkpoint", "event": { "type": "session.start" }
+    } } } },
+    { "op": "runtime.event", "expect": { "result": { "method": "session.event", "params": {
+      "sessionId": "checkpoint", "event": { "type": "session.info", "data": { "infoType": "configuration" } }
     } } } },
     { "op": "rpc", "args": { "method": "runtime.shutdown", "params": {} },
       "expect": { "result": { "$exact": true } } },

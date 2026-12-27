@@ -2477,6 +2477,68 @@ public class ProviderDispatchTests {
     private func RenderPlacementError(message string) string ->
         "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
 
+    @Fact
+    public async func ConfiguredApiStatusRetriesAndShrinksOnlyTheLastOutgoingRequest() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode(418))
+            response.Content = StringContent("{\"error\":{\"message\":\"fixture\"}}")
+            let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", "0")
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let body = JsonElement.Parse("{\"messages\":[" +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"historical question\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/historical.png\"}}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"historical.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}}]}," +
+            "{\"role\":\"assistant\",\"content\":\"historical answer\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"current question\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/current.png\"}}]}]}")
+        var preparations = 0
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> {
+            preparations++
+            return body
+        })
+        using let cancellation = SessionTurnCancellation()
+        using let events = SessionEventCore(RegistryKey.Issue("shrink"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { ErrorCodesToRetry = ImmutableArray.Create(RetryStatusRange(418, 418)) }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        for i in 0 ... 5 {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            clock.Advance(delay)
+        }
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+        Assert.Equal(6, preparations)
+        Assert.Equal(6, handler.Attempts)
+        for i in 0 ... 5 {
+            Assert.Contains("historical.png", handler.Requests[i].Body)
+            Assert.Contains("JVBERg==", handler.Requests[i].Body)
+        }
+        let last = handler.Requests[5].Body
+        Assert.DoesNotContain("historical.png", last)
+        Assert.DoesNotContain("JVBERg==", last)
+        Assert.Contains("historical question", last)
+        Assert.Contains("historical answer", last)
+        Assert.Contains("current.png", last)
+        Assert.Contains("historical.png", body.GetRawText())
+        let removals = List[RecordedSessionEvent]()
+        while subscription.TryRead(out let item) {
+            if item.Type == "session.binary_removed" { removals.Add(item) }
+        }
+        let removal = Assert.Single(removals)
+        Assert.True(removal.Ephemeral)
+        Assert.Equal(2, removal.Snapshot().Data.GetProperty("count").GetInt32())
+        Assert.Null(Externalizer().Live(removal.Snapshot()))
+        Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "session.binary_removed")
+    }
+
     @Theory
     @InlineData(429, false)
     @InlineData(200, true)

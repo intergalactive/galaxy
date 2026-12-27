@@ -25,6 +25,7 @@ import System.Net
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -963,6 +964,217 @@ public class TurnLoopDriverTests {
         Assert.Equal("model.call_failure", failure.Type)
         Assert.Equal("completion failed", failure.Snapshot().Data.GetProperty("errorMessage").GetString())
         Assert.Equal("assistant.turn_retry", retry.Type)
+    }
+
+    @Fact
+    public async func RateLimitExhaustionUsesOnlyActualBackoffAndTheCatalogFormat() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
+        let clock = RetryClock(rig.Clock)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
+        let error = ApiError(429)
+        let model = ScriptedModelClient(rig.Clock, Enumerable.Repeat(ModelScript(error), 6))
+        let work = Work(model)
+        let pending = driver.RunAsync(work with { Config = work.Config with { Model = "fixture" } }, run)
+        var total = TimeSpan.Zero
+        for nominalMs in []int32{6000, 7000, 9000, 13000, 21000} {
+            let delay = await clock.NextDelayAsync()
+            Assert.InRange(delay.Ticks / TimeSpan.TicksPerMillisecond, int64(nominalMs * 8 / 10), int64(nominalMs * 12 / 10))
+            total += delay
+            rig.Clock.Advance(delay)
+        }
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let exhaustion = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+        Assert.Equal(5U, exhaustion.RetryCount)
+        Assert.Equal(total, exhaustion.TotalWait)
+        let seconds = total.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture)
+        let summary = InterfaceStrings.Format(StringKeys.S05_003, []StringSlot{
+            StringSlot("retries", "5"), StringSlot("seconds", seconds), StringSlot("last error", "provider failed")
+        })
+        let formatted = InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", summary)}) +
+            InterfaceStrings.Format(StringKeys.S05_004, 1, []StringSlot{StringSlot("last API error message", "provider failed")})
+        Assert.Equal("Error: Failed to get response from the AI model; retried 5 times (total retry wait time: $seconds seconds)" +
+            " Last error: provider failed (Cause: provider failed)", formatted)
+        Assert.Equal(formatted, failed.Message)
+        Assert.Same(work.Continuation, failed.Continuation)
+        Assert.Equal(6, model.Calls.Length)
+        Assert.All(model.Calls, call -> {
+            Assert.Equal("0", call.TurnId)
+            Assert.Same(model.Calls[0].Conversation, call.Conversation)
+            Assert.False(call.OmitHistoricalBinaries)
+        })
+        var retries = 0
+        while events.TryRead(out let record) {
+            if record.Type != "assistant.turn_retry" { continue }
+            let snapshot = record.Snapshot()
+            Assert.True(record.Ephemeral)
+            Assert.Equal("0", snapshot.Data.GetProperty("turnId").GetString())
+            Assert.Equal("fixture", snapshot.Data.GetProperty("model").GetString())
+            Assert.Equal("rate_limit", snapshot.Data.GetProperty("reason").GetString())
+            retries++
+        }
+        Assert.Equal(5, retries)
+        Assert.DoesNotContain(rig.Events.Read(nil, 100), record -> record.Type == "assistant.turn_retry")
+    }
+
+    @Theory
+    @InlineData(400, "chat")
+    @InlineData(181, "chat")
+    @InlineData(61, "responses")
+    public async func OverCapServerDelayReturnsRawApiError(seconds int32, wire string) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let clock = RetryClock(rig.Clock)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
+        let error = ApiError(429, "retry-after", seconds.ToString(CultureInfo.InvariantCulture))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(error)})
+        let work = Work(model)
+        let config = TurnLoopConfig.ForTurn(work.Config, "fixture", "{}", wire, Array.Empty[string]())
+        let failure = Assert.IsType[RunResult.Failed](await driver.RunAsync(work with { Config = config }, run)
+            .WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Same(error, Assert.IsType[FailedRun.RawApiFailure](failure.Failure).LastAttempt)
+        Assert.Equal("provider failed", failure.Message)
+        Assert.Single(model.Calls)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func Transient401WithoutRefreshMakesOnlyTwoOneSecondRetries() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let clock = RetryClock(rig.Clock)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
+        let error = ApiError(401)
+        let model = ScriptedModelClient(rig.Clock, Enumerable.Repeat(ModelScript(error), 3))
+        let pending = driver.RunAsync(Work(model), run)
+        for i in 0 ... 2 {
+            let delay = await clock.NextDelayAsync()
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            rig.Clock.Advance(delay)
+        }
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
+        Assert.Equal(3, model.Calls.Length)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func ChangingRecoveriesShareOneExtraRetry() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let changed = ApiError(400, processorDelay: 0.0, changed: true)
+        let refresh = ApiError(401, refreshed: true)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(changed), ModelScript(refresh)})
+        let work = Work(model)
+        let failed = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(work with {
+            Config = work.Config with { MaxRetries = 0U }
+        }, run))
+        let exhausted = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+        Assert.Same(refresh, exhausted.LastAttempt)
+        Assert.Equal(1U, exhausted.RetryCount)
+        Assert.Equal(TimeSpan.Zero, exhausted.TotalWait)
+        Assert.Equal(2, model.Calls.Length)
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func CancellingLongBackoffReportsOnlyElapsedWaitAndNeverDispatchesAgain(delayedResumption bool,
+                                                                                       delayedCallback bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let waited = TimeSpan.FromMilliseconds(35)
+        let beforeTimerReturns Action? = if delayedResumption { () -> {
+            rig.Clock.Advance(waited)
+            using let blocker = if delayedCallback {
+                run.MainToken.Register(() -> {
+                    // This newer registration runs before the backoff cancellation callback.
+                    Assert.True(run.MainToken.IsCancellationRequested)
+                    rig.Clock.Advance(TimeSpan.FromSeconds(5))
+                    run.RequestCancellation()
+                })
+            } else { CancellationTokenRegistration() }
+            run.CancelAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            // Task.Delay cannot resume the turn until CreateTimer returns.
+            rig.Clock.Advance(TimeSpan.FromSeconds(5))
+        } } else { nil }
+        let clock = RetryClock(rig.Clock, beforeTimerReturns)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(ApiError(429, "retry-after", "21"))})
+        let work = Work(model)
+        let config = work.Config with { RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 21.0 } }
+        let pending = driver.RunAsync(work with { Config = config }, run)
+        Assert.Equal(TimeSpan.FromSeconds(21), await clock.NextDelayAsync())
+        if !delayedResumption {
+            rig.Clock.Advance(waited)
+            run.RequestCancellation()
+        }
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal("user_abort", failed.Outcome.TerminalReason)
+        Assert.Equal("Error: Request was aborted.", failed.Message)
+        Assert.Equal(waited, Assert.IsType[FailedRun.AbortedRun](failed.Failure).TotalWait)
+        Assert.Single(model.Calls)
+    }
+
+    @Theory
+    @InlineData(500, "false", false, false, false)
+    @InlineData(418, nil, true, false, true)
+    @InlineData(408, nil, false, false, true)
+    @InlineData(408, nil, false, true, false)
+    public func FinalStatusRetryShrinksUnlessVetoedOrKnownUploadTimeout(status int32, header string?,
+                                                                      extra bool, upload bool, shrink bool) {
+        let config = ScriptedModelClient.Config() with {
+            ErrorCodesToRetry = if extra { ImmutableArray.Create(RetryStatusRange(418, 418)) } else { ImmutableArray[RetryStatusRange].Empty }
+        }
+        let api = ApiError(status, "x-should-retry", header, upload: upload)
+        let plan = ApiRetryPolicy.Plan(config, TurnRetryBudget(config.MaxRetries - 1U), api, ManualTimeProvider())
+        if header == "false" { Assert.Null(plan) }
+        else {
+            Assert.NotNull(plan)
+            Assert.Equal(shrink, plan.Value.ShrinkHistoricalBinaries)
+        }
+    }
+
+    @Theory
+    @InlineData("cyber_policy", false)
+    @InlineData("content_policy_violation", false)
+    @InlineData("invalid_prompt", false)
+    @InlineData("content_filter", false)
+    @InlineData("overloaded_error", true)
+    public func SuccessfulResponseStreamErrorsUseStatuslessPolicy(code string, canRetry bool) {
+        let payload = JsonElement.Parse("{\"error\":{\"code\":\"$code\"},\"status\":400}")
+        let api = AttemptOutcome.ApiError("api_error", payload, nil, nil, false, false, false, nil, "provider failed",
+            responseStatus: 200)
+        let plan = ApiRetryPolicy.Plan(ScriptedModelClient.Config(), TurnRetryBudget(), api, ManualTimeProvider())
+        Assert.Equal(canRetry, plan.HasValue)
+    }
+
+    private func ApiError(status int32, name string = "", value string? = nil, processorDelay float64? = nil,
+                          changed bool = false, refreshed bool = false, upload bool = false) AttemptOutcome.ApiError {
+        let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase)
+        if value != nil { headers.Add(name, []string{value}) }
+        let wire = WireError(status, headers, nil)
+        return AttemptOutcome.ApiError("api_error", JsonElement.Parse("{}"), processorDelay,
+            if changed { "image_error" } else { nil }, refreshed, changed, false, nil, "provider failed",
+            wire: wire, responseStatus: status, recognizedUploadTimeout: upload)
+    }
+
+    private sealed class RetryClock(inner ManualTimeProvider, beforeTimerReturns Action? = nil) : TimeProvider {
+        internal let Armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
+
+        internal func NextDelayAsync() Task[TimeSpan] -> Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            beforeTimerReturns?.Invoke()
+            let _ = Armed.Writer.TryWrite(dueTime)
+            return timer
+        }
     }
 
     @Fact

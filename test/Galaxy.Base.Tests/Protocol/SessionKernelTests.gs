@@ -344,6 +344,9 @@ public class SessionKernelTests {
 
     @Fact
     public async func ReportsUnknownToolEntryOnceAsEphemeralConfiguration() Task {
+        let unknown = InterfaceStrings.Format("SX-025", 1,
+            []StringSlot{StringSlot("list", "tool allowlist"), StringSlot("entry", "no_such_tool")})
+        Assert.Equal("Unknown tool name in the tool allowlist: \"no_such_tool\"", unknown)
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let connection = engine.OpenConnection(authenticated: true)
         let name = "tool-diagnostics"

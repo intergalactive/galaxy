@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Prompts
@@ -83,17 +84,20 @@ public class SystemPromptAssemblerTests {
 
     @Fact
     public func ToolInstructionsMatchGoldenInOfferOrder() {
+        let fixtures = ImmutableArray.Create(
+            BuiltinToolDefinition("z_first", "first", Instructions: "First guidance."),
+            BuiltinToolDefinition("silent", "no guidance"),
+            BuiltinToolDefinition("a_last", "last", Instructions: "Last guidance."))
         let external = SessionToolComposition.External(JsonElement.Parse(
-            "[{\"name\":\"z_first\",\"description\":\"first\",\"instructions\":\"First guidance.\"}," +
-            "{\"name\":\"silent\",\"description\":\"no guidance\",\"instructions\":\"\"}," +
-            "{\"name\":\"a_last\",\"description\":\"last\",\"instructions\":\"Last guidance.\"}]"))
-        let policy = SessionToolPolicy(ImmutableArray.Create("custom:*"), ImmutableArray[string].Empty)
-        let surface = SessionToolComposition.Compose(ImmutableArray[SessionTool].Empty, ImmutableArray[SessionTool].Empty,
-            external, policy, SessionToolSelection.Default)
-        Assert.Equal[string]([]string{"z_first", "silent", "a_last"}, surface.Tools.Select(tool -> tool.Name))
+            "[{\"name\":\"outside\",\"description\":\"external\",\"instructions\":\"Do not render.\"}]"))
+        let policy = SessionToolPolicy(ImmutableArray.Create("builtin:*", "custom:*"), ImmutableArray[string].Empty)
+        let surface = SessionToolComposition.Compose(SessionToolComposition.Builtins(fixtures, BuiltinToolPlan.Serialize(fixtures)),
+            ImmutableArray[SessionTool].Empty, external, policy, SessionToolSelection.Default)
+        Assert.Equal[string]([]string{"z_first", "silent", "a_last", "outside"}, surface.Tools.Select(tool -> tool.Name))
         let input = JsonObject()
         input["toolInstructionBlocks"] = JsonValue.Create(surface.PromptBlocks())
         let result = Assemble(input.ToJsonString())
+        Assert.Equal(PromptStrings.Get(PromptStrings.ToolInstructionsIntro), SegmentText(result, "tool_intro"))
         let section = string.Concat(result.Segments.Where(segment -> segment.Segment is "tool_intro" or "tool_instructions")
             .Select(segment -> segment.Content + segment.Separator))
         Assert.Equal("You have access to tools, and instructions for using some of those tools are provided below.\n" +

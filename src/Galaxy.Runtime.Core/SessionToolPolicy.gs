@@ -21,7 +21,9 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
                 ServerMatches(tool, pair.Server) && (pair.Name == "*" ||
                     String.Equals(pair.Name, tool.ServerTool, StringComparison.OrdinalIgnoreCase)))
         }
-        return Name(Pattern) == Name(tool.Name) || (tool.Source == SessionToolSource.Mcp && ServerMatches(tool, Pattern))
+        return Pattern == tool.Name ||
+            (tool.Source == SessionToolSource.Builtin && Name(Pattern) == Name(tool.Name)) ||
+            (tool.Source == SessionToolSource.Mcp && ServerMatches(tool, Pattern))
     }
 
     internal func Covers(other ToolSelector) bool {
@@ -38,7 +40,7 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
                     (pair.Name == "*" || SameServer(pair.Name, candidate.Name)))
             })
         }
-        return if other.EffectiveSource() is SessionToolSource.Builtin or SessionToolSource.Custom {
+        return if other.EffectiveSource() == SessionToolSource.Builtin {
             Name(Pattern) == Name(other.Pattern)
         } else { Pattern == other.Pattern }
     }
@@ -52,6 +54,20 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
             case SessionToolSource.Mcp: "mcp:"
             case SessionToolSource.Custom: "custom:"
         }) + Pattern
+
+    internal func FlatOverlap(other ToolSelector) string? {
+        if (Source == nil || Source == SessionToolSource.Builtin) &&
+            (other.Source == nil || other.Source == SessionToolSource.Builtin) &&
+            Pattern != other.Pattern && Name(Pattern) == Name(other.Pattern) {
+            return "builtin:" + Name(Pattern)
+        }
+        if (Source == nil || Source == SessionToolSource.Mcp) &&
+            (other.Source == nil || other.Source == SessionToolSource.Mcp) &&
+            !IsPath && !other.IsPath && Pattern != other.Pattern && SameServer(Pattern, other.Pattern) {
+            return "mcp:" + Pattern + "/*"
+        }
+        return nil
+    }
 
     private func Splits() List[McpSelectorSplit] {
         let result = List[McpSelectorSplit]()
@@ -109,7 +125,8 @@ internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded
             var overlapped = false
             for live in Available {
                 let prior = ToolSelector.Parse(live)
-                var narrowed = if prior.Covers(entry) { supplied } else if entry.Covers(prior) { live } else { nil }
+                var narrowed = if prior.Covers(entry) { supplied } else if entry.Covers(prior) { live }
+                               else { entry.FlatOverlap(prior) }
                 if narrowed == nil {
                     // An unqualified name can meet a source-qualified policy at that source only.
                     let source = entry.EffectiveSource() ?? prior.EffectiveSource()

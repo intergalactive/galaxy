@@ -13,9 +13,11 @@ same offering, even when tool inputs change between requests.
 
 Compose ordered built-in, MCP, and external candidates before publishing the
 prompt. Apply overrides, session allow and deny selectors, then agent selection.
-Capture the final definitions and tool instructions together in the prepared
-prompt fingerprint. Instructions go in the dynamic system block; backend-specific
-projection still happens at request time.
+Snapshot the tool-handler seam's MCP candidates at construction and fingerprint
+those inputs alongside the policy and model tool facts. A prepared-prompt
+cache miss composes the definitions and built-in instruction blocks together.
+Instructions go in the dynamic system block; backend-specific projection still
+happens at request time.
 
 Emit configuration diagnostics as ephemeral session information. Warm-resume
 and child narrowing share a pure helper. The warm-resume handler is unchanged.

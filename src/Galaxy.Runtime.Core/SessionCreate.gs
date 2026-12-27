@@ -67,7 +67,7 @@ internal sealed class SessionCreatePlan(
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
                     else { model }
         route.Tools.Inputs = toolInputs
-        let (surface, builtins) = toolInputs.Build(route, bound, Tools)
+        let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound), Tools, route.AgentTree.Depth == 0)
         route.Tools.InitialSurface = surface
         route.Tools.Builtins = builtins
         let selected = route.Model.SelectedModel
@@ -198,12 +198,12 @@ internal shared class SessionCreate {
         let policy = if inherited == nil { SessionToolPolicy(available, excluded) } else {
             inherited.Narrow(available, excluded)
         }
-        ValidateToolHandlers(engine, policy, external)
         ValidateOptions(options)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let requested = if options.TryGetProperty("requestedTools", out _) { Names(options, "requestedTools") }
                         else { default(ImmutableArray[string]) }
-        let toolInputs = SessionToolInputs(requested, SessionToolComposition.External(external), ReadToolSelection(options))
+        let mcp = ReadToolCandidates(engine, id, policy, external)
+        let toolInputs = SessionToolInputs(requested, SessionToolComposition.External(external), ReadToolSelection(options), mcp)
         let settings = SessionCreatePlan(id, options, cwd, trust, policy, toolInputs, permission,
             engine.RuntimeInstanceId, emitStart, dispatch)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
@@ -293,11 +293,12 @@ internal shared class SessionCreate {
         return result.ToImmutable()
     }
 
-    private func ValidateToolHandlers(engine EngineScope, policy SessionToolPolicy, external JsonElement) {
+    private func ReadToolCandidates(engine EngineScope, id string, policy SessionToolPolicy,
+                                    external JsonElement) ImmutableArray[SessionTool] {
         let seam = engine.Process.FeatureHooks.ToolHandlers.Lookup()
-        if !seam.IsCompiledOut {
-            seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, external)
-        }
+        if seam.IsCompiledOut { return ImmutableArray[SessionTool].Empty }
+        seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, external)
+        return SessionToolComposition.Mcp(seam.Provider.BuildSessionToolSurface(id, policy.Available, policy.Excluded, external))
     }
 
     private func ReadToolSelection(options JsonElement) SessionToolSelection {

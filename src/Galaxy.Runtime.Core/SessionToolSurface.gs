@@ -9,6 +9,7 @@ import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Linq
+import System.Security.Cryptography
 import System.Text.Json
 
 internal data class SessionTool(Name string, Source SessionToolSource, Definition JsonElement,
@@ -40,27 +41,46 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
     }
 
     internal func PromptBlocks() string ->
-        string.Join("\n", Tools.Where(tool -> !string.IsNullOrEmpty(tool.Instructions))
+        string.Join("\n", Tools.Where(tool -> tool.Source == SessionToolSource.Builtin && !string.IsNullOrEmpty(tool.Instructions))
             .Select(tool -> "<" + tool.Name + ">\n" + tool.Instructions + "\n</" + tool.Name + ">"))
 }
 
-internal data class SessionToolInputs(Requested ImmutableArray[string], External ImmutableArray[SessionTool],
-                                     Agent SessionToolSelection) {
-    internal func Build(route LiveSession, model ModelIdentity?, sessionPolicy SessionToolPolicy)
-        (SessionToolSurface, SessionBuiltinTools) {
+internal sealed class SessionToolInputs(requested ImmutableArray[string], external ImmutableArray[SessionTool],
+    agent SessionToolSelection, mcp ImmutableArray[SessionTool],
+    builtinInstructions ImmutableDictionary[string, string]? = nil) {
+    internal let Fingerprint string = SessionToolComposition.InputFingerprint(requested, external, agent, mcp, builtinInstructions)
+
+    internal func WithBuiltinInstructions(instructions ImmutableDictionary[string, string]) SessionToolInputs ->
+        SessionToolInputs(requested, external, agent, mcp, instructions)
+
+    internal func ResolveFacts(route LiveSession, model ModelIdentity?) BuiltinToolFacts {
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = if model != nil && model.Provider != nil {
             let provider = route.Model.Providers.Resolve(model.Provider)
             provider.Configuration.ResolvePolicy(model.BehaviorId, nil, provider.FindRow(model)).Policy
         } else { policies.ResolveProfile("default") }
         let variant = policies.ToolVariantFor(policy)
-        let builtins = BuiltinToolPlan.Assemble(BuiltinToolFacts(OperatingSystem.IsWindows(),
+        return BuiltinToolFacts(OperatingSystem.IsWindows(),
             route.Scope.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
             policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
-            Requested))
-        let definitions = BuiltinToolPlan.Serialize(builtins.Tools)
-        return (SessionToolComposition.Compose(SessionToolComposition.Builtins(builtins.Tools, definitions),
-            ImmutableArray[SessionTool].Empty, External, sessionPolicy, Agent, root: route.AgentTree.Depth == 0),
+            requested)
+    }
+
+    internal func Build(facts BuiltinToolFacts, sessionPolicy SessionToolPolicy, root bool, diagnostics bool = true)
+        (SessionToolSurface, SessionBuiltinTools) {
+        let builtins = BuiltinToolPlan.Assemble(facts)
+        var tools = builtins.Tools
+        if let instructions = builtinInstructions {
+            let annotated = ImmutableArray.CreateBuilder[BuiltinToolDefinition](tools.Length)
+            for tool in tools {
+                if instructions.TryGetValue(tool.Name, out let text) { annotated.Add(tool with { Instructions = text }) }
+                else { annotated.Add(tool) }
+            }
+            tools = annotated.MoveToImmutable()
+        }
+        let definitions = BuiltinToolPlan.Serialize(tools)
+        return (SessionToolComposition.Compose(SessionToolComposition.Builtins(tools, definitions),
+            mcp, external, sessionPolicy, agent, root: root, diagnostics: diagnostics),
             SessionBuiltinTools(definitions, builtins.OfflineRemoved))
     }
 }
@@ -84,15 +104,20 @@ internal shared class SessionToolComposition {
 
     internal func Compose(builtins ImmutableArray[SessionTool], mcp ImmutableArray[SessionTool],
                           external ImmutableArray[SessionTool], policy SessionToolPolicy,
-                          agent SessionToolSelection, root bool = true) SessionToolSurface {
+                          agent SessionToolSelection, root bool = true, diagnostics bool = true) SessionToolSurface {
         let first = external.DistinctBy(tool -> tool.Name, StringComparer.Ordinal).ToArray()
-        let overrides = HashSet[string](first.Where(tool -> tool.OverridesBuiltin).Select(tool -> tool.Name), StringComparer.Ordinal)
+        let overrides = HashSet[string](builtins.Select(tool -> tool.Name), StringComparer.Ordinal)
+        overrides.IntersectWith(first.Where(tool -> tool.OverridesBuiltin).Select(tool -> tool.Name))
         let candidates = builtins.Where(tool -> !overrides.Contains(tool.Name)).Concat(mcp).ToArray()
         let enabled = candidates.Where(tool -> policy.Allows(tool)).ToArray()
         let occupied = HashSet[string](enabled.Select(tool -> tool.Name), StringComparer.Ordinal)
-        let considered = first.Where(tool -> tool.OverridesBuiltin || !occupied.Contains(tool.Name)).ToArray()
-        let offered = ImmutableArray.CreateRange(enabled.Concat(considered.Where(tool -> policy.Allows(tool)))
-            .Where(tool -> agent.Allows(tool)))
+        let considered = first.Where(tool -> overrides.Contains(tool.Name) || !occupied.Contains(tool.Name)).ToArray()
+        let replacements = HashSet[string](considered.Where(tool -> overrides.Contains(tool.Name) &&
+            policy.Allows(tool) && agent.Allows(tool)).Select(tool -> tool.Name), StringComparer.Ordinal)
+        let offered = ImmutableArray.CreateRange(enabled.Where(tool -> !replacements.Contains(tool.Name))
+            .Concat(considered.Where(tool -> policy.Allows(tool))).Where(tool -> agent.Allows(tool))
+            .DistinctBy(tool -> tool.Name, StringComparer.Ordinal))
+        if !diagnostics { return SessionToolSurface(offered, ImmutableArray[string].Empty) }
         let known = builtins.Concat(mcp).Concat(first)
             .Concat(knownBuiltinNames.Select(name -> SessionTool(name, SessionToolSource.Builtin, default(JsonElement))))
             .ToArray()
@@ -114,6 +139,53 @@ internal shared class SessionToolComposition {
             }
         }
         return SessionToolSurface(offered, messages.ToImmutable())
+    }
+
+    internal func InputFingerprint(requested ImmutableArray[string], external ImmutableArray[SessionTool],
+        agent SessionToolSelection, mcp ImmutableArray[SessionTool], instructions ImmutableDictionary[string, string]?) string {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartArray()
+        WriteNames(writer, requested)
+        WriteNames(writer, agent.AgentTools)
+        WriteNames(writer, agent.DefaultExcluded)
+        WriteNames(writer, agent.InternalExcluded)
+        writer.WriteBooleanValue(agent.CustomAgent)
+        for block in []ImmutableArray[SessionTool]{external, mcp} {
+            writer.WriteStartArray()
+            for tool in block {
+                writer.WriteStartArray()
+                writer.WriteStringValue(tool.Name)
+                writer.WriteStringValue(tool.Server)
+                writer.WriteStringValue(tool.ServerTool)
+                writer.WriteStringValue(tool.ServerDisplayName)
+                writer.WriteBooleanValue(tool.OverridesBuiltin)
+                // The exact schema order is part of the wire surface.
+                writer.WriteStringValue(tool.Definition.GetRawText())
+                writer.WriteEndArray()
+            }
+            writer.WriteEndArray()
+        }
+        writer.WriteStartObject()
+        if instructions != nil {
+            for name in instructions.Keys.OrderBy(key -> key, StringComparer.Ordinal) {
+                writer.WriteString(name, instructions[name])
+            }
+        }
+        writer.WriteEndObject()
+        writer.WriteEndArray()
+        writer.Flush()
+        return Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan))
+    }
+
+    private func WriteNames(writer Utf8JsonWriter, names ImmutableArray[string]) {
+        if names.IsDefault {
+            writer.WriteNullValue()
+            return
+        }
+        writer.WriteStartArray()
+        for name in names { writer.WriteStringValue(name) }
+        writer.WriteEndArray()
     }
 
     private func Unknown(entries ImmutableArray[string], list string, known []SessionTool,
@@ -161,7 +233,27 @@ internal shared class SessionToolComposition {
             writer.Flush()
             result.Add(SessionTool(name, SessionToolSource.Custom,
                 JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4}),
-                SessionCreate.Text(definition, "instructions"), overrides))
+                OverridesBuiltin: overrides))
+        }
+        return result.ToImmutable()
+    }
+
+    internal func Mcp(candidates JsonElement) ImmutableArray[SessionTool] {
+        let result = ImmutableArray.CreateBuilder[SessionTool]()
+        if candidates.ValueKind != JsonValueKind.Array { return result.ToImmutable() }
+        for candidate in candidates.EnumerateArray() {
+            if candidate.ValueKind != JsonValueKind.Object { continue }
+            let name = SessionCreate.Text(candidate, "name")
+            let server = SessionCreate.Text(candidate, "server")
+            let serverTool = SessionCreate.Text(candidate, "serverTool")
+            if name == nil || server == nil || serverTool == nil ||
+                !candidate.TryGetProperty("definition", out let definition) || definition.ValueKind != JsonValueKind.Object {
+                continue
+            }
+            if !definition.TryGetProperty("function", out let function) || function.ValueKind != JsonValueKind.Object ||
+                SessionCreate.Text(function, "name") != name { continue }
+            result.Add(SessionTool(name, SessionToolSource.Mcp, definition.Clone(), Server: server, ServerTool: serverTool,
+                ServerDisplayName: SessionCreate.Text(candidate, "serverDisplayName")))
         }
         return result.ToImmutable()
     }

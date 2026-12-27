@@ -87,11 +87,21 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["ambient"] = Node(features.Ambient)
         document["allowTools"] = Strings(tools.Available)
         document["denyTools"] = Strings(tools.Excluded)
+        var buildTools Func[SessionToolSurface]? = nil
         if let toolInputs = session.Tools.Inputs {
-            let (surface, _) = toolInputs.Build(session, effective, tools)
-            assembler["toolInstructionBlocks"] = JsonValue.Create(surface.PromptBlocks())
-            // Fingerprint the exact wire definitions, including parameter property order.
-            document["toolDefinitions"] = JsonValue.Create(surface.Definitions())
+            let facts = toolInputs.ResolveFacts(session, effective)
+            let root = session.AgentTree.Depth == 0
+            let inputs = JsonObject()
+            inputs["descriptors"] = JsonValue.Create(toolInputs.Fingerprint)
+            inputs["offline"] = JsonValue.Create(facts.Offline)
+            inputs["editingStyle"] = JsonValue.Create(facts.EditingStyle)
+            inputs["searchName"] = JsonValue.Create(facts.SearchName)
+            inputs["customTools"] = JsonValue.Create(facts.CustomTools)
+            document["toolInputs"] = inputs
+            buildTools = () -> {
+                let (surface, _) = toolInputs.Build(facts, tools, root, diagnostics: false)
+                return surface
+            }
         }
         document["requestedTools"] = Node(requestedTools)
         document["externalToolsDigest"] = JsonValue.Create(externalToolsDigest)
@@ -105,7 +115,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document.WriteTo(writer)
         writer.Flush()
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
-            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective)
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools)
     }
 
     shared {

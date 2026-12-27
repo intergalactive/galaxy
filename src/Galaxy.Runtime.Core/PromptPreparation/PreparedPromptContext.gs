@@ -20,7 +20,8 @@ internal data class PreparedPromptContext(Fingerprint string, SystemMessage stri
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
 
-internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil)
+internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil,
+                                  BuildTools Func[SessionToolSurface]? = nil)
 
 internal sealed class PromptPublication(cache PreparedPromptCache, capture PromptCapture, interactionId string?) {
     internal prop Prepared PreparedPromptContext? { get; private set; }
@@ -61,7 +62,8 @@ internal sealed class PreparedPromptCache {
             if let previous = prepared {
                 if previous.Fingerprint == fingerprint { return previous }
             }
-            let assembler = SafeAssembler(inputs.GetProperty("assembler"), redaction)
+            let surface = capture.BuildTools?.Invoke()
+            let assembler = SafeAssembler(inputs.GetProperty("assembler"), redaction, surface?.PromptBlocks())
             let prompt = SystemPromptAssembler.Assemble(SystemPromptInput.Parse(assembler))
             let safe = redaction?.RedactText(prompt.SystemMessage, true) ?? prompt.SystemMessage
             // Only the assembled limitations section can set the boundary, not appended host text.
@@ -74,8 +76,8 @@ internal sealed class PreparedPromptCache {
                 content = redaction?.RedactText(flattened, true) ?? flattened
                 if content != flattened { blocks = nil }
             }
-            let tools JsonElement? = if inputs.TryGetProperty("toolDefinitions", out let definitions) {
-                JsonElement.Parse(definitions.GetString()!!, JsonDocumentOptions{MaxDepth: MaxDocumentDepth})
+            let tools JsonElement? = if surface != nil {
+                JsonElement.Parse(surface.Definitions(), JsonDocumentOptions{MaxDepth: MaxDocumentDepth})
             } else { nil }
             let next = PreparedPromptContext(fingerprint, content, tools,
                 inputs.GetProperty("variables").Clone(), blocks)
@@ -105,17 +107,21 @@ internal sealed class PreparedPromptCache {
             return "sha256:" + Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan))
         }
 
-        private func SafeAssembler(value JsonElement, redaction MatcherSnapshot?) JsonElement {
-            if redaction == nil { return value }
+        private func SafeAssembler(value JsonElement, redaction MatcherSnapshot?, toolBlocks string?) JsonElement {
+            if redaction == nil && toolBlocks == nil { return value }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: MaxDocumentDepth})
             writer.WriteStartObject()
             for field in value.EnumerateObject() {
+                if toolBlocks != nil && field.Name == "toolInstructionBlocks" { continue }
                 writer.WritePropertyName(field.Name)
                 // Match decoded dynamic input before normalization or XML escaping can split a secret.
-                if field.Value.ValueKind == JsonValueKind.String {
+                if redaction != nil && field.Value.ValueKind == JsonValueKind.String {
                     writer.WriteStringValue(redaction.RedactText(field.Value.GetString()!!, true))
                 } else { field.Value.WriteTo(writer) }
+            }
+            if toolBlocks != nil {
+                writer.WriteString("toolInstructionBlocks", redaction?.RedactText(toolBlocks, true) ?? toolBlocks)
             }
             writer.WriteEndObject()
             writer.Flush()

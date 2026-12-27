@@ -336,6 +336,38 @@ suite growth. As with the earlier raises, this limit avoids reruns and
 changes neither the selected checks nor the publish forms. Shortening the
 slow cohort's critical path is separate work.
 
+## Update (2026-12-27): Overlap Linux ARM64 test projects
+
+On native `linux-arm64` runners with at least four available logical CPUs,
+allow two MSBuild workers in the existing `dotnet test --no-build` solution
+invocation. Use one worker everywhere else or when the CPU count is unknown.
+The limit applies to test projects, not to test cases or their child
+compilers. It leaves headroom compared with one worker per core. The same
+filters, test settings, per-project TRX, hang diagnostics, publish forms,
+verification and gate still apply. Roll back by restoring `-m:1` if runner
+contention, memory pressure or test flakiness offsets the savings.
+
+In the [slow serial ARM64 baseline][arm64-serial], build took 9:52, testing
+15:51 and product publish 7:15. A [second serial run][arm64-serial-advisory]
+recorded 15:38 for testing, with ten readable TRX reports and 5,325 cases.
+Architecture spent 4:39 of its 4:55 in the full-trim SeamHost catalog proof
+on the slow baseline; the product-assembly async-discipline scan took 8
+seconds. Caching metadata would not address that bottleneck.
+SchemaGen's generated-contract and full-trim event probes exercise different
+programs and options from the product publish. Keep those proofs and both
+determinism builds isolated. Do not overlap testing with product publish:
+even where output trees are independent, the native compiler and test
+fixture builds compete for the same resources.
+
+Compare `test` to `test_evidence` in the phase journal and check the suite
+inventory from advisory telemetry and TRX; sums of test durations are not
+wall clock. Compare hosted jobs with similar build times before attributing
+savings to this change. Do not compare the full main-push publish wall
+clock directly with a PR run that skips product publish. Keep the
+45-minute ceiling pending more hosted samples.
+
+[arm64-serial]: https://github.com/intergalactive/galaxy/actions/runs/52087445004/job/161058267431
+[arm64-serial-advisory]: https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281768
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
 [first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297

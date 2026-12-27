@@ -342,6 +342,132 @@ public class SessionKernelTests {
         }
     }
 
+    @Theory
+    @InlineData("[{\"name\":\"twice\",\"description\":\"first\"},{\"name\":\"twice\",\"description\":\"second\"}]",
+        "Duplicate external tool name 'twice'.")
+    @InlineData("[{\"name\":\"a b\",\"description\":\"invalid\"}]",
+        "External tool name contains invalid characters or exceeds 64 characters.")
+    @InlineData("[{\"name\":\"view\",\"description\":\"conflict\"}]",
+        "External tool \"view\" conflicts with a built-in tool of the same name. Set overridesBuiltInTool: true to explicitly override it.")
+    public async func InvalidExternalToolCreateLeavesNoRoute(tools string, message string) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let id = "bad-tool"
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() -> CreateAsync(connection,
+            "{\"sessionId\":\"$id\",\"availableTools\":[\"builtin:view\",\"custom:*\"],\"tools\":$tools}"))
+        Assert.Equal(message, error.Message)
+        Assert.Null(engine.FindSession(id))
+        Assert.Empty(engine.SnapshotSessionsForShutdown())
+        let retried = await CreateAsync(connection, "{\"sessionId\":\"$id\",\"availableTools\":[]}")
+        Assert.Equal(id, retried.GetProperty("sessionId").GetString())
+    }
+
+    @Fact
+    public async func ExternalToolReplacementIsAtomicAndScopedToItsConnection() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(first, "{\"sessionId\":\"external-owners\",\"availableTools\":[\"custom:*\"]," +
+            "\"model\":\"fixture\",\"tools\":[{\"name\":\"lookup\",\"description\":\"first\"}]}")
+        let session = engine.FindSession("external-owners")!!
+        using let attached = second.AttachSession(session)
+        let pending = ExternalToolCall(second, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"also\",\"description\":\"candidate\"},{\"name\":\"lookup\",\"description\":\"second\"}]}")
+        let rejected = await Assert.ThrowsAsync[StructuredRequestException](() -> pending)
+        Assert.Contains("already owned by another client", rejected.Message)
+        let before = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Equal("first", Assert.Single(before.GetProperty("tools").EnumerateArray()).GetProperty("description").GetString())
+        let removed = await ExternalToolCall(first, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}")
+        Assert.Equal("{}", removed.GetRawText())
+        let update = Assert.Single(session.Route!!.Events.TailEphemeral().Where(record -> record.Type == "session.tools_updated"))
+        Assert.Equal("fixture", update.Snapshot().Data.GetProperty("model").GetString())
+        let after = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Empty(after.GetProperty("tools").EnumerateArray())
+        let _ = await ExternalToolCall(second, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"lookup\",\"description\":\"second\"}]}")
+        attached.Dispose()
+        let detached = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Empty(detached.GetProperty("tools").EnumerateArray())
+    }
+
+    @Fact
+    public async func ExternalToolSetDropsReferencesAndNormalizesPatchMetadata() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"normalize-tool\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("normalize-tool")!!
+        let definitions = "{\"tools\":[" +
+            "{\"name\":\"bad_ref\",\"description\":\"reference\",\"parameters\":{\"type\":\"object\",\"allOf\":[{\"$$dynamicRef\":\"#x\"}]}}," +
+            "{\"name\":\"apply_patch\",\"description\":\"patch\",\"overridesBuiltInTool\":true," +
+            "\"parameters\":{\"description\":\"patch text\",\"type\":\"string\"},\"namespace\":{\"name\":\"bad name\"},\"metadata\":42}]}"
+        let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, definitions)
+        let current = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+        let patch = Assert.Single(current.GetProperty("tools").EnumerateArray())
+        Assert.Equal("apply_patch", patch.GetProperty("name").GetString())
+        Assert.False(patch.TryGetProperty("metadata", out _))
+        Assert.False(patch.TryGetProperty("namespace", out _))
+        Assert.Equal("never", patch.GetProperty("defer").GetString())
+        let schema = patch.GetProperty("input_schema")
+        Assert.Equal("object", schema.GetProperty("type").GetString())
+        Assert.Equal("input", Assert.Single(schema.GetProperty("required").EnumerateArray()).GetString())
+        Assert.Equal("{\"description\":\"patch text\",\"type\":\"string\"}",
+            schema.GetProperty("properties").GetProperty("input").GetRawText())
+        let warnings = session.Route!!.Events.TailEphemeral().Where(item -> item.Type == "session.info")
+            .Select(item -> item.Snapshot().Data.GetProperty("message").GetString())
+        Assert.Contains(warnings, text -> text != nil && text.Contains("'bad_ref' was dropped"))
+        Assert.Contains(warnings, text -> text != nil && text.Contains("'apply_patch' has an invalid namespace"))
+    }
+
+    @Fact
+    public async func RemovedExternalToolCannotFallThroughToItsBuiltin() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"removed-override\",\"availableTools\":[\"builtin:view\",\"custom:*\"]," +
+            "\"tools\":[{\"name\":\"view\",\"description\":\"client override\",\"overridesBuiltInTool\":true}]}")
+        let session = engine.FindSession("removed-override")!!
+        let route = session.Route!!
+        let model = RemovingToolModel(async () -> {
+            let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}").ConfigureAwait(false)
+        })
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let completed = await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog)
+        Assert.IsType[RunResult.Completed](completed)
+        let record = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete"))
+        let data = record.Snapshot().Data
+        Assert.False(data.GetProperty("success").GetBoolean())
+        Assert.Equal("External tool 'view' is no longer available", data.GetProperty("error").GetProperty("message").GetString())
+    }
+
+    private sealed class RemovingToolModel(remove Func[Task]) : IModelClient {
+        private var requests int32
+
+        public async func AttemptAsync(context TurnAttemptContext, _ Func[StreamingChunk, ValueTask],
+                                       token CancellationToken) Task[ModelAttemptResult] {
+            token.ThrowIfCancellationRequested()
+            let prompt = context.PreparedPrompt!!
+            let offered = Assert.Single(prompt.Tools.GetValueOrDefault().EnumerateArray()).GetProperty("function")
+            if requests != 0 {
+                Assert.Equal("view", offered.GetProperty("name").GetString())
+                Assert.NotEqual("client override", offered.GetProperty("description").GetString())
+                return ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation)
+            }
+            requests++
+            Assert.Equal("client override", offered.GetProperty("description").GetString())
+            await remove().ConfigureAwait(false)
+            let call = ToolCall("removed", FunctionInput("view", "{}"))
+            let response = ModelCompletionResult(CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{}, nil,
+                ProviderReportedUsage()), []EventEmission{}, []ToolCall{call}, []CanonicalMessage{})
+            return ModelAttemptResult(AttemptOutcome.ToolCallsReady(nil, ImmutableArray.Create(call.Id), 0),
+                context.Continuation, Response: response)
+        }
+    }
+
+    private async func ExternalToolCall(connection ConnectionScope, session SessionScope, method string, args string) Task[JsonElement] {
+        let result = Assert.IsType[NativeResult](connection.Dispatch(method, JsonElement.Parse(args), session, CancellationToken.None))
+        return await result.Response.WaitAsync(watchdog)
+    }
+
     @Fact
     public async func ReportsUnknownToolEntryOnceAsEphemeralConfiguration() Task {
         let unknown = InterfaceStrings.Format("SX-025", 1,

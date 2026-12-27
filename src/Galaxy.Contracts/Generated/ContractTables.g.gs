@@ -30,6 +30,9 @@ public shared class ContractRouterTable {
         result.Add(("session.featureFlags.update", true), ContractRoute("session", "featureFlags.update", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.model.getCurrent", true), ContractRoute("session", "model.getCurrent", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.model.list", true), ContractRoute("session", "model.list", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.tools.getCurrentMetadata", true), ContractRoute("session", "tools.getCurrentMetadata", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.tools.set", true), ContractRoute("session", "tools.set", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("tools.list", true), ContractRoute("server", "tools.list", 1, "public", ContractAccess(false, false, false)))
         return result
     }
 }
@@ -66,7 +69,10 @@ public shared class ContractMetadataTable {
         result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.resume", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
+        result.Add(("session.tools.getCurrentMetadata", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.tools.set", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("tools.list", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         return result
     }
 }

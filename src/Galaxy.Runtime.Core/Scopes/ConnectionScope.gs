@@ -623,8 +623,11 @@ internal class ConnectionScope : IDisposable {
             if route.Handler == nil { return NativeEngine(route.Metadata!!) }
             bound = route
         }
-        return NativeResult(SessionDispatch.InvokeAsync[JsonElement](session, method, args, token,
-            () -> InvokeLeasedAsync(bound.Metadata?.Access.OwnerOnly == true, method, session, args, token)))
+        let invoke Func[Task[JsonElement]] = () -> SessionDispatch.InvokeAsync[JsonElement](session, method, args, token,
+            () -> InvokeLeasedAsync(bound.Metadata?.Access.OwnerOnly == true, method, session, args, token))
+        return NativeResult(if method == ExternalToolRpc.SetMethod {
+            Engine.Requests.ReserveToolSet(session.PublicId).InvokeAsync[JsonElement](invoke)
+        } else { invoke() })
     }
 
     private async func InvokeLeasedAsync(ownerOnly bool, method string, session SessionScope, args JsonElement,
@@ -697,6 +700,9 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
+
+    internal func CanSetExternalToolsLocked(session SessionScope) bool ->
+        !closed && CanRouteHostCapabilityLocked && PassesTokenGateLocked && (IsDirect || attachments.ContainsKey(session))
 
     internal func AddCreatedAttachmentLocked(session SessionScope, options JsonElement?, dispatch RequestDispatch?,
                                              constructing bool = false, callbackFlags ImmutableHashSet[string]? = nil) {
@@ -805,6 +811,7 @@ internal class ConnectionScope : IDisposable {
                 if attachments.Remove(session, out let removed) {
                     WithdrawSessionEventsLocked(removed)
                     RejectOwnedCallbacksLocked(session)
+                    session.Route?.Tools.RemoveExternalLocked(this)
                     if ReleaseOwnerLocked(session) { orphaned = ClaimOrphanNoticeLocked(session) }
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
@@ -1039,6 +1046,7 @@ internal class ConnectionScope : IDisposable {
                 try {
                     // Fatal-frame cleanup can release references before the phase changes.
                     let _ = ReleaseOwnerLocked(entry.Session)
+                    entry.Session.Route?.Tools.RemoveExternalLocked(this)
                     entry.Session.Attachments.Remove(this)
                     entry.Session.HostEvents.RoutingChanged()
                 } catch (error Exception) {

@@ -6,6 +6,16 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+public partial class ToolMetadataList {
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(0)
+    public prop Tools List[JsonElement]?
+
+    public init() {
+        Tools = nil
+    }
+}
+
 public partial class SessionCloseResult {
     @JsonPropertyName("success")
     @JsonPropertyOrder(0)
@@ -3432,6 +3442,46 @@ public partial class SessionResumeResult {
     }
 }
 
+public partial class SessionToolsGetCurrentMetadataParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionToolsGetCurrentMetadataResult {
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(0)
+    public prop Tools List[JsonElement]?
+
+    public init() {
+        Tools = nil
+    }
+}
+
+public partial class SessionToolsSetParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(1)
+    public prop Tools List[JsonElement]?
+
+    public init() {
+        SessionId = ""
+        Tools = nil
+    }
+}
+
+public partial class SessionToolsSetResult {
+    public init() {
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -3453,6 +3503,27 @@ public partial class StatusGetResult {
     public init() {
         Version = ""
         ProtocolVersion = default(int64)
+    }
+}
+
+public partial class ToolsListParams {
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    public init() {
+        Model = nil
+    }
+}
+
+public partial class ToolsListResult {
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(0)
+    public prop Tools List[JsonElement]?
+
+    public init() {
+        Tools = nil
     }
 }
 
@@ -3599,7 +3670,14 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(SessionResumeParams))
 @JsonSerializable(typeof(SessionResumeResult))
+@JsonSerializable(typeof(SessionToolsGetCurrentMetadataParams))
+@JsonSerializable(typeof(SessionToolsGetCurrentMetadataResult))
+@JsonSerializable(typeof(SessionToolsSetParams))
+@JsonSerializable(typeof(SessionToolsSetResult))
 @JsonSerializable(typeof(StatusGetParams))
 @JsonSerializable(typeof(StatusGetResult))
+@JsonSerializable(typeof(ToolMetadataList))
+@JsonSerializable(typeof(ToolsListParams))
+@JsonSerializable(typeof(ToolsListResult))
 @JsonSerializable(typeof(Uuid))
 public partial class RpcJsonContext : JsonSerializerContext { }

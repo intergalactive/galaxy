@@ -58,6 +58,7 @@ internal shared class ProtocolV1 {
             "session.list", "session.getMetadata", "session.getLastId", "session.getMessages",
             "session.abort", "session.eventLog.read", "session.eventLog.tail",
             "session.tools.handlePendingToolCall", "session.tools.listPendingRequests",
+            "session.tools.set", "session.tools.getCurrentMetadata", "tools.list",
             "session.permissions.handlePendingPermissionRequest", "session.permissions.pendingRequests",
             "sessions.open"
         } {

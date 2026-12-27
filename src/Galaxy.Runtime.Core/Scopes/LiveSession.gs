@@ -7,7 +7,9 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
+import System.Linq
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -74,21 +76,85 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
 
 internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
 
+internal data class ExternalToolRegistration(Owner ConnectionScope, Tools ImmutableArray[SessionTool])
+
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
     internal var Policy SessionToolPolicy = SessionToolPolicy.Empty
-    internal var Inputs SessionToolInputs? = nil
+    private var inputs SessionToolInputs? = nil
+    internal prop Inputs SessionToolInputs? {
+        get -> Volatile.Read(in inputs)
+        set { Volatile.Write(ref inputs, value) }
+    }
+    private var effectiveModel ModelIdentity? = nil
+    internal prop EffectiveModel ModelIdentity? {
+        get -> Volatile.Read(in effectiveModel)
+        set { Volatile.Write(ref effectiveModel, value) }
+    }
+    private var baseInputs SessionToolInputs? = nil
+    // Mutations to registration ownership run under Engine.SessionGate.
+    private var registrations ImmutableArray[ExternalToolRegistration] = ImmutableArray[ExternalToolRegistration].Empty
     internal var InitialSurface SessionToolSurface? = nil
     internal var Builtins SessionBuiltinTools? = nil
+
+    internal func InitializeExternal(initial SessionToolInputs, owner ConnectionScope, definitions ImmutableArray[SessionTool]) {
+        baseInputs = initial
+        ReplaceExternalLocked(owner, definitions)
+    }
+
+    internal func ReplaceExternalLocked(owner ConnectionScope, definitions ImmutableArray[SessionTool]) {
+        let names = HashSet[string](definitions.Select(tool -> tool.Name), StringComparer.Ordinal)
+        let next = registrations.ToBuilder()
+        var index = -1
+        for i in 0 ... next.Count {
+            let registration = next[i]
+            if registration.Owner == owner { index = i }
+            else {
+                for tool in registration.Tools {
+                    if names.Contains(tool.Name) {
+                        throw SessionCreate.Invalid("External tool '${tool.Name}' is already owned by another client.")
+                    }
+                }
+            }
+        }
+        if index < 0 {
+            if !definitions.IsEmpty { next.Add(ExternalToolRegistration(owner, definitions)) }
+            else if Inputs != nil { return }
+        } else if definitions.IsEmpty { next.RemoveAt(index) }
+        else { next[index] = ExternalToolRegistration(owner, definitions) }
+        let effective = next.ToImmutable()
+        let basis = baseInputs ?? throw SessionCreate.Invalid("Session tools have not been initialized.")
+        let combined = basis.WithExternal(ImmutableArray.CreateRange(effective.SelectMany(item -> item.Tools)))
+        registrations = effective
+        Volatile.Write(ref inputs, combined)
+    }
+
+    internal func RemoveExternalLocked(owner ConnectionScope) {
+        if registrations.Any(item -> item.Owner == owner) { ReplaceExternalLocked(owner, ImmutableArray[SessionTool].Empty) }
+    }
+
+    internal func ResolveExternalLocked(name string) ExternalToolRegistration? ->
+        registrations.FirstOrDefault(item -> item.Tools.Any(tool -> tool.Name == name))
+
+    internal func OfferedBuiltinsLocked(route LiveSession, model ModelIdentity?) SessionToolSurface {
+        let basis = baseInputs ?? throw SessionCreate.Invalid("Session tools have not been initialized.")
+        let (surface, _) = basis.Build(basis.ResolveFacts(route, model), Policy, route.AgentTree.Depth == 0, diagnostics: false)
+        return surface
+    }
 
     internal async func ReportConfigurationAsync(route LiveSession) Task {
         if let surface = InitialSurface {
             for message in surface.Diagnostics {
-                let info = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Configuration), message)
-                let pending Task = route.Events.TryEmitAsync(route.Key.Id,
-                    EventEmission(info.EventType, info.BuildRawData(), true), CancellationToken.None)
-                await pending.ConfigureAwait(false)
+                await ReportWarningAsync(route, message).ConfigureAwait(false)
             }
+        }
+    }
+
+    shared {
+        internal async func ReportWarningAsync(route LiveSession, message string) Task {
+            let info = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Configuration), message)
+            let _ = await route.Events.TryEmitAsync(route.Key.Id,
+                EventEmission(info.EventType, info.BuildRawData(), true), CancellationToken.None).ConfigureAwait(false)
         }
     }
 }
@@ -255,7 +321,9 @@ internal sealed class LiveSession : IDisposable {
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags), queue, drainer, admission)
+                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags,
+                prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult) ->
+                    ExternalToolDispatch.RejectRemoved(this, context, result)), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

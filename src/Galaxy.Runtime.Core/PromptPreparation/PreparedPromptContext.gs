@@ -16,7 +16,8 @@ import System.Security.Cryptography
 import System.Text.Json
 
 internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
-                                          Variables JsonElement, Blocks SegmentedSystemContent? = nil) {
+                                          Variables JsonElement, Blocks SegmentedSystemContent? = nil,
+                                          Surface SessionToolSurface? = nil) {
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
 
@@ -80,7 +81,7 @@ internal sealed class PreparedPromptCache {
                 JsonElement.Parse(surface.Definitions(), JsonDocumentOptions{MaxDepth: MaxDocumentDepth})
             } else { nil }
             let next = PreparedPromptContext(fingerprint, content, tools,
-                inputs.GetProperty("variables").Clone(), blocks)
+                inputs.GetProperty("variables").Clone(), blocks, surface)
             prepared = next
             return next
         }

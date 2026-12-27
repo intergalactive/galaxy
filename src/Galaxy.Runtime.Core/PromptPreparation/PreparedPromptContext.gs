@@ -9,6 +9,7 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Globalization
 import System.Linq
 import System.Numerics
@@ -17,12 +18,13 @@ import System.Text.Json
 
 internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
                                           Variables JsonElement, Blocks SegmentedSystemContent? = nil,
-                                          Surface SessionToolSurface? = nil) {
+                                          Surface SessionToolSurface? = nil,
+                                          BuiltinToolNames IReadOnlySet[string]? = nil) {
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
 
 internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil,
-                                  BuildTools Func[SessionToolSurface]? = nil)
+                                  BuildTools Func[SessionToolSurface]? = nil, UserModel UserMessageModel? = nil)
 
 internal sealed class PromptPublication(cache PreparedPromptCache, capture PromptCapture, interactionId string?) {
     internal prop Prepared PreparedPromptContext? { get; private set; }
@@ -80,8 +82,12 @@ internal sealed class PreparedPromptCache {
             let tools JsonElement? = if surface != nil {
                 JsonElement.Parse(surface.Definitions(), JsonDocumentOptions{MaxDepth: MaxDocumentDepth})
             } else { nil }
+            let builtinNames = if surface != nil {
+                surface.Tools.Where(tool -> tool.Source == SessionToolSource.Builtin).Select(tool -> tool.Name)
+                    .ToImmutableHashSet(StringComparer.Ordinal)
+            } else { nil }
             let next = PreparedPromptContext(fingerprint, content, tools,
-                inputs.GetProperty("variables").Clone(), blocks, surface)
+                inputs.GetProperty("variables").Clone(), blocks, surface, builtinNames)
             prepared = next
             return next
         }

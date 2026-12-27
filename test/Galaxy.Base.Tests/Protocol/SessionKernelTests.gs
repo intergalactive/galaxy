@@ -530,6 +530,7 @@ public class SessionKernelTests {
     @InlineData("takeover", "External tool 'view' is no longer available")
     @InlineData("keep", "External tool 'view' has no available handler.")
     @InlineData("update", "External tool 'view' has no available handler.")
+    @InlineData("late", "Tool 'lookup' does not exist. Available tools that can be called are view.")
     public async func ExternalOverrideIsClaimedAtCallStartAndNeverFallsThrough(change string, message string) Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let connection = engine.OpenConnection(authenticated: true)
@@ -545,7 +546,7 @@ public class SessionKernelTests {
             case "takeover": peer.ExternalToolOwnerId
             default: connection.ExternalToolOwnerId
         }
-        let model = ExternalOverrideModel(owner)
+        let model = ExternalOverrideModel(owner, registeredAfterRequest: change == "late")
         let ready = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let release = ManualResetEventSlim(false)
         route.TurnDriver.BeforeFinishAttemptForTest = outcome -> {
@@ -574,6 +575,9 @@ public class SessionKernelTests {
             } else if change == "update" {
                 let updated = definition.Replace("client override", "updated override")
                 let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, "{\"tools\":[$updated]}")
+            } else if change == "late" {
+                let _ = await ExternalToolCall(peer, session, ExternalToolRpc.SetMethod,
+                    "{\"tools\":[{\"name\":\"lookup\",\"description\":\"late registration\"}]}")
             }
         } finally { release.Set() }
         let completed = await pending.WaitAsync(watchdog)
@@ -584,22 +588,24 @@ public class SessionKernelTests {
         Assert.Equal(message, data.GetProperty("error").GetProperty("message").GetString())
     }
 
-    private sealed class ExternalOverrideModel(nextOwner string?) : IModelClient {
+    private sealed class ExternalOverrideModel(nextOwner string?, registeredAfterRequest bool) : IModelClient {
         private var requests int32
 
         public func AttemptAsync(context TurnAttemptContext, _ Func[StreamingChunk, ValueTask],
                                        token CancellationToken) Task[ModelAttemptResult] {
             token.ThrowIfCancellationRequested()
             let prompt = context.PreparedPrompt!!
-            let offered = Assert.Single(prompt.Tools.GetValueOrDefault().EnumerateArray()).GetProperty("function")
+            let tools = prompt.Tools.GetValueOrDefault().EnumerateArray()
+            let offered = Assert.Single(tools.Where(tool ->
+                tool.GetProperty("function").GetProperty("name").GetString() == "view")).GetProperty("function")
             if requests != 0 {
-                Assert.Equal("view", offered.GetProperty("name").GetString())
-                Assert.Equal(nextOwner, Assert.Single(prompt.Surface!!.Tools).ExternalOwnerId)
+                Assert.Equal(nextOwner, Assert.Single(prompt.Surface!!.Tools.Where(tool -> tool.Name == "view")).ExternalOwnerId)
+                Assert.Equal(registeredAfterRequest, prompt.Surface!!.Tools.Any(tool -> tool.Name == "lookup"))
                 return Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation))
             }
             requests++
             Assert.Equal("client override", offered.GetProperty("description").GetString())
-            let call = ToolCall("removed", FunctionInput("view", "{}"))
+            let call = ToolCall("removed", FunctionInput(if registeredAfterRequest { "lookup" } else { "view" }, "{}"))
             let response = ModelCompletionResult(CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{}, nil,
                 ProviderReportedUsage()), []EventEmission{}, []ToolCall{call}, []CanonicalMessage{})
             return Task.FromResult(ModelAttemptResult(AttemptOutcome.ToolCallsReady(nil, ImmutableArray.Create(call.Id), 0),

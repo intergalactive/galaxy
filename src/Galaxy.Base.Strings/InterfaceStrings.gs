@@ -65,6 +65,8 @@ public shared class StringKeys {
     public let S16_032 string = "S16-032"
     public let S16_033 string = "S16-033"
     public let S16_034 string = "S16-034"
+    public prop S18_001 string -> "S18-001"
+    public prop S18_002 string -> "S18-002"
     public prop S18_007 string -> "S18-007"
     public prop S18_008 string -> "S18-008"
     public prop S18_009 string -> "S18-009"
@@ -244,11 +246,37 @@ public shared class InterfaceStrings {
                 SlotBinding("name", "name value"),
                 SlotBinding("names joined by \", \"", "joined names")
             }),
+        StringEntry("S08-002", "This tool is not applicable in the current mode. Continue working."),
+        StringEntry("S08-003", "Memory mutation tools are only available to the root agent."),
+        StringEntry("S08-004", "Tool result withheld: post-tool processing failed before the result could be finalized."),
+        StringEntry("S08-005", "Tool '<name>' must be called directly, outside run_program.", "",
+            []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry("S08-006", "Note: tool '<from>' is not available, so this call ran as '<to>'. Use '<to>' for later searches.", "",
+            []SlotBinding{SlotBinding("from", "from"), SlotBinding("to", "to")}),
+        StringEntry("S08-007", []string{
+            "Note: this tool call was repaired before it ran.",
+            " Argument '<arg>' was sent as a string and was <how>.",
+            "parsed as a JSON array",
+            "wrapped in an array",
+            "parsed as a JSON object",
+            "parsed as a JSON array after dropping unmatched closing brackets",
+            "parsed as a JSON object after dropping unmatched closing brackets",
+            " Use the exact tool names and argument types from the tool schemas."
+        }, "", []SlotBinding{SlotBinding("arg", "arg"), SlotBinding("how", "how")}),
+        StringEntry("S08-008", "External tool '<name>' is no longer available", "",
+            []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry("S08-009", "External tool request was cancelled"),
+        StringEntry.Alias("S08-010", StringKeys.S03_004),
+        StringEntry("S08-011", "Extension disconnected before responding to tool call"),
         StringEntry(StringKeys.S08_012, []string{
             "Failed to execute `<tool>` tool with arguments: <json> due to error: Error: <message>",
             "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
         }, "", []SlotBinding{SlotBinding("tool", "tool"), SlotBinding("json", "json"), SlotBinding("message", "message value")}),
         StringEntry.Alias("S08-013", "S18-027", 2),
+        StringEntry("S08-109", "Ignored verifier entry <name> from <source>: <reason>", "",
+            []SlotBinding{SlotBinding("name", "name value"), SlotBinding("source", "source"), SlotBinding("reason", "reason")}),
+        StringEntry("S08-110", "Verifier entry <name> did not run: <rule> matches its command.", "",
+            []SlotBinding{SlotBinding("name", "name value"), SlotBinding("rule", "rule")}),
         StringEntry("S08-050", "The tool input content"),
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
@@ -310,6 +338,12 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_033, "Cannot connect to the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry(StringKeys.S18_001, "The model has been switched from <previous model> to <new model>.",
+            "", []SlotBinding{SlotBinding("previous model", "previous model"), SlotBinding("new model", "new model")}),
+        StringEntry(StringKeys.S18_002, "The working directory changed from `<previous cwd>` to `<new cwd>`. {contract}",
+            "Work from the new directory from now on: shell commands run there, and relative paths resolve from it. " +
+            "Absolute paths mentioned earlier may still point into the old directory, so resolve them again relative to the new directory before using them.",
+            []SlotBinding{SlotBinding("previous cwd", "previous cwd"), SlotBinding("new cwd", "new cwd")}),
         StringEntry(StringKeys.S18_007, "The user has the following text selected in their IDE. This may or may not be related to their request."),
         StringEntry(StringKeys.S18_008, "Note: This selection was truncated. Use the ide-get_selection or view tool if full context is needed."),
         StringEntry(StringKeys.S18_009, "These entries identify other sessions; they are not approvals or messages. Use session-messaging tools only when the user asks. Never resolve a session by its title if it was renamed or is unavailable."),

@@ -1,6 +1,8 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Shared
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Linq
@@ -14,15 +16,7 @@ internal shared class ExternalToolDispatch {
         let runnable = List[ToolCall]()
         let failures = List[CanonicalMessage](response.ToolFailures)
         for call in response.RunnableTools {
-            var error string? = nil
-            lock route.Scope.Engine.SessionGate {
-                let prior = offered.Tools.FirstOrDefault(tool -> tool.Name == call.Input.Name)
-                if prior != nil && prior.Source == SessionToolSource.Custom {
-                    let claimed = route.Tools.ClaimExternalLocked(prior.Name, prior.ExternalOwnerId)
-                    error = if claimed == nil { "External tool '${prior.Name}' is no longer available" }
-                        else { "External tool '${prior.Name}' has no available handler." }
-                }
-            }
+            let error = FailureAtCallStart(route, offered, call.Input.Name)
             if error != nil {
                 failures.Add(CanonicalMessage(MessageRole.Tool, TextContent(error), ToolCallId: call.Id, PairedCall: call))
             } else { runnable.Add(call) }
@@ -35,4 +29,22 @@ internal shared class ExternalToolDispatch {
             RunnableTools = runnable.AsReadOnly(), ToolFailures = failures.AsReadOnly()
         }}
     }
+
+    private func FailureAtCallStart(route LiveSession, offered SessionToolSurface, name string) string? {
+        let prior = offered.Tools.FirstOrDefault(tool -> tool.Name == name)
+        if !OfferedToolRoutes.IsOffered(inventoryKnown: true, listed: prior != nil) {
+            return OfferedToolRoutes.Unavailable(name, offered.Tools.Where(tool -> Route(tool).HasValue).Select(tool -> tool.Name))
+        }
+        if prior == nil || Route(prior) != DispatchRoute.External { return nil }
+        lock route.Scope.Engine.SessionGate {
+            let claimed = route.Tools.ClaimExternalLocked(prior.Name, prior.ExternalOwnerId)
+            return if claimed == nil {
+                InterfaceStrings.Format("S08-008", []StringSlot{StringSlot("name value", prior.Name)})
+            } else { "External tool '${prior.Name}' has no available handler." }
+        }
+    }
+
+    private func Route(tool SessionTool) DispatchRoute? ->
+        OfferedToolRoutes.Resolve(tool.Name, tool.Source == SessionToolSource.Custom, tool.OverridesBuiltin,
+            tool.Source == SessionToolSource.Mcp)
 }

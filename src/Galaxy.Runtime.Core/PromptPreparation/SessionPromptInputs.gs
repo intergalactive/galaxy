@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
@@ -115,8 +116,13 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth})
         document.WriteTo(writer)
         writer.Flush()
+        let userModel = if runStart != nil { runStart.UserModel } else if let key = effective?.Provider {
+            let route = ProviderPlanning.Route(owner.Providers.Resolve(key).Configuration.Binding)
+            let mimeTypes = model?.Entry.Capabilities?.Limits?.Vision?.SupportedMediaTypes ?? default(ImmutableArray[string])
+            UserMessageModel(route, mimeTypes)
+        } else { nil }
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
-            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools)
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel)
     }
 
     shared {

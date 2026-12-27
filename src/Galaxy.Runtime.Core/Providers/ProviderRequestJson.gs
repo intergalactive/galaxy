@@ -2,10 +2,10 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Events
+import Galaxy.Shared
 import System
 import System.Buffers
 import System.Collections.Generic
-import System.Globalization
 import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
@@ -235,45 +235,6 @@ internal class ProviderRequestJson {
         internal func IsOneNumber(value JsonElement) bool ->
             value.ValueKind == JsonValueKind.Number && WholeNumber(value.GetRawText()) == "1"
 
-        private func WholeNumber(raw string) string {
-            let e = raw.IndexOf('e', StringComparison.OrdinalIgnoreCase)
-            let point = raw.IndexOf('.')
-            if e < 0 && point < 0 { return raw }
-            let end = if e < 0 { raw.Length } else { e }
-            let start = if raw[0] == '-' { 1 } else { 0 }
-            let fraction = if point < 0 { 0 } else { end - point - 1 }
-            let digits = raw.Substring(start, end - start).Replace(".", "").TrimStart('0')
-            if digits.Length == 0 { return "0" }
-            let mantissa = digits.TrimEnd('0')
-            let shift = int64(digits.Length - mantissa.Length - fraction)
-            let exponent = if e < 0 { "0" } else { raw.Substring(e + 1) }
-            let sign = if start == 0 { "" } else { "-" }
-            // Retain compact exponent notation when expansion would add too many bytes.
-            if !int64.TryParse(exponent, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let power) ||
-               power > int64.MaxValue - int32.MaxValue {
-                if exponent[0] == '-' { return raw }
-                let unsigned = exponent.TrimStart('+', '0')
-                return sign + mantissa + "e" + ShiftLargeExponent(unsigned, shift)
-            }
-            if power < -int64(int32.MaxValue) { return raw }
-            let zeroes = power + shift
-            if zeroes < 0L { return raw }
-            if zeroes > 1024L { return sign + mantissa + "e" + zeroes.ToString(CultureInfo.InvariantCulture) }
-            return sign + mantissa + String('0', int32(zeroes))
-        }
-
-        private func ShiftLargeExponent(exponent string, shift int64) string {
-            let digits = ("0" + exponent).ToCharArray()
-            var carry = shift
-            var i = digits.Length - 1
-            while i >= 0 && carry != 0L {
-                let sum = int64(digits[i] - '0') + carry
-                let digit = (sum % 10L + 10L) % 10L
-                digits[i] = char(int64('0') + digit)
-                carry = (sum - digit) / 10L
-                i--
-            }
-            return String(digits).TrimStart('0')
-        }
+        private func WholeNumber(raw string) string -> JsonWholeNumbers.Normalize(raw)
     }
 }

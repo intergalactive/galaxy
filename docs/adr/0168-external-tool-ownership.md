@@ -32,6 +32,10 @@ fall through to a native handler for the same name.
   connection taking the same name does not inherit an in-flight call. Settle
   removed calls as S08-008 and surviving external calls as a no-handler failure;
   neither falls through to a native handler.
+- Use the [per-call dispatch route table](0166-tool-invocation-input-and-dispatch.md)
+  to classify the snapshot entry before claiming it. A name outside the
+  request snapshot is not eligible just because it was registered later.
+  Only built-ins in the same snapshot receive provider argument normalization.
 - Record the assistant message ID and call position on paired tool failures
   using the optional `toolCallOccurrence` event field. Replay uses the field
   to distinguish duplicate call IDs; older events retain the existing

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from checkpoint_p02 import RIDS
 from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, collect_attempt,
                                       compare, recent_evidence, summarize)
-from component_shadow import (GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, PROMPT_COVERAGE,
+from component_shadow import (BROAD_CANDIDATE, GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, PROMPT_COVERAGE,
                               PROMPT_RID_REASON, PROMPT_SPEC_TABLE, RID_DEFINITION, ROOT,
                               candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
                               graph_changed, main, plan, platform_risk, prompt_inputs_safe, prompt_omissions,
@@ -130,7 +130,32 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(merge_base, result["merge_base"])
         self.assertEqual(["ci:full"], result["labels"])
         self.assertEqual(list(RIDS), result["rids"])
+        self.assertEqual("stale-graph", result["candidates"][BROAD_CANDIDATE]["reason"])
         self.assertEqual(2, git.call_count)
+
+    def test_broad_candidate_keeps_risky_paths_full_and_tracks_owned_components(self):
+        path = "src/Galaxy.Runtime.Core/Agent/Portable.gs"
+        globs = json.loads((ROOT / "ci/rid-change-map.json").read_text())["full"]
+        def select(paths, *, risk=False, labels=()):
+            return candidate(GRAPH, POLICY, paths, labels, lambda _: risk, broad_full=globs)
+
+        self.assertEqual(list(RIDS), self.select([path])["rids"])
+        broad = select([path], labels=["ci:osx-arm64"])
+        self.assertEqual({"linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64"}, set(broad["rids"]))
+        self.assertEqual("changed-input", broad["components"]["src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj"])
+        for paths, risk, reason in (
+            ([path], True, "platform-or-full-rid"),
+            (["src/Galaxy.Runtime.Core/Hosting/Portable.gs"], False, "full-input"),
+            (["src/Unknown/Portable.gs"], False, "unknown-or-ambiguous-owner"),
+            ([path, "ci/checkpoint_p02.py"], False, "full-owner:ci"),
+            (["tools/NotYetInGraph/Portable.gs"], False, "full-owner:tooling"),
+        ):
+            with self.subTest(paths=paths, risk=risk):
+                result = select(paths, risk=risk)
+                self.assertEqual(reason, result["reason"])
+                self.assertEqual(list(RIDS), result["rids"])
+                if reason.startswith("full-owner:"):
+                    self.assertEqual(reason, self.select(paths)["reason"])
 
     def test_missing_git_identity_is_explicit(self):
         with patch("component_shadow.git", side_effect=subprocess.CalledProcessError(1, "git merge-base")):
@@ -371,6 +396,22 @@ class PromptRidShadowTests(unittest.TestCase):
             self.assertEqual(ordinary["would_skip"], forced["would_skip_without_full_label"])
             self.assertEqual(ordinary["rids"], forced["without_full_label"]["rids"])
             self.assertEqual({"osx-arm64": ["aot", "r2r"]}, ordinary["would_skip"]["publish"])
+            self.assertEqual(["src/Galaxy.Runtime.Core/Prompts"], ordinary["product_directories"])
+            broad = ordinary["candidates"][BROAD_CANDIDATE]
+            self.assertEqual(broad["policy"], forced["candidates"][BROAD_CANDIDATE]["policy"])
+            self.assertEqual(broad["reason"], forced["candidates"][BROAD_CANDIDATE]["without_full_label"]["reason"])
+            rid_map = root / "ci/rid-change-map.json"
+            rid_rules = json.loads(rid_map.read_text())
+            rid_rules["reduced"].append("src/Galaxy.Runtime.Core/Agent/*.gs")
+            rid_map.write_text(json.dumps(rid_rules))
+            (root / PROJECT_GRAPH).write_text(json.dumps({
+                **json.loads((root / PROJECT_GRAPH).read_text()), "suites": list(reversed(GRAPH["suites"])),
+            }))
+            new_base = fixture_commit(root)
+            with patch("component_shadow.ROOT", root):
+                updated = plan(root, new_base, head, head, "pull_request", [])
+            self.assertNotEqual(ordinary["policy"], updated["policy"])
+            self.assertEqual(broad["policy"], updated["candidates"][BROAD_CANDIDATE]["policy"])
 
 
 class WorkflowIsolationTests(unittest.TestCase):
@@ -458,8 +499,35 @@ class ComparisonTests(unittest.TestCase):
         cohort = summarize([stale], [row])["per_policy"][plan["policy"]]
         self.assertEqual({}, cohort["component_hits"])
         self.assertEqual(0, cohort["qualifying_full_prs"])
-        with self.assertRaisesRegex(ValueError, "stale-graph: missing usable plan identity"):
-            compare(run, 1, {**stale, "merge_base": None}, jobs, reports)
+        del stale["merge_base"]
+        legacy = compare(run, 1, stale, jobs, reports)
+        self.assertIsNone(legacy["merge_base"])
+        self.assertIn("legacy stale graph plan did not record merge base", legacy["gaps"])
+        self.assertFalse(summarize([stale], [legacy])["rid_candidates"])
+        with self.assertRaisesRegex(ValueError, "stale-graph: missing usable plan identity or catalog"):
+            compare(run, 1, {**stale, "catalog_suites": []}, jobs, reports)
+
+    def test_report_counts_distinct_prs_and_omitted_rid_failures_per_candidate_and_directory(self):
+        run, plan, jobs, reports = self.fixture()
+        directory = "src/Galaxy.Runtime.Core/Agent"
+        plan["product_directories"] = [directory]
+        plan["candidates"] = {BROAD_CANDIDATE: {
+            **{key: plan[key] for key in SELECTION_FIELDS},
+            "policy": "6" * 64, "reason": BROAD_CANDIDATE, "suites": plan["catalog_suites"],
+        }}
+        green = compare(run, 1, plan, jobs, reports)
+        rid = next(rid for rid in RIDS if rid not in plan["rids"])
+        omitted = next(job for job in jobs if job["name"].startswith(f"Build and test {rid} /"))
+        omitted["conclusion"] = "failure"
+        tests = reports[(55, 1, rid)]["tests"]
+        tests["failed"] = 1
+        tests["assemblies"][0].update(passed=0, failed=1)
+        red = compare({**run, "conclusion": "failure"}, 1, plan, jobs, reports)
+        self.assertEqual([rid], red["candidates"][BROAD_CANDIDATE]["missed_rids"])
+        totals = summarize([plan, plan], [green, red])["rid_candidates"]
+        for name, digest in (("existing", plan["policy"]), (BROAD_CANDIDATE, "6" * 64)):
+            self.assertEqual({"qualifying_full_prs": 1, "missed_failures": 1, "retry_missed_failures": 0},
+                             totals[name][digest]["per_directory"][directory])
 
     def test_rid_only_prompt_plan_qualifies_and_detects_failure_on_omitted_rid(self):
         run, plan, jobs, reports = self.fixture()

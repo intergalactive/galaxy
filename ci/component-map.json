@@ -32,6 +32,12 @@
     "test/Galaxy.StringCatalog.Tests",
     "test/Galaxy.Tools.Tests"
   ],
+  "full-owners": {
+    "ci/*": "ci",
+    ".github/*": "ci",
+    "tools/*": "tooling",
+    "test/Galaxy.Tools.Tests/*": "tooling"
+  },
   "owners": {
     "src/Shared/JsonNesting.gs": ["src/Galaxy.Base", "src/Galaxy.Runtime.Tools"],
     "src/Shared/JsonStringCodeUnits.gs": ["src/Galaxy.Base", "src/Galaxy.Runtime.Tools", "src/Galaxy.Sdk"],

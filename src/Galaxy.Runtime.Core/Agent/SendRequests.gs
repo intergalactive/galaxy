@@ -13,6 +13,8 @@ import System.IO
 import System.Text.Encodings.Web
 import System.Text.Json
 import System.Text.RegularExpressions
+import System.Threading
+import System.Threading.Tasks
 
 internal enum SendMode { Enqueue, Immediate, Interrupt }
 internal enum SendAgentMode { Interactive, Plan, Autopilot, Shell }
@@ -53,7 +55,8 @@ internal shared class SendRequests {
     internal func ReadSingle(args JsonElement, owningHost bool = false) ValidatedSend ->
         ReadSingleCore(args, owningHost, nil)
 
-    internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool) ValidatedSend {
+    internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool, experimental bool = false) ValidatedSend {
+        if !experimental { RejectExperimentalAttachments(args, "session.send", batch: false) }
         let mode = Field(args, "mode")
         if mode.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&
            (mode.ValueKind != JsonValueKind.String || Array.IndexOf(admissionModes, mode.GetString()!!) < 0) {
@@ -121,7 +124,8 @@ internal shared class SendRequests {
         return JsonElement.Parse(buffer.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
-    internal func ReadBatch(args JsonElement) ValidatedSendBatch {
+    internal func ReadBatch(args JsonElement, experimental bool = false) ValidatedSendBatch {
+        if !experimental { RejectExperimentalAttachments(args, "session.sendMessages", batch: true) }
         CheckFields(args, turnFields, extra: "messages")
         let messages = Field(args, "messages")
         if messages.ValueKind != JsonValueKind.Array { throw Invalid("sendMessages requires an array 'messages'.") }
@@ -133,6 +137,37 @@ internal shared class SendRequests {
             items.Add(message)
         }
         return ValidatedSendBatch(items.MoveToImmutable(), options)
+    }
+
+    internal func ExperimentalAttachmentField(args JsonElement, batch bool) string? {
+        if !batch { return if HasExperimentalAttachment(args) { "attachments" } else { nil } }
+        let messages = Field(args, "messages")
+        if messages.ValueKind == JsonValueKind.Array {
+            for message in messages.EnumerateArray() {
+                if HasExperimentalAttachment(message) { return "messages.attachments" }
+            }
+        }
+        return nil
+    }
+
+    private func HasExperimentalAttachment(args JsonElement) bool {
+        let attachments = Field(args, "attachments")
+        if attachments.ValueKind == JsonValueKind.Array {
+            for attachment in attachments.EnumerateArray() {
+                let kind = ContractValidation.ReadString(Field(attachment, "type"))
+                if kind != nil && SendAttachment.IsKnownType(kind) &&
+                   (kind.StartsWith("github_", StringComparison.Ordinal) || kind is "extension_context" or "session_reference") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func RejectExperimentalAttachments(args JsonElement, method string, batch bool) {
+        if let field = ExperimentalAttachmentField(args, batch) {
+            throw StructuredRequestException(RequestAdmission.Experimental(method, field))
+        }
     }
 
     private func ReadMessage(args JsonElement) SendMessageOptions {
@@ -169,6 +204,9 @@ internal shared class SendRequests {
                             if !AbsoluteAttachmentPath(path) || (lines != nil && (lines.Start < 1 || lines.End < lines.Start)) {
                                 throw Invalid("Invalid attachment fields.")
                             }
+                        }
+                        case directory is SendAttachmentDirectory {
+                            if !AbsoluteAttachmentPath(directory.Data.Path) { throw Invalid("Invalid attachment fields.") }
                         }
                         case selection is SendAttachmentSelection {
                             if let bounds = selection.Data.Selection {
@@ -217,7 +255,26 @@ internal shared class SendRequests {
         (path.StartsWith("\\\\", StringComparison.Ordinal) && path.IndexOf('\\', 2) > 2)
 
     internal func AdmitAttachments(request ValidatedSend, nameOf Func[string, string?]?) ValidatedSend {
-        let message = AdmitAttachments(request.Message, nameOf)
+        return WithAttachments(request, AdmitAttachments(request.Message, nameOf))
+    }
+
+    internal async func PrepareAttachmentsAsync(request ValidatedSend, nameOf Func[string, string?]?,
+        filesForPath Func[string, IWorkspaceFiles]?, token CancellationToken) Task[ValidatedSend] {
+        let message = await PrepareAttachmentsAsync(request.Message, nameOf, filesForPath, token).ConfigureAwait(false)
+        return WithAttachments(request, message)
+    }
+
+    internal async func PrepareAttachmentsAsync(request SendMessageOptions, nameOf Func[string, string?]?,
+        filesForPath Func[string, IWorkspaceFiles]?, token CancellationToken) Task[SendMessageOptions] {
+        let message = AdmitAttachments(request, nameOf)
+        if filesForPath == nil || message.Attachments == nil { return message }
+        let attachments = message.Attachments.Value
+        let lines = await AttachmentIntake.FreezeAsync(attachments, filesForPath, token).ConfigureAwait(false)
+        if lines.Count == 0 { return message }
+        return message with { Attachments = RewriteAttachments(attachments, lines, "taggedFilesEntry") }
+    }
+
+    private func WithAttachments(request ValidatedSend, message SendMessageOptions) ValidatedSend {
         if object.ReferenceEquals(message, request.Message) { return request }
         let parameters = Rewrite(request.ParamsJson, skip: name -> name == "attachments" ||
             name == ConversationAttachments.ShapeVersionMember, add: message.WriteAttachmentData)
@@ -241,7 +298,7 @@ internal shared class SendRequests {
             }
             if labels.Count != 0 || version != message.AttachmentShapeVersion {
                 return message with {
-                    Attachments = if labels.Count == 0 { attachments } else { WriteAttachmentLabels(attachments, labels) },
+                    Attachments = if labels.Count == 0 { attachments } else { RewriteAttachments(attachments, labels, "label") },
                     AttachmentShapeVersion = version
                 }
             }
@@ -249,19 +306,23 @@ internal shared class SendRequests {
         return message
     }
 
-    private func WriteAttachmentLabels(attachments JsonElement, labels Dictionary[int32, string]) JsonElement {
+    private func RewriteAttachments(attachments JsonElement, values Dictionary[int32, string],
+                                    property string) JsonElement {
         using let buffer = MemoryStream()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartArray()
         for i in 0 ... attachments.GetArrayLength() {
             let item = attachments[i]
-            if labels.TryGetValue(i, out let label) {
+            if values.TryGetValue(i, out let value) {
+                let file = property == "taggedFilesEntry" && Text(item, "type") == "file"
                 writer.WriteStartObject()
                 for field in item.EnumerateObject() {
+                    if field.NameEquals(property) ||
+                       (file && field.Name is "assetId" or "mimeType" or "byteLength" or "omittedReason") { continue }
                     writer.WritePropertyName(field.Name)
                     writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
                 }
-                writer.WriteString("label", label)
+                writer.WriteString(property, value)
                 writer.WriteEndObject()
             } else {
                 writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
@@ -269,7 +330,7 @@ internal shared class SendRequests {
         }
         writer.WriteEndArray()
         writer.Flush()
-        return JsonElement.Parse(buffer.ToArray())
+        return JsonElement.Parse(buffer.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
     private func ReadTurn(args JsonElement, boundSessionId string? = nil) SendTurnOptions {

@@ -100,7 +100,8 @@ internal enum QueueWake { Admission, Resume, IdleCheck }
 
 // The session event writer guards both lanes and their publication order.
 internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock,
-                                   sessionName Func[string, string?]? = nil) {
+                                   sessionName Func[string, string?]? = nil,
+                                   filesForPath Func[string, IWorkspaceFiles]? = nil) {
     private data class Removal(Count int32, LastOrder int64, NeedsIdleCheck bool = false)
     private let fifo LinkedList[FifoWork] = LinkedList[FifoWork]()
     private let immediate LinkedList[ImmediateEntry] = LinkedList[ImmediateEntry]()
@@ -123,7 +124,8 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal func CaptureAdmissionFence(registryGeneration uint64) SendAdmissionFence ->
         SendAdmissionFence(registryGeneration, LastFullClear.Generation)
 
-    internal func PrepareSend(request ValidatedSend) ValidatedSend -> SendRequests.AdmitAttachments(request, sessionName)
+    internal func PrepareSendAsync(request ValidatedSend, token CancellationToken) Task[ValidatedSend] ->
+        SendRequests.PrepareAttachmentsAsync(request, sessionName, filesForPath, token)
 
     internal var BeforeSteeringCommitForTest Action? = nil
 
@@ -168,25 +170,26 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             }, SuppressPreview: background)
         }, token)
 
-    internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
+    internal async func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
                                       messageId string? = nil, visible bool = true, delivery FifoDelivery? = nil,
                                       lifecycleTurnId string? = nil) Task[FifoItem.Message] {
-        let admitted = SendRequests.AdmitAttachments(request, sessionName)
-        return AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
+        let admitted = await PrepareSendAsync(request, token).ConfigureAwait(false)
+        return await AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
             admitted.ParamsJson, admitted.Message.DisplayText, visible, delivery, lifecycleTurnId),
-            request.Options.Prepend, token, request.Options)
+            request.Options.Prepend, token, request.Options).ConfigureAwait(false)
     }
 
-    internal func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
+    internal async func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
                                       Task[FifoItem.Messages] {
         let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
         for item in request.Messages {
-            items.Add(QueuedBatchMessage(SessionId.Mint(), SendRequests.AdmitAttachments(item, sessionName)))
+            let message = await SendRequests.PrepareAttachmentsAsync(item, sessionName, filesForPath, token).ConfigureAwait(false)
+            items.Add(QueuedBatchMessage(SessionId.Mint(), message))
         }
         let messages = items.MoveToImmutable()
         let options = request.Options
-        return AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
-            options.Prepend, token)
+        return await AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
+            options.Prepend, token).ConfigureAwait(false)
     }
 
     internal func EnqueueResumePendingAsync(lifecycleTurnId string? = nil, prepend bool = false,
@@ -212,18 +215,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         lastOrder = work.Item.Order
     }
 
-    internal func EnqueueImmediateAsync(request ValidatedSend, entryClass ImmediateClass,
+    internal async func EnqueueImmediateAsync(request ValidatedSend, entryClass ImmediateClass,
                                         token CancellationToken = default(CancellationToken),
                                         delivery ImmediateDelivery? = ImmediateDelivery.Steering,
                                         waitForNextTurn bool = false, sendNow bool = false,
                                         sendAdmissionId string? = nil, messageId string? = nil) Task[ImmediateEntry] {
-        let admitted = SendRequests.AdmitAttachments(request, sessionName)
-        return events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
+        let admitted = await PrepareSendAsync(request, token).ConfigureAwait(false)
+        return await events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
             let entry = ImmediateEntry(NextOrder(), messageId ?? SessionId.Mint(), admitted, entryClass,
                 delivery, request.Options.Mode == SendMode.Interrupt, waitForNextTurn, request.Options.Traceparent,
                 request.Options.Tracestate, sendNow, sendAdmissionId)
             return PendingMessageChange[ImmediateEntry](entry, () -> AppendImmediate(entry))
-        }, token)
+        }, token).ConfigureAwait(false)
     }
 
     private func AppendImmediate(entry ImmediateEntry) {

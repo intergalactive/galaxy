@@ -1,0 +1,24 @@
+{
+  "testCoverage": {
+    "05a-U016": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.AdmissionFreezesSessionReferenceLabelsInEveryLane",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.BatchFindsExperimentalAttachmentInLaterMessageBeforeValidatingIt",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.EveryAttachmentRequiresExactlyItsMandatoryFields",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.IntakeFreezesLargeFileDirectoryAndRangeUsingTheirSelectedTargets",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.NonRegularAttachmentIsDescribedByStatWithoutOpeningIt"
+    ],
+    "18-U018": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.AttachmentLayoutUsesTransformedTextAndKeepsBlankDisplay"
+    ],
+    "18-U020": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.AttachmentBlocksUseFixedOrder",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.AttachmentXmlRowMatchesGolden",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ExtensionLimitsCountUtf8PayloadBytesAndContinueAfterRejectedBlocks",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.SessionReferencesEndWithExactGuard"
+    ],
+    "18-U021": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.IntakeFreezesLargeFileDirectoryAndRangeUsingTheirSelectedTargets",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.NonRegularAttachmentIsDescribedByStatWithoutOpeningIt"
+    ]
+  }
+}

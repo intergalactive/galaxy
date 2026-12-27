@@ -8,7 +8,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class SendAdmissionOptions(MessageId string? = nil, Visible bool = true, OwningHost bool = false,
-                                          DeferInitialProcessing bool = false, BackgroundCompletion bool = false)
+                                          DeferInitialProcessing bool = false, BackgroundCompletion bool = false,
+                                          Experimental bool = false)
 internal data class SendSubmission(StartedTimestamp int64)
 internal data class SendDrainReceipt(Reservation Task[Exception?]?, Failure Exception? = nil)
 
@@ -48,13 +49,13 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
         var messageId = ""
         var decision SendDecision
         try {
-            let request = SendRequests.ReadBoundSingle(args, key.Id, context.OwningHost)
+            let request = SendRequests.ReadBoundSingle(args, key.Id, context.OwningHost, context.Experimental)
             messageId = context.MessageId ?? SessionId.Mint()
             let submission = if context.Visible && (request.Message.Source == nil || request.Message.Source == "user") {
                 SendSubmission(clock.GetTimestamp())
             } else { nil }
             waiter = if request.Options.Wait { SendDrainWait() } else { nil }
-            let prepared = queue.PrepareSend(request)
+            let prepared = await queue.PrepareSendAsync(request, token).ConfigureAwait(false)
             while true {
                 let admission = queue.AdmitSendAsync(fence, generation -> generation == key.Generation && isCurrent(),
                     status -> Plan(prepared, context, status, preparation), messageId, context.Visible, submission,

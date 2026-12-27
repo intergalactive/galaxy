@@ -98,7 +98,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
 
   phase test
   test_workers=1
-  if [ "$TARGET_RID" = "linux-arm64" ] && cores="$(nproc 2>/dev/null)" \
+  if cores="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null)" \
       && [[ "$cores" =~ ^[0-9]+$ ]] && [ "$cores" -ge 4 ]; then
     test_workers=2
   fi

@@ -110,7 +110,8 @@ if ($RunnerMode -eq "native") {
     if ($LASTEXITCODE -ne 0) { throw "String catalog verification failed with exit code $LASTEXITCODE" }
 
     Write-CiPhase test
-    Write-Host "==> Running dotnet test Galaxy.slnx (Release)"
+    $testWorkers = if ([Environment]::ProcessorCount -ge 4) { 2 } else { 1 }
+    Write-Host "==> Running dotnet test Galaxy.slnx (Release; $testWorkers MSBuild test worker(s))"
     $testFilter = @()
     switch -CaseSensitive ($env:CI_CLEAN_BUILD_TIER) {
         { [string]::IsNullOrEmpty($_) -or $_ -ceq "full" } { }
@@ -137,7 +138,7 @@ if ($RunnerMode -eq "native") {
     $env:GALAXY_EXPECTED_CI_RUN_ID = $CiRunId
     $env:GALAXY_EXPECTED_VERSION = $EffectiveVersion
     try {
-        dotnet test Galaxy.slnx -c Release --no-build -m:1 `
+        dotnet test Galaxy.slnx -c Release --no-build "-m:$testWorkers" `
             @testFilter `
             --blame-hang-timeout 10m --blame-hang-dump-type none `
             --logger "trx;LogFileName=results-$TargetRid.trx" `

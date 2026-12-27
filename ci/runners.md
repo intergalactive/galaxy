@@ -30,6 +30,13 @@ before extraction. It never downloads or executes a bootstrap installer.
 Update both RID checksums when updating the SDK version. The installed SDK
 and native musl RID must match exactly before any build runs.
 
+Native product runners with at least four logical CPUs use two MSBuild
+workers for `dotnet test --no-build`; smaller runners or an unavailable
+CPU count use one. The Unix helper uses `nproc`, falling back to macOS
+`sysctl`; PowerShell uses .NET's process-visible CPU count. Test projects
+retain separate result directories, and product publishing still waits for
+the test run to finish. Test selection and evidence requirements are unchanged.
+
 ## Cross-Build-Only Policy
 
 A target marked `cross-build-only` compiles and links unsigned NativeAOT (`aot`)

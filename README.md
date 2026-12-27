@@ -67,6 +67,11 @@ test run also needs the [NativeAOT prerequisites](https://learn.microsoft.com/do
 For the layer rules, Core API review process, and registration contract, see
 [ADR-0005](docs/adr/0005-layering-exposure-and-seam-registry.md).
 
+The architecture suite also checks compiled product IL for async-discipline
+violations and for compare instructions on `Nullable<T>` struct values,
+which ECMA-335 disallows. Build the solution first: the nullable comparison
+check needs the product assemblies for every shipped target framework.
+
 ## Contract schemas
 
 See [server queries](docs/protocol/server-queries.md) for liveness, version

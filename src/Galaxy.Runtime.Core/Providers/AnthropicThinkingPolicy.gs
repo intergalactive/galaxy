@@ -1,7 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
-import Galaxy.Base.Configuration
 import System
 import System.Text.Json
 
@@ -37,7 +36,7 @@ internal data class AnthropicThinkingPolicy(
                 else if (family == "claude-opus" && opusOrSonnet55) || haiku55 { CatalogEffort.Medium }
                 else { CatalogEffort.High }
             return AnthropicThinkingPolicy(Normalize(StaticAdaptive(id, version, opusOrSonnet55, haiku55), declaration),
-                binding, progress && flags?.IsEnabled(EnvironmentKnobRegistry.ThinkingDisplayUpdatesName) == true,
+                binding, progress && flags?.IsEnabled("THINKING_DISPLAY_UPDATES") == true,
                 native, haiku45, haiku45)
         }
 

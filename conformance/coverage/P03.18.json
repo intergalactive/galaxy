@@ -1,0 +1,7 @@
+{
+  "13-U020": [
+    "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.ReplacedFlagServiceDoesNotNotifyItsObservers",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FeatureFlagRevisionReadWaitsUpdatesAndCancelsOnWire",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InFlightModelRunKeepsItsFlagSnapshotAfterUpdate"
+  ]
+}

@@ -151,17 +151,53 @@ internal class AnthropicResponse {
                 failures.AsReadOnly(), metadata.AsReadOnly())
         }
 
+        internal func AssistantEvents(original AnthropicStreamResult, resolved AnthropicStreamResult,
+                                      turnId string, interactionId string?, apiCallId string) IReadOnlyList[EventEmission] {
+            let choices = original.Completion.Choices
+            let finish = resolved.Completion.Choices[0].FinishReason
+            if choices.Count > 1 && finish != "content_filter" {
+                for choice in choices {
+                    let message = choice.Message
+                    if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
+                        return OriginalChunkEvents(original, finish, turnId, interactionId, apiCallId)
+                    }
+                }
+            }
+            return []EventEmission{AssistantEvent(resolved, Guid.NewGuid().ToString("N"),
+                turnId: turnId, interactionId: interactionId, apiCallId: apiCallId)}
+        }
+
+        private func OriginalChunkEvents(result AnthropicStreamResult, finish string?, turnId string,
+                                         interactionId string?, apiCallId string) IReadOnlyList[EventEmission] {
+            let choices = result.Completion.Choices
+            let events = List[EventEmission](choices.Count)
+            var callStart = 0
+            for i in 0 ... choices.Count {
+                let choice = choices[i]
+                let callEnd = callStart + (choice.Message.ToolCalls?.Count ?? 0)
+                events.Add(RenderAssistantEvent(result, choice with { FinishReason = if i == choices.Count - 1 { finish } else { nil } },
+                    callStart, callEnd, Guid.NewGuid().ToString("N"), i, choices.Count, turnId, interactionId, apiCallId))
+                callStart = callEnd
+            }
+            return events.AsReadOnly()
+        }
+
         internal func AssistantEvent(result AnthropicStreamResult, messageId string, chunkIndex int64? = nil,
                                      chunkCount int64? = nil, turnId string? = nil, interactionId string? = nil,
-                                     apiCallId string? = nil) EventEmission {
-            let choice = result.Completion.Choices[0]
+                                     apiCallId string? = nil) EventEmission ->
+            RenderAssistantEvent(result, result.Completion.Choices[0], 0, result.ToolChecks.Count, messageId,
+                chunkIndex, chunkCount, turnId, interactionId, apiCallId)
+
+        private func RenderAssistantEvent(result AnthropicStreamResult, choice CompletionChoice,
+                                          callStart int32, callEnd int32, messageId string, chunkIndex int64?,
+                                          chunkCount int64?, turnId string?, interactionId string?, apiCallId string?) EventEmission {
             let message = choice.Message
             let data = Render(writer -> {
                 writer.WriteStartObject()
                 writer.WriteString("messageId", messageId)
-                writer.WriteString("content", (message.Content as TextContent)?.Value ?? "")
+                writer.WriteString("content", CompletionPostProcessing.VisibleText(message.Content))
                 writer.WriteString("model", result.Completion.Model)
-                writer.WriteString("finishReason", choice.FinishReason)
+                if let finish = choice.FinishReason { writer.WriteString("finishReason", finish) }
                 if let turn = turnId { writer.WriteString("turnId", turn) }
                 if let interaction = interactionId { writer.WriteString("interactionId", interaction) }
                 if let call = apiCallId { writer.WriteString("apiCallId", call) }
@@ -169,23 +205,27 @@ internal class AnthropicResponse {
                 if let count = chunkCount { writer.WriteNumber("chunkCount", count) }
                 if let refusal = message.Refusal { writer.WriteString("refusal", refusal) }
                 if let reasoning = message.ReasoningText { writer.WriteString("reasoningText", reasoning) }
+                if let opaque = message.ReasoningOpaque { writer.WriteString("reasoningOpaque", opaque) }
+                if let encrypted = message.EncryptedContent { writer.WriteString("encryptedContent", encrypted) }
                 if let envelope = message.ReasoningBlocks {
                     writer.WriteStartObject("reasoningBlocks")
                     writer.WriteString("provider", envelope.Provider)
                     writer.WriteStartArray("blocks")
                     for block in envelope.Blocks { Raw(writer, block) }
                     writer.WriteEndArray()
-                    writer.WriteStartArray("orderedBlocks")
-                    for block in envelope.OrderedBlocks!! { Raw(writer, block) }
-                    writer.WriteEndArray()
+                    if let ordered = envelope.OrderedBlocks {
+                        writer.WriteStartArray("orderedBlocks")
+                        for block in ordered { Raw(writer, block) }
+                        writer.WriteEndArray()
+                    }
                     writer.WriteEndObject()
                 }
                 let checks = result.ToolChecks
                 let metadata = result.ToolMetadata
-                if checks.Count != 0 {
+                if callStart != callEnd {
                     writer.WriteStartArray("toolRequests")
                     var hasMetadata = false
-                    for i in 0 ... checks.Count {
+                    for i in callStart ... callEnd {
                         let check = checks[i]
                         let call = check.Call
                         let details = metadata[i]
@@ -206,7 +246,7 @@ internal class AnthropicResponse {
                     writer.WriteEndArray()
                     if hasMetadata {
                         writer.WriteStartArray("toolRequestMetadata")
-                        for i in 0 ... metadata.Count {
+                        for i in callStart ... callEnd {
                             let item = metadata[i]
                             let check = checks[i]
                             writer.WriteStartObject()

@@ -20,7 +20,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         options
     } else { JsonElement.Parse("{}") })
 
-    internal func Capture(work TurnRunWork) PromptCapture {
+    internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil) PromptCapture {
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
         let effective = owner.Providers.BindRunModel(selected, work.Config.Model)
@@ -54,7 +54,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let settings = JsonObject()
         for field in owner.Settings.Values { settings[field.Key] = Node(field.Value) }
         let flags = JsonObject()
-        for flag in owner.FeatureFlags.Snapshot().Values { flags[flag.Key] = JsonValue.Create(flag.Value) }
+        for flag in (flagSnapshot ?? owner.FeatureFlags.Snapshot()).Values { flags[flag.Key] = JsonValue.Create(flag.Value) }
         let models = JsonArray()
         for available in owner.Providers.ListModels(includeHidden: true) {
             let row = JsonObject()

@@ -23,9 +23,9 @@ only when it writes the corresponding thinking field. The dispatcher joins
 those registrations and owns the version and beta headers.
 
 [Anthropic rejects forced tool choice with manual thinking][tool-choice].
-Spec 06 §6.3.1–§6.3.3 and spec 05 §5.5 do not define this combination.
-Preserve forced choice and omit default-only manual thinking; reject
-an explicit request for both locally with S06-093.
+On models that support forcing, preserve the forced choice and omit
+default-only manual thinking. Reject an explicit request for both locally
+with S06-093. `auto` and `none` do not change thinking selection.
 
 The session can record a confirmed block-binding rejection per provider and
 wire model. Spec 06a §11.3 does not identify the provider error that confirms

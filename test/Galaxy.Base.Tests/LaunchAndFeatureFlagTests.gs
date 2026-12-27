@@ -163,6 +163,32 @@ public class LaunchAndFeatureFlagTests {
     }
 
     @Fact
+    public func ReplacedFlagServiceDoesNotNotifyItsObservers() {
+        using let engine = ProcessScope(FeatureRegistrationCatalog.CreateRegistry()).OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let flags = engine.SessionFlags.Find(session.PublicId)!!
+        let delivered = List[int64]()
+        let old = List[int64]()
+        let patch = Map("THINKING_DISPLAY_UPDATES", true)
+        using let disposer = flags.Observe(state -> {
+            delivered.Add(state.Revision)
+            let _ = flags.ApplyOverrides(patch) // Queue another publication before replacing its service.
+            let _ = flags.Configure(nil)
+        })
+        using let replaced = flags.Observe(state -> old.Add(state.Revision))
+        let initial = flags.Snapshot().Revision
+        Assert.Equal(initial + 1L, flags.ApplyOverrides(patch).Revision)
+        Assert.Empty(old)
+        replaced.Dispose()
+        replaced.Dispose()
+        using let current = flags.Observe(state -> delivered.Add(state.Revision))
+        let updated = flags.ApplyOverrides(patch)
+        Assert.Equal(initial + 4L, updated.Revision)
+        Assert.Equal([]int64{initial + 1L, initial + 4L}, delivered)
+        Assert.True(flags.IsEnabled("THINKING_DISPLAY_UPDATES"))
+    }
+
+    @Fact
     public func ProviderGatesAreFrozenAtEngineStartAndIgnoreSessionInputs() {
         let names = []string{"GITHUB_COPILOT_PROVIDER", "CLAUDE_AGENT_PROVIDER"}
         let requested = Map("github_copilot_provider", true)

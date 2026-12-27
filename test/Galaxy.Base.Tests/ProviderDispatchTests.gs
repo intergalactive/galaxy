@@ -1711,10 +1711,11 @@ public class ProviderDispatchTests {
         Assert.Equal(attempts, handler.Attempts)
         let retry = JsonElement.Parse(handler.Requests[1].Body)
         Assert.Empty(AnthropicRequest.InlineSystemIndices(retry))
-        Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
-            "{\"type\":\"text\",\"text\":\"third\"}]", retry.GetProperty("system").GetRawText())
+        let marker = ",\"cache_control\":{\"type\":\"ephemeral\"}"
+        Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"$marker},{\"type\":\"text\",\"text\":\"second\"}," +
+            "{\"type\":\"text\",\"text\":\"third\"$marker}]", retry.GetProperty("system").GetRawText())
         Assert.Equal("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}," +
-            "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"}]}]",
+            "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"$marker}]}]",
             retry.GetProperty("messages").GetRawText())
         Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
         for i in Enumerable.Range(2, extraRetries) { Assert.Equal(handler.Requests[1].Body, handler.Requests[i].Body) }
@@ -3568,10 +3569,11 @@ public class ProviderDispatchTests {
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
         let order = List[string]()
         let stages = List[string]()
-        let hooks = ModelRequestHooks(ObserveStage: stages.Add, Observe: step -> {
+        let hooks = ModelRequestHooks(ObserveStage: stages.Add, Observe: (step ModelRequestStep) -> {
             if step == ModelRequestStep.Dispatch { order.Add("dispatch") }
         })
-        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> request, hooks: hooks)
+        let model = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent), _ -> request, hooks: hooks)
         let clock = ManualTimeProvider()
         using let events = SessionEventCore(RegistryKey.Issue("attempt-output"), RecursiveReadWriteLock.CreateSessionLock(clock),
             clock, () -> true)
@@ -3582,7 +3584,8 @@ public class ProviderDispatchTests {
         })
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
-        let config = ScriptedModelClient.Config() with { Streaming = streaming, AllowMultipleToolCalls = allowParallel }
+        let defaults = ScriptedModelClient.Config() with { Streaming = streaming }
+        let config = if allowParallel { defaults } else { defaults with { AllowMultipleToolCalls = false } }
         let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, model, ContinuationState()), run)
         Assert.IsType[RunResult.Completed](result)
         Assert.Equal[string]([]string{"0a", "0b", "0c", "1", "2", "3", "4", "5", "6", "7", "7a", "8"}, stages)

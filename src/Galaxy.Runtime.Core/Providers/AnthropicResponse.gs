@@ -159,6 +159,7 @@ internal class AnthropicResponse {
 
         private func SplitReasoningChunks(blocks IReadOnlyList[AnthropicStreamBlock], ordered List[JsonElement],
                                           calls List[ToolCall], refusal string?, finish string) IReadOnlyList[CompletionChoice]? {
+            if blocks.Count < 2 { return nil }
             let boundaries = List[int32]{0}
             for i in 1 ... blocks.Count {
                 if StartsReasoningChunk(blocks[i - 1].Kind, blocks[i].Kind) { boundaries.Add(i) }

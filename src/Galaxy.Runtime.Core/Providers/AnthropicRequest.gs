@@ -153,11 +153,12 @@ internal shared class AnthropicRequest {
         if automatic {
             for var i = turns.Count - 1; i >= 0 && latestTurn < 0; i-- {
                 let turn = turns[i]
+                if turn.Role != MessageRole.User { continue }
                 let blocks = turn.Blocks
                 for var j = blocks.Count - 1; j >= 0; j-- {
                     let block = blocks[j]
                     let kind = ProjectionField.Text(block, "type")
-                    if turn.UnsignedBlocks == nil && kind is ("text" or "image" or "document" or "tool_result") &&
+                    if kind is ("text" or "image" or "document" or "tool_result") &&
                         ProjectionField.Flag(block, "cache_control") != false {
                         latestTurn = i
                         latestBlock = j

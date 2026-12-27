@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Ids
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers

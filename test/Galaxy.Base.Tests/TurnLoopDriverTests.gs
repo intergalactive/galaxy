@@ -207,10 +207,12 @@ public class TurnLoopDriverTests {
     public async func UnstagedImagesKeepOnlyTheFrozenPathAndNoReminder(reason string) Task {
         let route = ProviderPlanning.Route(ProviderPlanning.Bind("openai", nil, nil, _ -> {}))
         let path = "/work/photo.png"
+        let png = TinyPng()
         let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
             if reason == "missing" { ValueTask.FromResult[WorkspaceStat?](nil) } else {
-                ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 12L * 1024 * 1024, DateTimeOffset.UnixEpoch))
-            }, read: (_ string) -> { throw InvalidOperationException("An unstaged file must not be opened.") })
+                let size = if reason == "too_large" { 12L * 1024 * 1024 } else { png.LongLength }
+                ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, size, DateTimeOffset.UnixEpoch))
+            }, read: (_ string) -> MemoryStream(png, false))
         let resolver Func[string, IWorkspaceFiles?]? = if reason == "no_policy" { nil } else {
             (selected string) -> if selected == path && reason != "denied" { files } else { nil }
         }
@@ -233,7 +235,7 @@ public class TurnLoopDriverTests {
         Assert.Equal(reason == "too_large", attachment.TryGetProperty("omittedReason", out let omission))
         if reason == "too_large" { Assert.Equal(reason, omission.GetString()) }
         Assert.Equal(if reason == "too_large" { 2 } else { 1 }, files.Calls.Count)
-        Assert.All(files.Calls, call -> Assert.Equal("stat:$path", call))
+        Assert.All(files.Calls, (call string) -> Assert.Equal("stat:$path", call))
         let prepared = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), Assert.Single(model.Calls).Conversation,
             HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "test", true))
         let user = Assert.Single(prepared.GetProperty("messages").EnumerateArray().Where(

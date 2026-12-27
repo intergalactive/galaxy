@@ -18,20 +18,22 @@
 - Pull normalized streaming chunks through an async enumerable. The client
   streaming option controls event publication, not the provider transport.
   Byte progress belongs to the run and message and reasoning identities
-  belong to the attempt. Redact registered values across fragments of each
-  live channel. Displayed progress stays on the visible text channel. The
-  live writers populate canonical fields; legacy empty payloads remain
+  belong to the attempt. Redact registered values across each logical live
+  channel, including message boundaries, while retaining the originating
+  IDs on safe fragments. Displayed progress stays on the visible text channel.
+  The live writers populate canonical fields; legacy empty payloads remain
   accepted for these existing event types.
-- Publish usage, including available partial usage on interrupted responses,
-  before durable assistant messages. Keep signed replay envelopes and
-  malformed-call metadata aligned with the original call positions. Validate
-  structured arguments against the offered schema before handoff. Rejoin a
-  signed provider call's chunks on the wire before pairing its tool results,
+- Flush safe live fragments on every terminal path before publishing usage,
+  including available partial usage. Usage precedes durable assistant messages.
+  Keep signed replay envelopes and malformed-call metadata aligned with the
+  original call positions. Classify truncated arguments before validating the
+  offered schema. Rejoin a signed provider call's chunks on the wire before
+  pairing its tool results, even if repair placed a result between chunks,
   without merging the durable events. Store
   the response's output-token count only on its last assistant message.
   Terminal replies and ready tool calls are the only completion handoffs;
-  durable messages precede any tool handoff and are not admitted after main
-  cancellation.
+  durable messages precede any tool handoff. Check main cancellation again
+  at publication commit without retracting records already committed.
 
 ## Later
 

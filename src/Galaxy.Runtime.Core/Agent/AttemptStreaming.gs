@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text
 import System.Text.Json
 import System.Threading.Tasks
 
@@ -64,7 +65,7 @@ internal sealed class AttemptStreaming(writer SessionEventCore.RunWriter, progre
         for entry in buffers {
             let buffer = entry.Value
             buffer.Redactor.Complete()
-            let pending = EmitDeltaAsync(entry.Key.Item1, entry.Key.Item2, buffer.Take(), buffer.Name, buffer.ToolType)
+            let pending = EmitBufferedAsync(entry.Key.Item1, buffer)
             await pending.ConfigureAwait(false)
         }
         buffers.Clear()
@@ -72,22 +73,23 @@ internal sealed class AttemptStreaming(writer SessionEventCore.RunWriter, progre
 
     private func WriteDeltaAsync(kind string, id string, text string, name string? = nil, toolType string? = nil) ValueTask {
         if writer.Redaction is RedactionFilter filter {
-            let key = (kind, id)
+            let key = (kind, if kind == "tool" { id } else { "" })
             if !buffers.TryGetValue(key, out var buffer) {
                 buffer = DeltaBuffer(filter)
                 buffers.Add(key, buffer)
             }
-            buffer.Name = name ?? buffer.Name
-            buffer.ToolType = toolType ?? buffer.ToolType
-            buffer.Redactor.Write(text)
-            let safe = buffer.Take()
-            if safe == "" { return ValueTask.CompletedTask }
-            let delivery = EmitDeltaAsync(kind, id, safe, buffer.Name, buffer.ToolType)
-            buffer.Name = nil
-            buffer.ToolType = nil
-            return delivery
+            buffer.Write(id, text, name, toolType)
+            return EmitBufferedAsync(kind, buffer)
         }
         return EmitDeltaAsync(kind, id, text, name, toolType)
+    }
+
+    private async func EmitBufferedAsync(kind string, buffer DeltaBuffer) ValueTask {
+        while buffer.Ready.TryDequeue(out let delta) {
+            let text = delta.Safe.ToString()
+            let _ = delta.Safe.Clear()
+            await EmitDeltaAsync(kind, delta.Id, text, delta.Name, delta.ToolType).ConfigureAwait(false)
+        }
     }
 
     private async func EmitDeltaAsync(kind string, id string, text string, name string?, toolType string?) ValueTask {
@@ -106,21 +108,57 @@ internal sealed class AttemptStreaming(writer SessionEventCore.RunWriter, progre
         writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), true, agentId))
 
     private sealed class DeltaBuffer {
-        private let sink StringWriter = StringWriter()
+        private let fragments Queue[DeltaFragment] = Queue[DeltaFragment]()
+        private var accepted int64
         internal let Redactor StreamingRedactor
-        internal var Name string?
-        internal var ToolType string?
+        internal let Ready Queue[DeltaFragment] = Queue[DeltaFragment]()
 
         internal init(filter RedactionFilter) {
-            Redactor = StreamingRedactor(filter, sink, registeredOnly: true)
+            Redactor = StreamingRedactor(filter, TextWriter.Null, registeredOnly: true, segment: Accept)
         }
 
-        internal func Take() string {
-            let buffer = sink.GetStringBuilder()
-            let text = buffer.ToString()
-            let _ = buffer.Clear()
-            return text
+        internal func Write(id string, text string, name string?, toolType string?) {
+            if text == "" { return }
+            accepted += text.Length
+            fragments.Enqueue(DeltaFragment(id, accepted, name, toolType))
+            Redactor.Write(text)
+            Retire(Redactor.Drained)
         }
+
+        private func Retire(offset int64) {
+            while fragments.TryPeek(out let fragment) && fragment.End <= offset { let _ = fragments.Dequeue() }
+        }
+
+        private func Accept(offset int64, text string, start int32, count int32, mask bool) {
+            Retire(offset)
+            if mask {
+                // The replacement belongs to the fragment that began the match.
+                let fragment = fragments.Peek()
+                if fragment.Safe.Length == 0 { Ready.Enqueue(fragment) }
+                let _ = fragment.Safe.Append(RedactionFilter.Marker)
+                return
+            }
+            var position = offset
+            var index = start
+            let end = start + count
+            while index < end {
+                Retire(position)
+                let fragment = fragments.Peek()
+                let length = int32(Math.Min(fragment.End - position, int64(end - index)))
+                if fragment.Safe.Length == 0 { Ready.Enqueue(fragment) }
+                let _ = fragment.Safe.Append(text, index, length)
+                position += length
+                index += length
+            }
+        }
+    }
+
+    private sealed class DeltaFragment(id string, end int64, name string?, toolType string?) {
+        internal prop Id string -> id
+        internal prop End int64 -> end
+        internal prop Name string? -> name
+        internal prop ToolType string? -> toolType
+        internal let Safe StringBuilder = StringBuilder()
     }
 
     shared {

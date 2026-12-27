@@ -108,7 +108,8 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
             if block.Kind == "tool_use" && block.Tool == nil { throw MissingToolCallIdException() }
         }
         for block in blocks { PrepareTool(block) }
-        return AnthropicResponse.Normalize(message, blocks, usage, stopReason, stopSequence, stopDetails, inputTransformations, refusal)
+        return AnthropicResponse.Normalize(message, blocks, usage, stopReason, stopSequence, stopDetails,
+            inputTransformations, refusal, ValidateOffered)
     }
 
     private func StartBlock(data JsonElement) IReadOnlyList[StreamingChunk] {
@@ -217,24 +218,31 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 tool with { Input = FunctionInput("invalid_tool_call", "{}"),
                     PrecomputedFailure = ToolArguments.MissingNameFailure(original), MissingName = true }
             } else { tool with { Input = FunctionInput(tool.Input.Name, raw) } }
-            let checked = ToolArguments.CheckOffered(ToolArguments.Check(call, ClientKind.Anthropic), offeredTools)
-            if let error = checked.ArgumentError {
-                let detail = RedactDiagnostic(error)
-                let arguments = RedactDiagnostic(raw)
-                let failure = checked.Failure!!
-                block.RawArguments = arguments
-                block.Checked = checked with { ArgumentError = detail,
-                    Failure = failure with { Content = TextContent(ToolArguments.AnthropicInputFailure(arguments, detail)) } }
-            } else {
-                block.RawArguments = original
-                block.Checked = checked
-            }
+            block.RawArguments = original
+            block.Checked = RedactToolFailure(block, ToolArguments.Check(call, ClientKind.Anthropic))
         } else if block.Kind == "server_tool_use" && block.HasInputDelta {
             let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
             if checked.Failure == nil && checked.Call.Input is FunctionInput function {
                 block.ServerInput = function.Arguments
             }
         }
+    }
+
+    private func ValidateOffered(block AnthropicStreamBlock, parsed CheckedToolCall) CheckedToolCall {
+        if parsed.Failure != nil { return parsed }
+        return RedactToolFailure(block, ToolArguments.CheckOffered(parsed, offeredTools))
+    }
+
+    private func RedactToolFailure(block AnthropicStreamBlock, checked CheckedToolCall) CheckedToolCall {
+        if let error = checked.ArgumentError {
+            let detail = RedactDiagnostic(error)
+            let arguments = RedactDiagnostic(block.RawArguments)
+            let failure = checked.Failure!!
+            block.RawArguments = arguments
+            return checked with { ArgumentError = detail,
+                Failure = failure with { Content = TextContent(ToolArguments.AnthropicInputFailure(arguments, detail)) } }
+        }
+        return checked
     }
 
     private func RedactDiagnostic(raw string) string {

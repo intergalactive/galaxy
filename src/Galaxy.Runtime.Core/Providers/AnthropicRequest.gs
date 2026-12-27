@@ -617,7 +617,7 @@ internal shared class AnthropicRequest {
             let pending = HashSet[ToolPairKey]()
             while end < turns.Count {
                 let current = turns[end]
-                if current.ToolResults && signed {
+                if current.ToolResults {
                     // Pair repair may already have moved results ahead of a sibling.
                     if !pending.Remove(current.ToolPairs!![0]) { break }
                     results.Add(current)

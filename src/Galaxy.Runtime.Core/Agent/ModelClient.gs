@@ -126,18 +126,35 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                              token CancellationToken) Task[ModelAttemptResult] {
         let observation = ModelUsageObservation(turn, attempt, context, onChunk)
         var result ModelAttemptResult? = nil
+        var dispatchFailed = true
         try {
             let pending = SendAsync(turn, attempt, count, context, observation, token)
             let received = await pending.ConfigureAwait(false)
             result = received
-            if received.Response != nil && context.Streaming is AttemptStreaming streaming {
-                await streaming.CompleteAsync().ConfigureAwait(false)
-            }
+            dispatchFailed = received.Response == nil
             return received
         } finally {
+            await FinalizeDispatchAsync(context, observation, result, dispatchFailed).ConfigureAwait(false)
+        }
+    }
+
+    private async func FinalizeDispatchAsync(context TurnAttemptContext, observation ModelUsageObservation,
+                                             result ModelAttemptResult?, preserveFailure bool) Task {
+        try {
+            if let streaming = context.Streaming {
+                await streaming.CompleteAsync().ConfigureAwait(false)
+            }
+        } catch (Exception) {
+            // Delivery must not replace a dispatch failure already in flight.
+            if !preserveFailure { rethrow }
+        } finally {
             if let writer = context.UsageWriter {
-                let delivery = writer.PublishUsageAsync(() -> observation.Build(result))
-                await delivery.ConfigureAwait(false)
+                try {
+                    let delivery = writer.PublishUsageAsync(() -> observation.Build(result))
+                    await delivery.ConfigureAwait(false)
+                } catch (Exception) {
+                    if !preserveFailure { rethrow }
+                }
             }
         }
     }

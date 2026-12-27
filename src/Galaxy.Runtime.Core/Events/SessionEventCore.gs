@@ -70,6 +70,7 @@ internal class SessionEventCore : IDisposable {
     private var lastSteeringMessageId string?
     private let streaming bool
     internal var BeforeIdleCommitForTest Action? = nil
+    internal var BeforeEventCommitForTest Action[string]? = nil
     internal var IdlePairPauseForTest (TaskCompletionSource, ManualResetEventSlim)? = nil
 
     internal init(key RegistryKey, writeLock RecursiveReadWriteLock, clock TimeProvider, isCurrent Func[bool],
@@ -437,6 +438,8 @@ internal class SessionEventCore : IDisposable {
                 NotifyRecorded(next, records[1])
                 return (records[0], records.ToArray())
             }
+            BeforeEventCommitForTest?.Invoke(trigger.Input.Type)
+            token.ThrowIfCancellationRequested()
             if tryApply?.Invoke() == false { return (nil, []RecordedSessionEvent{}) }
             modifiedAt = timestamp
             let record = Record(trigger, ticket, projected)

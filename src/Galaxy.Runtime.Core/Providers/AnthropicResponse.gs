@@ -30,7 +30,8 @@ internal class AnthropicResponse {
         internal func Normalize(message JsonElement, blocks IReadOnlyList[AnthropicStreamBlock],
                                 usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
                                 stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?,
-                                refusal string?) AnthropicStreamResult {
+                                refusal string?, validateOffered Func[AnthropicStreamBlock, CheckedToolCall, CheckedToolCall])
+                                AnthropicStreamResult {
             let reason = if let value = stopReason { value.GetString() } else { nil }
             let finish = FinishReason(reason)
             let atLimit = finish == "length"
@@ -53,16 +54,17 @@ internal class AnthropicResponse {
             var native = false
             for block in blocks {
                 var call = block.Checked
+                let name = block.Tool?.Input.Name
+                let missing = name == ""
+                let terminalIncomplete = call != nil && block == terminal && (block.Unclosed || call.AddedClosingDelimiter ||
+                    (interrupted && (block.MissingInput || call.Status == ToolArgumentStatus.Repaired)))
+                let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
+                let truncated = atLimit && incomplete && !missing
+                if call != nil && !truncated { call = validateOffered(block, call) }
                 let wireBlock = WriteBlock(block, call)
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
-                    let name = block.Tool!!.Input.Name
-                    let missing = name == ""
-                    let terminalIncomplete = block == terminal && (block.Unclosed || call.AddedClosingDelimiter ||
-                        (interrupted && (block.MissingInput || call.Status == ToolArgumentStatus.Repaired)))
-                    let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
-                    let truncated = atLimit && incomplete && !missing
                     if incomplete && !missing { salvagedIds.Add(call.Call.Id) }
                     if truncated {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
@@ -74,7 +76,7 @@ internal class AnthropicResponse {
                     if suppressed {
                         call = call with { Call = call.Call with { ExecutionSuppressed = true } }
                     }
-                    metadata.Add(AnthropicToolMetadata(name, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
+                    metadata.Add(AnthropicToolMetadata(name!!, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }

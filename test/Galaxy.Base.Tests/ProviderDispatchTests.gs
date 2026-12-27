@@ -3642,8 +3642,11 @@ public class ProviderDispatchTests {
         Assert.True(order.LastIndexOf("assistant.message_delta") < usage)
     }
 
-    @Fact
-    public async func MainCancellationFromUsageListenerPreventsDurableCompletion() Task {
+    @Theory
+    @InlineData("assistant.usage", false)
+    @InlineData("assistant.message", false)
+    @InlineData("tool.execution_complete", true)
+    public async func MainCancellationPreventsUncommittedCompletionEvents(cancelAt string, assistantCommitted bool) Task {
         let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1}}}\n\n" +
             "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"invalid\",\"input\":{}}}\n\n" +
             "event: content_block_stop\ndata: {\"index\":0}\n\n" +
@@ -3660,12 +3663,54 @@ public class ProviderDispatchTests {
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
         using let listener = events.Listen(record -> {
-            if record.Type == "assistant.usage" { run.RequestCancellation() }
+            if cancelAt == "assistant.usage" && record.Type == cancelAt { run.RequestCancellation() }
         })
+        events.BeforeEventCommitForTest = type -> {
+            if cancelAt != "assistant.usage" && type == cancelAt { run.RequestCancellation() }
+        }
         let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(
             TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState()), run)
         Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
-        Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type is ("assistant.message" or "tool.execution_complete"))
+        let durable = events.Read(nil, 100)
+        Assert.Equal(assistantCommitted, durable.Any(record -> record.Type == "assistant.message"))
+        Assert.DoesNotContain(durable, record -> record.Type == "tool.execution_complete")
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FailedOrCancelledDispatchFlushesSafeTextBeforePartialUsage(cancel bool) Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":7}}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+            "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"holdback-\"}}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let secret = filter.Register("holdback-complete")
+        using let events = SessionEventCore(RegistryKey.Issue("terminal-stream-flush"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let seen = List[RecordedSessionEvent]()
+        using let listener = events.Listen(record -> {
+            seen.Add(record)
+            if cancel && record.Type == "assistant.streaming_delta" { run.RequestCancellation() }
+        })
+        let config = ScriptedModelClient.Config() with { Streaming = true }
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(config, model, ContinuationState()), run))
+        if cancel { Assert.IsType[FailedRun.AbortedRun](result.Failure) }
+        else { Assert.Equal("incomplete_stream", result.Failure.LastAttempt.ResultClass) }
+        let delta = Assert.Single(seen.Where(item -> item.Type == "assistant.message_delta"))
+        let usage = Assert.Single(seen.Where(item -> item.Type == "assistant.usage"))
+        Assert.Equal("holdback-", delta.Snapshot().Data.GetProperty("deltaContent").GetString())
+        Assert.Equal(7L, usage.Snapshot().Data.GetProperty("inputTokens").GetInt64())
+        Assert.True(seen.IndexOf(delta) < seen.IndexOf(usage))
+        Assert.DoesNotContain(seen, item -> item.Type == "assistant.message")
     }
 
     @Fact

@@ -160,6 +160,48 @@ public class AnthropicStreamTests {
     }
 
     @Fact
+    public async func HistoryRepairDoesNotSplitProviderCallWhenSignatureFollowsFirstTool() Task {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        AddToolBlock(reducer, 0, "early", ",\"name\":\"read\"", "{}", true)
+        let _ = Event(reducer, "content_block_start",
+            "{\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"later\",\"signature\":\"signed\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
+        let _ = Event(reducer, "content_block_start",
+            "{\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"done\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":2}")
+        AddToolBlock(reducer, 3, "late", ",\"name\":\"read\"", "{}", true)
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"tool_use\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let response = reducer.Finish()
+        let key = RegistryKey.Issue("early-result")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let records = List[RecordedSessionEvent]()
+        for emission in AnthropicResponse.AssistantEvents(response, response, "0", nil, "same-provider-call") {
+            records.Add(await core.EmitAsync(key.Id, emission, CancellationToken.None))
+        }
+        for id in []string{"early", "late"} {
+            records.Add(await core.EmitAsync(key.Id, EventEmission("tool.execution_complete", JsonElement.Parse(
+                "{\"toolCallId\":\"$id\",\"success\":true,\"result\":{\"content\":\"ok\"}}")), CancellationToken.None))
+        }
+        let body = JsonElement.Parse("{\"messages\":" + Chat(Replay(records.ToArray())).GetRawText() + "}")
+        let canonical = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "fixture", false))
+        let history = canonical.GetProperty("messages")
+        Assert.Equal(4, history.GetArrayLength())
+        Assert.Equal(MessageRole.Tool, history[1].GetProperty("role").GetString())
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let options = ProviderWireOptions(4096.0, nil, caps, AnthropicGeneration: true, AnthropicCacheControl: false)
+        let turns = AnthropicRequest.Convert(canonical, options).GetProperty("messages")
+        Assert.Equal(2, turns.GetArrayLength())
+        Assert.True(JsonElement.DeepEquals(response.WireResponse.GetProperty("content"), turns[0].GetProperty("content")))
+        let toolResults = turns[1].GetProperty("content")
+        Assert.Equal("early", toolResults[0].GetProperty("tool_use_id").GetString())
+        Assert.Equal("late", toolResults[1].GetProperty("tool_use_id").GetString())
+    }
+
+    @Fact
     public async func OfferedStructuredToolRejectsStringParameterAndReplaysDiagnostic() Task {
         let reducer = AnthropicStreamReducer("stream", offeredTools: JsonElement.Parse(
             "[{\"name\":\"read\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"filter\":{\"type\":\"object\"}}}}]"))
@@ -175,6 +217,30 @@ public class AnthropicStreamTests {
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let recorded = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(result, "assistant", nil, nil), CancellationToken.None)
+        Assert.Equal(diagnostic, Assert.Single(Replay([]RecordedSessionEvent{recorded}).ChatMessages[0].ToolCalls!!).PrecomputedFailure)
+    }
+
+    @Fact
+    public async func TokenLimitedArgumentRepairTakesPrecedenceOverOfferedSchema() Task {
+        let reducer = AnthropicStreamReducer("stream", offeredTools: JsonElement.Parse(
+            "[{\"name\":\"read\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"filter\":{\"type\":\"object\"}}}}]"))
+        let _ = Start(reducer)
+        let raw = "{\"filter\":\"{}\""
+        AddToolBlock(reducer, 0, "read-id", ",\"name\":\"read\"", raw, true)
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let result = reducer.Finish()
+        Assert.Empty(result.RunnableTools)
+        let diagnostic = InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", "read")})
+        Assert.Equal(diagnostic, Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value)
+        let key = RegistryKey.Issue("truncated-structured-tool")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let recorded = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(result, "assistant", nil, nil), CancellationToken.None)
+        let metadata = recorded.Snapshot().Data.GetProperty("toolRequestMetadata")[0]
+        Assert.True(metadata.GetProperty("argumentsTruncated").GetBoolean())
+        Assert.Equal(raw, metadata.GetProperty("rawArguments").GetString())
+        Assert.False(metadata.TryGetProperty("argumentError", out _))
         Assert.Equal(diagnostic, Assert.Single(Replay([]RecordedSessionEvent{recorded}).ChatMessages[0].ToolCalls!!).PrecomputedFailure)
     }
 
@@ -229,6 +295,47 @@ public class AnthropicStreamTests {
         Assert.Equal(if display { marker + "\n\n" + marker } else { marker }, text.ToString())
         Assert.Equal(if display { "" } else { marker }, reasoning.ToString())
         Assert.Equal("{\"token\":\"$marker\"}", tool.ToString())
+    }
+
+    @Fact
+    public async func VisibleSecretSpanningReasoningBoundaryKeepsDeltaMessageIds() Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let secret = filter.Register("registered-fragment-value")
+        using let core = SessionEventCore(RegistryKey.Issue("stream-boundary"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter)
+        using let writer = core.AdmitRun()!!
+        let streaming = AttemptStreaming(writer, RunStreamProgress(), nil, nil)
+        let reducer = AnthropicStreamReducer("stream")
+        let chunks = List[StreamingChunk]()
+        chunks.AddRange(Start(reducer))
+        let blocks = []string{
+            "{\"type\":\"text\",\"text\":\"before registered-fragment-\"}",
+            "{\"type\":\"thinking\",\"thinking\":\"private thought\",\"signature\":\"sig\"}",
+            "{\"type\":\"text\",\"text\":\"value after\"}"
+        }
+        for index in 0 ... blocks.Length {
+            chunks.AddRange(Event(reducer, "content_block_start", "{\"index\":$index,\"content_block\":${blocks[index]}}"))
+            chunks.AddRange(Event(reducer, "content_block_stop", "{\"index\":$index}"))
+        }
+        let live = List[SessionEventEnvelope]()
+        using let listener = core.Listen(record -> {
+            if record.Type == "assistant.message_delta" { live.Add(record.Snapshot()) }
+        })
+        for chunk in chunks { await streaming.PublishAsync(chunk) }
+        await streaming.CompleteAsync()
+        let first = System.Text.StringBuilder()
+        let second = System.Text.StringBuilder()
+        Assert.NotEqual(streaming.MessageId(0), streaming.MessageId(1))
+        for delta in live {
+            let buffer = if delta.Data.GetProperty("messageId").GetString() == streaming.MessageId(0) { first } else {
+                Assert.Equal(streaming.MessageId(1), delta.Data.GetProperty("messageId").GetString())
+                second
+            }
+            let _ = buffer.Append(delta.Data.GetProperty("deltaContent").GetString())
+        }
+        Assert.Equal("before " + RedactionFilter.Marker, first.ToString())
+        Assert.Equal(" after", second.ToString())
     }
 
     @Fact

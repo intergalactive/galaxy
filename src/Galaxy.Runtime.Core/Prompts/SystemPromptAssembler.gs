@@ -27,8 +27,11 @@ internal shared class SystemPromptAssembler {
         AddSection(segments, "dynamic_guidelines", nil)
         // Reserve the static-prefix boundary without emitting deferred sandbox guidance.
         Add(segments, "environment_limitations", Wrap("environment_limitations", ""), "\n\n")
-        AddSection(segments, "tool_intro", nil)
-        AddSection(segments, "tool_instructions", nil, "tools")
+        if let blocks = input.ToolInstructionBlocks {
+            AddSection(segments, "tool_intro", PromptStrings.Get(PromptStrings.ToolInstructionsIntro))
+            let content = if blocks.Length == 0 { "" } else { "\n" + blocks + "\n" }
+            Add(segments, "tool_instructions", Wrap("tools", content), "\n")
+        }
         AddSection(segments, "custom_instructions", nil)
         if let runtimeInstructions = input.SystemMessageContent {
             AddSection(segments, "host_system_message_content", PromptWhitespace.Trim(runtimeInstructions))

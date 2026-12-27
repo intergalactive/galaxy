@@ -93,6 +93,54 @@ public partial class AssistantMessageData {
     }
 }
 
+public partial class AssistantMessageDeltaData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class AssistantMessageStartData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class AssistantReasoningData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class AssistantReasoningDeltaData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class AssistantStreamingDeltaData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class AssistantToolCallDeltaData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
 public partial class AssistantToolRequest {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1525,6 +1573,20 @@ public partial class SessionStartData {
         }
         if let nested0 = Context {
             if let err = nested0.ValidateRequiredAssigned(path + "." + "context", visited) { return err }
+        }
+        return nil
+    }
+}
+
+public partial class SessionToolsUpdatedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasModel {
+            return "Missing required field '" + path + "." + "model" + "'."
+        }
+        if Model == nil {
+            return "Missing required field '" + path + "." + "model" + "'."
         }
         return nil
     }
@@ -5381,6 +5443,322 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
 }
 
+public partial class AssistantMessageDeltaEventBuilder : SessionEventBuilder {
+    private let data AssistantMessageDeltaData = AssistantMessageDeltaData()
+
+    public init() : base("assistant.message_delta", true) { }
+
+    public func WithMessageId(value string?) AssistantMessageDeltaEventBuilder {
+        data.MessageId = value
+        return this
+    }
+
+    public func WithDeltaContent(value string?) AssistantMessageDeltaEventBuilder {
+        data.DeltaContent = value
+        return this
+    }
+
+    public func WithParentToolCallId(value string?) AssistantMessageDeltaEventBuilder {
+        data.ParentToolCallId = value
+        return this
+    }
+
+    public func BuildData() AssistantMessageDeltaData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.message_delta" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.message_delta", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.message_delta" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantMessageDeltaEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.message_delta" {
+            throw ArgumentException("Expected envelope type '" + "assistant.message_delta" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.message_delta" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.message_delta", raw, "envelope")
+        return AssistantMessageDeltaEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantMessageStartEventBuilder : SessionEventBuilder {
+    private let data AssistantMessageStartData = AssistantMessageStartData()
+
+    public init() : base("assistant.message_start", true) { }
+
+    public func WithMessageId(value string?) AssistantMessageStartEventBuilder {
+        data.MessageId = value
+        return this
+    }
+
+    public func WithPhase(value string?) AssistantMessageStartEventBuilder {
+        data.Phase = value
+        return this
+    }
+
+    public func BuildData() AssistantMessageStartData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.message_start" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageStartData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.message_start", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.message_start" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantMessageStartData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantMessageStartData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantMessageStartEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.message_start" {
+            throw ArgumentException("Expected envelope type '" + "assistant.message_start" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.message_start" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantMessageStartData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.message_start", raw, "envelope")
+        return AssistantMessageStartEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantReasoningEventBuilder : SessionEventBuilder {
+    private let data AssistantReasoningData = AssistantReasoningData()
+
+    public init() : base("assistant.reasoning", false) { }
+
+    public func WithReasoningId(value string?) AssistantReasoningEventBuilder {
+        data.ReasoningId = value
+        return this
+    }
+
+    public func WithContent(value string?) AssistantReasoningEventBuilder {
+        data.Content = value
+        return this
+    }
+
+    public func WithTurnId(value string?) AssistantReasoningEventBuilder {
+        data.TurnId = value
+        return this
+    }
+
+    public func WithApiCallId(value string?) AssistantReasoningEventBuilder {
+        data.ApiCallId = value
+        return this
+    }
+
+    public func WithModel(value string?) AssistantReasoningEventBuilder {
+        data.Model = value
+        return this
+    }
+
+    public func BuildData() AssistantReasoningData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantReasoningData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.reasoning", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantReasoningData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantReasoningData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantReasoningEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.reasoning" {
+            throw ArgumentException("Expected envelope type '" + "assistant.reasoning" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantReasoningData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.reasoning", raw, "envelope")
+        return AssistantReasoningEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantReasoningDeltaEventBuilder : SessionEventBuilder {
+    private let data AssistantReasoningDeltaData = AssistantReasoningDeltaData()
+
+    public init() : base("assistant.reasoning_delta", true) { }
+
+    public func WithReasoningId(value string?) AssistantReasoningDeltaEventBuilder {
+        data.ReasoningId = value
+        return this
+    }
+
+    public func WithDeltaContent(value string?) AssistantReasoningDeltaEventBuilder {
+        data.DeltaContent = value
+        return this
+    }
+
+    public func BuildData() AssistantReasoningDeltaData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning_delta" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantReasoningDeltaData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.reasoning_delta", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning_delta" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantReasoningDeltaData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantReasoningDeltaData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantReasoningDeltaEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.reasoning_delta" {
+            throw ArgumentException("Expected envelope type '" + "assistant.reasoning_delta" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.reasoning_delta" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantReasoningDeltaData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.reasoning_delta", raw, "envelope")
+        return AssistantReasoningDeltaEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantStreamingDeltaEventBuilder : SessionEventBuilder {
+    private let data AssistantStreamingDeltaData = AssistantStreamingDeltaData()
+
+    public init() : base("assistant.streaming_delta", true) { }
+
+    public func WithTotalResponseSizeBytes(value int64?) AssistantStreamingDeltaEventBuilder {
+        data.TotalResponseSizeBytes = value
+        return this
+    }
+
+    public func BuildData() AssistantStreamingDeltaData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.streaming_delta" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantStreamingDeltaData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.streaming_delta", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.streaming_delta" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantStreamingDeltaData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantStreamingDeltaData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantStreamingDeltaEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.streaming_delta" {
+            throw ArgumentException("Expected envelope type '" + "assistant.streaming_delta" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.streaming_delta" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantStreamingDeltaData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.streaming_delta", raw, "envelope")
+        return AssistantStreamingDeltaEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantToolCallDeltaEventBuilder : SessionEventBuilder {
+    private let data AssistantToolCallDeltaData = AssistantToolCallDeltaData()
+
+    public init() : base("assistant.tool_call_delta", true) { }
+
+    public func WithToolCallId(value string?) AssistantToolCallDeltaEventBuilder {
+        data.ToolCallId = value
+        return this
+    }
+
+    public func WithToolName(value string?) AssistantToolCallDeltaEventBuilder {
+        data.ToolName = value
+        return this
+    }
+
+    public func WithToolType(value string?) AssistantToolCallDeltaEventBuilder {
+        data.ToolType = value
+        return this
+    }
+
+    public func WithInputDelta(value string?) AssistantToolCallDeltaEventBuilder {
+        data.InputDelta = value
+        return this
+    }
+
+    public func BuildData() AssistantToolCallDeltaData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.tool_call_delta" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolCallDeltaData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.tool_call_delta", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.tool_call_delta" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantToolCallDeltaData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantToolCallDeltaData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantToolCallDeltaEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.tool_call_delta" {
+            throw ArgumentException("Expected envelope type '" + "assistant.tool_call_delta" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.tool_call_delta" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantToolCallDeltaData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.tool_call_delta", raw, "envelope")
+        return AssistantToolCallDeltaEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
 public partial class AssistantTurnEndEventBuilder : SessionEventBuilder {
     private var hasTurnId bool = false
     private let data AssistantTurnEndData = AssistantTurnEndData()
@@ -6729,6 +7107,60 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionStartData)
         let wireEnvelope = envelope.CopyWithPayload("session.start", raw, "envelope")
         return SessionStartEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class SessionToolsUpdatedEventBuilder : SessionEventBuilder {
+    private var hasModel bool = false
+    private let data SessionToolsUpdatedData = SessionToolsUpdatedData()
+
+    public init() : base("session.tools_updated", true) { }
+
+    public init($model string) : base("session.tools_updated", true) {
+        let _ = WithModel($model)
+    }
+
+    public func WithModel(value string) SessionToolsUpdatedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Model = value
+        hasModel = true
+        return this
+    }
+
+    public func BuildData() SessionToolsUpdatedData {
+        if !hasModel {
+            throw InvalidOperationException("Missing required field '" + "model" + "' on event '" + "session.tools_updated" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "session.tools_updated" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionToolsUpdatedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.tools_updated", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "session.tools_updated" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SessionToolsUpdatedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionToolsUpdatedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) SessionToolsUpdatedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "session.tools_updated" {
+            throw ArgumentException("Expected envelope type '" + "session.tools_updated" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "session.tools_updated" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionToolsUpdatedData)
+        let wireEnvelope = envelope.CopyWithPayload("session.tools_updated", raw, "envelope")
+        return SessionToolsUpdatedEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

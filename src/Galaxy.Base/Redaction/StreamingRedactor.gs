@@ -10,6 +10,8 @@ import System.Text
 public class StreamingRedactor : IDisposable {
     private let filter RedactionFilter
     private let writer TextWriter
+    private let registeredOnly bool
+    private let segment Action[int64, string, int32, int32, bool]?
     private let pending StringBuilder = StringBuilder()
     private let pass RedactionPass = RedactionPass()
     private let hits List[RegisteredMatch] = List[RegisteredMatch]()
@@ -24,10 +26,14 @@ public class StreamingRedactor : IDisposable {
     internal prop ClientWindowCapacity int32 -> scan.Capacity
     internal prop ClientCursorCount int32 -> scan.CursorCount
     internal prop ContinuationCount int32 -> pass.ContinuationCount
+    internal prop Drained int64 -> drained
 
-    internal init(filter RedactionFilter, writer TextWriter) {
+    internal init(filter RedactionFilter, writer TextWriter, registeredOnly bool = false,
+                  segment Action[int64, string, int32, int32, bool]? = nil) {
         this.filter = filter
         this.writer = writer
+        this.registeredOnly = registeredOnly
+        this.segment = segment
     }
 
     public func Write(chunk string) {
@@ -52,6 +58,10 @@ public class StreamingRedactor : IDisposable {
             }
             scan.SaveAnchors(snapshot.Client)
         }
+        if registeredOnly {
+            let available = pending.Length - scan.Tail(accepted)
+            if available > 0 { Drain(available) }
+        }
     }
 
     private func Scan(chunk string, offset int32, count int32, matcher ClientMatcher) {
@@ -62,7 +72,8 @@ public class StreamingRedactor : IDisposable {
     }
 
     private func Drain(count int32) {
-        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding)
+        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding, scanTokens: !registeredOnly,
+            segment: if segment == nil { nil } else { OnSegment })
         if pass.Cut > 0 {
             preceding = pending[pass.Cut - 1]
         }
@@ -79,6 +90,9 @@ public class StreamingRedactor : IDisposable {
         hits.RemoveRange(keep, hits.Count - keep)
         writer.Write(safe)
     }
+
+    private func OnSegment(text string, start int32, count int32, mask bool) ->
+        segment!!(drained + int64(start), text, start, count, mask)
 
     public func Complete() {
         if !complete {

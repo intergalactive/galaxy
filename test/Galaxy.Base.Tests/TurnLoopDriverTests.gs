@@ -233,7 +233,12 @@ public class TurnLoopDriverTests {
             let last = messages[messages.GetArrayLength() - 1]
             Assert.Equal("user", last.GetProperty("role").GetString())
             Assert.Equal("tool_result", last.GetProperty("content")[0].GetProperty("type").GetString())
-            Assert.DoesNotContain("final reply", messages.GetRawText())
+            let signed = messages[messages.GetArrayLength() - 2]
+            Assert.Equal("assistant", signed.GetProperty("role").GetString())
+            let blocks = signed.GetProperty("content")
+            Assert.Equal("thinking", blocks[0].GetProperty("type").GetString())
+            Assert.Equal("tool_use", blocks[1].GetProperty("type").GetString())
+            Assert.Equal("final reply", blocks[2].GetProperty("text").GetString())
         } else {
             Assert.Empty(wires)
             Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type == "system.message")

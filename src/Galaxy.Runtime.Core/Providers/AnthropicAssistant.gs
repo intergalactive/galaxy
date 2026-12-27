@@ -4,6 +4,7 @@ import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
+import System.Text
 import System.Text.Json
 
 internal shared class AnthropicAssistant {
@@ -24,7 +25,10 @@ internal shared class AnthropicAssistant {
         let envelope = ProjectionField.Member(message, "reasoningBlocks")
         if ProjectionField.Text(envelope, "provider") == ReasoningFamily.AnthropicMessages {
             let ordered = ProjectionField.Member(envelope, "orderedBlocks")
-            if matchable && ordered.ValueKind == JsonValueKind.Array && Matches(ordered, text, calls) {
+            let joined = if ProjectionField.Text(message, "apiCallId") != nil {
+                ProjectionField.Text(message, "content")
+            } else { nil }
+            if matchable && ordered.ValueKind == JsonValueKind.Array && Matches(ordered, text, calls, joined) {
                 blocks.AddRange(ordered.EnumerateArray())
                 for block in blocks {
                     if ValidThinking(block) { return (blocks, CanonicalBlocks(text, calls), false) }
@@ -74,8 +78,10 @@ internal shared class AnthropicAssistant {
         return blocks
     }
 
-    private func Matches(ordered JsonElement, text List[JsonElement], calls List[JsonElement]) bool {
+    private func Matches(ordered JsonElement, text List[JsonElement], calls List[JsonElement], joined string?) bool {
         var index = 0
+        var callIndex = 0
+        let visible = if joined == nil { nil } else { StringBuilder() }
         for block in ordered.EnumerateArray() {
             let kind = ProjectionField.Text(block, "type")
             switch kind {
@@ -84,13 +90,17 @@ internal shared class AnthropicAssistant {
                 }
                 case "text": {
                     let value = ProjectionField.Text(block, "text")
-                    if index >= text.Count || value == nil || value != ProjectionField.Text(text[index], "text") { return false }
-                    index++
+                    if value == nil { return false }
+                    if visible != nil { let _ = visible.Append(value) }
+                    else {
+                        if index >= text.Count || value != ProjectionField.Text(text[index], "text") { return false }
+                        index++
+                    }
                 }
                 case "tool_use": {
-                    let call = index - text.Count
-                    if call < 0 || call >= calls.Count || !SameCall(block, calls[call]) { return false }
-                    index++
+                    if (visible == nil && index != text.Count) || callIndex >= calls.Count ||
+                        !SameCall(block, calls[callIndex]) { return false }
+                    callIndex++
                 }
                 case "server_tool_use" or "mcp_tool_use": {}
                 default: {
@@ -98,7 +108,7 @@ internal shared class AnthropicAssistant {
                 }
             }
         }
-        return index == text.Count + calls.Count
+        return callIndex == calls.Count && (if visible == nil { index == text.Count } else { visible.ToString() == joined })
     }
 
     private func SameCall(block JsonElement, call JsonElement) bool {

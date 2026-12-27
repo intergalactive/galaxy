@@ -155,14 +155,17 @@ internal shared class ProviderErrors {
     private func PublishField(value string?, pattern Regex, publish Func[string, string]) string? ->
         if value != nil && value.Length <= 128 && pattern.IsMatch(value) { publish(value) } else { nil }
 
-    private func IsContextLimit(error WireError) bool ->
-        error.Code == "context_length_exceeded" || error.Type == "context_length_exceeded" ||
-            IsContextLimitText(error.RawStructuredMessage) || IsContextLimitText(error.RawTopLevelMessage) ||
-            IsContextLimitText(error.EmbeddedMessage)
+    private func IsContextLimit(error WireError) bool {
+        if error.Code == "context_length_exceeded" || error.Type == "context_length_exceeded" { return true }
+        for message in error.RawEnvelopeMessages {
+            if IsContextLimitText(message) { return true }
+        }
+        return false
+    }
 
-    private func IsContextLimitText(message string?) bool ->
-        message != nil && (message.Contains("input length and `max_tokens` exceed context limit", StringComparison.OrdinalIgnoreCase) ||
+    private func IsContextLimitText(message string) bool ->
+        message.Contains("input length and `max_tokens` exceed context limit", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("input length exceeds context limit", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("your input exceeds the context window of this model", StringComparison.OrdinalIgnoreCase))
+            message.Contains("your input exceeds the context window of this model", StringComparison.OrdinalIgnoreCase)
 }

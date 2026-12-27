@@ -2045,6 +2045,22 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("{\"error\":{\"message\":\"Prompt is too long\",\"error\":{\"message\":\"[diagnostic]\"}}}",
+        "Provider error: 400 Prompt is too long")
+    @InlineData("{\"error\":{\"message\":\"Outer\",\"error\":{\"message\":\"Prompt is too long [diagnostic]\",\"error\":{\"message\":\"[inner]\"}}}}",
+        "Provider error: 400 Outer")
+    @InlineData("HTTP 400: {\"message\":\"Prompt is too long\",\"error\":{\"message\":\"[diagnostic]\"}}",
+        "Provider error: 400 status code (no body)")
+    public func TerminalProviderContextLimitReadsAllEnvelopeMessages(body string, expectedMessage string) {
+        let wire = WireError(400, Dictionary[string, []string](), body)
+        let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid", nil, TimeProvider.System)
+        let plan = TerminalErrorPlanner.Plan(TerminalErrorInput(failure.Message, Status: failure.Status,
+            ContextLimit: failure.ContextLimit))
+        Assert.Equal("context_limit", plan.ErrorType)
+        Assert.Equal(expectedMessage, plan.Message)
+    }
+
+    @Theory
     @InlineData("first\nsecond", 1)
     @InlineData("Authorization:opaque", 1)
     @InlineData("a", 129)

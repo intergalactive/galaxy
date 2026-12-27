@@ -10,8 +10,8 @@
   classify credit signals again in the run driver. Provider metadata is
   separate from display text. Only bounded ASCII identifiers and parameter
   paths go through the attempt-local redactor for publication. Match
-  context-limit phrases before the display gate without exposing the raw
-  provider message.
+  context-limit phrases in all parsed envelope messages without changing
+  which message the display gate allows.
 - Carry the handled outcome on the run result and its completed drain step.
   Only a terminal non-credit 429 pauses the queue. Unexpected exceptions
   still escape through the drainer's existing error path.

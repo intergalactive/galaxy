@@ -10,6 +10,7 @@
     ],
     "05a-U035": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineModelCallEndsTheTurnWithAnOfflineSessionError",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderContextLimitReadsAllEnvelopeMessages",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.TerminalProviderRowsUseFirstMatch"
     ],
     "05a-U036": [

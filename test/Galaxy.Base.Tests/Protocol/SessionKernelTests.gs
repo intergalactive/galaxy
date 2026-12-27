@@ -365,6 +365,70 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func ExperimentalToolMethodsRejectClientsWithoutOptInBeforeMutation() Task {
+        using let directory = TestTempDirectory("tool-opt-in")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            await WriteFlagFrameAsync(pipe.Writer, 0, "connect", "{}")
+            Assert.True((await ReadFlagReplyAsync(replies.Reader)).GetProperty("result").GetProperty("ok").GetBoolean())
+            await WriteFlagFrameAsync(pipe.Writer, 1, "session.create",
+                "{\"sessionId\":\"tool-opt-in\",\"availableTools\":[\"custom:*\"]," +
+                "\"tools\":[{\"name\":\"lookup\",\"description\":\"Keep this tool\"}]}")
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(replies.Reader), 1)
+            AssertSessionEvent(await ReadFlagReplyAsync(replies.Reader), "tool-opt-in", "session.start")
+            let methods = []string{"session.tools.set", "session.tools.getCurrentMetadata", "tools.list"}
+            let bodies = []string{"{\"sessionId\":\"tool-opt-in\",\"tools\":[]}", "{\"sessionId\":\"tool-opt-in\"}", "{}"}
+            for index in 0 ... methods.Length {
+                await WriteFlagFrameAsync(pipe.Writer, index + 2, methods[index], bodies[index])
+                let reply = await ReadFlagReplyAsync(replies.Reader)
+                Assert.Equal(index + 2, reply.GetProperty("id").GetInt32())
+                Assert.Equal(-32020, reply.GetProperty("error").GetProperty("code").GetInt32())
+            }
+            let session = engine.FindSession("tool-opt-in")!!
+            let metadata = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+            Assert.Equal("lookup", Assert.Single(metadata.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+            Assert.DoesNotContain(session.Route!!.Events.TailEphemeral(), entry -> entry.Type == "session.tools_updated")
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func UnboundToolUpdateInvalidatesMetadataWhileToolListingUsesConfiguredDefault() Task {
+        using let directory = TestTempDirectory("unbound-tool-default")
+        File.WriteAllText(directory.ChildPath("settings.json"), "{\"model\":\"test/gpt-6.3-astra\"}")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path,
+            configSources: []string{directory.Path})
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"unbound-tools\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("unbound-tools")!!
+        Assert.Null(session.ModelSelection.Identity)
+
+        // The server reads the new provider configuration without binding the existing session.
+        File.WriteAllText(directory.ChildPath("providers.json"),
+            "{\"providers\":[{\"name\":\"test\",\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}]," +
+            "\"models\":[{\"provider\":\"test\",\"id\":\"chat-latest\"},{\"provider\":\"test\",\"id\":\"gpt-6.3-astra\"}]}")
+        let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"lookup\",\"description\":\"New external tool\"}]}")
+        let update = Assert.Single(session.Route!!.Events.TailEphemeral().Where(entry -> entry.Type == "session.tools_updated"))
+        Assert.Equal("", update.Snapshot().Data.GetProperty("model").GetString())
+        let metadata = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Equal("lookup", Assert.Single(metadata.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+
+        let defaultList = await ExternalToolCall(connection, nil, "tools.list", "{}")
+        let explicitList = await ExternalToolCall(connection, nil, "tools.list", "{\"model\":\"test/gpt-6.3-astra\"}")
+        let otherList = await ExternalToolCall(connection, nil, "tools.list", "{\"model\":\"test/chat-latest\"}")
+        Assert.True(JsonElement.DeepEquals(explicitList, defaultList))
+        Assert.False(JsonElement.DeepEquals(otherList, defaultList))
+    }
+
+    @Fact
     public async func ExternalToolReplacementIsAtomicAndScopedToItsConnection() Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let first = engine.OpenConnection(authenticated: true)
@@ -666,7 +730,7 @@ public class SessionKernelTests {
         }
     }
 
-    private async func ExternalToolCall(connection ConnectionScope, session SessionScope, method string, args string) Task[JsonElement] {
+    private async func ExternalToolCall(connection ConnectionScope, session SessionScope?, method string, args string) Task[JsonElement] {
         let result = Assert.IsType[NativeResult](connection.Dispatch(method, JsonElement.Parse(args), session, CancellationToken.None))
         return await result.Response.WaitAsync(watchdog)
     }

@@ -52,13 +52,14 @@ Valid namespaces are exposed in metadata; provider-side namespace projection
 is deferred.
 Permit explicit overrides of `run_program` and `tool_search_tool` by
 reconciling the reserved-name rule with SDK tool-search override behavior.
-The three tool RPCs remain experimental pending clarification of the stable-v1
-list and the Core namespace table. Without an explicit model, `tools.list`
-uses the normal initial-model selection. Before any run binds an effective
-model, use the session's selected model for metadata and updates. An update without
-either model uses an empty string because the event requires a string. See
-[intergalactive/galaxy#605](https://github.com/intergalactive/galaxy/issues/605)
-for both protocol questions. Registration and provider projection
+The three tool RPCs are experimental in protocol v1. Without opt-in at
+`connect`, they return `-32020` before mutation. Without an explicit model,
+`tools.list` uses the normal initial-model selection. Before any run binds
+an effective model, use the session's selected model for metadata and
+updates. An update without either model uses an empty string to invalidate
+session-wide metadata; it does not bind the default model. See
+[intergalactive/galaxy#605](https://github.com/intergalactive/galaxy/issues/605).
+Registration and provider projection
 can each publish an update: the former confirms the client replacement,
 whereas the latter reports which model actually received a changed offering.
 

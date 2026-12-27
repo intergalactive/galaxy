@@ -45,6 +45,7 @@ internal sealed class FetchRequest(url Uri) {
     internal prop Registration FetchCancellation.Registration?
     internal prop Dispatch RequestWriteMarker?
     internal prop DispatchState ModelDispatchState?
+    internal prop ObserveHop Action[Uri]?
     internal var Owner FetchOwner = FetchOwner(FetchOwnerKind.None)
 }
 
@@ -53,6 +54,7 @@ internal data class FetchResponse(Url Uri, Status int32, StatusText string, Head
 internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal let Admission NetworkAdmission
     private let clock TimeProvider
+    internal prop Clock TimeProvider -> clock
     private let proxyMode ProxyMode
     private let replay bool
     private let credentialCommand ProviderCredentialCommand?
@@ -380,6 +382,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             // A failed CONNECT can leave its proxy socket poolable, but the
             // dial callback only authenticates the first CONNECT on that socket.
             let exclusive = request.DisableConnectionReuse || (authorization != nil && target.Scheme == "https")
+            request.ObserveHop?.Invoke(target)
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
                 exclusive, cancellation, request.Dispatch ?? request.DispatchState?.Written,
                 if hop == 0 { request.DispatchState } else { nil })

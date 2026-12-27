@@ -199,8 +199,7 @@ internal shared class AnthropicRequest {
 
     internal func RejectsInlineSystem(error WireError, systemIndices ([]int32)?) bool {
         if systemIndices == nil || systemIndices.Length == 0 || error.Status != 400 || error.Type != "invalid_request_error" { return false }
-        guard let details = error.Error else { return false }
-        guard let message = ProjectionField.Text(details, "message") else { return false }
+        guard let message = error.EnvelopeMessage else { return false }
         let explicitRejection = Mentions(message, "system messages are not allowed in the messages array") ||
             Mentions(message, "system messages in the messages array are not supported")
         if !explicitRejection && !Mentions(message, "unexpected role \"system\"") { return false }

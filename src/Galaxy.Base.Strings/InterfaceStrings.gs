@@ -5,6 +5,7 @@ import System.Collections.Generic
 
 public shared class StringKeys {
     public let S01_001 string = "S01-001"
+    public let S01_073 string = "S01-073"
     public let S02_008 string = "S02-008"
     public let S02_021 string = "S02-021"
     public let S03_001 string = "S03-001"
@@ -24,6 +25,7 @@ public shared class StringKeys {
     public let S06_084 string = "S06-084"
     public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
+    public let S06_088 string = "S06-088"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
     public let S06_093 string = "S06-093"
@@ -71,7 +73,9 @@ public shared class StringKeys {
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
     public prop S18_057 string -> "S18-057"
+    public let SX_014 string = "SX-014"
     public let SX_019 string = "SX-019"
+    public let SX_020 string = "SX-020"
     public let SX_045 string = "SX-045"
 }
 
@@ -154,6 +158,8 @@ public shared class InterfaceStrings {
         StringEntry("S01-071", "invalid --replay-mode '<value>'; expected replay, record or rerecord", "",
             []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-072", "--replay-mode <mode> cannot be combined with --offline", "", []SlotBinding{SlotBinding("mode", "mode")}),
+        StringEntry(StringKeys.S01_073, "Offline mode does not reach <host>, so <model> cannot be called.", "",
+            []SlotBinding{SlotBinding("host", "host"), SlotBinding("model", "model")}),
         StringEntry("S01-074", "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace",
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-075", "--log-dir requires an absolute path"),
@@ -208,6 +214,15 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},
             "", []SlotBinding{SlotBinding("status", "status")}),
+        StringEntry(StringKeys.S06_088, []string{
+            "Cannot connect to Ollama at <url>. Is Ollama running?",
+            "Cannot connect to the local model server at <url>. Is it running?",
+            "Connection refused by <url>.",
+            "Request to <url> timed out.",
+            "Model \"<model>\" was not found at <url>.",
+            "Resource not found at <url> (HTTP 404).",
+            "Provider error: <message>"
+        }, "", []SlotBinding{SlotBinding("message", "message value"), SlotBinding("model", "model"), SlotBinding("url", "url")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
         StringEntry.Literal(StringKeys.S06_091, "Stream event exceeded the 4 MiB limit."),
         StringEntry.Literal(StringKeys.S06_093, "The selected model and available tools cannot satisfy the required tool choice."),
@@ -334,10 +349,13 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("SX-013", "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: <parse error>. JSON: <raw json>", "",
             []SlotBinding{SlotBinding("parse error", "parse error"), SlotBinding("raw json", "raw json")}),
+        StringEntry(StringKeys.SX_014, "Authentication failed with provider at <baseUrl> (HTTP <status>).\n  Check the provider's credential (apiKey, apiKeyCommand, bearerToken or the bearer-token callback).",
+            "", []SlotBinding{SlotBinding("baseUrl", "baseUrl"), SlotBinding("status", "status")}),
         StringEntry(StringKeys.SX_019, []string{
             "Output token reservation <output> leaves no room in the <context>-token context window",
             "Output token limit <output> exceeds the advertised maximum of <maximum> tokens"
         }, "", []SlotBinding{SlotBinding("context", "context"), SlotBinding("maximum", "maximum"), SlotBinding("output", "output")}),
+        StringEntry.Literal(StringKeys.SX_020, "You've run out of credits with your model provider."),
         StringEntry(StringKeys.SX_045, []string{
             "(timed out waiting for completion)",
             "No turns starting at turn <n>.",

@@ -98,7 +98,83 @@ public class SessionKernelTests {
     }
 
     @Fact
-    public async func FeatureFlagRevisionReadWaitsUpdatesAndCancelsOnWire() Task {
+    public async func FeatureFlagMethodsMatchWireGoldensAndRejectInvalidInput() Task {
+        using let directory = TestTempDirectory("flag-goldens")
+        File.WriteAllText(directory.ChildPath("settings.json"),
+            "{\"enabledFeatureFlags\":{\"GITHUB_COPILOT_PROVIDER\":true,\"TOOL_SEARCH\":true}}")
+        await using let engine = OpenTestEngine(dataDirectory: directory.Path, configSources: []string{directory.Path})
+        using let connection = engine.OpenConnection(authenticated: true)
+        await using let session = engine.OpenSession(CancellationToken.None, hostBase: Dictionary[string, bool](),
+            publicId: "flag-goldens", suppressStart: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            await WriteFlagFrameAsync(pipe.Writer, 0, "connect", "{\"experimental\":true}")
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(replies.Reader), 0)
+
+            let golden = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens",
+                "feature-flags-list-metadata.result.golden.json")
+            let baseline = "\"CLAUDE_AGENT_PROVIDER\":false,\"GITHUB_COPILOT_PROVIDER\":true,\"TOOL_SEARCH\":true"
+            let binding = "\"sessionId\":\"flag-goldens\""
+            let configure = "{$binding,\"overrides\":{\"GaLaXy_BuIlTiN_ToOl_DeFeRrAl\":true,\"UNKNOWN\":true}}"
+            let patch = "{$binding,\"overrides\":{\"THINKING_DISPLAY_UPDATES\":false}}"
+            let configured = "$baseline,\"BUILTIN_TOOL_DEFERRAL\":true"
+            let patched = "$configured,\"THINKING_DISPLAY_UPDATES\":false"
+            let calls = [](string, string, string){
+                ("featureFlags.listMetadata", "{}", File.ReadAllText(golden)),
+                ("featureFlags.resolveStartupGates", "{}", "{\"flags\":{\"CLAUDE_AGENT_PROVIDER\":false,\"GITHUB_COPILOT_PROVIDER\":true}}"),
+                ("featureFlags.resolve",
+                    "{\"isExperimentalMode\":true,\"base\":{\"tool_search\":false,\"STABLE_MODE_TOOLS\":true,\"CLAUDE_AGENT_PROVIDER\":true}," +
+                    "\"overrides\":{\"gAlAxY_StAbLe_MoDe_ToOlS\":false,\"GITHUB_COPILOT_PROVIDER\":false,\"UNKNOWN\":true}}",
+                    "{\"flags\":{$baseline,\"STABLE_MODE_TOOLS\":false}}"),
+                ("session.featureFlags.read", "{$binding}", "{\"flags\":{$baseline},\"revision\":0}"),
+                ("session.featureFlags.configure", configure, "{\"flags\":{$configured},\"revision\":1}"),
+                ("session.featureFlags.update", patch, "{\"flags\":{$patched},\"revision\":2}"),
+                ("session.featureFlags.update", patch, "{\"flags\":{$patched},\"revision\":3}"),
+                ("session.featureFlags.update", "{$binding,\"overrides\":{\"UNKNOWN\":true}}", "{\"flags\":{$patched},\"revision\":4}"),
+                ("session.featureFlags.configure", "{$binding}", "{\"flags\":{$baseline},\"revision\":5}"),
+                ("session.featureFlags.read", "{$binding,\"revision\":0}", "{\"flags\":{$baseline},\"revision\":5}"),
+                ("session.featureFlags.read", "{$binding,\"revision\":9223372036854775807}", "{\"flags\":{$baseline},\"revision\":5}")
+            }
+            var id = 1
+            for (method, args, expected) in calls {
+                await WriteFlagFrameAsync(pipe.Writer, id, method, args)
+                AssertFlagResult(await ReadFlagReplyAsync(replies.Reader), id, expected)
+                id++
+            }
+
+            let invalid = [](string, string){
+                ("session.featureFlags.update", "{$binding,\"overrides\":{\"BUILTIN_TOOL_DEFERRAL\":true,\"UNKNOWN\":1}}"),
+                ("session.featureFlags.configure", "{$binding,\"overrides\":null}"),
+                ("session.featureFlags.read", "{$binding,\"revision\":null}"),
+                ("session.featureFlags.read", "{$binding,\"revision\":-1}"),
+                ("session.featureFlags.read", "{$binding,\"revision\":1.5}"),
+                ("session.featureFlags.read", "{$binding,\"revision\":9223372036854775808}")
+            }
+            for (method, args) in invalid {
+                await WriteFlagFrameAsync(pipe.Writer, id, method, args)
+                let reply = await ReadFlagReplyAsync(replies.Reader)
+                Assert.Equal(id, reply.GetProperty("id").GetInt32())
+                Assert.Equal(-32602, reply.GetProperty("error").GetProperty("code").GetInt32())
+                id++
+            }
+            await WriteFlagFrameAsync(pipe.Writer, id, "session.featureFlags.read", "{$binding}")
+            AssertFlagResult(await ReadFlagReplyAsync(replies.Reader), id, "{\"flags\":{$baseline},\"revision\":5}")
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    private func AssertFlagResult(reply JsonElement, id int32, expected string) {
+        let result = AssertCreateReply(reply, id)
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), result), reply.GetRawText())
+    }
+
+    @Fact
+    public async func FeatureFlagRevisionReadFollowsConfigureButNotSessionReuse() Task {
         using let directory = TestTempDirectory("flag-read")
         await using let engine = OpenTestEngine(dataDirectory: directory.Path)
         using let connection = engine.OpenConnection(authenticated: true)
@@ -121,14 +197,14 @@ public class SessionKernelTests {
             Assert.True(configured.GetProperty("flags").GetProperty("THINKING_DISPLAY_UPDATES").GetBoolean())
             Assert.False(configured.GetProperty("flags").GetProperty("GITHUB_COPILOT_PROVIDER").GetBoolean())
 
-            await WriteFlagFrameAsync(pipe.Writer, 2, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":0}")
-            Assert.Equal(revision, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("result").GetProperty("revision").GetInt64())
             let equal = "{\"sessionId\":\"flag-read\",\"revision\":$revision}"
+            let configuring = CreateSignal()
+            session.FeatureFlags.WaitRegisteredForTest = configuring
             await WriteFlagFrameAsync(pipe.Writer, 3, "session.featureFlags.read", equal)
+            await configuring.Task.WaitAsync(watchdog)
             await WriteFlagFrameAsync(pipe.Writer, 4, "ping", "{}")
             Assert.Equal(4, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("id").GetInt32())
-            await WriteFlagFrameAsync(pipe.Writer, 5, "session.featureFlags.update",
-                "{\"sessionId\":\"flag-read\",\"overrides\":{\"THINKING_DISPLAY_UPDATES\":false}}")
+            await WriteFlagFrameAsync(pipe.Writer, 5, "session.featureFlags.configure", "{\"sessionId\":\"flag-read\"}")
             let first = await ReadFlagReplyAsync(replies.Reader)
             let second = await ReadFlagReplyAsync(replies.Reader)
             Assert.NotEqual(first.GetProperty("id").GetInt32(), second.GetProperty("id").GetInt32())
@@ -140,7 +216,14 @@ public class SessionKernelTests {
             }
 
             let latest = revision + 1L
+            let cancelling = CreateSignal()
+            session.FeatureFlags.WaitRegisteredForTest = cancelling
             await WriteFlagFrameAsync(pipe.Writer, 6, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":$latest}")
+            await cancelling.Task.WaitAsync(watchdog)
+            let waiting = CreateSignal()
+            session.FeatureFlags.WaitRegisteredForTest = waiting
+            await WriteFlagFrameAsync(pipe.Writer, 8, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":$latest}")
+            await waiting.Task.WaitAsync(watchdog)
             await WriteFlagFrameAsync(pipe.Writer, 7, "ping", "{}")
             Assert.Equal(7, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("id").GetInt32())
             let cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":6}}\n"
@@ -151,22 +234,44 @@ public class SessionKernelTests {
             Assert.Equal("Revision read cancelled", cancelled.GetProperty("error").GetProperty("message").GetString())
             Assert.Equal(latest, session.FeatureFlags.Snapshot().Revision)
 
-            let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            session.FeatureFlags.WaitRegisteredForTest = waiting
-            await WriteFlagFrameAsync(pipe.Writer, 8, "session.featureFlags.read", "{\"sessionId\":\"flag-read\",\"revision\":$latest}")
-            await waiting.Task.WaitAsync(watchdog)
             await WriteFlagFrameAsync(pipe.Writer, 9, "ping", "{}")
             Assert.Equal(9, (await ReadFlagReplyAsync(replies.Reader)).GetProperty("id").GetInt32())
             using let shutdown = CancellationTokenSource(watchdog)
             await session.ShutdownAsync(SessionShutdownKind.ServerShutdown, shutdown.Token)
+            Assert.Null(engine.SessionFlags.Find(session.PublicId))
+            await using let replacement = engine.OpenSession(CancellationToken.None, publicId: "flag-read", suppressStart: true)
             let closed = await ReadFlagReplyAsync(replies.Reader)
             Assert.Equal(8, closed.GetProperty("id").GetInt32())
+            Assert.Equal(-32603, closed.GetProperty("error").GetProperty("code").GetInt32())
             Assert.Contains("flag-read", closed.GetProperty("error").GetProperty("message").GetString())
-            Assert.Null(engine.SessionFlags.Find(session.PublicId))
+            await WriteFlagFrameAsync(pipe.Writer, 10, "session.featureFlags.read", "{\"sessionId\":\"flag-read\"}")
+            Assert.Equal(0L, AssertCreateReply(await ReadFlagReplyAsync(replies.Reader), 10).GetProperty("revision").GetInt64())
         } finally {
             pipe.Writer.Complete()
             await serving.WaitAsync(watchdog)
         }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FeatureFlagReadKeepsFirstConfigureCommitWhenCancelOrDisposalFollows(dispose bool) Task {
+        let flags = SessionFeatureFlags(ImmutableDictionary[string, bool].Empty, nil)
+        using let cancel = CancellationTokenSource()
+        var pending Task[FeatureFlagSnapshot?]? = nil
+        var committed FeatureFlagSnapshot? = nil
+        let patch = Dictionary[string, bool]{["THINKING_DISPLAY_UPDATES"] = true}
+        using let observer = flags.Observe(state -> {
+            // Hold the service gate through both outcomes, so the reader cannot sample the new state afterward.
+            pending = flags.ReadAsync(state.Revision, cancel.Token)
+            committed = flags.Configure(patch)
+            let _ = flags.Configure(nil)
+            if dispose { flags.Destroy() } else { cancel.Cancel() }
+        })
+        let _ = flags.ApplyOverrides(Dictionary[string, bool]())
+        let actual = await pending!!.WaitAsync(watchdog)
+        Assert.Same(committed, actual)
+        Assert.True(actual!!.IsEnabled("THINKING_DISPLAY_UPDATES"))
     }
 
     private async func WriteFlagFrameAsync(writer PipeWriter, id int32, method string, body string) Task {

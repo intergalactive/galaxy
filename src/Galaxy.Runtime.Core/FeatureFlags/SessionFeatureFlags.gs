@@ -11,7 +11,7 @@ internal sealed class SessionFeatureFlags {
     private let gate object = Object()
     private let baseline ImmutableDictionary[string, bool]
     private var current Service
-    private var changed TaskCompletionSource = NewSignal()
+    private let reads HashSet[TaskCompletionSource[FeatureFlagSnapshot?]] = HashSet[TaskCompletionSource[FeatureFlagSnapshot?]]()
     private let notifications Queue[(Service, FeatureFlagSnapshot, []Observer)] =
         Queue[(Service, FeatureFlagSnapshot, []Observer)]()
     private var notifying bool = false
@@ -62,7 +62,7 @@ internal sealed class SessionFeatureFlags {
             let state = FeatureFlagSnapshot(values, current.State.Revision + 1)
             current.Observers.Clear()
             current = Service(state)
-            SignalChange()
+            CompleteReads(state)
             return state
         }
     }
@@ -73,7 +73,7 @@ internal sealed class SessionFeatureFlags {
             RequireOpen()
             let state = FeatureFlagSnapshot(current.State.Values.SetItems(patch), current.State.Revision + 1)
             current.State = state
-            SignalChange()
+            CompleteReads(state)
             if current.Observers.Count != 0 {
                 notifications.Enqueue((current, state, current.Observers.ToArray()))
             }
@@ -103,23 +103,32 @@ internal sealed class SessionFeatureFlags {
     }
 
     internal async func ReadAsync(revision int64?, token CancellationToken) Task[FeatureFlagSnapshot?] {
-        for {
-            token.ThrowIfCancellationRequested()
-            let (state, pending) = PrepareRead(revision)
-            if pending == nil { return state }
-            await pending.WaitAsync(token).ConfigureAwait(false)
-        }
+        let (state, pending, registration) = PrepareRead(revision, token)
+        using let _ = NonblockingCancellationRegistration(registration)
+        if pending == nil { return state }
+        return await pending.ConfigureAwait(false)
     }
 
     internal var WaitRegisteredForTest TaskCompletionSource? = nil
 
-    private func PrepareRead(revision int64?) (FeatureFlagSnapshot?, Task?) {
+    private func PrepareRead(revision int64?, token CancellationToken)
+                            (FeatureFlagSnapshot?, Task[FeatureFlagSnapshot?]?, CancellationTokenRegistration) {
         lock gate {
-            if closed { return (nil, nil) }
+            token.ThrowIfCancellationRequested()
+            if closed { return (nil, nil, default(CancellationTokenRegistration)) }
             let state = current.State
-            if revision != state.Revision { return (state, nil) }
+            if revision != state.Revision { return (state, nil, default(CancellationTokenRegistration)) }
+            let pending = TaskCompletionSource[FeatureFlagSnapshot?](TaskCreationOptions.RunContinuationsAsynchronously)
+            let _ = reads.Add(pending)
+            let registration = token.UnsafeRegister(_ -> CancelRead(pending, token), nil)
             let _ = WaitRegisteredForTest?.TrySetResult()
-            return (state, changed.Task)
+            return (nil, pending.Task, registration)
+        }
+    }
+
+    private func CancelRead(pending TaskCompletionSource[FeatureFlagSnapshot?], token CancellationToken) {
+        lock gate {
+            if reads.Remove(pending) { pending.SetCanceled(token) }
         }
     }
 
@@ -129,7 +138,7 @@ internal sealed class SessionFeatureFlags {
             closed = true
             current.Observers.Clear()
             notifications.Clear()
-            let _ = changed.TrySetResult()
+            CompleteReads(nil)
         }
     }
 
@@ -137,16 +146,13 @@ internal sealed class SessionFeatureFlags {
         ObjectDisposedException.ThrowIf(closed, this)
     }
 
-    private func SignalChange() {
-        let prior = changed
-        changed = NewSignal()
-        prior.SetResult()
+    // The gate chooses the outcome before any reader continuation can run.
+    private func CompleteReads(state FeatureFlagSnapshot?) {
+        for pending in reads { pending.SetResult(state) }
+        reads.Clear()
     }
 
     shared {
-        private func NewSignal() TaskCompletionSource ->
-            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-
         private func Normalize(overrides IReadOnlyDictionary[string, bool]?) ImmutableDictionary[string, bool] {
             let patch = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)
             FeatureFlagResolver.Apply(patch, overrides, false)

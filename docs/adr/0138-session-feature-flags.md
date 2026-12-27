@@ -28,13 +28,19 @@ before disposal; when disposal starts, it destroys the service and wakes
 pending reads.
 
 The session methods return `{flags, revision}`. Revision zero is the
-initial state, and each accepted configure or update advances it.
+initial state, and each accepted configure or update advances it, even
+for a no-op or unknown-only write. Validate the entire map before
+applying it, including entries with unknown names.
 `configure` replaces the explicit overrides (omitting them restores the
 session baseline); `update` patches them. `read` without a revision or
-with a different revision returns immediately. An equal revision waits
-without holding the dispatch barrier or pinning teardown. Cancelling it
-cancels only that wait and returns `-32800` with `Revision read cancelled`.
-Open protocol details are tracked in [intergalactive/galaxy#521](https://github.com/intergalactive/galaxy/issues/521).
+with a stale or future revision returns immediately. An equal revision
+compares and subscribes atomically and waits without holding the dispatch
+barrier or pinning teardown. It returns the first committed snapshot, not
+the state the reader happens to see when it resumes. Cancellation only
+settles that waiter (`-32800`, `Revision read cancelled`); owner disposal
+settles pending reads with the unknown-session error (`-32603`). A waiter
+never follows a reused session ID. See the decision in
+[intergalactive/galaxy#521](https://github.com/intergalactive/galaxy/issues/521).
 
 Capture a single immutable flag map at model-run admission and carry it on
 every attempt, including retries and follow-ups. Prompt preparation and

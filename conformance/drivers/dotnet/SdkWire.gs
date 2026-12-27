@@ -30,8 +30,8 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         driver.Errors.Register[GalaxyStartupException]("startupFailed")
         driver.Errors.Register[GalaxyRpcException]("rpcError", error -> error.Code, nil)
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
-        driver.Ops.Register("client.new", NewAsync)
-        driver.Ops.Register("client.createSession", CreateSessionAsync)
+        driver.Ops.Register("client.new", (args, token) -> NewAsync(driver, args, token))
+        driver.Ops.Register("client.createSession", (args, token) -> CreateSessionAsync(driver, args, token))
         driver.Ops.Register("client.start", async (_, token) -> {
             await Client().StartAsync(token)
             return JsonElement()
@@ -63,11 +63,13 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
     private func Client() GalaxyClient -> client ?? throw InvalidOperationException("client.new required")
     private func Peer() WireChild -> peer ?? throw InvalidOperationException("no scripted child configured")
 
-    private func NewAsync(args JsonElement, token CancellationToken) Task[JsonElement] {
+    private func NewAsync(driver DriverShell, args JsonElement, token CancellationToken) Task[JsonElement] {
         if client != nil { throw InvalidOperationException("client already created") }
         let fixture = if args.TryGetProperty("fixture", out let kind) { kind.GetString() } else { nil }
         let data = SuiteJson.Text(args, "dataDirectory")
         let options = GalaxyClientOptions{DataDirectory: data}
+        options.OnInstallationConfirmation = Bind(driver, args, "onInstallationConfirmation")
+        if args.TryGetProperty("experimental", out let experimental) { options.Experimental = experimental.GetBoolean() }
         if args.TryGetProperty("sessionIdleTimeoutSeconds", out let idle) { options.SessionIdleTimeoutSeconds = idle.GetInt32() }
         if args.TryGetProperty("runtimeMemoryLimitBytes", out let memory) { options.RuntimeMemoryLimitBytes = memory.GetInt64() }
         if fixture == "launch-refusal" {
@@ -104,7 +106,6 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
                     }
                 })
         } else {
-            if args.TryGetProperty("experimental", out let experimental) { options.Experimental = experimental.GetBoolean() }
             if args.TryGetProperty("defaultAvailableTools", out let tools) {
                 options.DefaultAvailableTools = tools.EnumerateArray().Select(tool -> tool.GetString()!!).ToArray()
             }
@@ -123,16 +124,24 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         return Task.FromResult(JsonElement())
     }
 
-    private async func CreateSessionAsync(args JsonElement, token CancellationToken) Task[JsonElement] {
+    private async func CreateSessionAsync(driver DriverShell, args JsonElement, token CancellationToken) Task[JsonElement] {
         let sdk = Client()
         let alias = SuiteJson.Text(args, "as")
         let supplied = args.TryGetProperty("config", out let config) ? config : args
-        let session = await sdk.CreateSessionAsync(SessionOptions(supplied), token).ConfigureAwait(false)
+        let options = SessionOptions(supplied)
+        options.OnUserInputRequest = Bind(driver, supplied, "onUserInputRequest")
+        let session = await sdk.CreateSessionAsync(options, token).ConfigureAwait(false)
         sessions[alias] = session
         return ObjectValue(writer -> {
             writer.WriteString("sessionId", session.Id)
             if let directory = session.SessionDirectory { writer.WriteString("sessionDirectory", directory) }
         })
+    }
+
+    private func Bind(driver DriverShell, options JsonElement, name string) Func[JsonElement?, CancellationToken, Task[JsonElement]]? {
+        if !options.TryGetProperty(name, out let behavior) { return nil }
+        let interpreter = driver.Bind(name, behavior)
+        return async (args, token) -> (await interpreter.InvokeAsync(args ?? SuiteJson.Parse("{}"), token).ConfigureAwait(false)).Value
     }
 
     private func SessionOptions(supplied JsonElement) SessionConfig {

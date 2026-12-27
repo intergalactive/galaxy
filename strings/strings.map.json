@@ -713,6 +713,18 @@
     "testType": "Galaxy.Sdk.Tests.SdkSessionEventTests",
     "testMethod": "ForceStopFailsBothKindsOfWaitAndAbortsInvocations"
   },
+  "S16-017": {
+    "sliceId": "P03.90",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "InvalidCallbackTargetsReturnExactCatalogErrors"
+  },
+  "S16-018": {
+    "sliceId": "P03.90",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "InvalidCallbackTargetsReturnExactCatalogErrors"
+  },
   "S16-021": {
     "sliceId": "P02.17",
     "testAssembly": "Galaxy.Sdk.Tests",

@@ -42,8 +42,10 @@ public class SdkScriptedPeerTests {
         let transport = StreamPeerTransport(peerInput, peerOutput, TextWriter.Null, nil)
         let peer = PeerEngine(validator, transport, waiter, TimeProvider.System, waitForEof: true)
         let sdk = SdkRpcRequests(SdkJsonTransport(peerToSdk.Reader, sdkToPeer.Writer, FramingKind.ContentLength),
-            dispatch: (_, payload, token) -> payload?.GetProperty("nonce").GetString() == "cancel me" ?
-                WaitForHandlerCancellationAsync(waiter, token) : nil)
+            resolveCallback: (_, payload) -> {
+                if payload?.GetProperty("nonce").GetString() != "cancel me" { return nil }
+                return token -> WaitForHandlerCancellationAsync(waiter, token)
+            })
         let peerRun = peer.RunAsync(script, deadline.Token)
         let sdkRun = sdk.RunAsync(deadline.Token)
         var sdkOutputClosed = false

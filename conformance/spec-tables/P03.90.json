@@ -1,0 +1,19 @@
+{
+  "otherSections": ["S16-017", "S16-018"],
+  "testCoverage": {
+    "16a-U038": [
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.HungCallbackCancelsWithoutWaitingForHandlerOrSubscriber",
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.InvalidCallbackTargetsReturnExactCatalogErrors",
+      "xunit:Galaxy.Sdk.Tests.SdkRpcCallbacksTests.CancellationDuringRoutingSkipsHandlerInvocation",
+      "xunit:Galaxy.Sdk.Tests.SdkRpcCallbacksTests.RemovalBeforeTheWorkerClaimsStartSkipsDispatch"
+    ],
+    "16b-U037@P03": [
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.GracefulStopInterruptsQueuedLifecycleCallWithoutSendingIt",
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.GracefulStopRejectsLifecycleRequestQueuedBehindBlockedWriter",
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.HungCallbackCancelsWithoutWaitingForHandlerOrSubscriber",
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.RawResumeAndDeleteShareManagedCreationOrdering",
+      "xunit:Galaxy.Sdk.Tests.SdkCreateSessionTests.TimedOutLifecycleCallCancelsButKeepsSessionSlotUntilReply",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BlockedSubscriberDoesNotDelayLaterPermissionBroadcast"
+    ]
+  }
+}

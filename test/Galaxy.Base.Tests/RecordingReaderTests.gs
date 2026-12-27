@@ -88,6 +88,39 @@ public class RecordingReaderTests {
     }
 
     @Theory
+    @InlineData("user", "null", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: '0', imageIndex: 0}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0.5}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0, imageIndex: -1}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 2147483648}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 1, imageIndex: 0}", true, "", ", sourceImageCount: 2")
+    @InlineData("assistant", "{resultIndex: 0, imageIndex: 0}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0}", false, "", "")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 2}", true, "", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0}", true, "", "")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0}", true, "", ", sourceImageCount: -1")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0}", true, "", ", sourceImageCount: '2'")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0}", true,
+        "      - {role: user, relocatedImage: {resultIndex: 0, imageIndex: 0}}\n", ", sourceImageCount: 2")
+    @InlineData("user", "{resultIndex: 0, imageIndex: 0}", true, "      - {role: user, content: upload}\n", ", sourceImageCount: 2")
+    public func InvalidRelocatedImageOriginsFailLaunch(role string, origin string, includeTool bool, intervening string, count string) {
+        using let temp = TestTempDirectory("recording-image-origin")
+        let path = temp.ChildPath("invalid.galaxy-replay.yaml")
+        let tools = if includeTool {
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: result$count}\n"
+        } else { "" }
+        File.WriteAllText(path, "format: 1\nruntimeVersion: test\nconversations:\n  - messages:\n" +
+            tools + intervening + "      - {role: $role, relocatedImage: $origin}\n")
+        let (launch, error, _) = LaunchArguments.Parse([]string{
+            "--data-dir", WrapperArgumentTests.PrivateDataDirectory(temp), "--replay", path
+        })
+        Assert.Null(launch)
+        Assert.Equal("S01-069", error!!.Id)
+    }
+
+    @Theory
     @InlineData(5, 900_000)
     @InlineData(1, 1_100_000)
     public func LoadsRecordingsOverDefaultYamlScalarBudgets(count int32, messageLength int32) {

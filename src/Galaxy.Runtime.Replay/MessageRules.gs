@@ -874,7 +874,7 @@ internal class UserWhitespaceAndEmptyDropRule : IReplayNormalizationRule {
                     let trimmed = text.Trim()
                     msg["content"] = JsonValue.Create(trimmed)
                 }
-                kept.Add(ReplayJson.Clone(msg))
+                kept.Add(state.CloneMessage(msg))
                 continue
             }
             kept.Add(state.CloneMessage(item))

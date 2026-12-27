@@ -40,7 +40,16 @@ internal class ChatRequestOptions {
             if disableParallel && filteredTools?.Count != 0 { writer.WriteBoolean("parallel_tool_calls", false) }
             if let format = responseFormat {
                 writer.WritePropertyName("response_format")
-                writer.WriteRawValue(format.GetRawText(), skipInputValidation: true)
+                if format.ValueKind == JsonValueKind.Object && format.TryGetProperty("jsonSchema", out let schema) {
+                    writer.WriteStartObject()
+                    writer.WriteString("type", "json_schema")
+                    writer.WriteStartObject("json_schema")
+                    writer.WriteString("name", "response")
+                    writer.WritePropertyName("schema")
+                    schema.WriteTo(writer)
+                    writer.WriteEndObject()
+                    writer.WriteEndObject()
+                } else { writer.WriteRawValue(format.GetRawText(), skipInputValidation: true) }
             }
             if chat {
                 if let limit = maxOutputTokens {

@@ -178,7 +178,7 @@ class ProductTimingTests(unittest.TestCase):
     @unittest.skipUnless(os.name != "nt" and shutil.which("pwsh"), "PowerShell Unix fixture unavailable")
     def test_windows_product_script_preserves_success_and_failure_status(self):
         command = ["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")]
-        self.script_outcome(command, rid="win-x64", cases=((0, 3, 1), (0, 4, 2), (7, 4, 2)))
+        self.script_outcome(command, rid="win-x64", cases=((0, 3, 1), (0, 4, 1), (7, 4, 1)))
         self.script_outcome(command, rid="win-arm64", cases=((0, 8, 1),))
 
     def script_outcome(self, command, rid="linux-x64", cases=((0, 4, None), (7, 4, None))):

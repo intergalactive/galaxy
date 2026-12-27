@@ -23,7 +23,7 @@ internal data class PreparedPromptContext(Fingerprint string, SystemMessage stri
 }
 
 internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil,
-                                  BuildTools Func[SessionToolSurface]? = nil)
+                                  BuildTools Func[SessionToolSurface]? = nil, UserModel UserMessageModel? = nil)
 
 internal sealed class PromptPublication(cache PreparedPromptCache, capture PromptCapture, interactionId string?) {
     internal prop Prepared PreparedPromptContext? { get; private set; }

@@ -368,7 +368,8 @@ internal class RedactionPass {
 
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
             literalHits List[RegisteredMatch]? = nil, offset int64 = 0, preceding char = char(0),
-            proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true) string {
+            proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true,
+            additional MatcherSnapshot? = nil, omit IReadOnlyList[RegisteredMatch]? = nil) string {
         cut = boundary
         atInputStart = offset == 0
         beforeWindow = preceding
@@ -404,6 +405,9 @@ internal class RedactionPass {
         if let snapshot = index {
             let _ = snapshot.ScanRegistered(text, this)
         }
+        if let snapshot = additional {
+            let _ = snapshot.ScanRegistered(text, this)
+        }
         if scanTokens { PrefixIndex.ScanTokens(text, this) }
         if let source = proxyText { let _ = ProxyLogRedaction.Scan(source, this, proxyOffset) }
         if !finalWindow {
@@ -424,6 +428,9 @@ internal class RedactionPass {
             if cut < boundary {
                 let _ = continuing.RemoveAll(entry -> entry.Start >= cut)
             }
+        }
+        if omit != nil && omit.Count != 0 {
+            return WithoutSpans(text, omit)
         }
         if cursor == 0 && matches.Count == 0 {
             return text.Substring(0, cut)
@@ -448,6 +455,35 @@ internal class RedactionPass {
             let _ = output.Append(text, cursor, cut - cursor)
         }
         carry = Math.Max(0, cursor - cut)
+        return output.ToString()
+    }
+
+    private func WithoutSpans(text string, omit IReadOnlyList[RegisteredMatch]) string {
+        // Omission is used only for a complete string. A mask that touches a
+        // removed URL component still covers its original span outside it.
+        matches.Sort((a, b) -> a.Start.CompareTo(b.Start))
+        let output = StringBuilder()
+        var start = 0
+        var hit = 0
+        for i in 0 ... omit.Count + 1 {
+            let end = if i == omit.Count { text.Length } else { int32(omit[i].Start) }
+            var cursor = start
+            while hit < matches.Count && matches[hit].Start < end {
+                let span = matches[hit]
+                let from = Math.Max(start, span.Start)
+                if span.End > cursor {
+                    if from >= cursor {
+                        let _ = output.Append(text, cursor, from - cursor)
+                        let _ = output.Append(RedactionFilter.Marker)
+                    }
+                    cursor = Math.Min(end, span.End)
+                }
+                if span.End > end { break }
+                hit++
+            }
+            if cursor < end { let _ = output.Append(text, cursor, end - cursor) }
+            if i < omit.Count { start = int32(omit[i].End) }
+        }
         return output.ToString()
     }
 }

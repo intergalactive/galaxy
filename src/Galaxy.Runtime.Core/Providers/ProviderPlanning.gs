@@ -17,6 +17,8 @@ internal data class ProviderBinding(Type string, Kind ProviderKind, WireApi stri
 
 internal data class ProviderRoute(ClientKind string?, EndpointPath string?, NativeDocumentTypes IReadOnlySet[string],
                                   ToolResultDocumentTypes IReadOnlySet[string]) {
+    internal prop SystemMessages SystemMessageKind -> ProviderPlanning.SystemMessagesFor(ClientKind)
+
     internal func NativeDocumentDelivery(mimeType string) DocumentDelivery ->
         DocumentRouting.Choose(mimeType, NativeDocumentTypes)
 
@@ -30,6 +32,12 @@ internal class ProviderPlanning {
     shared {
         private let pdf FrozenSet[string] = FrozenSet.ToFrozenSet([]string{"application/pdf"}, StringComparer.OrdinalIgnoreCase)
         private let noDocuments FrozenSet[string] = FrozenSet.ToFrozenSet(Array.Empty[string]())
+
+        internal func SystemMessagesFor(wire string?) SystemMessageKind -> switch wire {
+            case ClientKind.Anthropic or ClientKind.Responses or ClientKind.WebSocketResponses: SystemMessageKind.Multiple
+            case ClientKind.Interactions: SystemMessageKind.Single
+            default: SystemMessageKind.Unspecified
+        }
 
         internal func Bind(type string?, wireApi string?, transport string?, warn Action[string]) ProviderBinding {
             let actualType = type ?? ProviderType.OpenAi

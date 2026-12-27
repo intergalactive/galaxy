@@ -5,6 +5,7 @@ import Galaxy.Base.Replay
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Replay
 import System
+import System.Collections.Generic
 import System.Text
 import System.Text.Json.Nodes
 import Xunit
@@ -155,40 +156,99 @@ public class ReplayMatcherTests {
     }
 
     @Fact
-    public func DropsViewedImageOnlyWhenNotCarried() {
+    public func KeepsRelocationAtTheSameOriginAndComparesNormalizedContent() {
         let matcher = Create(ViewRecording(
-            "      - {role: user, content: \"A picture\\n\\n\\nMore detail\\n[image]\", relocatedToolImage: true}\n"))
+            "      - {role: user, content: \"A picture\\n\\n\\nMore detail\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 2}}\n"))
         Assert.Equal(4, Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + continuation)).ReplyIndex)
-        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("A picture\n\n\nMore detail") + continuation))
-        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + Image("Another picture") + continuation))
-
-        let mixed = Create(ViewRecording(
-            "      - {role: user, content: \"An attachment\\n[image]\"}\n" +
-            "      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n"))
-        Assert.IsType[ReplayMatchedReply](Match(mixed, viewEcho + Image("An attachment") + continuation))
-        Assert.IsType[ReplayMatchMiss](Match(mixed, viewEcho + continuation))
+        let origins = Dictionary[int32, RelocatedImageOrigin]()
+        origins.Add(3, RelocatedImageOrigin(0, 2))
+        let notice = "{\"role\":\"user\",\"content\":\"<current_datetime>ignored</current_datetime>\"},"
+        let image = Image("A picture\n\n\nMore detail")
+        Assert.IsType[ReplayMatchedReply](Match(matcher, notice + viewEcho + image + continuation, origins: origins))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, notice + viewEcho + Image("Another picture") + continuation, origins: origins))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, notice + viewEcho + notice + continuation, origins: origins))
+        origins[3] = RelocatedImageOrigin(0, 0)
+        Assert.IsType[ReplayMatchMiss](Match(matcher, notice + viewEcho + image + continuation, origins: origins))
     }
 
     @Fact
     public func IdenticalRelocatedImageDoesNotConsumeRequiredAttachment() {
         let matcher = Create(ViewRecording(
-            "      - {role: user, content: \"A picture\\n[image]\", relocatedToolImage: true}\n" +
-            "      - {role: user, content: \"A picture\\n[image]\"}\n" +
-            "      - {role: user, content: \"Another image\\n[image]\", relocatedToolImage: true}\n"))
+            "      - {role: user, content: \"A picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n" +
+            "      - {role: user, content: \"A picture\\n[image]\"}\n"))
         let image = Image("A picture")
-        for carried in []string{image, image + image, image + Image("Another image")} {
-            Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + carried + continuation))
-        }
+        let origins = Dictionary[int32, RelocatedImageOrigin]()
+        origins.Add(2, RelocatedImageOrigin(0, 0))
+        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + image + continuation))
+        Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + image + image + continuation, origins: origins))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + continuation, origins: origins))
+        origins[2] = RelocatedImageOrigin(0, 1)
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + continuation, origins: origins))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + image + continuation))
         Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + Image("Another image") + continuation))
     }
 
     @Fact
-    public func PreservesUnmarkedAttachmentAfterView() {
-        let matcher = Create(ViewRecording("      - {role: user, content: \"An attachment\\n[image]\"}\n"))
+    public func SwappingOriginsDoesNotMatchIdenticalFoldedText() {
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: \"First picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n" +
+            "      - {role: user, content: \"Second picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 1}}\n"))
+        let origins = Dictionary[int32, RelocatedImageOrigin]{[2] = RelocatedImageOrigin(0, 0), [3] = RelocatedImageOrigin(0, 1)}
+        let live = viewEcho + Image("First picture") + Image("Second picture") + continuation
+        Assert.IsType[ReplayMatchedReply](Match(matcher, live, origins: origins))
+        origins[2] = RelocatedImageOrigin(0, 1)
+        origins[3] = RelocatedImageOrigin(0, 0)
+        Assert.IsType[ReplayMatchMiss](Match(matcher, live, origins: origins))
+    }
+
+    @Fact
+    public func SimilarTextAndRawMessageFieldsDoNotEstablishOrigin() {
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: \"A picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n"))
+        let image = Image("A picture")
+        let spoofed = image.Replace("\"role\":\"user\",", "\"role\":\"user\",\"relocatedImage\":{\"resultIndex\":0,\"imageIndex\":0},")
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + continuation))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + spoofed + continuation))
+        Assert.IsType[ReplayMatchMiss](Match(matcher,
+            viewEcho + "{\"role\":\"user\",\"content\":\"A picture\\n[image]\\n\\n\\ncontinue\"}"))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func PreservesLegacyAttachmentAfterView(merged bool) {
+        let text = if merged { "An attachment\n[image]\n\n\ncontinue" } else { "An attachment\n[image]" }
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: ${JsonString(text)}, relocatedToolImage: true}\n",
+            separateContinuation: !merged).Replace(", sourceImageCount: 3", ""))
         Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("An attachment") + continuation))
         let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + continuation))
         Assert.Equal(2, miss.Closest!!.Position)
         Assert.Equal("An attachment\n[image]\n\n\ncontinue", miss.Closest!!.Expected!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ResultOriginsUseCallOrderAndDistinguishRepeatedIdsByOccurrence() {
+        let matcher = Create(
+            "  - messages:\n" +
+            "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}, " +
+            "{id: toolcall_1, name: view, arguments: '{}'}, {id: toolcall_0, name: view, arguments: '{}'}]}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: first, sourceImageCount: 1}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: last, sourceImageCount: 1}\n" +
+            "      - {role: tool, toolCallId: toolcall_1, content: middle, sourceImageCount: 0}\n" +
+            "      - {role: user, content: \"First picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n" +
+            "      - {role: user, content: \"Last picture\\n[image]\", relocatedImage: {resultIndex: 2, imageIndex: 0}}\n" +
+            "      - {role: user, content: continue}\n" +
+            "      - {role: assistant, content: done}\n")
+        let first = "{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}"
+        let middle = first.Replace("\"a\"", "\"b\"")
+        let live = "{\"role\":\"assistant\",\"tool_calls\":[$first,$middle,$first]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"first\"}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"last\"}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":\"middle\"},"
+        let origins = Dictionary[int32, RelocatedImageOrigin]()
+        origins.Add(4, RelocatedImageOrigin(2, 0))
+        Assert.IsType[ReplayMatchedReply](Match(matcher, live + Image("Last picture") + continuation, origins: origins))
     }
 
     @Fact
@@ -316,11 +376,12 @@ public class ReplayMatcherTests {
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${JsonString(description)}}," +
             "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]},"
 
-        private func ViewRecording(users string) string ->
+        private func ViewRecording(users string, separateContinuation bool = true) string ->
             "  - messages:\n" +
             "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n" +
-            "      - {role: tool, toolCallId: toolcall_0, content: 'Viewed image file successfully.'}\n" +
-            users + "      - {role: user, content: continue}\n      - {role: assistant, content: done}\n"
+            "      - {role: tool, toolCallId: toolcall_0, content: 'Viewed image file successfully.', sourceImageCount: 3}\n" +
+            users + (if separateContinuation { "      - {role: user, content: continue}\n" } else { "" }) +
+            "      - {role: assistant, content: done}\n"
 
         private func JsonString(text string) string -> ReplayJson.WriteCompact(JsonValue.Create(text))
 
@@ -341,8 +402,9 @@ public class ReplayMatcherTests {
             ReplayMatcher(Parse(conversations), filter ?? RedactionFilter(TimeProvider.System))
 
         private func Match(matcher ReplayMatcher, messages string, fields string = "",
-                           workdir string = "", shell string = "bash") ReplayMatch ->
+                           workdir string = "", shell string = "bash",
+                           origins IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil) ReplayMatch ->
             matcher.Match(JsonNode.Parse("{\"messages\":[$messages]$fields}")!!.AsObject(),
-                ReplayNormalizationOptions(workingDirectory: workdir), shell)
+                ReplayNormalizationOptions(workingDirectory: workdir), shell, origins)
     }
 }

@@ -146,11 +146,22 @@ public class SdkSessionEventTests {
         let release = Signal()
         let handled = Signal()
         let delivered = Signal()
+        let firstTool = Signal()
+        let secondTool = Signal()
+        let finishTool = Signal()
         let timeout = TimeSpan.FromSeconds(10)
         try {
             let session = client.RegisterSession("known")
             session.RegisterBroadcast("permission.requested", (_, _) -> {
                 let _ = handled.TrySetResult(true)
+                return Task.CompletedTask
+            })
+            session.RegisterBroadcast("external_tool.requested", (event, _) -> {
+                if event.RawData.GetProperty("requestId").GetString() == "first" {
+                    let _ = firstTool.TrySetResult(true)
+                    return finishTool.Task
+                }
+                let _ = secondTool.TrySetResult(true)
                 return Task.CompletedTask
             })
             using let blocker = session.On[AssistantMessageEvent](_ -> {
@@ -167,10 +178,16 @@ public class SdkSessionEventTests {
                 "{\"requestId\":\"p\",\"permissionRequest\":{\"kind\":\"shell\"}}")
 
             await handled.Task.WaitAsync(timeout)
+            await EventAsync(peer, "known", "external_tool.requested", "{\"requestId\":\"first\"}")
+            await firstTool.Task.WaitAsync(timeout)
+            await EventAsync(peer, "known", "external_tool.requested", "{\"requestId\":\"second\"}")
+            await secondTool.Task.WaitAsync(timeout)
+            Assert.False(finishTool.Task.IsCompleted)
             Assert.False(delivered.Task.IsCompleted)
             let _ = release.TrySetResult(true)
             await delivered.Task.WaitAsync(timeout)
         } finally {
+            let _ = finishTool.TrySetResult(true)
             let _ = release.TrySetResult(true)
             await client.ForceStopAsync()
         }

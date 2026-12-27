@@ -20,18 +20,24 @@ internal class MessagesComparisonRule : IReplayNormalizationRule {
             throw InvalidOperationException("Cloning the replay messages did not produce an array.")
         }
         for i in 0 ... state.Messages.Count {
-            if state.Messages[i] is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
-                if state.IsNormalizedReplay {
-                    if state.ReplayToolInterruptions?.Contains(i) == true {
-                        let _ = state.OriginalToolInterruptions.Add(msg)
-                    }
-                } else {
-                    state.TransformMessageTextParts(msg, text -> {
-                        if CatalogRecognizers.IsInterruption(text) {
+            if state.Messages[i] is JsonObject msg {
+                let role = ReplayJson.GetStringOrEmpty(msg, "role")
+                if role == "tool" {
+                    if state.IsNormalizedReplay {
+                        if state.ReplayToolInterruptions?.Contains(i) == true {
                             let _ = state.OriginalToolInterruptions.Add(msg)
                         }
-                        return text
-                    }, soleText: true)
+                    } else {
+                        state.TransformMessageTextParts(msg, text -> {
+                            if CatalogRecognizers.IsInterruption(text) {
+                                let _ = state.OriginalToolInterruptions.Add(msg)
+                            }
+                            return text
+                        }, soleText: true)
+                    }
+                } else if role == "user" && state.ReplayRelocatedImages != nil &&
+                          state.ReplayRelocatedImages.TryGetValue(i, out let origin) {
+                    state.OriginalRelocatedImages.Add(msg, origin)
                 }
             }
         }

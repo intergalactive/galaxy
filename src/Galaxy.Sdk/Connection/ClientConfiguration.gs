@@ -41,6 +41,7 @@ internal class ClientConfiguration {
                 Experimental: source.Experimental,
                 DefaultAvailableTools: OptionCollections.CopyList(source.DefaultAvailableTools),
                 OnListModels: source.OnListModels,
+                OnInstallationConfirmation: source.OnInstallationConfirmation,
                 Testing: if testing == nil { nil } else {
                     GalaxyTestingOptions{Replay: if replay == nil { nil } else {
                         GalaxyReplayOptions{File: replay.File, Mode: replay.Mode}

@@ -184,11 +184,13 @@ public class ProviderPlanningTests {
         if kind == "chat" { TestChatConverter() } else { nil }
 
     private sealed class TestChatConverter : IProviderConverter {
+        public prop SystemMessages SystemMessageKind -> SystemMessageKind.Unspecified
         public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement -> canonicalRequest
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 
     private sealed class TestWireConverter(wire string, maxOutputTokens float64? = 42.0, thinkingBudget int32? = nil) : IProviderConverter {
+        public prop SystemMessages SystemMessageKind -> SystemMessageKind.Unspecified
         public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement {
             Assert.Equal(maxOutputTokens, options.MaxOutputTokens)
             Assert.Equal(thinkingBudget, options.AnthropicThinkingBudget)

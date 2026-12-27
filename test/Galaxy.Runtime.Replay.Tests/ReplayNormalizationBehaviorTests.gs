@@ -1703,6 +1703,23 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func RepeatedToolIdsKeepLegacyMcpAliasOrdering() {
+        let a = "{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{}\"}}"
+        let b = a.Replace("\"a\"", "\"b\"", StringComparison.Ordinal)
+        let first = JsonValue.Create(HashlessMcpBlock("first")).ToJsonString()
+        let middle = JsonValue.Create(HashlessMcpBlock("middle")).ToJsonString()
+        let last = JsonValue.Create(HashlessMcpBlock("last")).ToJsonString()
+        let normalized = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[" +
+            "{\"role\":\"assistant\",\"tool_calls\":[$a,$b,$a]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":$first}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":$middle}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":$last}]}")
+        Assert.Equal("mcp-server-0", normalized.Mappings.McpServerIds["first"])
+        Assert.Equal("mcp-server-1", normalized.Mappings.McpServerIds["last"])
+        Assert.Equal("mcp-server-2", normalized.Mappings.McpServerIds["middle"])
+    }
+
+    @Fact
     public func DiscardedSpillPreviewsNeverAllocateMcpAliases() {
         let retained = JsonValue.Create(HashlessMcpBlock("retained")).ToJsonString()
         let prefix = "Output too large to read at once (1 MB). Saved to: /work/session-state/temp/123-galaxy-tool-output-deadbeef.txt\n"

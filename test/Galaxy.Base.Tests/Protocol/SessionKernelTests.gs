@@ -521,6 +521,127 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func DetachAndDestroyOfUnattachedSessionReturnDifferentResults() Task {
+        await using let engine = OpenTestEngine()
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let stranger = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: owner, publicId: "unattached")
+        Assert.True(await CloseRpcAsync(stranger, "session.detach", session))
+        Assert.False(await CloseRpcAsync(stranger, "session.destroy", session))
+        Assert.Same(session, engine.FindSession(session.PublicId))
+    }
+
+    @Theory
+    @InlineData("session.detach")
+    @InlineData("session.destroy")
+    public async func LastOwnerCloseDeliversShutdownBeforeUnroutingAndPreservesFiles(method string) Task {
+        using let directory = TestTempDirectory("detach-state")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let first = engine.OpenConnection(authenticated: true)
+        using let last = engine.OpenConnection(authenticated: true)
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let _ = last.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
+        let id = "detach-state"
+        let body = "{\"sessionId\":\"$id\",\"availableTools\":[]}"
+        let _ = await CreateAsync(first, body)
+        let _ = await CreateAsync(last, body)
+        let session = engine.FindSession(id)!!
+        let route = session.Route!!
+        let path = Path.Combine(session.LocalContext!!.StatePath, "retained.txt")
+        let _ = Directory.CreateDirectory(session.LocalContext!!.StatePath)
+        File.WriteAllText(path, "keep")
+        let external = ExternalToolPendingRequest.Kind.Name
+        let detachedCall = session.PendingRequests.Open(external, "first", JsonElement.Parse("{}"),
+            hasDirectResponder: true, responder: PendingRequestResponder(first.ConnectionId))
+        let remainingCall = session.PendingRequests.Open(external, "last", JsonElement.Parse("{}"),
+            hasDirectResponder: true, responder: PendingRequestResponder(last.ConnectionId))
+
+        Assert.True(await CloseRpcAsync(first, "session.detach", session))
+        Assert.Same(session, engine.FindSession(id))
+        Assert.False(first.HasOwningAttachment(session))
+        Assert.True(last.HasOwningAttachment(session))
+        Assert.NotNull((await detachedCall.Response.WaitAsync(watchdog)).CancellationReason)
+        Assert.False(remainingCall.Response.IsCompleted)
+        let _ = await route.Events.EmitAsync(id,
+            EventEmission("assistant.usage", JsonElement.Parse("{\"model\":\"test-model\",\"duration\":12.5,\"inputTokens\":8}"),
+                Ephemeral: true), CancellationToken.None)
+        AssertSessionEvent(await ReadCreateFrameAsync(frames), id, "assistant.usage")
+        let handingOff = CreateSignal()
+        let release = CreateSignal()
+        session.EventDelivery.BeforeHandoffForTest = _ -> Assert.True(engine.Routes.IsRegistered(route.Key))
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            handingOff.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        let pending = CloseRpcAsync(last, method, session)
+        try {
+            await handingOff.Task.WaitAsync(watchdog)
+            Assert.False(pending.IsCompleted)
+            Assert.False(await CloseRpcAsync(last, "session.detach", session))
+        } finally { release.TrySetResult() }
+        Assert.True(await pending)
+        let terminal = await ReadCreateFrameAsync(frames)
+        AssertSessionEvent(terminal, id, "session.shutdown")
+        let data = terminal.GetProperty("params").GetProperty("event").GetProperty("data")
+        Assert.Equal(12L, data.GetProperty("totalApiDurationMs").GetInt64())
+        let metric = data.GetProperty("modelMetrics").GetProperty("test-model")
+        Assert.Equal(8L, metric.GetProperty("usage").GetProperty("input").GetInt64())
+        Assert.Equal(1L, metric.GetProperty("requests").GetProperty("count").GetInt64())
+        Assert.NotNull((await remainingCall.Response.WaitAsync(watchdog)).CancellationReason)
+        Assert.False(engine.Routes.IsRegistered(route.Key))
+        Assert.Equal("keep", File.ReadAllText(path))
+    }
+
+    @Fact
+    public async func DoubleDisposeSharesTheLadderAndCannotTouchASameIdSuccessor() Task {
+        let host = DisposalStagesHost()
+        await using let engine = OpenTestEngine(host)
+        let previous = engine.OpenSession(CancellationToken.None, publicId: "reused")
+        host.First = previous
+        let first = previous.DisposeAsync().AsTask()
+        try {
+            await host.Entered.Task.WaitAsync(watchdog)
+            let second = previous.DisposeAsync().AsTask()
+            Assert.False(second.IsCompleted)
+            let _ = Assert.Throws[InvalidOperationException](() ->
+                engine.OpenSession(CancellationToken.None, publicId: previous.PublicId))
+            host.Release.SetResult()
+            await Task.WhenAll(first, second).WaitAsync(watchdog)
+        } finally { host.Release.TrySetResult() }
+        Assert.Equal(Enum.GetValues[SessionDisposalStage](), host.Stages.ToArray())
+        await using let successor = engine.OpenSession(CancellationToken.None, publicId: previous.PublicId)
+        await previous.DisposeAsync()
+        await engine.Routes.CompleteDisposalAsync(previous.Route!!.Key)
+        Assert.Same(successor, engine.FindSession(previous.PublicId))
+        Assert.Same(successor.FeatureFlags, engine.SessionFlags.Find(previous.PublicId))
+        Assert.Equal(Enum.GetValues[SessionDisposalStage](), host.Stages.ToArray())
+    }
+
+    private async func CloseRpcAsync(connection ConnectionScope, method string, session SessionScope) Task[bool] {
+        let args = JsonElement.Parse("{\"sessionId\":\"${session.PublicId}\"}")
+        let pending = connection.Dispatch(method, args, nil, CancellationToken.None)
+        let result = await Assert.IsType[NativeResult](pending).Response.WaitAsync(watchdog)
+        return result.GetProperty("success").GetBoolean()
+    }
+
+    private sealed class DisposalStagesHost : SessionHost, IHostProtocolEngine {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Stages List[SessionDisposalStage] = List[SessionDisposalStage]()
+        internal var First SessionScope?
+        public prop FeatureId string -> "disposal-stages-test"
+        public func CreateSessionHost() SessionHost -> this
+
+        internal override func DisposeSessionStageAsync(session SessionScope, stage SessionDisposalStage) Task {
+            if session != First { return Task.CompletedTask }
+            Stages.Add(stage)
+            if stage != SessionDisposalStage.Shells { return Task.CompletedTask }
+            Entered.SetResult()
+            return Release.Task
+        }
+    }
+
+    @Fact
     public async func ResumeUsesContextTierAfterCreateDocumentIsDisposed() Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let connection = engine.OpenConnection(authenticated: true)
@@ -1092,6 +1213,55 @@ public class SessionKernelTests {
             releaseFirst.TrySetResult()
             releaseSecond.TrySetResult()
         }
+    }
+
+    @Theory
+    @InlineData("session.detach", false)
+    @InlineData("session.destroy", false)
+    @InlineData("session.detach", true)
+    public async func LastOwnerReleaseWaitsForAdoptionReply(method string, commit bool) Task {
+        let ready = CreateSignal()
+        let release = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, token) -> {
+            ready.SetResult()
+            return release.Task.WaitAsync(token)
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let adopter = engine.OpenConnection(authenticated: true)
+        using let cancel = CancellationTokenSource()
+        let id = "adoption-before-close"
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let codec = NdjsonCodec(Pipe().Reader)
+        let _ = owner.StartWriter(codec, CaptureFrames(frames), UnexpectedWriterFailure)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"$id\",\"availableTools\":[]}")
+        let session = engine.FindSession(id)!!
+        AssertSessionEvent(await ReadCreateFrameAsync(frames), id, "session.start")
+        let writer = adopter.StartWriter(codec, CaptureFrames(replies), UnexpectedWriterFailure)
+        let adopting = engine.Requests.Start(adopter,
+            Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(id))), writer, cancel.Token)
+        try {
+            await ready.Task.WaitAsync(watchdog)
+            let closing = CloseRpcAsync(owner, method, session)
+            Assert.False(closing.IsCompleted)
+            Assert.True(owner.HasOwningAttachment(session))
+            if commit { release.SetResult() } else { cancel.Cancel() }
+            await adopting.Completion.WaitAsync(watchdog)
+            let reply = await ReadCreateFrameAsync(replies)
+            Assert.True(await closing)
+            if commit {
+                AssertCreateReply(reply)
+                Assert.Same(session, engine.FindSession(id))
+                Assert.True(adopter.HasOwningAttachment(session))
+                Assert.False(owner.HasOwningAttachment(session))
+                Assert.False(session.CloseCompletion.IsCompleted)
+            } else {
+                Assert.Equal(RequestErrorCode.RequestCancelled, reply.GetProperty("error").GetProperty("code").GetInt32())
+                AssertSessionEvent(await ReadCreateFrameAsync(frames), id, "session.shutdown")
+                Assert.False(engine.Routes.IsRegistered(session.Route!!.Key))
+            }
+        } finally { release.TrySetResult() }
     }
 
     @Fact

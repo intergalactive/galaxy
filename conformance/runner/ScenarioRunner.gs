@@ -380,7 +380,7 @@ internal class Execution {
         writer.WriteString("op", op)
         writer.WriteBoolean("async", step.TryGetProperty("async", out let start) && start.GetBoolean())
         writer.WriteStartObject("args")
-        if op == "wire.open" {
+        if op == "wire.open" || op == "runtime.open" {
             writer.WriteString("dataDirectory", dataDirectory)
         }
         if op == "client.new" && !args.ContainsKey("dataDirectory") {

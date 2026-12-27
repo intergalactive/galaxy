@@ -58,9 +58,11 @@ internal class SessionEventCore : IDisposable {
     private let admitFromBridge Func[AdmissionLease?]?
     private let delivery SessionEventDelivery?
     private let sequencer PublicationSequencer
+    private let shutdownMetrics SessionShutdownMetrics = SessionShutdownMetrics()
     private var ordinal int64
     private var handlerNumber int64
     private var closed bool
+    private var sealedForShutdown bool
     private var hostDeliveryStarted int32
     private var modifiedAt DateTimeOffset
     private var lastSteeringMessageId string?
@@ -168,6 +170,28 @@ internal class SessionEventCore : IDisposable {
         } finally {
             reservation?.Dispose()
         }
+    }
+
+    internal async func EmitShutdownAsync(startedAt DateTimeOffset, shutdownType string, runtimeInstanceId string) Task {
+        RejectListenerReentry()
+        using let owner = LockOwnerScope.Enter()
+        let write = await writeLock.AcquireWriteAsync("record session shutdown", CancellationToken.None).ConfigureAwait(false)
+        var reservation PublicationTicket? = nil
+        try {
+            let batch = RecordShutdown(write, startedAt, shutdownType, runtimeInstanceId, ref reservation)
+            reservation?.Release(batch)
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
+    private func RecordShutdown(write WriteLockGuard, startedAt DateTimeOffset, shutdownType string,
+                                runtimeInstanceId string, ref reservation PublicationTicket?) []RecordedSessionEvent {
+        using let held = write
+        let builder = shutdownMetrics.Build(startedAt, shutdownType, runtimeInstanceId)
+        let (_, records) = RecordUnderWrite(EventEmission(builder.EventType, builder.BuildRawData()), nil,
+            CancellationToken.None, ref reservation, terminal: true)
+        return records
     }
 
     private func StageAndCommitStart(start SessionStartEventBuilder, activate Action, token CancellationToken,
@@ -333,11 +357,14 @@ internal class SessionEventCore : IDisposable {
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
                                   ref reservation PublicationTicket?, apply Action? = nil, claim Func[Func[bool], bool]? = nil,
-                                  prompt PromptPublication? = nil)
+                                  prompt PromptPublication? = nil, terminal bool = false)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
-            if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            if closed || sealedForShutdown { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            if !terminal && emission.Type == "session.shutdown" && String.IsNullOrEmpty(emission.AgentId) {
+                throw EventEmissionException("Root session shutdown is reserved for lifecycle close.")
+            }
             let trigger = Prepare(emission, prompt)
             let envelope = trigger.Envelope
             let existing = FindRecorded(envelope.Id)
@@ -386,6 +413,7 @@ internal class SessionEventCore : IDisposable {
             modifiedAt = timestamp
             apply?.Invoke()
             let record = Record(trigger, ticket, projected)
+            if terminal { sealedForShutdown = true }
             records.Add(record)
             if next != nil && recordReceipt {
                 records.Add(Record(next, ticket, afterReceipt))
@@ -478,6 +506,7 @@ internal class SessionEventCore : IDisposable {
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
         let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets)
+        if record.Type == "assistant.usage" { shutdownMetrics.Observe(envelope.Data) }
         if record.Ephemeral {
             if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
                 let evicted = ephemeralEvents.Dequeue()

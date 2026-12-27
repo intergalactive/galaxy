@@ -194,6 +194,7 @@ internal sealed class LiveSession : IDisposable {
     // Routing counters are protected by the registry map lock, not the state lock.
     internal var ActiveReferences int32
     internal var Retentions int32
+    internal var ResourcesDisposed bool
     private var retiring bool
     internal prop Retiring bool {
         get -> Volatile.Read(in retiring)
@@ -237,7 +238,7 @@ internal sealed class LiveSession : IDisposable {
             beginSetup: session.TurnCancellation.BeginSetup)
         // The event writer already holds an admission lease for this route's generation.
         let admission = SessionSendAdmission(key, queue, drainer,
-            () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing,
+            () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
@@ -284,9 +285,6 @@ internal sealed class LiveSession : IDisposable {
 
     public func Dispose() {
         try { Events.Dispose() }
-        finally {
-            lifecycle.Dispose()
-            Model.Providers.Dispose()
-        }
+        finally { lifecycle.Dispose() }
     }
 }

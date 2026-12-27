@@ -14,7 +14,7 @@ import System.Threading
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
                                         readKnob Func[string, string?]) {
-    private class Configuration(options JsonElement) {
+    internal class Configuration(options JsonElement) {
         internal let Options JsonElement = options
         internal let SystemMessage JsonElement = CopyOption(options, "systemMessage")
         internal let RequestedTools JsonElement = CopyOption(options, "requestedTools")
@@ -24,18 +24,16 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
 
     private var current Configuration = Configuration(SessionCreate.MergePromptOptions(default(JsonElement), options))
 
-    internal func ApplyResume(options JsonElement) SessionCreateFeatures {
-        let refreshed = Configuration(SessionCreate.MergePromptOptions(Volatile.Read(in current).Options, options))
-        Volatile.Write(ref current, refreshed)
-        return refreshed.Features
-    }
+    internal func PrepareResume(options JsonElement) Configuration ->
+        Configuration(SessionCreate.MergePromptOptions(Volatile.Read(in current).Options, options))
+
+    internal func CommitResume(configuration Configuration) -> Volatile.Write(ref current, configuration)
 
     internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil,
                           runStart PromptCapture? = nil) PromptCapture {
         let currentOptions = Volatile.Read(in current)
         let config = currentOptions.SystemMessage
         let requestedTools = currentOptions.RequestedTools
-        let externalToolsDigest = currentOptions.ExternalToolsDigest
         let features = currentOptions.Features
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
@@ -82,6 +80,9 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             models.Insert(models.Count, row)
         }
         let toolConfiguration = session.Tools.Configuration
+        let externalToolsDigest = if let inputs = toolConfiguration.Inputs {
+            Digest(inputs.ExternalDefinitions)
+        } else { currentOptions.ExternalToolsDigest }
         let tools = toolConfiguration.Policy
         let configSources = Strings(owner.Engine.PromptConfigSources)
         let document = JsonObject()

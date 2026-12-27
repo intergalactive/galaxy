@@ -156,14 +156,140 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func ConcurrentWarmResumesPublishRepliesBeforeOpeningTheirDeliveryGate() Task {
+        let firstGate = CreateSignal()
+        let release = CreateSignal()
+        let secondAdmitted = CreateSignal()
+        let hooks = RequestPipelineHooks{
+            TokenGate: (_, request) -> {
+                if request.Message.Id.GetInt32() == 3 { secondAdmitted.TrySetResult() }
+                return nil
+            },
+            BeforeResumeReply: (request, token) -> {
+                if request.Message.Id.GetInt32() != 2 { return Task.CompletedTask }
+                firstGate.TrySetResult()
+                return release.Task.WaitAsync(token)
+            }
+        }
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let joiner = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"overlap\",\"availableTools\":[\"view\",\"glob\"]}")
+        let _ = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(Channel.CreateUnbounded[JsonElement]()), UnexpectedWriterFailure)
+        let session = engine.FindSession("overlap")!!
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let output = joiner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
+        let first = StartResume(engine, joiner, output, 2, "{\"sessionId\":\"overlap\",\"availableTools\":[\"view\"]}")
+        try {
+            await firstGate.Task.WaitAsync(watchdog)
+            Assert.False(joiner.HasOwningAttachment(session))
+            Assert.Equal("[\"view\",\"glob\"]", SessionCreatePlan.Describe(session.Route!!).GetProperty("sessionConfiguration")
+                .GetProperty("availableTools").GetRawText())
+            let second = StartResume(engine, joiner, output, 3, "{\"sessionId\":\"overlap\"}")
+            await secondAdmitted.Task.WaitAsync(watchdog)
+            let route = session.Route!!
+            let marker = await route.Events.EmitAsync("overlap", FixtureEmission("fixture.between-resumes"), CancellationToken.None)
+            await route.Events.DrainAsync().WaitAsync(watchdog)
+            await session.EventDelivery.DrainForResumeAsync(CancellationToken.None).WaitAsync(watchdog)
+            Assert.False(frames.Reader.TryRead(out _))
+            release.SetResult()
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(frames.Reader), 2)
+            AssertSessionEvent(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.resume")
+            let intervening = await ReadFlagReplyAsync(frames.Reader)
+            AssertSessionEvent(intervening, "overlap", "fixture.between-resumes")
+            Assert.Equal(marker.Id, intervening.GetProperty("params").GetProperty("event").GetProperty("id").GetString())
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(frames.Reader), 3)
+            AssertSessionEvent(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.resume")
+            await Task.WhenAll(first, second).WaitAsync(watchdog)
+            Assert.False(frames.Reader.TryRead(out _))
+        } finally {
+            release.TrySetResult()
+            await first.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func RejectedWarmJoinDoesNotCommitItsPolicyOrAttachment() Task {
+        let hooks = RequestPipelineHooks{BeforeResumeReply: (_, _) ->
+            Task.FromException(InvalidOperationException("reject staged resume"))}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let joiner = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"failed-join\",\"availableTools\":[\"view\",\"glob\"]}")
+        let _ = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(Channel.CreateUnbounded[JsonElement]()), UnexpectedWriterFailure)
+        let session = engine.FindSession("failed-join")!!
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let output = joiner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
+        let rejected = StartResume(engine, joiner, output, 2, "{\"sessionId\":\"failed-join\",\"availableTools\":[]}")
+        let response = await ReadFlagReplyAsync(frames.Reader)
+        Assert.True(response.TryGetProperty("error", out _))
+        await rejected.WaitAsync(watchdog)
+        Assert.False(joiner.HasOwningAttachment(session))
+        Assert.Contains("glob", session.Route!!.Tools.Policy.Available)
+        Assert.False(frames.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func WarmResumeAppliesExplicitRunOptionsAndKeepsPeerTools() Task {
+        using let directory = TestTempDirectory("resume-options")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let joiner = engine.OpenConnection(authenticated: true)
+        let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"warm-options\",\"workingDirectory\":\"$cwd\"," +
+            "\"availableTools\":[\"custom:owned\",\"custom:peer\"],\"tools\":[{\"name\":\"owned\",\"description\":\"owner's tool\"}]}")
+        let session = engine.FindSession("warm-options")!!
+        let old = session.TurnLoop
+        let token = CancellationToken.None
+        let _ = await SessionResume.ResumeAsync(joiner, JsonElement.Parse("{\"sessionId\":\"warm-options\",\"disableResume\":true," +
+            "\"streaming\":true,\"errorCodesToRetry\":[418],\"tools\":[{\"name\":\"peer\",\"description\":\"peer tool\"}]}"), token)
+        Assert.False(old.Streaming)
+        Assert.True(session.TurnLoop.Streaming)
+        Assert.True(session.TurnLoop.AllowsExtraStatus(418))
+        let delta = EventEmission("assistant.message_delta", JsonElement.Parse("{}"), Ephemeral: true)
+        Assert.NotNull(await session.Route!!.Events.TryEmitAsync("warm-options", delta, token))
+        let both = session.Route!!.Tools.Configuration.Surface!!
+        Assert.Contains(both.Tools, tool -> tool.Name == "owned")
+        Assert.Contains(both.Tools, tool -> tool.Name == "peer")
+        let _ = await SessionResume.ResumeAsync(joiner, JsonElement.Parse(
+            "{\"sessionId\":\"warm-options\",\"disableResume\":true,\"streaming\":false,\"errorCodesToRetry\":[],\"tools\":[]}"), token)
+        Assert.False(session.TurnLoop.Streaming)
+        Assert.False(session.TurnLoop.AllowsExtraStatus(418))
+        Assert.Null(await session.Route!!.Events.TryEmitAsync("warm-options", delta, token))
+        let remaining = session.Route!!.Tools.Configuration.Surface!!
+        Assert.Contains(remaining.Tools, tool -> tool.Name == "owned")
+        Assert.DoesNotContain(remaining.Tools, tool -> tool.Name == "peer")
+        let _ = await SessionResume.ResumeAsync(joiner, JsonElement.Parse("{\"sessionId\":\"warm-options\"," +
+            "\"disableResume\":true,\"workingDirectory\":\"$cwd\"}"), token)
+        let other = JsonEncodedText.Encode(Path.Combine(directory.Path, "different")).ToString()
+        let changedDirectory = await Assert.ThrowsAsync[StructuredRequestException](() -> SessionResume.ResumeAsync(joiner, JsonElement.Parse(
+            "{\"sessionId\":\"warm-options\",\"workingDirectory\":\"$other\"}"), token))
+        Assert.Contains("Cannot change workingDirectory", changedDirectory.Message)
+        let credentials = await Assert.ThrowsAsync[StructuredRequestException](() -> SessionResume.ResumeAsync(joiner, JsonElement.Parse(
+            "{\"sessionId\":\"warm-options\",\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\"," +
+            "\"baseUrl\":\"https://provider.invalid\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}"), token))
+        Assert.Contains("Cannot override provider bindings", credentials.Message)
+        Assert.Equal(directory.Path, session.Route!!.WorkingDirectory.Cwd)
+    }
+
+    private func StartResume(engine EngineScope, connection ConnectionScope, output OutboundFrameWriter,
+                             id int32, parameters string) Task ->
+        engine.Requests.Start(connection, Assert.IsType[Request](JsonRpcClassifier.Classify(
+            ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(
+                "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session.resume\",\"params\":$parameters}")))), output).Completion
+
+    @Fact
     public async func AttachUsesOnlyTheLiveRegistryAndRefreshesTheHandle() Task {
         using let directory = TestTempDirectory("live-attach")
         let files = AttachFileSpy()
-        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path,
-            repositoryFiles: files)
+        await using let engine = OpenTestEngine(files, dataDirectory: directory.Path)
         using let connection = engine.OpenConnection(authenticated: true)
         let token = CancellationToken.None
-        let missing = engine.AttachLiveSession("non-live", connection, token)
+        let cold = Path.Combine(engine.SessionStateRoot!!, "cold-only")
+        let _ = Directory.CreateDirectory(cold)
+        File.WriteAllText(Path.Combine(cold, "session.yaml"), "id: cold-only\n")
+        File.WriteAllText(Path.Combine(cold, "events.jsonl"), "")
+        let missing = engine.AttachLiveSession("cold-only", connection, token)
         Assert.Equal("not_found", missing.Status)
         Assert.Null(missing.Handle)
         Assert.Empty(files.Reads)
@@ -176,15 +302,22 @@ public class SessionKernelTests {
         Assert.Same(session, refreshed.Session)
         Assert.True(refreshed.IsAttached)
         Assert.Empty(files.Reads)
+        let _ = await session.InvokeHostEffectAsync("session_fs_call", JsonElement.Parse("{}"), token)
+        Assert.Equal("session_fs_call", Assert.Single(files.Reads))
     }
 
-    private class AttachFileSpy : IRepositorySettingsReader {
+    private class AttachFileSpy : SessionHost, IHostProtocolEngine {
         public prop FeatureId string -> "attach-file-spy"
+        public func CreateSessionHost() SessionHost -> this
         internal let Reads List[string] = List[string]()
 
-        public func ReadSettings(path string, maximumBytes int32) ReadOnlyMemory[uint8]? {
-            Reads.Add(path)
-            return nil
+        internal override func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
+                                           token CancellationToken) Task[CallbackReply] {
+            if Galaxy.Runtime.Core.Hosting.SessionFsEffects.Names.Contains(request.Effect) {
+                Reads.Add(request.Effect)
+                return Task.FromResult[CallbackReply](CallbackResult(JsonElement.Parse("{}")))
+            }
+            return base.InvokeAsync(session, request, token)
         }
     }
 

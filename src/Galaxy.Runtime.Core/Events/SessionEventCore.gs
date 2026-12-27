@@ -68,7 +68,8 @@ internal class SessionEventCore : IDisposable {
     private var hostDeliveryStarted int32
     private var modifiedAt DateTimeOffset
     private var lastSteeringMessageId string?
-    private let streaming bool
+    private var streaming bool
+    internal func SetStreaming(value bool) -> Volatile.Write(ref streaming, value)
     internal var BeforeIdleCommitForTest Action? = nil
     internal var BeforeEventCommitForTest Action[string]? = nil
     internal var IdlePairPauseForTest (TaskCompletionSource, ManualResetEventSlim)? = nil
@@ -316,8 +317,9 @@ internal class SessionEventCore : IDisposable {
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
         token.ThrowIfCancellationRequested()
-        if !streaming && CreateEventGate.IsStreamingOnly(emission.Type) { return nil }
-        let enabledReceipt = if !streaming && receipt != nil && CreateEventGate.IsStreamingOnly(receipt.Type) { nil } else { receipt }
+        let streams = Volatile.Read(in streaming)
+        if !streams && CreateEventGate.IsStreamingOnly(emission.Type) { return nil }
+        let enabledReceipt = if !streams && receipt != nil && CreateEventGate.IsStreamingOnly(receipt.Type) { nil } else { receipt }
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
@@ -728,7 +730,7 @@ internal class SessionEventCore : IDisposable {
         let rootLifecycle = String.IsNullOrEmpty(emission.AgentId) &&
             emission.Type is "session.start" or "session.resume" or "session.model_change"
         if !user && !rootLifecycle { return (emission, nil) }
-        let model = if rootLifecycle { selection?.Invoke() } else { nil }
+        let model = if rootLifecycle { emission.ResumeSelection ?? selection?.Invoke() } else { nil }
         if emission.Type == "session.model_change" && rootLifecycle && model?.Model == nil {
             throw EventEmissionException("Root model changes require authoritative session selection.")
         }
@@ -801,6 +803,10 @@ internal class SessionEventCore : IDisposable {
 
     internal func DurableEventCount() int64 {
         lock stateLock { return int64(durable.Count) }
+    }
+
+    internal func CaptureResumeBaseline() (int64, int64) {
+        lock stateLock { return (ordinal, int64(durable.Count)) }
     }
 
     internal func LastSteeringMessageId() string? {

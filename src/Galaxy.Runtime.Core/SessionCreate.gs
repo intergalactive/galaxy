@@ -53,7 +53,7 @@ internal sealed class SessionCreatePlan(
     internal let SubagentDepth int32 = 0
     internal prop Descriptor JsonElement { get; private set; }
 
-    internal func Apply(session SessionScope) {
+    internal func Apply(session SessionScope, owner ConnectionScope?) {
         if session.NativeId != Id { throw InvalidOperationException("The native session ID differs from the requested ID.") }
         let route = session.Route!!
         route.Mode.Current = Mode
@@ -69,7 +69,10 @@ internal sealed class SessionCreatePlan(
                     else { model }
         let toolInputs = readToolInputs()
         let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound), Tools, route.AgentTree.Depth == 0)
-        route.Tools.Configuration = SessionToolConfiguration(Tools, toolInputs, surface, builtins)
+        let registrations = if toolInputs.ExternalDefinitions.ValueKind == JsonValueKind.Undefined { nil } else {
+            ImmutableSortedDictionary[uint32, JsonElement].Empty.Add(owner?.ConnectionId ?? 0U, toolInputs.ExternalDefinitions)
+        }
+        route.Tools.Configuration = SessionToolConfiguration(Tools, toolInputs, surface, builtins, registrations)
         let selected = route.Model.SelectedModel
         let providerId = session.ModelSelection.Identity?.Provider?.Id
         route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
@@ -88,9 +91,12 @@ internal sealed class SessionCreatePlan(
     shared {
         internal func Describe(route LiveSession, ambient JsonElement = default(JsonElement),
                                capabilities ImmutableArray[string] = default(ImmutableArray[string]),
-                               elicitation bool = false) JsonElement {
+                               elicitation bool = false) JsonElement ->
+            DescribeConfiguration(route, ambient, capabilities, elicitation, route.Tools.Configuration, route.Model.InitialSelection)
+
+        internal func DescribeConfiguration(route LiveSession, ambient JsonElement, capabilities ImmutableArray[string],
+                                            elicitation bool, tools SessionToolConfiguration, selection EventModelSelection?) JsonElement {
             let config = JsonObject()
-            let tools = route.Tools.Configuration
             config["availableTools"] = Names(tools.Policy.Available)
             config["excludedTools"] = Names(tools.Policy.Excluded)
             let active = ImmutableArray.CreateBuilder[string]()
@@ -127,12 +133,13 @@ internal sealed class SessionCreatePlan(
                 accepted["ui"] = ui
                 descriptor["capabilities"] = accepted
             }
-            if let selected = route.Model.SelectedModel {
+            let model = if selection == nil { route.Model.SelectedModel } else { selection.Model }
+            if let selected = model {
                 let state = JsonObject()
                 state["modelId"] = JsonValue.Create(selected)
-                if let provider = route.Model.InitialSelection?.ProviderId { state["providerId"] = JsonValue.Create(provider) }
-                if let effort = route.Model.InitialSelection?.ReasoningEffort { state["reasoningEffort"] = JsonValue.Create(effort) }
-                if let tier = route.Model.InitialSelection?.ContextTier {
+                if let provider = selection?.ProviderId { state["providerId"] = JsonValue.Create(provider) }
+                if let effort = selection?.ReasoningEffort { state["reasoningEffort"] = JsonValue.Create(effort) }
+                if let tier = selection?.ContextTier {
                     if tier.ValueKind != JsonValueKind.Undefined { state["contextTier"] = JsonNode.Parse(tier.GetRawText()) }
                 }
                 descriptor["modelState"] = state

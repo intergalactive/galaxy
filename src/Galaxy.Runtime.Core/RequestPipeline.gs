@@ -26,6 +26,7 @@ internal class RequestPipelineHooks {
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
     internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop BeforeCreateReply Func[Request, CancellationToken, Task]? { get; init; }
+    internal prop BeforeResumeReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
@@ -41,6 +42,9 @@ internal class RequestDispatch {
     internal prop SessionLease IDisposable?
     internal prop RequestKey string? { get; init; }
     internal prop AbandonedEventGateCleanup Task? { get; private set; }
+    internal var ResumeReply Func[JsonElement, IReadOnlyList[ReadOnlyMemory[uint8]], bool]? = nil
+    internal var BeforeResumeReply Func[CancellationToken, Task]? = nil
+    internal var ResumeReplyAccepted bool
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -93,13 +97,9 @@ internal class RequestDispatch {
         }
         writer.WriteEndObject()
         writer.Flush()
-        QueueAfterResponse(buffer.WrittenMemory)
-    }
-
-    internal func QueueAfterResponse(frame ReadOnlyMemory[uint8]) {
         lock gate {
             if sealedDispatch { throw InvalidOperationException("Request dispatch has completed.") }
-            notifications.Add(frame)
+            notifications.Add(buffer.WrittenMemory)
         }
     }
 
@@ -356,6 +356,11 @@ internal class RequestPipeline {
         let admissionToken = admitLink?.Token ?? admission
         var result = default(JsonElement)
         var error RequestErrorEnvelope? = nil
+        if request.Method == SessionResume.Method {
+            dispatch.ResumeReply = (value, frames) -> connection.FinishInbound(id, lifetime, outbound,
+                dispatch.WriteResponse(request.Message, value, nil), retained, frames, nil, nil)
+            if let before = hooks.BeforeResumeReply { dispatch.BeforeResumeReply = ct -> before(request, ct) }
+        }
         try {
             try {
                 result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
@@ -391,6 +396,7 @@ internal class RequestPipeline {
                     }
                 }
             }
+            if dispatch.ResumeReplyAccepted { return }
             let onFlushed Action? = if error == nil && !connection.IsDirect &&
                 request.Method == ServerShutdown.Method && engine.Queries != nil { engine.Shutdown.MarkReplyFlushed } else { nil }
             await dispatch.CompleteAsync(connection, request.Message, result, error,

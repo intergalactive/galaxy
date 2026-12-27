@@ -38,11 +38,14 @@ internal sealed class CreateEventGate {
         for entry in entries { destination.Add(entry.Body) }
     }
 
-    internal func EnqueueTo(writer OutboundFrameWriter) {
+    internal func EnqueueTo(writer OutboundFrameWriter, exceptEventId string?) {
         for entry in entries {
+            if exceptEventId != nil && entry.EventId == exceptEventId { continue }
             if !writer.TryEnqueue(entry.Body) { return }
         }
     }
+
+    internal func EnqueueTo(writer OutboundFrameWriter) -> EnqueueTo(writer, nil)
 
     shared {
         internal func IsStreamingOnly(type string) bool ->

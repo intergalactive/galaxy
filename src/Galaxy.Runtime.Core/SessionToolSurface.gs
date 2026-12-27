@@ -59,6 +59,9 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
     internal func WithBuiltinInstructions(instructions ImmutableDictionary[string, string]) SessionToolInputs ->
         SessionToolInputs(requested, external, agent, mcp, instructions, ExternalDefinitions)
 
+    internal func WithExternalDefinitions(definitions JsonElement) SessionToolInputs ->
+        SessionToolInputs(requested, SessionToolComposition.External(definitions), agent, mcp, builtinInstructions, definitions)
+
     internal func ResolveFacts(route LiveSession, model ModelIdentity?) BuiltinToolFacts {
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = if model != nil && model.Provider != nil {

@@ -50,7 +50,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         get -> Volatile.Read(in modelSelection)
         set -> Volatile.Write(ref modelSelection, value)
     }
-    internal let TurnLoop TurnLoopConfig
+    private var turnConfig TurnLoopConfig
+    internal prop TurnLoop TurnLoopConfig {
+        get -> Volatile.Read(in turnConfig)
+        set -> Volatile.Write(ref turnConfig, value)
+    }
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let PendingRequests PendingRequestStore = PendingRequestStore()
     // Shared by every attachment and dispatch adopting this generation.
@@ -96,7 +100,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Repository = repository
         modelSelection = selection
         Providers = providers
-        TurnLoop = turnLoop
+        turnConfig = turnLoop
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
         PublicId = publicId

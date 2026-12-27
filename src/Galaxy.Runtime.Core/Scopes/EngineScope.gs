@@ -474,7 +474,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 }
                 // Operation-owned setup keeps its lease until the outer host call returns.
                 using let preparing = if operation == nil { preparation } else { nil }
-                construction?.Apply(session!!)
+                construction?.Apply(session!!, owner)
                 Process.SessionHost.PrepareSessionRoute(session!!)
             }
             let staged = session!!
@@ -556,8 +556,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
+    internal func RequireResumeCommitLocked(session SessionScope, route LiveSession, owner ConnectionScope, token CancellationToken) {
+        RequireSessionConstructionLocked(owner, token)
+        if session.Route != route || session.IsClosing || session.Tasks.IsShuttingDown || session.AttachmentCloseClaimed {
+            throw InvalidOperationException("active session handle changed")
+        }
+    }
+
     internal func ResolveWarmResumeModel(session SessionScope, options JsonElement) ModelSelectionResult {
-        ValidateLiveProviderOptions(session, options)
+        if options.TryGetProperty("provider", out _) || SessionProviderOptions.HasNamedRows(options) {
+            throw SessionCreate.Invalid("Cannot override provider bindings on warm resume.")
+        }
         let requested = SessionProviderOptions.ExplicitModel(options)
         if requested == nil || requested == session.ModelSelection.Model { return session.ModelSelection }
         SessionProviderOptions.RequireTopLevelModel(requested, nil, Process.Catalog)

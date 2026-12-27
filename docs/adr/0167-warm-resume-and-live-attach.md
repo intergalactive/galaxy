@@ -20,11 +20,22 @@ Reapply supplied runtime options in place; intersect tool policy at the
 session, not the connection. Clear temporary allow-all independently of the
 underlying permission mode (spec 09 §8.1).
 
-Record one durable `session.resume`, unless disabled. Drain the publication
-and forwarding prefix, then place that exact record in the initiating
-response's notification batch (spec 03 §6.2). Other subscribers get the live
-record. For an already-subscribed initiator the batched notification is its
-live copy, not a second delivery. No older session events are replayed.
+Gate the initiating connection at its existing delivery cursor, or at the
+current recording cursor for a new attachment. Record one durable
+`session.resume`, unless disabled, and drain publication and forwarding into
+the gate. If either drain times out, reject the resume without committing its
+settings or attachment. Enqueue the response and gated events in order,
+commit the staged settings and attachment, and open delivery before
+releasing the dispatch writer (spec 03 §6.2). Other subscribers get the live
+record. No record at or before a new attachment's cursor is replayed.
+If delivery fails after the event was recorded, the existing transcript
+keeps that record and peers may already have seen it. The rejected caller
+does not replay it, and the staged settings and attachment are discarded.
+
+External tool changes replace only the caller's registration. Compose the
+registrations of attached connections under the shared tool policy. Retry
+and host streaming overrides update the run configuration; an extension's
+streaming flag only changes its delivery interest.
 
 Attach looks up only the live registry; a missing ID returns `not_found`.
 Refreshing an existing attachment keeps its single owning reference and
@@ -35,10 +46,12 @@ resume record, or invoke filesystem seams.
 
 Until durable resume is available, the event baseline counts durable records
 in the live writer, not bytes or records read from disk. On warm resume,
-working-directory overrides do not replace the live workspace context;
-manifest reconciliation belongs to workspace resolution. A model can be
-selected from the live provider registry; supplied provider rows are
-validated, but do not replace that registry or the credentials of in-flight
-work. Elevated permission modes require approval by the active permission
-host; without that support an explicit elevation returns a manual result.
+the current working directory (including an equivalent normalized path) is
+accepted. A differing override is rejected until the runtime can recompute
+the workspace's primary member and reconcile its dependent context as one
+operation (spec 28 §4). A model can be selected from the live provider
+registry; provider bindings are rejected rather than reporting credential
+rotation that the runtime cannot apply. Elevated permission modes require
+approval by the active permission host; without that support an explicit
+elevation returns a manual result.
 Pending-work flags are validated without continuing old work.

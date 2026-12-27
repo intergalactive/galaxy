@@ -1,12 +1,16 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.IO
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
@@ -41,87 +45,191 @@ internal shared class SessionResume {
         let nativeId = route.NativeId
         let local = route.LocalContext
         let context = route.WorkingDirectory.Cwd
-        let eventCount = route.Events.DurableEventCount()
         if plan.Trust { throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.") }
-        lock engine.SessionGate { engine.RequireResumeTargetLocked(session, connection, token) }
-
-        var result JsonElement
-        {
-            using let settings = await session.ManagedSettingsMutex.AcquireAsync(token).ConfigureAwait(false)
-            let narrowed = route.Tools.Policy.WarmResume(plan.Available, plan.Excluded)
-            let readInputs = SessionCreate.PlanToolInputs(engine, nativeId, plan.Options, narrowed.Policy, plan.External, route.Tools.Inputs)
+        ValidateWorkingDirectory(plan.RequestedCwd, context)
+        using let settings = await session.ManagedSettingsMutex.AcquireAsync(token).ConfigureAwait(false)
+        var target SessionAttachment? = nil
+        var isNew = false
+        var eventCount int64 = 0
+        var accepted = false
+        let reply = dispatch?.ResumeReply
+        let resumeEventId = if !plan.Disable && reply != nil { Guid.NewGuid().ToString("D") } else { nil }
+        try {
+            lock engine.SessionGate {
+                engine.RequireResumeTargetLocked(session, connection, token)
+                let (cursor, count) = route.Events.CaptureResumeBaseline()
+                let (attachment, added) = connection.StageResumeLocked(session, plan.Options, cursor, resumeEventId)
+                target = attachment
+                isNew = added
+                eventCount = count
+            }
             let model = engine.ResolveWarmResumeModel(session, plan.Options)
             let resumed = host.ResumeLiveSession(connection, session, plan.Options, token)
             if resumed != session || resumed.Route != route || resumed.NativeId != nativeId || resumed.LocalContext != local {
                 throw InvalidOperationException("active session handle changed")
             }
+            let previous = route.Tools.Configuration
+            let narrowed = previous.Policy.WarmResume(plan.Available, plan.Excluded)
+            let registrations = PlanRegistrations(session, connection, previous.ExternalByConnection, plan.External)
+            let external = UnionExternal(registrations)
+            let readInputs = SessionCreate.PlanToolInputs(engine, nativeId, plan.Options, narrowed.Policy, external, previous.Inputs)
             let inputs = readInputs()
             let identity = model.Identity
             let bound = if identity != nil && identity.Provider == nil {
                 route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
             } else { identity }
             let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), narrowed.Policy, route.AgentTree.Depth == 0)
+            let tools = SessionToolConfiguration(narrowed.Policy, inputs, surface, builtins, registrations)
             let applied bool? = if plan.Options.TryGetProperty("permissionMode", out _) {
                 host.AllowsResumePermissionMode(session, plan.Permission)
             } else { nil }
-            using let writer = await route.StateLock.AcquireWriteAsync("configure warm resume", token).ConfigureAwait(false)
-            if session.IsClosing || session.Route != route || session.AttachmentCloseClaimed {
-                throw InvalidOperationException("active session handle changed")
-            }
-            route.Tools.Configuration = SessionToolConfiguration(narrowed.Policy, inputs, surface, builtins)
-            session.ModelSelection = model
             let prior = route.Model.InitialSelection
-            route.Model.InitialSelection = EventModelSelection(model.Model, identity?.Provider?.Id,
+            let selection = EventModelSelection(model.Model, identity?.Provider?.Id,
                 prior?.ReasoningEffortModel, prior?.ReasoningEffortManaged, prior?.ContextTierManaged, nil,
                 plan.Effort ?? prior?.ReasoningEffort, plan.Summary ?? prior?.ReasoningSummary, plan.Verbosity ?? prior?.Verbosity,
                 if plan.Tier.ValueKind == JsonValueKind.Undefined { prior?.ContextTier ?? plan.Tier } else { plan.Tier })
-            if plan.Options.TryGetProperty("mode", out _) { route.Mode.Current = plan.Mode }
-            route.Settings.SkipCustomInstructions = SessionCreate.Flag(plan.Options, "skipCustomInstructions",
-                route.Settings.SkipCustomInstructions)
-            route.Settings.SkipEmbeddingRetrieval = SessionCreate.Flag(plan.Options, "skipEmbeddingRetrieval",
-                route.Settings.SkipEmbeddingRetrieval)
-            route.Permissions.TemporaryAllowAll = false
-            if let allowed = applied {
-                route.Permissions.Initial = if allowed { plan.Permission } else { InitialPermissionMode.Manual }
+            let prompt = route.PromptInputs.PrepareResume(plan.Options)
+            let (descriptor, result) = ResumeDescriptor(route, plan, tools, selection, prompt.Features, narrowed.DroppedAvailableTools, applied)
+            if !plan.Disable {
+                let builder = SessionResumeEventBuilder(SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()), eventCount)
+                let _ = builder.WithRuntimeInstanceId(engine.RuntimeInstanceId.ToString("D"))
+                if context != nil { let _ = builder.WithContext(WorkingDirectoryContextBuilder(context)) }
+                let emission = EventEmission(builder.EventType, builder.BuildRawData(), false, Id: resumeEventId) with {
+                    ResumeReplyConnection = if reply == nil { nil } else { connection.ConnectionId },
+                    JoinedActiveWork = session.TurnCancellation.HasActiveRun,
+                    ResumeSelection = selection
+                }
+                let _ = await route.Events.EmitAsync(id, emission, token).ConfigureAwait(false)
             }
-            let (descriptor, reply) = ResumeDescriptor(route, plan, narrowed.DroppedAvailableTools, applied)
-            route.Identity.Metadata = route.Identity.Metadata with { Descriptor = descriptor }
-            result = reply
+            if reply != nil {
+                await route.Events.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), engine.Clock, token).ConfigureAwait(false)
+                await session.EventDelivery.DrainForResumeAsync(token).ConfigureAwait(false)
+                if let pause = dispatch?.BeforeResumeReply { await pause(token).ConfigureAwait(false) }
+            }
+            using let writer = await route.StateLock.AcquireWriteAsync("configure warm resume", token).ConfigureAwait(false)
+            lock engine.SessionGate {
+                engine.RequireResumeCommitLocked(session, route, connection, token)
+                if session.EventDelivery.HasFailed || target?.IsAttached == false {
+                    throw InvalidOperationException("Session event delivery failed before the resume reply.")
+                }
+                if !Object.ReferenceEquals(route.Tools.Configuration, previous) {
+                    throw InvalidOperationException("Session tool registrations changed during warm resume; retry.")
+                }
+                if reply != nil {
+                    let frames = List[ReadOnlyMemory[uint8]]()
+                    target?.ResumeGate?.AppendTo(frames)
+                    if !reply(result, frames) { throw InvalidOperationException("Could not enqueue the resume reply.") }
+                    dispatch!!.ResumeReplyAccepted = true
+                }
+                route.Tools.Configuration = tools
+                session.ModelSelection = model
+                route.Model.InitialSelection = selection
+                if plan.Options.TryGetProperty("mode", out _) { route.Mode.Current = plan.Mode }
+                route.Settings.SkipCustomInstructions = SessionCreate.Flag(plan.Options, "skipCustomInstructions",
+                    route.Settings.SkipCustomInstructions)
+                route.Settings.SkipEmbeddingRetrieval = SessionCreate.Flag(plan.Options, "skipEmbeddingRetrieval",
+                    route.Settings.SkipEmbeddingRetrieval)
+                route.Permissions.TemporaryAllowAll = false
+                if let allowed = applied {
+                    route.Permissions.Initial = if allowed { plan.Permission } else { InitialPermissionMode.Manual }
+                }
+                let current = session.TurnLoop
+                let generationOverride = !connection.IsExtension && plan.Options.TryGetProperty("streaming", out _)
+                let streaming = if !generationOverride { current.Streaming } else {
+                    EventEmissionFields.BooleanOption(plan.Options, "streaming", current.Streaming)
+                }
+                if plan.RetryCodes != nil || generationOverride {
+                    session.TurnLoop = current with { ErrorCodesToRetry = plan.RetryCodes ?? current.ErrorCodesToRetry,
+                        Streaming = streaming }
+                    if generationOverride { route.Events.SetStreaming(streaming) }
+                }
+                route.PromptInputs.CommitResume(prompt)
+                route.Identity.Metadata = route.Identity.Metadata with { Descriptor = descriptor }
+                if target != nil {
+                    connection.CommitResumeLocked(target, plan.Options, plan.Features.Callbacks, reply != nil)
+                }
+                session.TouchActivityLocked()
+                accepted = true
+            }
+            return result
+        } finally {
+            if !accepted && target != nil { connection.AbortResume(target, isNew, resumeEventId) }
         }
-
-        var replay SessionEventEnvelope? = nil
-        if !plan.Disable {
-            let builder = SessionResumeEventBuilder(SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()), eventCount)
-            let _ = builder.WithRuntimeInstanceId(engine.RuntimeInstanceId.ToString("D"))
-            if context != nil { let _ = builder.WithContext(WorkingDirectoryContextBuilder(context)) }
-            let emission = EventEmission(builder.EventType, builder.BuildRawData(), false) with {
-                ResumeReplyConnection = if dispatch == nil { nil } else { connection.ConnectionId },
-                JoinedActiveWork = session.TurnCancellation.HasActiveRun
-            }
-            let record = await route.Events.EmitAsync(id, emission, CancellationToken.None).ConfigureAwait(false)
-            if dispatch != nil {
-                await route.Events.DrainAsync().ConfigureAwait(false)
-                await session.EventDelivery.DrainBeforeReplayAsync().ConfigureAwait(false)
-                replay = route.Events.ExternalizeLive(record)
-            }
-        }
-
-        lock engine.SessionGate {
-            engine.RequireResumeTargetLocked(session, connection, CancellationToken.None)
-            connection.AttachResumedSessionLocked(session, plan.Options, plan.Features.Callbacks, dispatch)
-            session.TouchActivityLocked()
-            if dispatch != nil && replay != nil && engine.Router.FindOutbound(SessionEventDelivery.Method) != nil {
-                dispatch.QueueAfterResponse(SessionEventDelivery.Encode(id, replay))
-            }
-        }
-        return result
     }
 
-    private func ResumeDescriptor(route LiveSession, plan WarmResumeOptions, dropped ImmutableArray[string],
+    private func ValidateWorkingDirectory(requested string?, current string?) {
+        if requested == nil { return }
+        let comparison = if OperatingSystem.IsWindows() { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
+        if current == nil || !String.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(requested)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(current)), comparison) {
+            throw SessionCreate.Invalid("Cannot change workingDirectory on warm resume.")
+        }
+    }
+
+    private func PlanRegistrations(session SessionScope, connection ConnectionScope,
+                                   prior ImmutableSortedDictionary[uint32, JsonElement]?, external JsonElement)
+                                   ImmutableSortedDictionary[uint32, JsonElement] {
+        let next = (prior ?? ImmutableSortedDictionary[uint32, JsonElement].Empty).ToBuilder()
+        lock session.Engine.SessionGate {
+            let active = HashSet[uint32]()
+            let _ = active.Add(0U)
+            for attached in session.Attachments.Snapshot() { let _ = active.Add(attached.ConnectionId) }
+            for entry in prior ?? ImmutableSortedDictionary[uint32, JsonElement].Empty {
+                if !active.Contains(entry.Key) { let _ = next.Remove(entry.Key) }
+            }
+        }
+        if external.ValueKind == JsonValueKind.Array {
+            let _ = next.Remove(connection.ConnectionId)
+            if external.GetArrayLength() != 0 {
+                let requested = HashSet[string](StringComparer.Ordinal)
+                for tool in SessionToolComposition.External(external) { let _ = requested.Add(tool.Name) }
+                for entry in next {
+                    for tool in SessionToolComposition.External(entry.Value) {
+                        if requested.Contains(tool.Name) {
+                            throw SessionCreate.Invalid("External tool '${tool.Name}' is already owned by another client.")
+                        }
+                    }
+                }
+                next[connection.ConnectionId] = external.Clone()
+            }
+        }
+        return next.ToImmutable()
+    }
+
+    internal func RemoveExternalLocked(session SessionScope, connectionId uint32) {
+        let route = session.Route
+        if route == nil || session.IsClosing { return }
+        let previous = route.Tools.Configuration
+        let registrations = previous.ExternalByConnection
+        let basis = previous.Inputs
+        if registrations == nil || !registrations.ContainsKey(connectionId) || basis == nil { return }
+        let remaining = registrations.Remove(connectionId)
+        let inputs = basis.WithExternalDefinitions(UnionExternal(remaining))
+        let identity = session.ModelSelection.Identity
+        let bound = if identity != nil && identity.Provider == nil {
+            route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
+        } else { identity }
+        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), previous.Policy, route.AgentTree.Depth == 0)
+        route.Tools.Configuration = SessionToolConfiguration(previous.Policy, inputs, surface, builtins, remaining)
+    }
+
+    private func UnionExternal(registrations ImmutableSortedDictionary[uint32, JsonElement]) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        writer.WriteStartArray()
+        for entry in registrations {
+            for definition in entry.Value.EnumerateArray() { definition.WriteTo(writer) }
+        }
+        writer.WriteEndArray()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+    }
+
+    private func ResumeDescriptor(route LiveSession, plan WarmResumeOptions, tools SessionToolConfiguration,
+                                  selection EventModelSelection, ambient SessionCreateFeatures, dropped ImmutableArray[string],
                                   applied bool?) (JsonElement, JsonElement) {
-        let ambient = route.PromptInputs.ApplyResume(plan.Options)
-        let contract = SessionCreatePlan.Describe(route, ambient.Ambient, ambient.Capabilities,
-            ambient.Callbacks.Contains("requestElicitation"))
+        let contract = SessionCreatePlan.DescribeConfiguration(route, ambient.Ambient, ambient.Capabilities,
+            ambient.Callbacks.Contains("requestElicitation"), tools, selection)
         if dropped.IsEmpty && applied == nil { return (contract, contract) }
         let result = JsonNode.Parse(contract.GetRawText())!!.AsObject()
         if !dropped.IsEmpty {
@@ -133,7 +241,7 @@ internal shared class SessionResume {
         if let succeeded = applied {
             let permission = JsonObject()
             permission["success"] = JsonValue.Create(succeeded)
-            permission["mode"] = JsonValue.Create(SessionCreate.PermissionName(route.Permissions.Initial))
+            permission["mode"] = JsonValue.Create(SessionCreate.PermissionName(if succeeded { plan.Permission } else { InitialPermissionMode.Manual }))
             result["permissionModeResult"] = permission
         }
         return (contract, JsonElement.Parse(result.ToJsonString()))
@@ -153,16 +261,18 @@ internal sealed class WarmResumeOptions(options JsonElement) {
     internal let Summary string? = SessionCreate.OptionalEnum(options, "reasoningSummary", []string{"none", "concise", "detailed"})
     internal let Verbosity string? = SessionCreate.OptionalEnum(options, "verbosity", []string{"low", "medium", "high"})
     internal let Tier JsonElement = SessionCreate.ContextTier(options)
-    internal let Trust bool = Validate(options)
+    internal let RetryCodes ImmutableArray[RetryStatusRange]? = TurnLoopConfig.ReadRetryCodes(options)
+    private let directoryOptions (string?, bool) = Validate(options)
+    internal prop RequestedCwd string? -> directoryOptions.Item1
+    internal prop Trust bool -> directoryOptions.Item2
 
     shared {
-        private func Validate(options JsonElement) bool {
-            let (_, trust) = SessionCreate.ReadWorkingDirectory(options)
+        private func Validate(options JsonElement) (string?, bool) {
+            let directory = SessionCreate.ReadWorkingDirectory(options)
             let _ = SessionCreate.Flag(options, "continuePendingWork")
             let _ = SessionCreate.Flag(options, "continueInterruptedRun")
             let _ = SessionCreate.Flag(options, "isExperimentalMode")
             let _ = SessionCreate.InfiniteSessions(options)
-            let _ = TurnLoopConfig.ReadRetryCodes(options)
             let _ = FeatureFlagResolver.ReadOverrides(options, "featureFlags")
             let _ = SessionProviderOptions.Read(options)
             let _ = SessionCreate.Names(options, "requestedTools")
@@ -170,7 +280,7 @@ internal sealed class WarmResumeOptions(options JsonElement) {
             SessionCreate.ValidateAgents(options, "excludedBuiltinAgents")
             SessionCreate.ValidateAgents(options, "includedBuiltinAgents")
             SessionCreate.ValidateOptions(options)
-            return trust
+            return directory
         }
     }
 }

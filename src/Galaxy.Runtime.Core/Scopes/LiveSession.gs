@@ -75,7 +75,8 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
 internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
 
 internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs SessionToolInputs? = nil,
-                                             Surface SessionToolSurface? = nil, Builtins SessionBuiltinTools? = nil)
+                                             Surface SessionToolSurface? = nil, Builtins SessionBuiltinTools? = nil,
+                                             ExternalByConnection ImmutableSortedDictionary[uint32, JsonElement]? = nil)
 
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
@@ -128,10 +129,10 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
     }
 }
 
-internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
+internal sealed class SessionQueueAndTurnState(session SessionScope, cancellation SessionTurnCancellation,
                                               driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer,
                                               admission SessionSendAdmission) {
-    internal let Config TurnLoopConfig = config
+    internal prop Config TurnLoopConfig -> session.TurnLoop
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
     internal let Queue SessionQueue = queue
@@ -270,7 +271,7 @@ internal sealed class LiveSession : IDisposable {
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
             () -> Mode.Current, engine.Clock)
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact)
-        QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
+        QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
                 PromptInputs.Capture, flags: session.FeatureFlags), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)

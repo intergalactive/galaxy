@@ -1,4 +1,4 @@
-# ADR-0154: Render replay replies through wire-specific leaves
+# ADR-0159: Render replay replies through wire-specific leaves
 
 - **Status:** Accepted
 - **Date:** 2026-12-27

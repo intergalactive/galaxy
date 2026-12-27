@@ -809,6 +809,18 @@
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
   },
+  "S18-001": {
+    "sliceId": "P03.62",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.TurnLoopDriverTests",
+    "testMethod": "BatchPreparesAllMessagesAndSystemSnapshotBeforeRequest"
+  },
+  "S18-002": {
+    "sliceId": "P03.62",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.TurnLoopDriverTests",
+    "testMethod": "BatchPreparesAllMessagesAndSystemSnapshotBeforeRequest"
+  },
   "S18-007": {
     "sliceId": "P03.61",
     "testAssembly": "Galaxy.Base.Tests",

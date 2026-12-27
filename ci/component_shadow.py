@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from classify_changes import (
-    DEFAULT_PR_RIDS, OS_NAME, PLATFORM_SOURCE, classify, decode_diff, lightweight,
+    DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, lightweight,
     matching, pr_labels, select_rids,
 )
 from checkpoint_p02 import RIDS
@@ -48,6 +48,25 @@ PROMPT_HOST_API = (
 PROMPT_RID_REASON = "reviewed-prompt-rids"
 BROAD_CANDIDATE = "shadow-broad"
 PRODUCT_ROOTS = {"src", "test", "strings", "schema", "schemas", "conformance"}
+BROAD_PLATFORM_PATH = re.compile(
+    r"(?:^|[/._-])(?:native|windows|linux|macos|osx|win32|darwin|freebsd|android|"
+    r"x64|x86|arm64|musl|glibc|libc)(?=$|[/._-])", re.I)
+BROAD_TEST_GATE = (r"TestOs[[:space:]]*\.|os-gated:|"
+                   r"(^|[^[:alnum:]_])(OsFact|OsTheory|SupportedOSPlatform|UnsupportedOSPlatform)([^[:alnum:]_]|$)")
+BROAD_PLATFORM_HUNK = re.compile(
+    rb"(?<![a-zA-Z0-9])(?:windows|linux|macos|osx|win32|darwin|freebsd|android|"
+    rb"x64|x86|arm64|musl|glibc|libc)(?![a-zA-Z0-9])"
+    rb"|(?<![a-zA-Z0-9_])(?:RuntimeInformation|OperatingSystem|OSPlatform|OSVersion|OSDescription|"
+    rb"OSArchitecture|ProcessArchitecture|RuntimeIdentifier|Is64BitOperatingSystem|Is64BitProcess|"
+    rb"DllImport|LibraryImport|NativeLibrary|SupportedOSPlatform|UnsupportedOSPlatform|"
+    rb"DirectorySeparatorChar|AltDirectorySeparatorChar|PathSeparator|VolumeSeparatorChar|"
+    rb"NewLine|AppendLine|GetFolderPath|UnixFileMode|GetUnixFileMode|SetUnixFileMode|chmod|chown|umask|"
+    rb"FileSecurity|DirectorySecurity|FileSystemAccessRule|GetAccessControl|SetAccessControl|"
+    rb"SafeFileHandle|SafeProcessHandle|ProcessStartInfo|Process\s*\.\s*Start|CreateProcess|posix_spawn|execve|"
+    rb"Socket|SocketAddress|SocketException|UnixDomainSocketEndPoint|SslStream|TestOs|OsFact|OsTheory)"
+    rb"(?![a-zA-Z0-9_])|os-gated:|System\s*\.\s*Net\s*\.\s*(?:Sockets|Security)\b",
+    re.I,
+)
 PROMPT_COVERAGE = "conformance/coverage/P03.49.json"
 PROMPT_SPEC_TABLE = "conformance/spec-tables/P03.49.json"
 PROMPT_TEST_PREFIXES = ("xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests.",
@@ -201,6 +220,35 @@ def platform_risk(workspace, merge_base, head, paths, *extra_patterns):
     return result.returncode == 0
 
 
+def broad_platform_risk(workspace, merge_base, head, paths):
+    patch = git(workspace, "--literal-pathspecs", "diff", "--no-renames", "--no-ext-diff", "--no-textconv",
+                "--no-color", "--unified=0", merge_base, head, "--", *paths)
+    if b"\0" in patch:
+        return True
+    in_hunk = False
+    for line in patch.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            in_hunk = False
+        elif line.startswith(b"@@ "):
+            in_hunk = True
+        elif in_hunk:
+            if line.startswith((b"+", b"-")) and BROAD_PLATFORM_HUNK.search(line[1:]):
+                return True
+        elif (line.startswith((b"old mode ", b"new mode ", b"Binary files ", b"GIT binary patch"))
+              or line.startswith((b"index ", b"new file mode ", b"deleted file mode "))
+              and line.endswith((b" 100755", b" 120000", b" 160000"))):
+            return True
+    # A hunk in a test body may leave its OS gate on an unchanged line.
+    tests = [path for path in paths if path.startswith("test/")]
+    if not tests:
+        return False
+    result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-qaE",
+                             BROAD_TEST_GATE, merge_base, head, "--", *tests], timeout=15)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
+
+
 def load_prompt_coverage(workspace, revision):
     def unique_object(pairs):
         result = dict(pairs)
@@ -312,7 +360,9 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
             reason = "non-product-input"
         elif unowned:
             reason = "unknown-or-ambiguous-owner"
-        elif any(OS_NAME.search(path) or "native" in path.lower().split("/") for path in inputs) or platform_source(inputs):
+        elif any(BROAD_PLATFORM_PATH.search(path) for path in inputs):
+            reason = "platform-path"
+        elif platform_source(inputs):
             reason = "platform-or-full-rid"
         else:
             requested = set(DEFAULT_PR_RIDS) | {rid for rid in RIDS if f"ci:{rid}" in labels}
@@ -443,9 +493,10 @@ def plan(workspace, base, head, checkout, event, labels):
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
         mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
         detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
+        detect_broad_platform = lambda risky: broad_platform_risk(workspace, merge_base, head, risky)
         prompt_safe = lambda inputs: prompt_inputs_safe(workspace, merge_base, head, inputs)
         selected = candidate(graph, mapping, paths, labels, detect_platform, prompt_safe=prompt_safe)
-        broad = candidate(graph, mapping, paths, labels, detect_platform, broad_full=full_globs)
+        broad = candidate(graph, mapping, paths, labels, detect_broad_platform, broad_full=full_globs)
         identity["candidates"][BROAD_CANDIDATE].update(broad)
         result = {**identity, **selected}
         if "ci:full" in labels:
@@ -453,7 +504,7 @@ def plan(workspace, base, head, checkout, event, labels):
             result["existing_without_full_label"] = existing_coverage(paths, normal_labels, detect_platform)
             result["without_full_label"] = candidate(graph, mapping, paths, normal_labels, detect_platform,
                                                     prompt_safe=prompt_safe)
-            broad = candidate(graph, mapping, paths, normal_labels, detect_platform, broad_full=full_globs)
+            broad = candidate(graph, mapping, paths, normal_labels, detect_broad_platform, broad_full=full_globs)
             identity["candidates"][BROAD_CANDIDATE]["without_full_label"] = broad
             if result["without_full_label"]["reason"] == PROMPT_RID_REASON:
                 result["would_skip_without_full_label"] = prompt_omissions(result["existing_without_full_label"],

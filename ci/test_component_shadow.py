@@ -14,7 +14,7 @@ from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIE
                                       compare, recent_evidence, summarize)
 from component_shadow import (BROAD_CANDIDATE, GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, PROMPT_COVERAGE,
                               PROMPT_RID_REASON, PROMPT_SPEC_TABLE, RID_DEFINITION, ROOT,
-                              candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
+                              broad_platform_risk, candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
                               graph_changed, main, plan, platform_risk, prompt_inputs_safe, prompt_omissions,
                               recorded_imports)
 
@@ -146,6 +146,7 @@ class SelectionTests(unittest.TestCase):
         for paths, risk, reason in (
             ([path], True, "platform-or-full-rid"),
             (["src/Galaxy.Runtime.Core/Hosting/Portable.gs"], False, "full-input"),
+            (["src/Galaxy.Runtime.Core/Agent/Linux/Portable.gs"], False, "platform-path"),
             (["src/Unknown/Portable.gs"], False, "unknown-or-ambiguous-owner"),
             ([path, "ci/checkpoint_p02.py"], False, "full-owner:ci"),
             (["tools/NotYetInGraph/Portable.gs"], False, "full-owner:tooling"),
@@ -156,6 +157,42 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(list(RIDS), result["rids"])
                 if reason.startswith("full-owner:"):
                     self.assertEqual(reason, self.select(paths)["reason"])
+        self.assertEqual(BROAD_CANDIDATE, select(["src/Galaxy.Runtime.Core/Agent/TestOsLinuxParser.gs"])["reason"])
+
+    def test_broad_guard_checks_hunks_and_preserves_existing_os_test_gates(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            product = root / "src/Portable.gs"
+            test = root / "test/PortableTests.gs"
+            product.parent.mkdir()
+            test.parent.mkdir()
+            portable = 'let path = Path.Combine(root, "input")\n'
+            risky = "let isWindows = OperatingSystem.IsWindows()\n"
+            product.write_text(risky + portable)
+            test.write_text('@Fact\npublic func Portable() { Assert.Equal(1, 2) }\n')
+            base = fixture_commit(root)
+            product.write_text(risky + portable.replace('"input"', '"new-input"') + "File.ReadAllText(path)\n")
+            test.write_text(test.read_text().replace("1, 2", "1, 1"))
+            neutral = fixture_commit(root)
+            paths = ["src/Portable.gs", "test/PortableTests.gs"]
+            self.assertFalse(broad_platform_risk(root, base, neutral, paths))
+            self.assertTrue(platform_risk(root, base, neutral, paths))
+
+            for api in ("Path.DirectorySeparatorChar", "File.SetUnixFileMode(path, mode)",
+                        "Process.Start(info)", "Socket()", "@DllImport(\"lib\")"):
+                with self.subTest(api=api):
+                    product.write_text(risky + portable + api + "\n")
+                    self.assertTrue(broad_platform_risk(root, neutral, fixture_commit(root), paths))
+            product.write_text(portable)
+            self.assertTrue(broad_platform_risk(root, neutral, fixture_commit(root), paths))
+
+            test.write_text('@OsFact(TestOs.Linux, "permission semantics")\n'
+                            'public func Gated() { Assert.Equal(1, 2) }\n')
+            gated = fixture_commit(root)
+            test.write_text(test.read_text().replace("1, 2", "1, 1"))
+            self.assertTrue(broad_platform_risk(root, gated, fixture_commit(root), ["test/PortableTests.gs"]))
 
     def test_missing_git_identity_is_explicit(self):
         with patch("component_shadow.git", side_effect=subprocess.CalledProcessError(1, "git merge-base")):

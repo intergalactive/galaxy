@@ -79,6 +79,16 @@ policy digest covers its rules, ownership and full-risk globs, not the
 graph snapshot or enforced reduced list; the artifact retains the
 existing digest that includes the checked-in graph.
 
+Only the broad candidate scans added and removed lines instead of whole
+product blobs. It treats standalone platform path tokens as risky, not
+identifier substrings, and leaves neutral managed I/O such as
+`Path.Combine`, `File.ReadAllText`, and `MemoryStream` alone. OS/runtime
+checks, path separators, permissions, process launch, sockets and native
+interop still force full coverage, as do binary and file-mode changes.
+An edited test file with an existing OS gate stays full even if the
+annotation is outside the hunk. This is a lexical heuristic, not a proof
+of platform neutrality; full runs still execute on every required RID.
+
 In the collector, use `rid_candidates.shadow-broad.<digest>.per_directory`
 for directory-level RID promotion. These counts track distinct PRs and
 failures only on omitted RIDs, not on cut suites or publish forms of

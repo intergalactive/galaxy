@@ -1,6 +1,5 @@
 package Galaxy.Runtime.Core.Events
 
-import Galaxy.Base.Replay
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
 import System
@@ -167,7 +166,7 @@ internal class ModelConversation {
             return ToolPairRepair(if unchanged { history } else { repaired.ToImmutable() }, synthetic, moved, dropped)
         }
 
-        private func HasContent(content MessageContent?) bool -> switch content {
+        internal func HasContent(content MessageContent?) bool -> switch content {
             case nil: false
             case NullContent: false
             case text is TextContent: text.Value != ""
@@ -201,8 +200,7 @@ internal class ModelConversation {
         }
 
         internal func Write(writer Utf8JsonWriter, state ConversationProjection,
-                            requestOnly IReadOnlyList[CanonicalMessage]? = nil, options HistoryPreparationOptions? = nil,
-                            images RequestImageOrigins? = nil) {
+                            requestOnly IReadOnlyList[CanonicalMessage]? = nil, options HistoryPreparationOptions? = nil) {
             var history = state.ChatMessages
             if requestOnly != nil {
                 history = history.AddRange(requestOnly.Select(message -> message with { Durability = MessageDurability.RequestOnly }))
@@ -210,7 +208,7 @@ internal class ModelConversation {
             let prefix = state.SystemContextMessages.OrderBy(entry -> if entry.Key.Role == MessageRole.System { 0 } else { 1 })
                 .ThenBy(entry -> entry.Key.Name, StringComparer.Ordinal)
             if options != nil {
-                HistoryPreparation.WriteMessages(writer, history.InsertRange(0, prefix.Select(slot -> slot.Value.Message)), options, images)
+                HistoryPreparation.WriteMessages(writer, history.InsertRange(0, prefix.Select(slot -> slot.Value.Message)), options)
                 return
             }
             writer.WriteStartArray()

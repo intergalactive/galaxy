@@ -13,16 +13,20 @@ import sys
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from classify_changes import DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, lightweight, pr_labels, select_rids
+from classify_changes import (
+    DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, git_platform_source, lightweight,
+    matching, pr_labels, select_rids,
+)
 from checkpoint_p02 import RIDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RID_DEFINITION = "ci/checkpoint_p02.py"
 PROJECT_GRAPH = "ci/project-graph.json"
+RID_MAP_PATH = "ci/rid-change-map.json"
 GRAPH_VERSION = 2
 GRAPH_FIX = "MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate"
-POLICY = ("ci/component-map.json", "ci/rid-change-map.json", PROJECT_GRAPH, RID_DEFINITION,
+POLICY = ("ci/component-map.json", RID_MAP_PATH, PROJECT_GRAPH, RID_DEFINITION,
           "ci/classify_changes.py", "ci/component_shadow.py")
 SHA = re.compile(r"[0-9a-f]{40}")
 FORMS = ["aot", "r2r"]
@@ -42,6 +46,31 @@ PROMPT_HOST_API = (
     r"([^[:alnum:]_]|$)"
 )
 PROMPT_RID_REASON = "reviewed-prompt-rids"
+BROAD_CANDIDATE = "shadow-broad"
+PRODUCT_ROOTS = {"src", "test", "strings", "schema", "schemas", "conformance"}
+BROAD_PLATFORM_PATH = re.compile(
+    r"(?:^|[/._-])(?:native|windows|linux|macos|osx|win32|darwin|freebsd|android|"
+    r"x64|x86|arm64|musl|glibc|libc)(?=$|[/._-])", re.I)
+BROAD_TEST_GATE = (
+    r"os-gated:|(^|[^[:alnum:]_])(OsFact|OsTheory|SupportedOSPlatform|UnsupportedOSPlatform|"
+    r"TestOs|OperatingSystem|RuntimeInformation|IsOSPlatform|OSPlatform|OSVersion)([^[:alnum:]_]|$)"
+)
+BROAD_PLATFORM_HUNK = re.compile(
+    rb"(?<![a-zA-Z0-9])(?:windows|linux|macos|osx|win32|darwin|freebsd|android|"
+    rb"x64|x86|arm64|musl|glibc|libc)(?![a-zA-Z0-9])"
+    rb"|(?<![a-zA-Z0-9_])(?:RuntimeInformation|OperatingSystem|OSPlatform|OSVersion|OSDescription|"
+    rb"OSArchitecture|ProcessArchitecture|RuntimeIdentifier|Is64BitOperatingSystem|Is64BitProcess|"
+    rb"DllImport|LibraryImport|NativeLibrary|SupportedOSPlatform|UnsupportedOSPlatform|"
+    rb"DirectorySeparatorChar|AltDirectorySeparatorChar|PathSeparator|VolumeSeparatorChar|"
+    rb"NewLine|AppendLine|GetFolderPath|UnixFileMode|GetUnixFileMode|SetUnixFileMode|chmod|chown|umask|"
+    rb"FileSecurity|DirectorySecurity|FileSystemAccessRule|GetAccessControl|SetAccessControl|"
+    rb"CreateSymbolicLink|ResolveLinkTarget|LinkTarget|CreateHardLink|ReparsePoint|"
+    rb"symlink|symlinkat|readlink|readlinkat|lstat|"
+    rb"SafeFileHandle|SafeProcessHandle|ProcessStartInfo|Process\s*\.\s*Start|CreateProcess|posix_spawn|execve|"
+    rb"Socket|SocketAddress|SocketException|UnixDomainSocketEndPoint|SslStream|TestOs|OsFact|OsTheory)"
+    rb"(?![a-zA-Z0-9_])|os-gated:|System\s*\.\s*Net\s*\.\s*(?:Sockets|Security)\b",
+    re.I,
+)
 PROMPT_COVERAGE = "conformance/coverage/P03.49.json"
 PROMPT_SPEC_TABLE = "conformance/spec-tables/P03.49.json"
 PROMPT_TEST_PREFIXES = ("xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests.",
@@ -195,6 +224,35 @@ def platform_risk(workspace, merge_base, head, paths, *extra_patterns):
     return result.returncode == 0
 
 
+def broad_platform_risk(workspace, merge_base, head, paths):
+    patch = git(workspace, "--literal-pathspecs", "diff", "--no-renames", "--no-ext-diff", "--no-textconv",
+                "--no-color", "--unified=0", merge_base, head, "--", *paths)
+    if b"\0" in patch:
+        return True
+    in_hunk = False
+    for line in patch.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            in_hunk = False
+        elif line.startswith(b"@@ "):
+            in_hunk = True
+        elif in_hunk:
+            if line.startswith((b"+", b"-")) and BROAD_PLATFORM_HUNK.search(line[1:]):
+                return True
+        elif (line.startswith((b"old mode ", b"new mode ", b"Binary files ", b"GIT binary patch"))
+              or line.startswith((b"index ", b"new file mode ", b"deleted file mode "))
+              and line.endswith((b" 100755", b" 120000", b" 160000"))):
+            return True
+    # A hunk in a test body may leave its OS gate on an unchanged line.
+    tests = [path for path in paths if path.startswith("test/")]
+    if not tests:
+        return False
+    result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-qaE",
+                             BROAD_TEST_GATE, merge_base, head, "--", *tests], timeout=15)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
+
+
 def load_prompt_coverage(workspace, revision):
     def unique_object(pairs):
         result = dict(pairs)
@@ -251,7 +309,16 @@ def prompt_inputs_safe(workspace, merge_base, head, paths):
     return True
 
 
-def candidate(graph, policy, paths, labels, platform_source, event="pull_request", *, prompt_safe=None):
+def product_directory(path):
+    parts = path.split("/")
+    if parts[0] not in PRODUCT_ROOTS or len(parts) < 2:
+        return None
+    depth = 3 if parts[0] in {"src", "test"} else 2
+    return "/".join(parts[:depth]) if len(parts) > depth else "/".join(parts[:-1])
+
+
+def candidate(graph, policy, paths, labels, platform_source, event="pull_request", *, prompt_safe=None,
+              broad_full=None):
     direct = graph["projects"]
     suites = set(graph["suites"])
     by_directory = defaultdict(list)
@@ -271,9 +338,10 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
     reason = "reviewed-pilot"
     unowned = False
     _, publish, wire = classify(paths)
-    for path in paths:
-        if lightweight(path):
-            continue
+    inputs = [path for path in paths if not lightweight(path)]
+    full_owners = {owner for path in inputs for pattern, owner in policy.get("full-owners", {}).items()
+                   if fnmatchcase(path, pattern)}
+    for path in inputs:
         directory = max((name for name in by_directory if path.startswith(name + "/")), key=len, default="")
         physical = by_directory.get(directory, [])
         explicit = {directories[item] for pattern, owners in policy["owners"].items()
@@ -286,7 +354,25 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
         reason = "empty-diff"
     elif "ci:full" in labels:
         reason = "full-label"
-    elif all(lightweight(path) for path in paths):
+    elif full_owners:
+        reason = "full-owner:" + ",".join(sorted(full_owners))
+    elif broad_full is not None:
+        if (any(matching(path, broad_full, recursive=True) or is_graph_input(path) for path in paths)
+                or not set(paths).isdisjoint(graph.get("imports", ()))):
+            reason = "full-input"
+        elif not inputs or any(not product_directory(path) for path in inputs):
+            reason = "non-product-input"
+        elif unowned:
+            reason = "unknown-or-ambiguous-owner"
+        elif any(BROAD_PLATFORM_PATH.search(path) for path in inputs):
+            reason = "platform-path"
+        elif platform_source(inputs):
+            reason = "platform-or-full-rid"
+        else:
+            requested = set(DEFAULT_PR_RIDS) | {rid for rid in RIDS if f"ci:{rid}" in labels}
+            rids = tuple(rid for rid in RIDS if rid in requested)
+            reason = BROAD_CANDIDATE
+    elif not inputs:
         rids = select_rids(paths, labels)
         reason = "requested-rids" if rids else "known-docs"
     elif unowned:
@@ -306,7 +392,7 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
     else:
         reason = "unreviewed-input"
 
-    if reason in ("reviewed-pilot", "requested-rids", PROMPT_RID_REASON):
+    if reason in ("reviewed-pilot", "requested-rids", PROMPT_RID_REASON, BROAD_CANDIDATE):
         affected = closure(reverse, impacted)
         tests = suites if reason == PROMPT_RID_REASON else (affected & suites) | mandatory
         needed = closure(direct, affected | tests)
@@ -385,32 +471,59 @@ def plan(workspace, base, head, checkout, event, labels):
                 not isinstance(suite, str) for suite in graph["suites"]):
             raise ValueError("Invalid graph catalog")
         projects, suites = graph["projects"], graph["suites"]
+        mapping = json.loads((ROOT / "ci/component-map.json").read_text())
+        full_globs = json.loads((ROOT / RID_MAP_PATH).read_text())["full"]
+        broad_policy = {key: mapping[key] for key in ("owners", "full-owners", "mandatory")}
+        # The graph has its own identity in the existing policy digest. A graph
+        # refresh or an enforced reduced-list promotion does not restart this RID cohort.
+        broad_digest = sha256(json.dumps([BROAD_CANDIDATE, broad_policy, full_globs,
+                                         *(sha256((ROOT / path).read_bytes()).hexdigest()
+                                           for path in POLICY if path not in (
+                                               PROJECT_GRAPH, "ci/component-map.json", RID_MAP_PATH))],
+                                         sort_keys=True).encode()).hexdigest()
+        identity["candidates"] = {
+            BROAD_CANDIDATE: {"policy": broad_digest,
+                              **full("stale-graph" if event == "pull_request" else "non-pr",
+                                     projects, suites, event=event)},
+        }
         if not graph_current(ROOT, graph):
             return {**identity, **full("stale-graph", projects, suites, event=event)}
-        mapping = json.loads((ROOT / "ci/component-map.json").read_text())
         if event != "pull_request":
             return {**identity, **full("non-pr", projects, suites, event=event)}
         diff = git(workspace, "diff", "--name-only", "-z", "--no-renames", merge_base, head, "--")
         paths = decode_diff(diff) if diff else []
+        identity["product_directories"] = sorted({directory for path in paths if not lightweight(path)
+                                                  if (directory := product_directory(path))})
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
         mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
         detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
+        deployed_platform = lambda risky: git_platform_source(merge_base, head, risky, cwd=workspace)
+        detect_broad_platform = lambda risky: broad_platform_risk(workspace, merge_base, head, risky)
         prompt_safe = lambda inputs: prompt_inputs_safe(workspace, merge_base, head, inputs)
         selected = candidate(graph, mapping, paths, labels, detect_platform, prompt_safe=prompt_safe)
+        broad = candidate(graph, mapping, paths, labels, detect_broad_platform, broad_full=full_globs)
+        identity["candidates"][BROAD_CANDIDATE].update(broad)
         result = {**identity, **selected}
         if "ci:full" in labels:
             normal_labels = set(labels) - {"ci:full"}
-            result["existing_without_full_label"] = existing_coverage(paths, normal_labels, detect_platform)
+            result["existing_without_full_label"] = existing_coverage(paths, normal_labels, deployed_platform)
             result["without_full_label"] = candidate(graph, mapping, paths, normal_labels, detect_platform,
                                                     prompt_safe=prompt_safe)
+            broad = candidate(graph, mapping, paths, normal_labels, detect_broad_platform, broad_full=full_globs)
+            identity["candidates"][BROAD_CANDIDATE]["without_full_label"] = broad
             if result["without_full_label"]["reason"] == PROMPT_RID_REASON:
                 result["would_skip_without_full_label"] = prompt_omissions(result["existing_without_full_label"],
                                                                         result["without_full_label"])
         elif selected["reason"] == PROMPT_RID_REASON:
-            result["would_skip"] = prompt_omissions(existing_coverage(paths, labels, detect_platform), selected)
+            result["would_skip"] = prompt_omissions(existing_coverage(paths, labels, deployed_platform), selected)
         return result
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Component shadow could not classify: {error}", file=sys.stderr)
+        if BROAD_CANDIDATE in identity.get("candidates", {}):
+            broad = identity["candidates"][BROAD_CANDIDATE]
+            identity["candidates"][BROAD_CANDIDATE] = {
+                "policy": broad["policy"], **full("invalid-or-unavailable-policy", projects, suites, event=event),
+            }
         return {**identity, **full("invalid-or-unavailable-policy", projects, suites, event=event)}
 
 

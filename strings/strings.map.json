@@ -491,12 +491,6 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "FinalizedMissingToolIdFailsBeforeAppendOrDispatch"
   },
-  "S06-001": {
-    "sliceId": "P03.128",
-    "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
-    "testMethod": "RelocatedImagesRoundTripThroughProviderRecording"
-  },
   "S06-003": {
     "sliceId": "P08.51",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -664,12 +658,6 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LoginHasThreeLinesAndOpaqueSlotValues"
-  },
-  "S16-001": {
-    "sliceId": "P03.60",
-    "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
-    "testMethod": "RelocatedImagesRoundTripThroughProviderRecording"
   },
   "S16-005": {
     "sliceId": "P02.19",

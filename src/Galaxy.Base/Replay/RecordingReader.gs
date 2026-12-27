@@ -106,7 +106,7 @@ internal shared class RecordingReader {
                 if origin.ResultIndex >= resultIds.Count {
                     throw Invalid(item, "'relocatedImage.resultIndex' has no source in the preceding tool group")
                 }
-                let order = sourceOrder ?? ToolResultPositions.InCallOrder(callIds, resultIds)
+                let order = sourceOrder ?? OrderSourceResults(callIds, resultIds)
                 sourceOrder = order
                 guard let count = imageCounts[order[origin.ResultIndex]] else {
                     throw Invalid(item, "'relocatedImage' source result is missing 'sourceImageCount'")
@@ -126,6 +126,34 @@ internal shared class RecordingReader {
             messages.Add(message)
         }
         return messages.MoveToImmutable()
+    }
+
+    // This order is only for provenance. Format-1 tool text keeps its legacy ordering.
+    private func OrderSourceResults(calls List[string], results List[string]) []int32 {
+        let ranks = Dictionary[string, Queue[int32]](StringComparer.Ordinal)
+        for i in 0 ... calls.Count {
+            let id = calls[i]
+            let queue = if ranks.TryGetValue(id, out let existing) { existing } else {
+                let added = Queue[int32]()
+                ranks.Add(id, added)
+                added
+            }
+            queue.Enqueue(i)
+        }
+        let sorted = List[(int32, int32)](results.Count)
+        for i in 0 ... results.Count {
+            let rank = if ranks.TryGetValue(results[i], out let queue) && queue.TryDequeue(out let next) {
+                next
+            } else { int32.MaxValue }
+            sorted.Add((rank, i))
+        }
+        sorted.Sort((a, b) -> {
+            let difference = a.Item1.CompareTo(b.Item1)
+            return if difference != 0 { difference } else { a.Item2.CompareTo(b.Item2) }
+        })
+        let positions = [results.Count]int32
+        for i in 0 ... sorted.Count { positions[i] = sorted[i].Item2 }
+        return positions
     }
 
     private func ReadMessage(node YamlNode) RecordedMessage {

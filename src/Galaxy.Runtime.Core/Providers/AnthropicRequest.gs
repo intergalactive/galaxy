@@ -22,15 +22,32 @@ internal shared class AnthropicRequest {
         "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
 
-    internal func ValidateHistory(request JsonElement, options ProviderWireOptions) {
+    internal func PrepareHistoryValidation(request JsonElement, options ProviderWireOptions)
+        Action[IReadOnlyList[CanonicalMessage]]? {
         let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
-        if AnthropicThinkingRequest.Resolve(request, options, maximum).Type != "enabled" { return }
+        if AnthropicThinkingRequest.Resolve(request, options, maximum).Type != "enabled" { return nil }
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
-            let turns = ConvertTurns(messages, options.ToolResultDocumentTypes)
-            PreserveSignedToolChunks(turns)
-            if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
+            ValidateUnrepairedHistory(messages, options.ToolResultDocumentTypes)
         }
+        return history -> {
+            let unrepaired = Build(writer -> {
+                writer.WriteStartArray()
+                for message in history {
+                    if !message.Synthetic && !message.CrossedUserBoundary {
+                        CanonicalMessageJson.Write(writer, message, modelVisible: true)
+                    }
+                }
+                writer.WriteEndArray()
+            })
+            ValidateUnrepairedHistory(unrepaired, options.ToolResultDocumentTypes)
+        }
+    }
+
+    private func ValidateUnrepairedHistory(messages JsonElement, documents IReadOnlySet[string]?) {
+        let turns = ConvertTurns(messages, documents)
+        PreserveSignedToolChunks(turns)
+        if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
     }
 
     internal func ThinkingBetas(request JsonElement, options ProviderWireOptions) IReadOnlyList[string] {
@@ -125,6 +142,8 @@ internal shared class AnthropicRequest {
         let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
         let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
         for candidate in candidates {
+            if manualThinking { ValidateSignedToolReplay(candidate) }
+            if candidate.Blocks.Count == 0 { continue }
             if candidate.Role == MessageRole.System {
                 if candidate.LeadingInstruction || !inlineSystem { system.AddRange(candidate.Blocks) }
                 else { turns.Add(candidate) }
@@ -141,6 +160,8 @@ internal shared class AnthropicRequest {
             index--
             let turn = turns[index]
             if turn.Role != MessageRole.Assistant { continue }
+            if turn.RebuiltSignedToolTurn { return false }
+            if turn.Blocks.Count == 0 { continue }
             if ProjectionField.Text(turn.Blocks[0], "type") is ("thinking" or "redacted_thinking") { return false }
             for block in turn.Blocks {
                 if ProjectionField.Text(block, "type") == "tool_use" { return true }
@@ -216,18 +237,23 @@ internal shared class AnthropicRequest {
             if role is not (MessageRole.User or MessageRole.Assistant or MessageRole.Tool) { continue }
             if role == MessageRole.Tool {
                 if let id = ProjectionField.Text(message, "tool_call_id") {
-                    candidates.Add(AnthropicTurn(MessageRole.User, List[JsonElement]{ToolResult(id, content, documents)}, true))
+                    candidates.Add(AnthropicTurn(MessageRole.User, List[JsonElement]{ToolResult(id, content, documents)}, true,
+                        ToolPairs: List[ToolPairKey]{ToolPairKey(id, ToolRecords.ReadCaller(message)?.CallerId)}))
                     leading = false
                 }
             } else {
                 let parts = ContentBlocks(content, role, documents)
-                let (blocks, unsigned) = if role == MessageRole.Assistant { AnthropicAssistant.Blocks(message, parts) }
-                                         else { (parts, nil) }
-                if blocks.Count != 0 {
+                let toolPairs = List[ToolPairKey]()
+                let (blocks, unsigned, rebuiltSignedToolTurn) = if role == MessageRole.Assistant {
+                    AnthropicAssistant.Blocks(message, parts, toolPairs)
+                } else { (parts, nil, false) }
+                if blocks.Count != 0 || rebuiltSignedToolTurn {
                     let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
                     candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction, UnsignedBlocks: unsigned,
+                        RebuiltSignedToolTurn: rebuiltSignedToolTurn,
+                        ToolPairs: toolPairs,
                         ApiCallId: ProjectionField.Text(message, "apiCallId"), ProviderId: ProjectionField.Text(message, "providerId")))
-                    leading = false
+                    if blocks.Count != 0 { leading = false }
                 }
             }
         }
@@ -281,7 +307,7 @@ internal shared class AnthropicRequest {
     private func CanKeepInstructions(candidates List[AnthropicTurn]) bool {
         var previous string? = nil
         for candidate in candidates {
-            if candidate.LeadingInstruction { continue }
+            if candidate.LeadingInstruction || candidate.Blocks.Count == 0 { continue }
             if candidate.Role == MessageRole.System && previous != MessageRole.User { return false }
             previous = candidate.Role
         }
@@ -311,7 +337,7 @@ internal shared class AnthropicRequest {
                     case "text": {
                         let text = ProjectionField.Member(part, "text")
                         if text.ValueKind == JsonValueKind.String &&
-                            (role is not (MessageRole.User or MessageRole.Tool) || !text.ValueEquals("")) {
+                            (role == MessageRole.System || !text.ValueEquals("")) {
                             blocks.Add(TextBlock(text, part))
                         }
                     }
@@ -505,22 +531,11 @@ internal shared class AnthropicRequest {
             while resultStart < turns.Count && IsPlainAssistant(turns[resultStart]) { resultStart++ }
             if resultStart == textStart { continue }
 
-            let pending = HashSet[string](StringComparer.Ordinal)
-            var unique = true
-            for block in signed.Blocks {
-                if ProjectionField.Text(block, "type") == "tool_use" {
-                    let id = ProjectionField.Text(block, "id")
-                    if id == nil || !pending.Add(id) {
-                        unique = false
-                        break
-                    }
-                }
-            }
-            if !unique { continue }
+            let pending = PendingSignedToolPairs(signed)
+            if pending == nil { continue }
             var end = resultStart
             while pending.Count != 0 && end < turns.Count && turns[end].ToolResults {
-                let id = ProjectionField.Text(turns[end].Blocks[0], "tool_use_id")
-                if id == nil || !pending.Remove(id) { break }
+                if !pending.Remove(turns[end].ToolPairs!![0]) { break }
                 end++
             }
             if pending.Count == 0 && end > resultStart && end < turns.Count &&
@@ -550,9 +565,21 @@ internal shared class AnthropicRequest {
         return false
     }
 
+    private func PendingSignedToolPairs(turn AnthropicTurn) HashSet[ToolPairKey]? {
+        let pairs = turn.ToolPairs!!
+        let pending = HashSet[ToolPairKey](pairs)
+        // Caller scope is canonical metadata; the wire still identifies results by ID alone.
+        let ids = HashSet[string](StringComparer.Ordinal)
+        for pair in pairs {
+            if !ids.Add(pair.Id) { return nil }
+        }
+        return pending
+    }
+
     private func ValidateSignedToolResults(turns List[AnthropicTurn], beforeRepair bool = false) {
         for i in 0 ... turns.Count {
             let signed = turns[i]
+            ValidateSignedToolReplay(signed)
             if !HasSignedToolCall(signed) { continue }
             var next = i + 1
             if beforeRepair {
@@ -562,29 +589,25 @@ internal shared class AnthropicRequest {
             if next == turns.Count || turns[next].Role != MessageRole.User {
                 throw InvalidSignedToolResults()
             }
-            let pending = HashSet[string](StringComparer.Ordinal)
-            for block in signed.Blocks {
-                if ProjectionField.Text(block, "type") == "tool_use" {
-                    let id = ProjectionField.Text(block, "id")
-                    if id == nil || !pending.Add(id) { throw InvalidSignedToolResults() }
-                }
-            }
+            let pending = PendingSignedToolPairs(signed) ?? throw InvalidSignedToolResults()
             var resultPrefix = true
             while true {
-                for block in turns[next].Blocks {
-                    if ProjectionField.Text(block, "type") != "tool_result" {
-                        resultPrefix = false
-                        continue
+                if turns[next].ToolResults {
+                    for pair in turns[next].ToolPairs!! {
+                        if !resultPrefix || !pending.Remove(pair) { throw InvalidSignedToolResults() }
                     }
-                    let id = ProjectionField.Text(block, "tool_use_id")
-                    if !resultPrefix || id == nil || !pending.Remove(id) {
-                        throw InvalidSignedToolResults()
-                    }
-                }
+                } else { resultPrefix = false }
                 next++
                 if !beforeRepair || next == turns.Count || !turns[next].ToolResults { break }
             }
             if pending.Count != 0 { throw InvalidSignedToolResults() }
+        }
+    }
+
+    private func ValidateSignedToolReplay(turn AnthropicTurn) {
+        if turn.RebuiltSignedToolTurn {
+            throw ProviderHttpConfigurationException(
+                "Anthropic manual thinking cannot continue: a signed tool turn no longer matches its recorded blocks.")
         }
     }
 
@@ -616,6 +639,7 @@ internal shared class AnthropicRequest {
                     }
                 }
                 leftBlocks.AddRange(rightBlocks)
+                if previous.ToolResults { previous.ToolPairs!!.AddRange(current.ToolPairs!!) }
                 if leftBlocks.Count == 0 { turns.RemoveAt(last) }
                 return
             }
@@ -670,6 +694,6 @@ internal shared class AnthropicRequest {
 
     private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false,
                                      LeadingInstruction bool = false, Compaction bool = false,
-                                     UnsignedBlocks List[JsonElement]? = nil, ApiCallId string? = nil,
-                                     ProviderId string? = nil)
+                                     UnsignedBlocks List[JsonElement]? = nil, RebuiltSignedToolTurn bool = false, ApiCallId string? = nil,
+                                     ProviderId string? = nil, ToolPairs List[ToolPairKey]? = nil)
 }

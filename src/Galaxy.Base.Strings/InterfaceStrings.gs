@@ -20,7 +20,6 @@ public shared class StringKeys {
     public let S05_009 string = "S05-009"
     public let S05_033 string = "S05-033"
     public let S05_034 string = "S05-034"
-    public let S06_001 string = "S06-001"
     public let S06_024 string = "S06-024"
     public let S06_062 string = "S06-062"
     public let S06_084 string = "S06-084"
@@ -41,7 +40,6 @@ public shared class StringKeys {
     public let S11_030 string = "S11-030"
     public let S13_001 string = "S13-001"
     public let S13_005 string = "S13-005"
-    public let S16_001 string = "S16-001"
     public let S16_005 string = "S16-005"
     public let S16_006 string = "S16-006"
     public let S16_007 string = "S16-007"
@@ -204,7 +202,6 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal(StringKeys.S05_034, "The model returned a tool call without an id."),
-        StringEntry.Literal(StringKeys.S06_001, "Here is an image:"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
@@ -270,7 +267,6 @@ public shared class InterfaceStrings {
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
             }),
-        StringEntry.Literal(StringKeys.S16_001, "Replay miss: no recorded reply matches this model request."),
         StringEntry(StringKeys.S16_005, "Working directory <path> does not exist or is not a directory",
             "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry(StringKeys.S16_006, "Working directory <path> cannot be entered",

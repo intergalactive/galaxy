@@ -23,9 +23,6 @@ internal class MessagesComparisonRule : IReplayNormalizationRule {
             if state.Messages[i] is JsonObject msg {
                 let role = ReplayJson.GetStringOrEmpty(msg, "role")
                 if role == "tool" {
-                    if state.ReplaySourceImageCounts != nil && state.ReplaySourceImageCounts.TryGetValue(i, out let count) {
-                        state.OriginalSourceImageCounts.Add(msg, count)
-                    }
                     if state.IsNormalizedReplay {
                         if state.ReplayToolInterruptions?.Contains(i) == true {
                             let _ = state.OriginalToolInterruptions.Add(msg)

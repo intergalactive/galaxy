@@ -29,14 +29,10 @@ within a group, and missing source results fail with `S01-069`. Unmarked
 legacy recordings need no counts, and legacy tool-text and alias ordering
 are unchanged.
 
-The recorder takes origins from provider history preparation before
-flattening or merging and preserves them on atomic rewrite at runtime
-shutdown. The live matcher takes the same origins separately from the
-request body; they never travel to providers. The composition root supplies
-the replay implementation through a Base component, so Core has no
-dependency on the replay leaf. Phrases, `[image]`, and request JSON fields
-cannot establish provenance. The former `relocatedToolImage` flag is
-treated as an unknown field, not as provenance.
+The matcher accepts live origins as optional metadata separate from the
+request body. Phrases, `[image]`, and request JSON fields cannot establish
+provenance. The former `relocatedToolImage` flag is treated as an unknown
+field, not as provenance.
 
 Before prefix, equality, or closest-match checks, pair marked messages
 by origin and compare each pair's normalized content. Omit only a marked
@@ -44,3 +40,10 @@ recorded message whose origin is absent from the corresponding live group.
 An unmatched live relocation cannot satisfy an unmarked upload. Never
 drop a live message or split legacy text. Then merge adjacent user messages
 on both sides with three newlines and compare the result.
+
+## Later
+
+P04 record mode will capture origins and source counts before flattening
+or merging and preserve them when rewriting recordings. P03.60 will
+supply live origins to the matcher without putting them on the provider
+wire.

@@ -1,6 +1,5 @@
 package Galaxy.Runtime.Core
 
-import Galaxy.Base.Replay
 import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
@@ -45,18 +44,12 @@ public class ProcessScope {
     private let managed ConcurrentDictionary[uint32, ManagedConnection] = ConcurrentDictionary[uint32, ManagedConnection]()
     private var collection int32 = GC.CollectionCount(0)
     private let beforeClosingConnections Action?
-    private let replay ReplayComponent?
 
     public convenience init(featureHooks SeamRegistry) {
-        init(featureHooks, beforeClosingConnections: nil)
+        init(featureHooks, nil)
     }
 
-    public convenience init(featureHooks SeamRegistry, replay ReplayComponent) {
-        init(featureHooks, nil, replay: replay)
-    }
-
-    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?, catalog ModelCatalog? = nil,
-                  replay ReplayComponent? = nil) {
+    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?, catalog ModelCatalog? = nil) {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
@@ -65,7 +58,6 @@ public class ProcessScope {
         SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections
         this.catalog = catalog
-        this.replay = replay
     }
 
     internal func PrepareSettings(launch LaunchConfiguration) EngineSettings {
@@ -123,8 +115,7 @@ public class ProcessScope {
         let fetchStartup = FetchStartupEnvironment(environment, runtimeKnobs)
         let execution = ExecutionRouter(FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
-            startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock),
-            modelReplay: replay?.Open(launch, Redaction))
+            startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock))
         var engine EngineScope
         try {
             lock gate {

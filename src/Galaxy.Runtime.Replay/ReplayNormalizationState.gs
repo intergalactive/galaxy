@@ -27,8 +27,6 @@ public class ReplayNormalizationState {
     internal let OriginalToolInterruptions HashSet[JsonObject] = HashSet[JsonObject]()
     internal let ReplayRelocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]?
     internal let OriginalRelocatedImages Dictionary[JsonObject, RelocatedImageOrigin] = Dictionary[JsonObject, RelocatedImageOrigin]()
-    internal let ReplaySourceImageCounts IReadOnlyDictionary[int32, int32]?
-    internal let OriginalSourceImageCounts Dictionary[JsonObject, int32] = Dictionary[JsonObject, int32]()
     internal var CompleteMcpSkillAliases Action? = nil
     public let Options ReplayNormalizationOptions
     internal var Messages JsonArray = JsonArray()
@@ -75,7 +73,6 @@ public class ReplayNormalizationState {
         HasStoredToolText = hasStoredToolText
         ReplayToolInterruptions = input.ToolInterruptions
         ReplayRelocatedImages = input.RelocatedImages
-        ReplaySourceImageCounts = input.SourceImageCounts
         Options = options
         CanonicalWorkingDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.WorkingDirectory, options.WindowsPathFlavor)
         CanonicalSessionDirectory = ReplayJson.NormalizeWorkingDirectoryPrefix(options.SessionDirectory, options.WindowsPathFlavor)
@@ -96,7 +93,8 @@ public class ReplayNormalizationState {
     }
 
     internal func WillDropEmptyUserMessage(msg JsonObject) bool {
-        if !UserMessageHadRemovals.Contains(msg) || ReplayJson.GetStringOrEmpty(msg, "role") != "user" {
+        if OriginalRelocatedImages.ContainsKey(msg) || !UserMessageHadRemovals.Contains(msg) ||
+           ReplayJson.GetStringOrEmpty(msg, "role") != "user" {
             return false
         }
         if UserParts.TryGetValue(msg, out let parts) {
@@ -236,7 +234,6 @@ public class ReplayNormalizationState {
             if OriginalRelocatedImages.Remove(original, out let origin) {
                 OriginalRelocatedImages[msg] = origin
             }
-            if OriginalSourceImageCounts.Remove(original, out let count) { OriginalSourceImageCounts[msg] = count }
             if RawToolNameByMessage.Remove(original, out let rawToolName) {
                 RawToolNameByMessage[msg] = rawToolName
             }
@@ -586,14 +583,12 @@ public class ReplayNormalizationState {
         )
         let interruptions = HashSet[int32]()
         let relocatedImages = Dictionary[int32, RelocatedImageOrigin]()
-        let sourceCounts = Dictionary[int32, int32]()
         for i in 0 ... Messages.Count {
             if Messages[i] is JsonObject msg {
                 if OriginalToolInterruptions.Contains(msg) { let _ = interruptions.Add(i) }
                 if OriginalRelocatedImages.TryGetValue(msg, out let origin) { relocatedImages.Add(i, origin) }
-                if OriginalSourceImageCounts.TryGetValue(msg, out let count) { sourceCounts.Add(i, count) }
             }
         }
-        return NormalizedReplayRequest(Messages, ResponseFormat, HasResponseFormat, mappings, interruptions, relocatedImages, sourceCounts)
+        return NormalizedReplayRequest(Messages, ResponseFormat, HasResponseFormat, mappings, interruptions, relocatedImages)
     }
 }

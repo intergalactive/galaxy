@@ -69,6 +69,37 @@ workflow consumes the candidate or these fields to skip work.
 Use `per_policy.<digest>.by_candidate.reviewed-prompt-rids` for the
 pilot's rollout counts; do not pool the older suite candidates with it.
 
+## Broad directory evidence
+
+New plans also record `candidates.shadow-broad` and the touched product
+directories (for example, `src/Galaxy.Runtime.Core/Agent`). Direct files
+belong to their containing project directory. A mixed-directory PR adds
+its observations, including misses, to each touched directory. The broad
+policy digest covers its rules, ownership and full-risk globs, not the
+graph snapshot or enforced reduced list; the artifact retains the
+existing digest that includes the checked-in graph.
+
+Only the broad candidate scans added and removed lines instead of whole
+product blobs. It treats standalone platform path tokens as risky, not
+identifier substrings, and leaves neutral managed I/O such as
+`Path.Combine`, `File.ReadAllText`, and `MemoryStream` alone. OS/runtime
+checks, path separators, permissions, symlinks, process launch, sockets
+and native interop still force full coverage, as do binary and file-mode
+changes. An edited test file with an existing OS gate, including an
+inline OS check, stays full even if the guard is outside the hunk.
+For `ci:full`, compare against the enforced selector with its original
+platform predicate, not either shadow guard. These checks are lexical
+heuristics; full runs still execute on every required RID.
+
+In the collector, use `rid_candidates.shadow-broad.<digest>.per_directory`
+for directory-level RID promotion. These counts track distinct PRs and
+failures only on omitted RIDs, not on cut suites or publish forms of
+retained RIDs. Retry misses are separate diagnostics; investigate them
+before promotion. The directory threshold is 10 qualifying PRs and zero
+misses; see [ADR-0125](../adr/0125-shadow-affected-component-selection.md).
+`rid_candidates.existing` provides the same RID-only view of the
+exact-file candidate where directory metadata was recorded.
+
 ## Compare with product runs
 
 Use authenticated `gh` with `actions:read` access. Collect a bounded sample
@@ -85,6 +116,14 @@ It compares their **first attempts**, so a successful retry does not erase
 a missed failure. Runs missing their first-attempt plan are reported as
 unclassifiable; expired or unusable timing artifacts cannot qualify.
 An unavailable Git merge base is recorded as `null` and cannot qualify.
+Older stale artifacts also lack this field: project updates in
+[PR 519](https://github.com/intergalactive/galaxy/pull/519) invalidated
+the checked-in graph before the base planner recorded merge identity on
+its stale fallback. [PR 547](https://github.com/intergalactive/galaxy/pull/547)
+refreshed the graph, added the required freshness check, and moved the
+merge-base computation ahead of the stale fallback. The collector now
+shows those older artifacts as diagnostic rows if their other identity
+and catalog fields are usable; they cannot provide rollout evidence.
 Stale or invalid policy fallbacks with usable identity and catalog remain
 visible as diagnostic rows, but do not contribute to rollout counts or
 component hit rates.
@@ -130,7 +169,7 @@ failure, the collector falls back to job-log phase markers when timing JSON
 is missing or unusable. Ambiguous failures are gaps; cancellation alone is
 not a missed failure.
 
-The rollout threshold is **at least 30 distinct, gap-free full PRs for
+For the existing component/prompt pilot, the rollout threshold is **at least 30 distinct, gap-free full PRs for
 one reviewed policy where the candidate omits work the deployed policy
 would run without a `ci:full` override,
 with zero missed failures**, plus the synthetic fixtures. A full fallback

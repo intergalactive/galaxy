@@ -185,6 +185,9 @@ public shared class LaunchArguments {
         if containmentHelper != nil && !Path.IsPathFullyQualified(containmentHelper) {
             return (nil, LaunchDiagnostic("S01-076"), nil)
         }
+        if mode != ReplayMode.Replay {
+            return (nil, LaunchDiagnostic("S01-002", "argument", "--replay-mode=" + replayMode!!), nil)
+        }
         let launch = LaunchConfiguration(absoluteData, configs, secretStore: store.Value, replayRecordingPath: replayFile,
             replayMode: mode, logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ReplayIndex = index

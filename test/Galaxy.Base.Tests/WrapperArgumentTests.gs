@@ -175,7 +175,10 @@ public class WrapperArgumentTests {
             ("S01-071", []string{"--replay", invalid, "--replay-mode=REPLAY\n"},
                 "invalid --replay-mode 'REPLAY\\n'; expected replay, record or rerecord"),
             ("S01-072", []string{"--offline", "--replay", invalid, "--replay-mode=rerecord"},
-                "--replay-mode rerecord cannot be combined with --offline")
+                "--replay-mode rerecord cannot be combined with --offline"),
+            ("S01-002", []string{"--replay", invalid, "--replay-mode=rerecord"}, "unsupported argument '--replay-mode=rerecord'"),
+            ("S01-002", []string{"--replay", temp.ChildPath("new.galaxy-replay.yaml"), "--replay-mode=record"},
+                "unsupported argument '--replay-mode=record'")
         }
         for (id, flags, expected) in rows {
             let args = List[string]{"--data-dir", data}
@@ -198,17 +201,14 @@ public class WrapperArgumentTests {
         AssertError("S01-069", []string{"--data-dir", data, "--replay", file}, expected)
         AssertError("S01-069", []string{"--data-dir", data, "--replay", file, "--replay-mode=record"}, expected)
         AssertError("S01-069", []string{"--data-dir", data, "--replay", file, "--replay-mode=record", "--offline"}, expected)
-        let (rerecord, rerecordError, _) = LaunchArguments.Parse([]string{"--data-dir", data, "--replay", file, "--replay-mode=rerecord"})
-        Assert.Null(rerecordError)
-        Assert.Equal(ReplayMode.Rerecord, rerecord!!.ReplayMode)
-        Assert.Null(rerecord!!.ReplayIndex)
+        AssertError("S01-002", []string{"--data-dir", data, "--replay", file, "--replay-mode=rerecord"},
+            "unsupported argument '--replay-mode=rerecord'")
         AssertError("S01-072", []string{"--data-dir", data, "--replay", file, "--replay-mode=rerecord", "--offline"},
             "--replay-mode rerecord cannot be combined with --offline")
 
         let missing = temp.ChildPath("new.galaxy-replay.yaml")
-        let (record, recordError, _) = LaunchArguments.Parse([]string{"--data-dir", data, "--replay", missing, "--replay-mode=record"})
-        Assert.Null(recordError)
-        Assert.Equal(ReplayMode.Record, record!!.ReplayMode)
+        AssertError("S01-002", []string{"--data-dir", data, "--replay", missing, "--replay-mode=record"},
+            "unsupported argument '--replay-mode=record'")
         Assert.False(File.Exists(missing))
         Assert.Equal[byte](original, File.ReadAllBytes(file))
         Assert.Empty(Directory.EnumerateFileSystemEntries(data))

@@ -1,6 +1,5 @@
 package Galaxy.Runtime.Core.Events
 
-import Galaxy.Base.Replay
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
@@ -144,8 +143,8 @@ internal class SessionEventCore : IDisposable {
         }
 
         internal func WriteModelMessages(writer Utf8JsonWriter, requestOnly IReadOnlyList[CanonicalMessage]? = nil,
-                                         options HistoryPreparationOptions? = nil, images RequestImageOrigins? = nil) ->
-            ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options, images)
+                                         options HistoryPreparationOptions? = nil) ->
+            ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options)
 
         public func Dispose() {
             lock core.publicationLock {

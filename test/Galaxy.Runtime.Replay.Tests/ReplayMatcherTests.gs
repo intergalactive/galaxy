@@ -166,6 +166,7 @@ public class ReplayMatcherTests {
         let image = Image("A picture\n\n\nMore detail")
         Assert.IsType[ReplayMatchedReply](Match(matcher, notice + viewEcho + image + continuation, origins: origins))
         Assert.IsType[ReplayMatchMiss](Match(matcher, notice + viewEcho + Image("Another picture") + continuation, origins: origins))
+        Assert.IsType[ReplayMatchMiss](Match(matcher, notice + viewEcho + notice + continuation, origins: origins))
         origins[3] = RelocatedImageOrigin(0, 0)
         Assert.IsType[ReplayMatchMiss](Match(matcher, notice + viewEcho + image + continuation, origins: origins))
     }
@@ -212,9 +213,14 @@ public class ReplayMatcherTests {
             viewEcho + "{\"role\":\"user\",\"content\":\"A picture\\n[image]\\n\\n\\ncontinue\"}"))
     }
 
-    @Fact
-    public func PreservesLegacyAttachmentAfterView() {
-        let matcher = Create(ViewRecording("      - {role: user, content: \"An attachment\\n[image]\", relocatedToolImage: true}\n"))
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func PreservesLegacyAttachmentAfterView(merged bool) {
+        let text = if merged { "An attachment\n[image]\n\n\ncontinue" } else { "An attachment\n[image]" }
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: ${JsonString(text)}, relocatedToolImage: true}\n",
+            separateContinuation: !merged).Replace(", sourceImageCount: 3", ""))
         Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + Image("An attachment") + continuation))
         let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + continuation))
         Assert.Equal(2, miss.Closest!!.Position)
@@ -370,11 +376,12 @@ public class ReplayMatcherTests {
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${JsonString(description)}}," +
             "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]},"
 
-        private func ViewRecording(users string) string ->
+        private func ViewRecording(users string, separateContinuation bool = true) string ->
             "  - messages:\n" +
             "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n" +
             "      - {role: tool, toolCallId: toolcall_0, content: 'Viewed image file successfully.', sourceImageCount: 3}\n" +
-            users + "      - {role: user, content: continue}\n      - {role: assistant, content: done}\n"
+            users + (if separateContinuation { "      - {role: user, content: continue}\n" } else { "" }) +
+            "      - {role: assistant, content: done}\n"
 
         private func JsonString(text string) string -> ReplayJson.WriteCompact(JsonValue.Create(text))
 

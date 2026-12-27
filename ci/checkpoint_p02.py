@@ -23,6 +23,7 @@ WIRE_SCENARIOS = frozenset({
     "launch-004", "lifecycle-001", "messaging-001", "messaging-002", "options-002",
     "sessions-001",
 })
+SESSION_LIFECYCLE_SCENARIOS = frozenset({"sessions-003"})
 RIDS = (
     "linux-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64",
     "osx-arm64", "win-x64", "win-arm64",
@@ -55,20 +56,20 @@ def collect(directory, rid, destination):
     ET.ElementTree(suite).write(destination, encoding="utf-8", xml_declaration=True)
 
 
-def verify_wire(report, rid):
+def verify_wire(report, rid, required=WIRE_SCENARIOS, checkpoint="P02"):
     if report.tag != "testsuites" or report.get("name") != "conformance.dotnet":
         raise ValueError(f"{rid}: expected the .NET runner's wire JUnit report")
     passed = set()
     for case in report.findall("testsuite/testcase"):
         scenario, separator, _ = case.get("name", "").partition(": ")
-        if not separator or scenario not in WIRE_SCENARIOS:
+        if not separator or scenario not in required:
             continue
         if (case.get("classname") != "dotnet" or scenario in passed
                 or any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))):
             raise ValueError(f"{rid}: expected one passing .NET wire result for {scenario}")
         passed.add(scenario)
-    if missing := WIRE_SCENARIOS - passed:
-        raise ValueError(f"{rid}: missing P02 wire scenarios: {', '.join(sorted(missing))}")
+    if missing := required - passed:
+        raise ValueError(f"{rid}: missing {checkpoint} wire scenarios: {', '.join(sorted(missing))}")
 
 
 def verify(directory, rids):
@@ -85,8 +86,10 @@ def verify(directory, rids):
                 or len(cases) != len(expected) or observed != expected
                 or any(suite.findall(f".//{tag}") for tag in ("failure", "error", "skipped"))):
             raise ValueError(f"{rid}: incomplete or failing checkpoint-p02 evidence")
-        verify_wire(ET.parse(evidence / "wire.xml").getroot(), rid)
-        print(f"{rid}: {len(cases)} checkpoint-p02 tests and {len(WIRE_SCENARIOS)} required wire scenarios passed")
+        wire = ET.parse(evidence / "wire.xml").getroot()
+        verify_wire(wire, rid)
+        verify_wire(wire, rid, SESSION_LIFECYCLE_SCENARIOS, "p03-session-lifecycle")
+        print(f"{rid}: {len(cases)} checkpoint-p02 tests, {len(WIRE_SCENARIOS)} P02 wire scenarios, and p03-session-lifecycle passed")
 
 
 def main():
@@ -106,7 +109,7 @@ def main():
         else:
             verify(args.directory, args.rids or RIDS)
     except (OSError, ValueError, ET.ParseError) as error:
-        parser.exit(1, f"checkpoint-p02: {error}\n")
+        parser.exit(1, f"checkpoint evidence: {error}\n")
 
 
 if __name__ == "__main__":

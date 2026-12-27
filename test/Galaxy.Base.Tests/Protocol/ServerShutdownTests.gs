@@ -867,6 +867,49 @@ public class ServerShutdownTests {
         }
     }
 
+    @Fact
+    public async func RuntimeShutdownRetriesFaultedSessionCleanup() Task {
+        var cleanups = 0
+        var releases = 0
+        let host = RecordingHost(cleanup: (_ SessionScope) -> {
+            if Interlocked.Increment(ref cleanups) == 1 {
+                return Task.FromException(InvalidOperationException("Session cleanup failed."))
+            }
+            return Task.CompletedTask
+        })
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "retry-cleanup", disposeResource: (_, _) -> {
+            let _ = Interlocked.Increment(ref releases)
+            return Task.CompletedTask
+        })
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let pipe = Pipe()
+        let sink = GatedSink(replies.Writer, -1, Signal(), Signal())
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(1, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            let failure = (await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("error")
+            Assert.Equal(-32603, failure.GetProperty("code").GetInt32())
+            Assert.Contains("Session cleanup failed.", failure.GetProperty("message").GetString()!!)
+            Assert.Same(session, engine.FindSession(session.PublicId))
+            Assert.False(session.CloseCompletion.IsCompleted)
+            Assert.Equal(0, releases)
+
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(2, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
+            Assert.Equal("{}", (await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetRawText())
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.False(engine.Routes.IsRegistered(session.Route!!.Key))
+            Assert.Equal(2, cleanups)
+            Assert.Equal(1, releases)
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -1402,7 +1445,8 @@ public class ServerShutdownTests {
     }
 
     private class RecordingHost(stop Func[CancellationToken, Task]? = nil, finish Func[EngineScope, Task]? = nil,
-                                onClose Action[EngineScope]? = nil, authorize Func[CancellationToken, Task]? = nil)
+                                onClose Action[EngineScope]? = nil, authorize Func[CancellationToken, Task]? = nil,
+                                cleanup Func[SessionScope, Task]? = nil)
             : SessionHost, IHostProtocolEngine {
         internal let Calls ConcurrentQueue[string] = ConcurrentQueue[string]()
         internal let Preparing TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1430,6 +1474,9 @@ public class ServerShutdownTests {
             Calls.Enqueue("shutdown")
             return stop?.Invoke(token) ?? Task.CompletedTask
         }
+
+        internal override func CleanupSessionAsync(session SessionScope) Task ->
+            cleanup?.Invoke(session) ?? Task.CompletedTask
 
         internal override func FinalizeServerShutdownAsync(engine EngineScope) Task {
             Calls.Enqueue("finalize")

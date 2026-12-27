@@ -67,15 +67,13 @@ internal shared class AnthropicRequest {
 
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
-        var turns = List[AnthropicTurn]()
         let tools = ToolDefinitions(request)
         let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
         let thinking = AnthropicThinkingRequest.Resolve(request, options, maximum)
         let manual = thinking.Type == "enabled"
         var dropManual = false
-        let messages = ProjectionField.Member(request, "messages")
-        if messages.ValueKind == JsonValueKind.Array {
-            turns = ArrangeTurns(ConvertTurns(messages, options.ToolResultDocumentTypes), system, options, manual, out let manualThinking)
+        let turns = ArrangeHistory(request, system, options, manual, out let manualThinking)
+        if turns.Count != 0 {
             dropManual = manual && LastAssistantToolUseLacksThinking(turns)
             if manualThinking && !dropManual { ValidateSignedToolResults(turns) }
             if manualThinking && !dropManual && turns.Count >= 3 {
@@ -171,22 +169,27 @@ internal shared class AnthropicRequest {
         return false
     }
 
-    internal func EndsWithFinalReply(history IReadOnlyList[CanonicalMessage], route ProviderRoute) bool {
-        let messages = Build(writer -> {
-            writer.WriteStartArray()
-            for message in history { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
-            writer.WriteEndArray()
-        })
-        let turns = ConvertTurns(messages, route.ToolResultDocumentTypes)
-        var index = turns.Count
-        while index > 0 {
-            index--
-            let turn = turns[index]
-            // A trailing instruction is hoisted rather than sent after an assistant.
-            if turn.Role == MessageRole.System { continue }
-            return turn.Role == MessageRole.Assistant && (turn.ToolPairs?.Count ?? 0) == 0
+    internal func EndsWithFinalReply(request JsonElement, options ProviderWireOptions) bool {
+        let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
+        let manual = AnthropicThinkingRequest.Resolve(request, options, maximum).Type == "enabled"
+        let turns = ArrangeHistory(request, List[JsonElement](), options, manual, out _)
+        if turns.Count == 0 { return false }
+        let last = turns[turns.Count - 1]
+        if last.Role != MessageRole.Assistant { return false }
+        for block in last.Blocks {
+            if ProjectionField.Text(block, "type") == "tool_use" { return false }
         }
-        return false
+        return true
+    }
+
+    private func ArrangeHistory(request JsonElement, system List[JsonElement], options ProviderWireOptions,
+                                manual bool, out manualThinking bool) List[AnthropicTurn] {
+        let messages = ProjectionField.Member(request, "messages")
+        if messages.ValueKind == JsonValueKind.Array {
+            return ArrangeTurns(ConvertTurns(messages, options.ToolResultDocumentTypes), system, options, manual, out manualThinking)
+        }
+        manualThinking = false
+        return List[AnthropicTurn]()
     }
 
     internal func HasInlineSystem(wire JsonElement) bool -> InlineSystemIndices(wire).Length != 0

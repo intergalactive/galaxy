@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
@@ -17,8 +18,10 @@ import System
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Globalization
+import System.IO
 import System.IO.Pipelines
 import System.Linq
+import System.Net
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -140,7 +143,8 @@ public class TurnLoopDriverTests {
             return PreparationCapture("/work")
         })
         let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
-        let empty = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"mode\":null,\"reasoningEffort\":\"low\",\"messages\":[]}"))
+        let empty = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"mode\":null,\"reasoningEffort\":\"low\"," +
+            "\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{\"type\":\"object\"}},\"messages\":[]}"))
         let next = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"agentMode\":\"plan\",\"messages\":[{\"prompt\":\"next\"}]}"))
         let _ = await queue.EnqueueMessagesAsync(empty)
         let _ = await queue.EnqueueMessagesAsync(next)
@@ -155,34 +159,85 @@ public class TurnLoopDriverTests {
         Assert.Equal("continuation", model.Calls[0].Phase)
         Assert.Equal(CatalogEffort.Low, model.Calls[0].Reasoning?.Effort)
         Assert.Null(model.Calls[1].Reasoning)
+        let body = JsonElement.Parse("{}")
+        let firstRequest = ChatRequestOptions.Prepare(body, false, nil, nil, turn: model.Calls[0].Config)
+        Assert.Equal("object", firstRequest.GetProperty("response_format").GetProperty("json_schema")
+            .GetProperty("schema").GetProperty("type").GetString())
+        Assert.Null(model.Calls[1].Config.ResponseFormat)
+        Assert.False(ChatRequestOptions.Prepare(body, false, nil, nil, turn: model.Calls[1].Config)
+            .TryGetProperty("response_format", out _))
         Assert.Equal([]string?{nil, "plan"}, capturedModes.ToArray())
         let user = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message")).Snapshot().Data
         Assert.Equal("plan", user.GetProperty("agentMode").GetString())
     }
 
-    @Fact
-    public async func AnthropicContinuationSkipsFinalReplyFollowedByReasoningBoundary() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AnthropicContinuationUsesLastArrangedWireTurn(signedTool bool) Task {
         let provider = ProviderPlanning.Bind("anthropic", nil, nil, _ -> {})
         using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
             UserModel = UserMessageModel(ProviderPlanning.Route(provider), ImmutableArray[string].Empty)
         })
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(offline: true, offlineAllowedHosts: []string{"api.anthropic.com"}),
+            clock: rig.Clock, knobs: EmptyKnobs(rig.Clock))
+        let options = JsonElement.Parse("{\"model\":\"x/claude-sonnet-4-5\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"claude-sonnet-4-5\"}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let _ = await rig.Events.EmitAsync("turns", EventEmission("user.message",
+            JsonElement.Parse("{\"content\":\"Read the file\"}")), CancellationToken.None)
+        if signedTool {
+            let thinking = "{\"type\":\"thinking\",\"thinking\":\"checking\",\"signature\":\"signed\"}"
+            let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+            let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
+                JsonElement.Parse("{\"messageId\":\"tool\",\"content\":\"\",\"apiCallId\":\"same-call\",\"providerId\":\"x\"," +
+                    "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]}," +
+                    "\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"call_read\",\"arguments\":{}}]}")), CancellationToken.None)
+            let _ = await rig.Events.EmitAsync("turns", EventEmission("tool.execution_complete",
+                JsonElement.Parse("{\"toolCallId\":\"call_read\",\"success\":true,\"result\":{\"content\":\"ok\"}}")), CancellationToken.None)
+        }
         let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
-            JsonElement.Parse("{\"messageId\":\"reply\",\"content\":\"final reply\"}")), CancellationToken.None)
+            JsonElement.Parse("{\"messageId\":\"reply\",\"content\":\"final reply\",\"apiCallId\":\"same-call\",\"providerId\":\"x\"}")),
+            CancellationToken.None)
         let _ = await rig.Events.EmitAsync("turns", EventEmission("session.info",
             JsonElement.Parse("{\"infoType\":\"tip\",\"message\":\"not visible\",\"responsesReasoning\":" +
                 "{\"model\":\"m\",\"initialEffort\":\"low\",\"effort\":\"medium\"}}")), CancellationToken.None)
         let history = rig.Events.ReadConversation().ChatMessages
-        Assert.Equal(MessageRole.Assistant, history[0].Role)
-        Assert.Equal(MessageRole.ResponsesReasoningBoundary, history[1].Role)
+        Assert.Equal(MessageRole.Assistant, history[history.Count - 2].Role)
+        Assert.Equal(MessageRole.ResponsesReasoningBoundary, history[history.Count - 1].Role)
+        if signedTool { Assert.Equal(MessageRole.Tool, history[history.Count - 3].Role) }
+        let wires = List[JsonElement]()
+        let hooks = ModelRequestHooks(Dispatch: (_ TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) -> {
+            wires.Add(JsonElement.Parse(attempt.WireBody.Span))
+            let fixture = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+            return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode.OK,
+                []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, fixture))
+        })
+        let model = ProviderModelClient((_ TurnAttemptContext) -> engine.Fetch.CreateProviderTurn(session.Providers,
+            session.ModelSelection, _ -> AnthropicConverter(_ -> throw NotSupportedException())),
+            (_ TurnAttemptContext) -> JsonElement.Parse("{\"max_tokens\":2048,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}"),
+            hooks: hooks)
         let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
         let request = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"messages\":[]}"))
-        let model = ScriptedModelClient(rig.Clock, []ModelScript{})
         let batch = await queue.EnqueueMessagesAsync(request)
-        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(batch) }))
+        Assert.True(rig.Driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), Input: FifoWork(batch))))
         let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
         Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
-        Assert.Empty(model.Calls)
-        Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type is "user.message" or "system.message")
+        Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message"))
+        if signedTool {
+            let wire = Assert.Single(wires)
+            Assert.Equal("enabled", wire.GetProperty("thinking").GetProperty("type").GetString())
+            let messages = wire.GetProperty("messages")
+            let last = messages[messages.GetArrayLength() - 1]
+            Assert.Equal("user", last.GetProperty("role").GetString())
+            Assert.Equal("tool_result", last.GetProperty("content")[0].GetProperty("type").GetString())
+            Assert.DoesNotContain("final reply", messages.GetRawText())
+        } else {
+            Assert.Empty(wires)
+            Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type == "system.message")
+        }
     }
 
     @Fact

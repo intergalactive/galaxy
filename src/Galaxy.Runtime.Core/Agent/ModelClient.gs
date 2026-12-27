@@ -55,6 +55,18 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             context.FlagSnapshot), request, reader, hooks, true, fetch.Clock)
     }
 
+    internal func EndsWithFinalReply(context TurnAttemptContext) bool {
+        try {
+            using let turn = openTurn(context)
+            return turn.EndsWithFinalReply(request(context), context)
+        } catch (ProviderHttpConfigurationException) {
+            // Dispatch owns provider configuration failures, including malformed replay history.
+            return false
+        } catch (MissingToolCallIdException) {
+            return false
+        }
+    }
+
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                    httpToken CancellationToken) Task[ModelAttemptResult] {
         if let state = context.DispatchState { state.PreparingToDispatch = true }

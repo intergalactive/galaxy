@@ -145,7 +145,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
         var preparedRun PreparedRun
         try {
-            let pendingPreparation = PrepareRunAsync(work, identity, flagSnapshot, writer)
+            let pendingPreparation = PrepareRunAsync(work, identity, flagSnapshot, writer, conversation, origin, phase)
             preparedRun = await pendingPreparation.ConfigureAwait(false)
         } catch (Exception) {
             return await FinishPreparationFailureAsync(work, writer).ConfigureAwait(false)
@@ -154,11 +154,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let captured = preparedRun.Capture
         var prompt = preparedRun.Prompt
         for {
-            let id = number.ToString(CultureInfo.InvariantCulture)
-            let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
-                CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
-                Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
-                Origin: origin, FlagSnapshot: flagSnapshot)
+            let context = AttemptContext(work, number, state, phase, conversation, origin, flagSnapshot, captured, prompt)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
@@ -182,11 +178,21 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
     }
 
+    private func AttemptContext(work TurnRunWork, number uint64, state ContinuationState, phase string,
+                                conversation SessionEventCore.RunConversation?, origin ModelCallOrigin,
+                                flagSnapshot FeatureFlagSnapshot?, captured PromptCapture?,
+                                prompt PreparedPromptContext?) TurnAttemptContext ->
+        TurnAttemptContext(number.ToString(CultureInfo.InvariantCulture), work.Config, state, phase, conversation,
+            CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
+            Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
+            Origin: origin, FlagSnapshot: flagSnapshot)
+
     private func ConfigureRun(work TurnRunWork) TurnRunWork {
         let batch = work.Input?.Item as FifoItem.Messages
         let message = work.Input?.Item as FifoItem.Message
         let options = work.Input?.TurnOptions
         return work with {
+            Config = work.Config with { ResponseFormat = batch?.TurnResponseFormat ?? options?.ResponseFormat ?? work.Config.ResponseFormat },
             InteractionId = Guid.NewGuid().ToString("D"),
             AgentMode = (batch?.TurnAgentMode ?? options?.AgentMode)?.ToString().ToLowerInvariant() ?? work.AgentMode,
             Effort = (batch?.TurnReasoningEffort ?? options?.ReasoningEffort)?.ToString().ToLowerInvariant() ?? work.Effort,
@@ -196,15 +202,17 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func PrepareRunAsync(work TurnRunWork, identity UserMessageRunIdentity, flagSnapshot FeatureFlagSnapshot?,
-                                      writer SessionEventCore.RunWriter) Task[PreparedRun] {
+                                      writer SessionEventCore.RunWriter, conversation SessionEventCore.RunConversation?,
+                                      origin ModelCallOrigin, phase string) Task[PreparedRun] {
         let captured = promptInputs?.Invoke(work, flagSnapshot, nil)
         if work.Input != nil && captured == nil { throw InvalidOperationException("Queued work requires prompt inputs.") }
-        if work.ContinuationRun {
-            if let route = captured?.UserModel?.Route {
-                if route.ClientKind == ClientKind.Anthropic &&
-                    AnthropicRequest.EndsWithFinalReply(events.ReadConversation().ChatMessages, route) {
-                    return PreparedRun(nil, nil, Skip: true)
-                }
+        if work.ContinuationRun && captured != nil && captured.UserModel?.Route.ClientKind == ClientKind.Anthropic &&
+            work.Model is ProviderModelClient provider {
+            let preview = writer.PreparePrompt(promptCache, captured)
+            let context = AttemptContext(work, work.Config.FirstTurn, work.Continuation, phase, conversation,
+                origin, flagSnapshot, captured, preview)
+            if provider.EndsWithFinalReply(context) {
+                return PreparedRun(nil, nil, Skip: true)
             }
         }
         let cwd = if captured != nil {

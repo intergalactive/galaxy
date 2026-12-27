@@ -346,7 +346,7 @@ public class SessionKernelTests {
     @InlineData("[{\"name\":\"twice\",\"description\":\"first\"},{\"name\":\"twice\",\"description\":\"second\"}]",
         "Duplicate external tool name 'twice'.")
     @InlineData("[{\"name\":\"a b\",\"description\":\"invalid\"}]",
-        "External tool name contains invalid characters or exceeds 64 characters.")
+        "External tool name must be non-empty and contain only ASCII letters, digits, '_' or '-'.")
     @InlineData("[{\"name\":\"view\",\"description\":\"conflict\"}]",
         "External tool \"view\" conflicts with a built-in tool of the same name. Set overridesBuiltInTool: true to explicitly override it.")
     public async func InvalidExternalToolCreateLeavesNoRoute(tools string, message string) Task {

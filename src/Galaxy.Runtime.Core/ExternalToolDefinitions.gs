@@ -28,8 +28,8 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
             for tool in tools.EnumerateArray() {
                 if tool.ValueKind != JsonValueKind.Object { throw SessionCreate.Invalid("tools entries must be objects.") }
                 let name = SessionCreate.Text(tool, "name")
-                if name == nil || !ValidName(name) {
-                    throw SessionCreate.Invalid("External tool name contains invalid characters or exceeds 64 characters.")
+                if name == nil || !SessionId.IsValid(name) {
+                    throw SessionCreate.Invalid("External tool name must be non-empty and contain only ASCII letters, digits, '_' or '-'.")
                 }
                 if !names.Add(name) { throw SessionCreate.Invalid("Duplicate external tool name '$name'.") }
                 let overrides = OverridesBuiltin(tool)
@@ -61,7 +61,7 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
                 }
                 if tool.TryGetProperty("namespace", out let ns) {
                     let group = if ns.ValueKind == JsonValueKind.Object { SessionCreate.Text(ns, "name") } else { nil }
-                    if group == nil || !ValidName(group) ||
+                    if group == nil || group.Length > 64 || !SessionId.IsValid(group) ||
                         (ns.TryGetProperty("description", out let text) && text.ValueKind != JsonValueKind.String) {
                         warnings.Add("External tool '$name' has an invalid namespace and will be offered without one.")
                     } else {
@@ -94,8 +94,6 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
 
         internal func IsStringPatch(name string, overrides bool, schema JsonElement) bool ->
             name == "apply_patch" && overrides && SessionCreate.Text(schema, "type") == "string"
-
-        private func ValidName(name string) bool -> name.Length <= 64 && SessionId.IsValid(name)
 
         private func HasReference(value JsonElement) bool {
             if value.ValueKind == JsonValueKind.Object {

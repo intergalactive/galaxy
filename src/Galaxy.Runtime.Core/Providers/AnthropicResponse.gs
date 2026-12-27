@@ -404,6 +404,9 @@ internal class AnthropicResponse {
                     writer.WriteNumber("reasoning_tokens", count)
                     writer.WriteEndObject()
                 }
+                if Property(usage, "cost") is JsonElement cost && cost.ValueKind == JsonValueKind.Number {
+                    WriteProperty(writer, "cost", cost)
+                }
                 writer.WriteEndObject()
             })
             return (normalized, reported)

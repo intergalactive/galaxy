@@ -14,6 +14,7 @@
 *.ps1 text eol=lf
 *.runsettings text eol=lf
 *.golden text eol=lf
+test/Fixtures/AnthropicStreams/*.sse whitespace=-blank-at-eof
 NOTICE text eol=lf
 
 src/Galaxy.Base/Patterns/native/quickjs/** whitespace=-blank-at-eol,-blank-at-eof linguist-vendored

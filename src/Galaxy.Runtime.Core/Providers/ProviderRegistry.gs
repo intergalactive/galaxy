@@ -11,7 +11,8 @@ import System.Threading
 internal data class ProviderKey(Id string, Kind ProviderKind)
 
 internal sealed class ProviderInstance(id string, config ProviderConfiguration, sessionModel string? = nil,
-                                       named bool = true, rows ImmutableArray[NamedModelRow] = default(ImmutableArray[NamedModelRow])) {
+                                       named bool = true, rows ImmutableArray[NamedModelRow] = default(ImmutableArray[NamedModelRow]),
+                                       usesModelTransport bool? = nil) {
     shared {
         internal func Single(config ProviderConfiguration, sessionModel string? = nil) ProviderInstance ->
             ProviderInstance(config.Type, config, sessionModel, named: false)
@@ -21,6 +22,8 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
     internal let Configuration ProviderConfiguration = config
     internal let SessionModel string? = sessionModel
     internal let Named bool = named
+    private let transportOverride bool? = usesModelTransport
+    internal prop UsesModelTransport bool -> transportOverride ?? Configuration.Binding.UsesModelTransport
     internal let Rows ImmutableArray[NamedModelRow] = rows
 
     internal func ResolveBaseUrl() Uri -> Uri(config.BaseUrl)

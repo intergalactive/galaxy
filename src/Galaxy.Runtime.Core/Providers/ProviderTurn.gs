@@ -53,7 +53,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                    anthropicBudget int32?,
                                    rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool],
                                    redaction RedactionFilter? = nil, modelDisplayName string? = nil,
-                                   maxPromptTokens int64? = nil) : IDisposable {
+                                   maxPromptTokens int64? = nil, replayProxy ModelReplayProxy? = nil) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
@@ -70,6 +70,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal prop ProviderType string -> provider.Configuration.Type
     internal let ModelDisplayName string? = modelDisplayName
     internal let MaxPromptTokens int64? = maxPromptTokens
+    internal let ReplayProxy ModelReplayProxy? = replayProxy
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)

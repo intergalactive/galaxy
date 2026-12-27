@@ -155,7 +155,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                     case RecordedRole.Assistant: "assistant"
                     default: "tool"
                 }
-                let message = JsonObject()
+                let message JsonNode = JsonObject()
                 message["role"] = JsonValue.Create(role)
                 message["content"] = JsonValue.Create(entry.Content)
                 if let id = entry.ToolCallId { message["tool_call_id"] = JsonValue.Create(id) }
@@ -167,7 +167,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
                         let payload = JsonObject()
                         payload["name"] = JsonValue.Create(call.Name)
                         payload[if custom { "input" } else { "arguments" }] = JsonValue.Create(call.Payload)
-                        let item = JsonObject()
+                        let item JsonNode = JsonObject()
                         item["id"] = JsonValue.Create(call.Id)
                         item["type"] = JsonValue.Create(kind)
                         item[kind] = payload

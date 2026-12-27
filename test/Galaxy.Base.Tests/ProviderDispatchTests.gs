@@ -419,6 +419,122 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public async func ReplayOfflineStreamsTheRecordingWithoutCredentialsOrNetwork() Task {
+        using let directory = TestTempDirectory()
+        let fixture = CommandFixture()
+        let handler = CaptureHandler()
+        var connections = 0
+        using let fetch = EngineFetch(ReplayLaunch(directory), fixture.Clock, _ -> nil, _ -> {},
+            buildClient: _ -> {
+                connections++
+                return HttpMessageInvoker(handler)
+            }, credentialCommand: fixture.Command, redaction: fixture.Filter,
+            replayFactory: FeatureRegistrationCatalog.CreateRegistry().ModelReplay.Lookup().Provider)
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("fixture", fixture.Configuration(type: "anthropic"))})
+        let key = Key("anthropic")
+        var tokenCountCalls = 0
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Where should I run the example?\"}]}")
+        using let turn = ReplayAnthropicTurn(fetch, registry, key)
+        let _ = await turn.CountTokensAsync(request, () -> {
+            tokenCountCalls++
+            return Task.FromResult(100L)
+        })
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key), _ -> request)
+        let chunks = List[StreamingChunk]()
+        let result = await client.AttemptAsync(ModelContext() with {
+            ReplayEnvironment = ModelReplayEnvironment("/workspace/example", ShellToolName: "powershell")
+        }, chunk -> {
+            chunks.Add(chunk)
+            return ValueTask.CompletedTask
+        }, CancellationToken.None)
+        Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+        Assert.True(chunks.Count > 1)
+        let message = Assert.Single(result.Response!!.Completion.Choices).Message
+        Assert.Equal("Use powershell to run the example from /workspace/example. The example does not require any credentials.",
+            Assert.IsType[TextContent](message.Content).Value)
+        Assert.Equal(0, tokenCountCalls)
+        Assert.Equal(0, connections)
+        Assert.Equal(0, handler.Attempts)
+        Assert.Empty(fixture.Target.Requests)
+    }
+
+    @Fact
+    public async func ReplayMissEmitsExactTerminalErrorWithoutRetry() Task {
+        using let directory = TestTempDirectory()
+        let clock = ManualTimeProvider()
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(ReplayLaunch(directory), clock, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler),
+            replayFactory: FeatureRegistrationCatalog.CreateRegistry().ModelReplay.Lookup().Provider)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        var dispatches = 0
+        let hooks = ModelRequestHooks(Observe: (step ModelRequestStep) -> {
+            if step == ModelRequestStep.Dispatch { dispatches++ }
+        })
+        let client = ProviderModelClient((_ TurnAttemptContext) -> ReplayAnthropicTurn(fetch, registry, key),
+            _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"A different request\"}]}"), nil, hooks)
+        using let events = SessionEventCore(RegistryKey.Issue("replay-miss"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        let result = await pending.WaitAsync(TimeSpan.FromSeconds(10))
+        let failure = Assert.IsType[RunResult.Failed](result)
+        let attempt = Assert.IsType[AttemptOutcome.NonRetryableError](failure.Failure.LastAttempt)
+        Assert.Equal(TransportFailureKind.Configuration, attempt.Transport!!.Kind)
+        let records = events.Read(nil, 100)
+        let data = Assert.Single(records, item -> item.Type == "session.error").Snapshot().Data
+        let expected = "Replay miss: no recorded reply matches this model request."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S16_001))
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+        Assert.Equal("replay", data.GetProperty("errorType").GetString())
+        Assert.DoesNotContain(records, item -> item.Type == "assistant.turn_retry")
+        Assert.Equal(1, dispatches)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(ReplayMode.Replay)
+    @InlineData(ReplayMode.Record)
+    @InlineData(ReplayMode.Rerecord)
+    public async func ReplayRefusesNonTransportProviderInEveryMode(mode ReplayMode) Task {
+        let clock = ManualTimeProvider()
+        let launch = LaunchConfiguration(replayRecordingPath: "recording.galaxy-replay.yaml", replayMode: mode)
+        using let fetch = EngineFetch(launch, clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."))
+        let config = ProviderConfiguration.Validate(ProviderConfig{Type: ProviderConfigType("anthropic"),
+            ProviderName: "test-backend", BaseUrl: "https://provider.invalid"}, RedactionFilter(clock), _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("fixture", config, usesModelTransport: false)})
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, Key("anthropic")),
+            _ -> throw InvalidOperationException("Unexpected model request."))
+        using let events = SessionEventCore(RegistryKey.Issue("replay-unsupported"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        Assert.IsType[RunResult.Failed](result)
+        let data = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data
+        Assert.Equal("replay", data.GetProperty("errorType").GetString())
+        let kind = InterfaceStrings.Format(StringKeys.S16_002, 3, []StringSlot{StringSlot("name value", "test-backend")})
+        let expected = "Replay does not support model calls through provider 'test-backend'."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}))
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+    }
+
+    private func ReplayLaunch(directory TestTempDirectory) LaunchConfiguration {
+        let recording = Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
+        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir",
+            WrapperArgumentTests.PrivateDataDirectory(directory), "--replay", recording, "--offline"})
+        Assert.Null(error)
+        return launch!!
+    }
+
+    private func ReplayAnthropicTurn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey) ProviderTurn ->
+        fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5", "claude-sonnet-4-5", "claude-sonnet-4-5",
+            nil, _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+
+    @Fact
     public async func RecordAllowsLiveProviderAttempt() Task {
         let launch = LaunchConfiguration(replayRecordingPath: "recording.json", replayMode: ReplayMode.Record)
         let handler = CaptureHandler()

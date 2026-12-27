@@ -43,6 +43,8 @@ public shared class StringKeys {
     public let S11_030 string = "S11-030"
     public let S13_001 string = "S13-001"
     public let S13_005 string = "S13-005"
+    public let S16_001 string = "S16-001"
+    public let S16_002 string = "S16-002"
     public let S16_005 string = "S16-005"
     public let S16_006 string = "S16-006"
     public let S16_007 string = "S16-007"
@@ -275,6 +277,10 @@ public shared class InterfaceStrings {
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
             }),
+        StringEntry(StringKeys.S16_001, "Replay miss: no recorded reply matches this model request."),
+        StringEntry(StringKeys.S16_002, []string{"Replay does not support <kind>.", "embeddings requests",
+            "image generation requests", "model calls through provider '<name>'"},
+            "", []SlotBinding{SlotBinding("kind", "kind"), SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S16_005, "Working directory <path> does not exist or is not a directory",
             "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry(StringKeys.S16_006, "Working directory <path> cannot be entered",

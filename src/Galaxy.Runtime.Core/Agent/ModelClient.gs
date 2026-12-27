@@ -21,7 +21,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        BoundModel ModelIdentity? = nil, ModelTurn ModelTurnScope? = nil,
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
                                        Origin ModelCallOrigin? = nil, UserInitiated bool = true,
-                                       UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil) {
+                                       UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil,
+                                       ReplayEnvironment ModelReplayEnvironment? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -76,7 +77,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
                 context.PreparedPrompt)
             let attempt = turn.PrepareAttempt(canonicalRequest, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
-                logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil,
+                logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
                 turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
                 dispatchState: context.DispatchState)
             let warmup = O200kTokenizer.WarmUp()
@@ -84,6 +85,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let count = turn.EstimateTokens(attempt.CanonicalBody).BaseCount
             let pending = DispatchWithUsageAsync(turn, attempt, count, context, onChunk, httpToken)
             return await pending.ConfigureAwait(false)
+        } catch (error ModelReplayFailure) {
+            CheckFailureCancellation(context, httpToken)
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError(ModelReplayFailure.ResultClass, error.Message,
+                transport: TransportFailure(TransportFailureKind.Configuration, error.Message, nil, false)), context.Continuation)
         } catch (error ProviderHttpConfigurationException) {
             if context.DispatchState?.PreparingToDispatch == true { CheckBeforeDispatch(context, httpToken) }
             else { httpToken.ThrowIfCancellationRequested() }
@@ -146,6 +151,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             // Starting the hook ends preparation, but does not establish a provider write.
             context.DispatchState?.BeginDispatch(httpToken)
             dispatch(context, attempt, httpToken)
+        } else if let replay = turn.ReplayProxy {
+            context.DispatchState?.BeginDispatch(httpToken)
+            replay.DispatchAsync(turn, attempt, context, httpToken)
         } else { attempt.OpenAsync(httpToken) }
         using let response = await pendingResponse.ConfigureAwait(false)
         observation.ObserveResponse(response)

@@ -155,7 +155,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
                 CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
                 Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
-                Origin: origin, FlagSnapshot: flagSnapshot)
+                Origin: origin, FlagSnapshot: flagSnapshot, ReplayEnvironment: captured?.Replay)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

@@ -1,0 +1,9 @@
+format: 1
+runtimeVersion: fixture
+conversations:
+  - messages:
+      - role: user
+        content: Where should I run the example?
+      - role: assistant
+        content: 'Use ${shell} to run the example from ${workdir}. The example does not require any credentials.'
+        usage: {inputTokens: 8, outputTokens: 20}

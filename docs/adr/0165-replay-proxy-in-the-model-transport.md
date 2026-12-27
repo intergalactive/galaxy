@@ -1,0 +1,29 @@
+# ADR-0165: Replay proxy in the model transport
+
+- **Status:** Accepted
+- **Date:** 2026-12-27
+
+## Decision
+
+With `--replay` in replay mode, the model dispatch step intercepts the canonical
+request, its converted wire request, and the call context. The runtime shares
+one matcher for the loaded recording. The renderer uses the live match mappings
+and keeps generated tool-call IDs scoped to the calling conversation. Its
+response enters the ordinary Anthropic stream parser and completion processing.
+
+The composition root registers a typed replay factory. Matching and rendering
+belong to the replay leaf; moving either into Core would move feature behavior,
+and no existing dispatch table accepts a replay response before the HTTP send.
+
+Replay does not open the live model transport, obtain credentials, or send an
+Anthropic token-count request. A miss is a non-retryable configuration failure.
+The terminal error planner emits a `session.error` with `errorType: "replay"`
+and the unwrapped replay message. With `--replay` in any mode, providers outside
+the model transport fail before request preparation.
+
+## Limits
+
+Only Anthropic Messages has replay support. Chat replay needs a Chat renderer
+and stream reader. Live relocated-image origins are not supplied because the
+prepared request does not retain that provenance. Record-mode interception and
+capture are not part of this decision.

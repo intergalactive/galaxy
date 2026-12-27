@@ -99,7 +99,9 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document.WriteTo(writer)
         writer.Flush()
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
-            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective)
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective,
+            ModelReplayEnvironment(session.WorkingDirectory.Cwd ?? "", session.LocalContext?.StatePath ?? "",
+                WindowsPathFlavor: windows))
     }
 
     shared {

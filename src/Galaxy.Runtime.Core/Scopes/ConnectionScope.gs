@@ -101,6 +101,7 @@ internal class SessionAttachment : IDisposable {
         Session.PendingCreateClaimsLocked -= pendingClaims!!.Count
         pendingClaims = nil
         committedLifecycle = nil
+        Session.NotifyOwnershipChangedLocked()
         Session.EventDelivery.RoutingChangedLocked()
         return true
     }
@@ -771,6 +772,9 @@ internal class ConnectionScope : IDisposable {
     internal func HasAttachmentLocked(target SessionAttachment) bool ->
         attachments.TryGetValue(target.Session, out let current) && Object.ReferenceEquals(current, target)
 
+    internal func IsProvisionalOwnerLocked(session SessionScope) bool ->
+        attachments.TryGetValue(session, out let attachment) && attachment.IsProvisional
+
     internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
         let _ = DetachSessionCore(session, expected, nil, out let orphaned)
         if orphaned { NotifyOrphaned(session) }
@@ -1067,6 +1071,7 @@ internal class ConnectionScope : IDisposable {
 
     private func ReleaseOwnerLocked(session SessionScope) bool {
         if !session.Attachments.ReleaseReference(this) { return false }
+        session.NotifyOwnershipChangedLocked()
         let orphaned = session.CreateGenerationLocked == CreateGeneration.Committed &&
             Engine.IsSessionLiveLocked(session) && !session.Attachments.HasOwners
         if closeReason != nil {

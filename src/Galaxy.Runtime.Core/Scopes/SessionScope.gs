@@ -68,12 +68,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
-    private let hostCleanup Lazy[Task]
+    private let hostCleanupGate object = Object()
+    private var hostCleanup Lazy[Task]? = nil
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
     private var closing int32 = 0
     private var attachmentCloseClaimed bool
+    private var ownershipChanged TaskCompletionSource? = nil
     internal var OrphanNotifiedLocked bool
     private var orphanClaim OrphanRetirementClaim? = nil
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
@@ -99,7 +101,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         ManagedSettingsMutex = OrderedMutex.CreateManagedSettingsCommitGate(engine.Clock)
         disposal = drained.Task.Unwrap()
         this.disposeResource = disposeResource
-        hostCleanup = Lazy[Task](() -> engine.InvokeWorkAsync(() -> engine.Process.SessionHost.CleanupSessionAsync(this)))
         lastActivity = engine.Clock.GetTimestamp()
         Tasks = engine.CreateOwnedTaskScope()
         CallerCancellation = caller
@@ -130,9 +131,15 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     internal func OwnerAttachedLocked() {
+        NotifyOwnershipChangedLocked()
         orphanClaim?.Invalidate()
         orphanClaim = nil
         OrphanNotifiedLocked = false
+    }
+
+    internal func NotifyOwnershipChangedLocked() {
+        ownershipChanged?.SetResult()
+        ownershipChanged = nil
     }
 
     internal func ClaimOrphanRetirementLocked() OrphanRetirementClaim {
@@ -189,22 +196,33 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func ReleaseAttachmentUnderLifecycleAsync(target SessionAttachment, kind SessionShutdownKind,
                                                              token CancellationToken) Task[bool] {
         let connection = target.Connection
-        var close bool
+        var close = false
         var orphaned = false
-        lock Engine.SessionGate {
-            token.ThrowIfCancellationRequested()
-            if !connection.HasAttachmentLocked(target) || target.IsProvisional ||
-               CreateGenerationLocked != CreateGeneration.Committed || !Engine.IsSessionLiveLocked(this) {
-                return kind == SessionShutdownKind.LastOwnerDetached
+        for {
+            var pending Task? = nil
+            lock Engine.SessionGate {
+                token.ThrowIfCancellationRequested()
+                if !connection.HasAttachmentLocked(target) || target.IsProvisional ||
+                   CreateGenerationLocked != CreateGeneration.Committed || !Engine.IsSessionLiveLocked(this) {
+                    return kind == SessionShutdownKind.LastOwnerDetached
+                }
+                if !Engine.Routes.HasRetentions(Route!!.Key) {
+                    close = Attachments.IsLastOwner(target, out let hasProvisionalOwners)
+                    if hasProvisionalOwners {
+                        // Reply commit and rollback only need SessionGate, not the lifecycle writer.
+                        pending = (ownershipChanged ??= TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    }
+                }
+                if close {
+                    Volatile.Write(ref attachmentCloseClaimed, true)
+                    Route!!.TurnDriver.StopAccepting()
+                    requests.Close()
+                } else if pending == nil {
+                    orphaned = connection.DetachLifecycleAttachmentLocked(target)
+                }
             }
-            close = Attachments.IsLastOwner(connection) && !Engine.Routes.HasRetentions(Route!!.Key)
-            if close {
-                Volatile.Write(ref attachmentCloseClaimed, true)
-                Route!!.TurnDriver.StopAccepting()
-                requests.Close()
-            } else {
-                orphaned = connection.DetachLifecycleAttachmentLocked(target)
-            }
+            if pending == nil { break }
+            await pending.WaitAsync(token).ConfigureAwait(false)
         }
         if !close {
             if orphaned { connection.NotifyOrphaned(this) }
@@ -339,7 +357,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             checkActive?.Invoke()
             token.ThrowIfCancellationRequested()
             if kind != SessionShutdownKind.Destroy && !IsClosing {
-                await AwaitCloseStepAsync(hostCleanup.Value, token).ConfigureAwait(false)
+                await AwaitCloseStepAsync(GetHostCleanupAsync(), token).ConfigureAwait(false)
             }
             failure = await CaptureDisposalFailureAsync(kind, token).ConfigureAwait(false)
         }
@@ -357,6 +375,22 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private async func AwaitCloseStepAsync(step Task, token CancellationToken) Task {
         await step.WaitAsync(token).ConfigureAwait(false)
+    }
+
+    private func GetHostCleanupAsync() Task {
+        var attempt Lazy[Task]
+        lock hostCleanupGate {
+            let cached = hostCleanup
+            let previous = if cached != nil && cached.IsValueCreated { cached.Value } else { nil }
+            if previous != nil && previous.IsCompleted && !previous.IsCompletedSuccessfully {
+                let _ = previous.Exception
+                hostCleanup = nil
+            }
+            attempt = hostCleanup ??= Lazy[Task](() -> Engine.InvokeWorkAsync(() ->
+                Engine.Process.SessionHost.CleanupSessionAsync(this)))
+        }
+        // Run the host hook outside the cache lock.
+        return attempt.Value
     }
 
     private async func BeginDisposalAdmissionAsync(token CancellationToken) Task {
@@ -432,6 +466,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func TryClaimCloseLocked(rollback bool = false) bool {
         if Interlocked.Exchange(ref closing, 1) != 0 { return false }
+        NotifyOwnershipChangedLocked()
         if rollback || CreateGenerationLocked == CreateGeneration.AwaitingReply {
             CreateGenerationLocked = CreateGeneration.Aborted
             PendingCreateLifecycleLocked = nil
@@ -555,7 +590,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
         var failure ExceptionDispatchInfo? = nil
         if kind != SessionShutdownKind.Destroy && !mustDestroy {
-            failure = await CaptureCloseFailureAsync(hostCleanup.Value).ConfigureAwait(false)
+            failure = await CaptureCloseFailureAsync(GetHostCleanupAsync()).ConfigureAwait(false)
         }
         if !IsDisposalCurrent(route) { return failure }
         // Let an in-flight shutdown finish releasing its resources before deciding whether to destroy.
@@ -576,7 +611,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         failure ??= drain
         if !IsDisposalCurrent(route) { return failure }
         if kind == SessionShutdownKind.Destroy || mustDestroy {
-            let cleanup = await CaptureCloseFailureAsync(hostCleanup.Value).ConfigureAwait(false)
+            let cleanup = await CaptureCloseFailureAsync(GetHostCleanupAsync()).ConfigureAwait(false)
             failure ??= cleanup
         }
         if !IsDisposalCurrent(route) { return failure }

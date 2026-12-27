@@ -1215,6 +1215,55 @@ public class SessionKernelTests {
         }
     }
 
+    @Theory
+    @InlineData("session.detach", false)
+    @InlineData("session.destroy", false)
+    @InlineData("session.detach", true)
+    public async func LastOwnerReleaseWaitsForAdoptionReply(method string, commit bool) Task {
+        let ready = CreateSignal()
+        let release = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, token) -> {
+            ready.SetResult()
+            return release.Task.WaitAsync(token)
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let adopter = engine.OpenConnection(authenticated: true)
+        using let cancel = CancellationTokenSource()
+        let id = "adoption-before-close"
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let codec = NdjsonCodec(Pipe().Reader)
+        let _ = owner.StartWriter(codec, CaptureFrames(frames), UnexpectedWriterFailure)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"$id\",\"availableTools\":[]}")
+        let session = engine.FindSession(id)!!
+        AssertSessionEvent(await ReadCreateFrameAsync(frames), id, "session.start")
+        let writer = adopter.StartWriter(codec, CaptureFrames(replies), UnexpectedWriterFailure)
+        let adopting = engine.Requests.Start(adopter,
+            Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(id))), writer, cancel.Token)
+        try {
+            await ready.Task.WaitAsync(watchdog)
+            let closing = CloseRpcAsync(owner, method, session)
+            Assert.False(closing.IsCompleted)
+            Assert.True(owner.HasOwningAttachment(session))
+            if commit { release.SetResult() } else { cancel.Cancel() }
+            await adopting.Completion.WaitAsync(watchdog)
+            let reply = await ReadCreateFrameAsync(replies)
+            Assert.True(await closing)
+            if commit {
+                AssertCreateReply(reply)
+                Assert.Same(session, engine.FindSession(id))
+                Assert.True(adopter.HasOwningAttachment(session))
+                Assert.False(owner.HasOwningAttachment(session))
+                Assert.False(session.CloseCompletion.IsCompleted)
+            } else {
+                Assert.Equal(RequestErrorCode.RequestCancelled, reply.GetProperty("error").GetProperty("code").GetInt32())
+                AssertSessionEvent(await ReadCreateFrameAsync(frames), id, "session.shutdown")
+                Assert.False(engine.Routes.IsRegistered(session.Route!!.Key))
+            }
+        } finally { release.TrySetResult() }
+    }
+
     @Fact
     public async func CommittedCreatePublishesDurableUpdatesDuringClose() Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())

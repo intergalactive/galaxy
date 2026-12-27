@@ -1,4 +1,4 @@
-# ADR-0152: Serialize session close by generation
+# ADR-0153: Serialize session close by generation
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
@@ -15,8 +15,10 @@ drop the shutdown event before the subscriber's writer can accept it.
   before waiting for the canonical lifecycle writer; the request must not
   acquire a session admission it later needs to drain. Under the routing gate,
   consult the weak owner index and host retentions, not the subscriber count.
-  Keep the last owner's subscription through close and remember an in-flight
-  detach so a duplicate can fail without waiting.
+  If only provisional peers remain, wait for their replies to commit or roll
+  back before releasing the last committed owner. Keep that owner's
+  subscription through close, and remember an in-flight release so a duplicate
+  can fail without waiting.
 - The event writer records one terminal shutdown and seals the generation. Use
   accepted `assistant.usage` records to accumulate the available model metrics;
   omit metrics for services that are not present. Event fanout continues to
@@ -26,6 +28,8 @@ drop the shutdown event before the subscriber's writer can accept it.
   a reverse dependency on any leaf. Providers outlive their task executions.
   Recheck the registry key after asynchronous hooks. A disposed generation is
   not routable; an outstanding active reference can delay removal of its entry.
+  Share in-flight and successful host cleanup across shutdown attempts. A later
+  attempt can retry cleanup after the previous attempt fails or is canceled.
 - Reuse the .NET wire JUnit report from each selected product RID to verify the
   required `p03-session-lifecycle` scenario in `gate`.
 

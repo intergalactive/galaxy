@@ -280,6 +280,8 @@ internal class SessionEventCore : IDisposable {
         internal func PreparePrompt(cache PreparedPromptCache, inputs PromptCapture) PreparedPromptContext ->
             cache.Prepare(inputs, core.redaction?.Snapshot())
 
+        internal func RedactPreparationText(text string) string -> core.redaction?.Redact(text) ?? text
+
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }
         }

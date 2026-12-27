@@ -29,6 +29,11 @@ for the unresolved metadata-only range form. Freeze the result in
 `taggedFilesEntry`. Replay uses that line or the legacy path fallback and
 does not consult an execution target.
 
+Stat also supplies no MIME type. A file that lacks trusted MIME metadata
+stays on the path route, even if the wire and model support native PDF.
+A `.pdf` suffix identifies a possible document for fallback reporting, not
+permission to upload bytes. See [galaxy#597](https://github.com/intergalactive/galaxy/issues/597).
+
 The path and non-title GitHub reference fields render verbatim. Reject
 structural delimiters in those fields on new sends until the contract
 defines an encoding; see [galaxy#582](https://github.com/intergalactive/galaxy/issues/582).

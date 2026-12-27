@@ -112,6 +112,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     private prop SystemMessages SystemMessageKind ->
         if Converter.SystemMessages != SystemMessageKind.Unspecified { Converter.SystemMessages } else { Route.SystemMessages }
 
+    internal func EndsWithFinalReply(request JsonElement, context TurnAttemptContext) bool {
+        if Route.ClientKind != ClientKind.Anthropic { return false }
+        let prepared = PrepareHistory(request, context.Conversation, context.Reasoning, context.PreparedPrompt)
+        let (canonical, _) = BuildCanonicalRequest(prepared, nil, nil, context.Config)
+        return AnthropicRequest.EndsWithFinalReply(canonical, WireOptions(context.Reasoning, true, context.AllowInlineSystem, nil))
+    }
+
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
 
     internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool,

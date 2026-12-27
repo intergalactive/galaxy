@@ -4,6 +4,8 @@ import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 
 public abstract class ToolPermissionRequest(Kind string, ToolCallId string?) {}
 
@@ -68,8 +70,24 @@ public interface IToolPermissionGate {
 public class SessionToolInvoker(gate IToolPermissionGate? = nil) {
     public func Invoke(call ToolCall, request ToolPermissionRequest,
                        dispatch Func[ToolCall, ToolExecutionEnvelope]) ToolExecutionEnvelope {
+        return Denial(call, request) ?? dispatch(call)
+    }
+
+    public func InvokeAsync(call ToolCall, inventory ToolDispatchInventory, backend IToolDispatchBackend,
+                            token CancellationToken) Task[ToolExecutionEnvelope] {
+        if token.IsCancellationRequested { return Task.FromCanceled[ToolExecutionEnvelope](token) }
+        let (request, failure) = ToolDispatch.Prepare(call, inventory)
+        if failure != nil { return Task.FromResult(ToolExecutionEnvelope(0, call, failure)) }
+        let prepared = request ?? throw InvalidOperationException("Dispatch preparation did not produce a request.")
+        let denial = Denial(call, backend.PreparePermission(prepared))
+        if denial != nil { return Task.FromResult(denial) }
+        if token.IsCancellationRequested { return Task.FromCanceled[ToolExecutionEnvelope](token) }
+        return backend.DispatchAsync(prepared, token)
+    }
+
+    private func Denial(call ToolCall, request ToolPermissionRequest) ToolExecutionEnvelope? {
         let decision = Evaluate(request)
-        if decision.Outcome == ToolPermissionOutcome.Approved { return dispatch(call) }
+        if decision.Outcome == ToolPermissionOutcome.Approved { return nil }
         let text = decision.Message ?? InterfaceStrings.Format("S09-003")
         let detail = if decision.Outcome == ToolPermissionOutcome.UserNotAvailable {
             text.Substring(0, text.IndexOf('.'))

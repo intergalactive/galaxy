@@ -124,36 +124,91 @@ class ProductTimingTests(unittest.TestCase):
         self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")])
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
-    def test_arm64_workers_keep_failure_evidence_with_a_bounded_host(self):
+    def test_unix_workers_fall_back_when_cpu_count_is_small_or_unknown(self):
         self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")], rid="linux-arm64",
-                            cases=((0, 2, 1), (0, 4, 2), (7, 4, 2)))
+                            cases=((0, 3, 1), (0, None, 1)))
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_worker_count_respects_cgroup_v1_and_v2_limits(self):
+        scenarios = (
+            ("unlimited", "0::/\n", "/", 2, {"cpu.max": "max 100000"}, 8, 2),
+            ("nested-v2", "0::/parent/leaf\n", "/", 2,
+             {"parent/cpu.max": "399999 100000", "parent/leaf/cpu.max": "max 100000"}, 8, 1),
+            ("private-v2", "0::/\n", "/", 2, {"cpu.max": "400000 100000"}, 8, 2),
+            ("subtree-v2", "0::/tenant name/container\n", "/tenant name", 2,
+             {"container/cpu.max": "200000 100000"}, 8, 1),
+            ("v1", "4:cpu,cpuacct:/container\n", "/", 1, {"container/cpu.cfs_quota_us": "200000",
+             "container/cpu.cfs_period_us": "100000"}, 8, 1),
+            ("subtree-v1", "4:cpu:/docker/container\n", "/docker/container", 1,
+             {"cpu.cfs_quota_us": "200000", "cpu.cfs_period_us": "100000"}, 8, 1),
+            ("unmapped", "0::/tenant-other/container\n", "/tenant", 2, {}, 8, 1),
+            ("affinity", "0::/\n", "/", 2, {"cpu.max": "800000 100000"}, 3, 1),
+            ("macos", "", "/", 2, {}, None, 2),
+        )
+        for name, membership, mount_root, version, files, cores, workers in scenarios:
+            with self.subTest(name=name):
+                work = self.directory / name
+                work.mkdir()
+                (work / "membership").write_text(membership)
+                mount = work / "mounted cpu controller"
+                mount.mkdir()
+                fs = "cgroup2 cgroup rw" if version == 2 else "cgroup cgroup rw,cpu,cpuacct"
+                root_field = mount_root.replace(" ", r"\040")
+                mount_field = str(mount).replace(" ", r"\040")
+                (work / "mountinfo").write_text(f"10 5 0:16 {root_field} {mount_field} ro - {fs}\n")
+                for relative, value in files.items():
+                    path = mount / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(value + "\n")
+                count = f"echo {cores}" if cores is not None else "exit 1"
+                for probe, body in (("nproc", 'if [ -n "$OMP_NUM_THREADS$OMP_THREAD_LIMIT" ]; then echo 1; '
+                                     f"else {count}; fi"),
+                                    ("sysctl", "echo 4")):
+                    script = work / probe
+                    script.write_text(f"#!/bin/sh\n{body}\n")
+                    script.chmod(0o755)
+                result = subprocess.check_output(
+                    ["bash", "-euc", 'source "$1"; test_worker_count "$2" "$3"', "test",
+                     ROOT / "ci/test-worker-count.sh", work / "mountinfo", work / "membership"],
+                    env={**os.environ, "PATH": f"{work}{os.pathsep}{os.environ['PATH']}",
+                         "OMP_NUM_THREADS": "1", "OMP_THREAD_LIMIT": "1"},
+                    text=True, timeout=10)
+                self.assertEqual(str(workers), result.strip())
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("pwsh"), "PowerShell Unix fixture unavailable")
     def test_windows_product_script_preserves_success_and_failure_status(self):
-        self.script_outcome(["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")])
+        command = ["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")]
+        self.script_outcome(command, rid="win-x64", cases=((0, 3, 1), (0, 4, 2), (7, 4, 2)))
+        self.script_outcome(command, rid="win-arm64", cases=((0, 8, 1),))
 
-    def script_outcome(self, command, rid="linux-x64", cases=((0, 4, 1), (7, 4, 1))):
+    def script_outcome(self, command, rid="linux-x64", cases=((0, 4, None), (7, 4, None))):
         for return_code, cores, workers in cases:
             with self.subTest(return_code=return_code, cores=cores):
-                work = self.directory / f"{return_code}-{cores}"
+                work = self.directory / f"{rid}-{return_code}-{cores}"
                 work.mkdir()
-                (work / "test" / "Fake").mkdir(parents=True)
+                (work / "test").mkdir()
                 (work / "version.props").write_text(
                     "<Project>\n<PropertyGroup>\n<VersionPrefix>1.0.0</VersionPrefix>\n</PropertyGroup>\n</Project>\n")
                 git = work / "git"
                 git.write_text("#!/usr/bin/env bash\nprintf '%040d\\n' 0\n")
                 git.chmod(0o755)
-                nproc = work / "nproc"
-                nproc.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$FAKE_CORES\"\n")
-                nproc.chmod(0o755)
+                for probe, var in (("nproc", "FAKE_CORES"), ("sysctl", "FAKE_SYSCTL_CORES")):
+                    script = work / probe
+                    script.write_text(f"#!/usr/bin/env bash\n[[ -n \"${var}\" ]] || exit 1\nprintf '%s\\n' \"${var}\"\n")
+                    script.chmod(0o755)
                 dotnet = work / "dotnet"
                 dotnet.write_text("""#!/usr/bin/env bash
 case "$1" in
   msbuild) echo 1.0.0 ;;
   test)
     printf '%s\\n' "$@" > test-args
-    mkdir -p test/Fake/TestResults
-    echo '<TestRun/>' > test/Fake/TestResults/report.trx
+    for project in First Second; do
+        mkdir -p "test/$project/TestResults/hang"
+        echo '<TestRun/>' > "test/$project/TestResults/report.trx"
+        if [ "$FAKE_TEST_RC" -ne 0 ]; then
+            echo '<Sequence/>' > "test/$project/TestResults/hang/Sequence_report.xml"
+        fi
+    done
     exit "$FAKE_TEST_RC"
     ;;
 esac
@@ -162,23 +217,34 @@ esac
                 env = {**os.environ, "TARGET_RID": rid, "RUN_PUBLISH": "false",
                        "RUNNER_MODE": "native", "RUN_CONNECTION_TOKEN_PROBE": "false",
                        "EXPECTED_SHA": "0" * 40, "CI_METRICS": "1", "FAKE_TEST_RC": str(return_code),
-                       "FAKE_CORES": str(cores),
+                       "FAKE_CORES": "" if cores is None else str(cores), "FAKE_SYSCTL_CORES": "",
+                       "DOTNET_PROCESSOR_COUNT": "" if cores is None else str(cores),
                        "PATH": f"{work}{os.pathsep}{os.environ['PATH']}"}
                 result = subprocess.run(command, cwd=work, env=env, text=True, capture_output=True, timeout=30)
                 if return_code and command[0] == "pwsh":
                     self.assertNotEqual(0, result.returncode, result.stdout)
+                    self.assertIn(f"dotnet test failed with exit code {return_code}", result.stderr)
                 else:
                     self.assertEqual(return_code, result.returncode, result.stderr)
                 self.assertIn("ci-phase: test ", result.stdout)
-                if command[0] == "bash":
-                    args = (work / "test-args").read_text().splitlines()
-                    self.assertEqual([f"-m:{workers}"], [arg for arg in args if arg.startswith("-m:")])
+                args = (work / "test-args").read_text().splitlines()
+                worker_arg = [arg for arg in args if arg.startswith("-m:")]
+                if workers is None:
+                    self.assertIn(worker_arg, (["-m:1"], ["-m:2"]))
+                else:
+                    self.assertEqual([f"-m:{workers}"], worker_arg)
+                self.assertIn("--no-build", args)
+                self.assertEqual("10m", args[args.index("--blame-hang-timeout") + 1])
                 report = read_phases(work / "artifacts/ci-metrics/phases.jsonl",
                                      phase_sequence(rid, True, (), False))
                 self.assertEqual(not return_code, report["complete"])
                 self.assertEqual("test" if return_code else None, report["failed_phase"])
                 self.assertIsNotNone(next(p["seconds"] for p in report["phases"] if p["name"] == "test"))
-                self.assertEqual(1, len(list((work / f"artifacts/trx/{rid}").glob("*.trx"))))
+                evidence = work / f"artifacts/trx/{rid}"
+                self.assertEqual({f"{name}-results-{rid}.trx" for name in ("First", "Second")},
+                                 {p.name for p in evidence.glob("*.trx")})
+                self.assertEqual({"First-Sequence_report.xml", "Second-Sequence_report.xml"} if return_code else set(),
+                                 {p.name for p in evidence.glob("*.xml")})
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
     def test_workflow_summary_uses_headroom_and_publishes_partial_report(self):

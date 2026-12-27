@@ -2207,6 +2207,334 @@ public class ProviderDispatchTests {
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func InvalidAnthropicForcedToolChoiceReportsFailureOnlyWithoutRunAbort(abort bool) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("forced-tool-choice"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let records = events.SubscribeRecorded()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> {
+            if abort { run.RequestCancellation() }
+            return JsonElement.Parse("{\"tool_choice\":\"required\"}")
+        }, FailingReader())
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        let limit = TimeSpan.FromSeconds(10)
+        let result = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run).WaitAsync(limit))
+        Assert.Equal(0, handler.Attempts)
+        await events.DrainAsync().WaitAsync(limit)
+        let failures = List[RecordedSessionEvent]()
+        while records.Reader.TryRead(out let record) {
+            if record.Type == "model.call_failure" { failures.Add(record) }
+        }
+        if abort {
+            let failed = Assert.IsType[FailedRun.AbortedRun](result.Failure)
+            let outcome = Assert.IsType[AttemptOutcome.UserAbort](failed.LastAttempt)
+            Assert.Equal(TurnCancellationSource.Main, outcome.Source)
+            Assert.Empty(failures)
+        } else {
+            let failed = Assert.IsType[FailedRun.InternalRunError](result.Failure)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](failed.LastAttempt)
+            let expected = InterfaceStrings.Format(StringKeys.S06_093)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal(expected, outcome.Message)
+            Assert.Equal(expected, Assert.Single(failures).Snapshot().Data.GetProperty("errorMessage").GetString())
+        }
+    }
+
+    @Fact
+    public async func RunAbortDuringCredentialAcquisitionDoesNotReportProviderFailure() Task {
+        let fixture = CommandFixture("cancelled")
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        try {
+            await CheckRunAbortAtDispatchAsync(fetch, registry, key, fixture.Target.Waiting.Task,
+                dispatched: false, preparing: true)
+            Assert.Equal(0, handler.Attempts)
+        } finally { await fixture.Router.CloseAsync() }
+    }
+
+    @Theory
+    @InlineData("tls")
+    @InlineData("pending")
+    @InlineData("sent")
+    public async func RunAbortOnConnectedTransportReportsFailureOnlyAfterRequestWrite(stage string) Task {
+        using let stream = DispatchProbeStream(stallWrite: stage == "pending")
+        let scheme = if stage == "tls" { "https" } else { "http" }
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "$scheme://127.0.0.1:12345"})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](stream))
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, stream.FirstWrite.Task, dispatched: stage == "sent")
+        let bytes = await stream.FirstWrite.Task
+        if stage == "tls" { Assert.Equal(uint8(0x16), bytes[0]) }
+        else { Assert.StartsWith("POST ", Encoding.ASCII.GetString(bytes)) }
+    }
+
+    @Fact
+    public async func RunAbortAfterForwardedInterceptorWritesReportsProviderFailure() Task {
+        using let stream = DispatchProbeStream(stallWrite: false)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:12345"})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](stream))
+        let hooks = ModelRequestHooks(Dispatch: (_ TurnAttemptContext, attempt ProviderAttempt, token CancellationToken) ->
+            attempt.OpenAsync(token))
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, stream.FirstWrite.Task, dispatched: true, hooks: hooks)
+        Assert.StartsWith("POST ", Encoding.ASCII.GetString(await stream.FirstWrite.Task))
+    }
+
+    @Fact
+    public async func RunAbortWhileCustomHandlerPreparesDoesNotReportProviderFailure() Task {
+        let handler = PreparingHandler()
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        await CheckRunAbortAtDispatchAsync(fetch, registry, key, handler.Preparing.Task, dispatched: false)
+    }
+
+    @Fact
+    public async func ConnectionRefusalBeforeRequestWriteStillReportsProviderFailure() Task {
+        let clock = ManualTimeProvider()
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {},
+            dial: (_, _, _) -> { throw SocketException(int32(SocketError.ConnectionRefused)) })
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:12345"})
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        using let events = SessionEventCore(RegistryKey.Issue("dispatch"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FailingReader())
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false))
+        let failed = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run))
+        let error = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+        Assert.Equal("connection", error.LastAttempt.ResultClass)
+        Assert.True(subscription.TryRead(out let start))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.True(subscription.TryRead(out let failure))
+        Assert.Equal("model.call_failure", failure.Type)
+        Assert.True(subscription.TryRead(out let end))
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(subscription.TryRead(out _))
+    }
+
+    @Fact
+    public async func CustomHandlerCancellingInsideSendDoesNotConfirmDispatch() Task {
+        using let cancel = CancellationTokenSource()
+        using let response = HttpResponseMessage(HttpStatusCode.OK)
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(DeferredResponseHandler(Task.FromResult(response),
+                (_ CancellationToken) -> cancel.Cancel())))
+        let marker = RequestWriteMarker()
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Dispatch = marker
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> fetch.OpenAsync(request, cancel.Token))
+        Assert.False(marker.IsDispatched)
+    }
+
+    @Fact
+    public async func CustomHandlerCancellationWinsWhenItsCallbackDelaysTheDispatchObserver() Task {
+        let timeout = TimeSpan.FromSeconds(10)
+        let sending = TaskCompletionSource[HttpResponseMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cancel = CancellationTokenSource()
+        using let blocked = ManualResetEventSlim()
+        using let release = ManualResetEventSlim()
+        using let response = HttpResponseMessage(HttpStatusCode.OK)
+        var blocker = default(CancellationTokenRegistration)
+        var cancelling = Task.CompletedTask
+        let handler = DeferredResponseHandler(sending.Task, (token CancellationToken) -> {
+            // The handler registers last, so its callback runs before the dispatch observer.
+            blocker = token.UnsafeRegister(_ -> {
+                blocked.Set()
+                Assert.True(release.Wait(timeout))
+            }, nil)
+            cancelling = cancel.CancelAsync()
+            Assert.True(blocked.Wait(timeout))
+            sending.SetResult(response)
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        fetch.BeforeCustomResponseAwaitForTest = () -> release.Set()
+        let marker = RequestWriteMarker()
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Dispatch = marker
+        try {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> fetch.OpenAsync(request, cancel.Token))
+            Assert.False(marker.IsDispatched)
+        } finally {
+            release.Set()
+            try { await cancelling.WaitAsync(timeout) }
+            finally { blocker.Dispose() }
+        }
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func CustomDispatchUsesResponseAndCancellationOrderBeforeConsumerResumes(responseFirst bool) Task {
+        let timeout = TimeSpan.FromSeconds(10)
+        let awaiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sending = TaskCompletionSource[HttpResponseMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cancel = CancellationTokenSource()
+        using let release = ManualResetEventSlim()
+        using let response = HttpResponseMessage(HttpStatusCode.OK)
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(DeferredResponseHandler(sending.Task)))
+        fetch.BeforeCustomResponseAwaitForTest = () -> {
+            awaiting.SetResult()
+            Assert.True(release.Wait(timeout))
+        }
+        let marker = RequestWriteMarker()
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Dispatch = marker
+        let pending = Task.Run[FetchStream](async () -> { return await fetch.OpenAsync(request, cancel.Token) })
+        try {
+            await awaiting.Task.WaitAsync(timeout)
+            if responseFirst { sending.SetResult(response) }
+            cancel.Cancel()
+            if !responseFirst { sending.SetResult(response) }
+        } finally {
+            let _ = sending.TrySetResult(response)
+            release.Set()
+        }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(timeout))
+        Assert.Equal(responseFirst, marker.IsDispatched)
+    }
+
+    @Fact
+    public async func CompletedSocketWriteConfirmsDispatch() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let listener = TcpListener(IPAddress.Loopback, 0)
+        listener.Start()
+        using let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+        await socket.ConnectAsync(listener.LocalEndpoint, watchdog.Token)
+        using let peer = await listener.AcceptTcpClientAsync(watchdog.Token)
+        using let reader = peer.GetStream()
+        let marker = RequestWriteMarker()
+        let writing = AsyncLocal[RequestWriteMarker?]()
+        writing.Value = marker
+        using let stream = FetchDialer.RequestSocketStream(socket, writing)
+        let buffer = []uint8{0x47}
+        await stream.WriteAsync(buffer.AsMemory(), watchdog.Token)
+        let received = [1]uint8
+        await reader.ReadExactlyAsync(received.AsMemory(), watchdog.Token)
+        Assert.Equal(buffer[0], received[0])
+        Assert.True(marker.IsDispatched)
+    }
+
+    @Theory
+    @InlineData(0, false)
+    @InlineData(1, true)
+    public func CancelledSocketWriteKeepsOnlyReportedProgress(count int32, dispatched bool) {
+        let marker = RequestWriteMarker()
+        let token = CancellationToken(true)
+        let failure = Assert.Throws[OperationCanceledException](() -> {
+            FetchDialer.RequestSocketStream.CheckSendResult(count, SocketError.OperationAborted, token, marker)
+        })
+        Assert.Equal(token, failure.CancellationToken)
+        Assert.Equal(dispatched, marker.IsDispatched)
+    }
+
+    private async func CheckRunAbortAtDispatchAsync(fetch EngineFetch, registry ProviderRegistry, key ProviderKey,
+                                                   reached Task, dispatched bool, preparing bool = false,
+                                                   hooks ModelRequestHooks? = nil) Task {
+        let clock = ManualTimeProvider()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        using let events = SessionEventCore(RegistryKey.Issue("dispatch"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        let driver = TurnLoopDriver(events, cancellation, clock)
+        var dispatch ModelDispatchState? = nil
+        let client = ProviderModelClient(context -> {
+            dispatch = context.DispatchState
+            return Turn(fetch, registry, key, fixtureAgent)
+        }, _ -> JsonElement.Parse("{}"), FailingReader(), hooks)
+        var finished AttemptOutcome? = nil
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()) with {
+            FinishAttempt = (_, result) -> {
+                finished = result.Outcome
+                return Task.FromResult(result)
+            }
+        }
+        let timeout = TimeSpan.FromSeconds(10)
+        let pending = driver.RunAsync(work, run)
+        try {
+            Assert.Same(reached, await Task.WhenAny(reached, pending).WaitAsync(timeout))
+            Assert.Equal(preparing, Assert.IsType[ModelDispatchState](dispatch).PreparingToDispatch)
+        }
+        finally {
+            await cancellation.AbortAsync()
+            let _ = await pending.WaitAsync(timeout)
+        }
+        let result = Assert.IsType[RunResult.Failed](await pending)
+        let failure = Assert.IsType[FailedRun.AbortedRun](result.Failure)
+        let abort = Assert.IsType[AttemptOutcome.UserAbort](failure.LastAttempt)
+        if preparing { Assert.Null(finished) } else { Assert.Same(abort, finished) }
+        Assert.Equal(TurnCancellationSource.Main, abort.Source)
+        Assert.Null(abort.ResultClass)
+        Assert.True(subscription.TryRead(out let start))
+        Assert.Equal("assistant.turn_start", start.Type)
+        if dispatched {
+            Assert.True(subscription.TryRead(out let error))
+            Assert.Equal("model.call_failure", error.Type)
+            Assert.Equal("transport", error.Snapshot().Data.GetProperty("failureKind").GetString())
+        }
+        Assert.True(subscription.TryRead(out let end))
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(subscription.TryRead(out _))
+    }
+
+    private sealed class PreparingHandler : HttpMessageHandler {
+        internal let Preparing TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            Preparing.SetResult()
+            await Task.Delay(Timeout.InfiniteTimeSpan, token)
+            throw InvalidOperationException("The preparing handler should have been cancelled.")
+        }
+    }
+
+    private sealed class DeferredResponseHandler(response Task[HttpResponseMessage], beforeReturn Action[CancellationToken]? = nil)
+                                                 : HttpMessageHandler {
+        protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            beforeReturn?.Invoke(token)
+            return response
+        }
+    }
+
+    private sealed class DispatchProbeStream(stallWrite bool) : MemoryStream {
+        internal let FirstWrite TaskCompletionSource[[]uint8] = TaskCompletionSource[[]uint8](TaskCreationOptions.RunContinuationsAsynchronously)
+        private let closed TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            token.ThrowIfCancellationRequested()
+            let _ = FirstWrite.TrySetResult(buffer.ToArray())
+            return if stallWrite { ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, token)) } else { ValueTask.CompletedTask }
+        }
+
+        public override func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] ->
+            ValueTask[int32](closed.Task.WaitAsync(token))
+
+        protected override func Dispose(disposing bool) {
+            if disposing { let _ = closed.TrySetResult(0) }
+            base.Dispose(disposing)
+        }
+    }
+
     @Fact
     public async func TlsVersionRejectionStopsTheRunWithATypedSessionError() Task {
         let clock = PlacementRetryClock()
@@ -2858,7 +3186,8 @@ public class ProviderDispatchTests {
         let order = List[string]()
         let answers = List[RecordedSessionEvent]()
         using let listener = events.Listen(record -> {
-            if record.Type is ("assistant.usage" or "assistant.message") {
+            if record.Type is ("assistant.usage" or "assistant.message") ||
+               (mode == "cancelled" && record.Type == "model.call_failure") {
                 answers.Add(record)
                 order.Add(record.Type)
             }
@@ -2898,7 +3227,10 @@ public class ProviderDispatchTests {
         if mode == "body-500" { Assert.Equal[string]([]string{"assistant.usage"}, order) }
         else if mode == "cancelled" {
             Assert.Equal("delta", order[0])
-            Assert.Equal("assistant.usage", order[order.Count - 1])
+            Assert.Equal("assistant.usage", order[order.Count - 2])
+            Assert.Equal("model.call_failure", order[order.Count - 1])
+            let failure = Assert.Single(answers.Where(record -> record.Type == "model.call_failure"))
+            Assert.Equal("transport", failure.Snapshot().Data.GetProperty("failureKind").GetString())
             Assert.DoesNotContain("assistant.message", order)
         } else if mode == "undecodable-finish" { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage"}, order) }
         else { Assert.Equal[string]([]string{"delta", "delta", "assistant.usage", "assistant.message"}, order) }
@@ -3069,7 +3401,12 @@ public class ProviderDispatchTests {
         let client = ProviderModelClient((_ TurnAttemptContext) -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
             "claude-sonnet-4-5", "claude-sonnet-4-5", nil, _ -> AnthropicConverter(_ -> throw NotSupportedException())),
             (_ TurnAttemptContext) -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"), nil, hooks)
-        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let dispatch = ModelDispatchState(CancellationToken.None, CancellationToken.None)
+        let result = await client.AttemptAsync(ModelContext() with { DispatchState = dispatch },
+            _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.False(dispatch.Written.IsDispatched)
+        Assert.False(dispatch.PreparingToDispatch)
+        Assert.True(dispatch.OutputObserved)
         Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
         let content = Assert.Single(result.Response!!.Completion.Choices).Message.Content
         Assert.Equal("Hello world!", Assert.IsType[TextContent](content).Value)

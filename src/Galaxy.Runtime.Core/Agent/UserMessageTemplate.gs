@@ -17,25 +17,28 @@ internal data class UserMessageReminders(Image string? = nil, NativeDocument str
     HookContext string? = nil)
 
 internal shared class UserMessageTemplate {
-    private const SelectionLimit int32 = 500
+    private const DefaultSelectionLimit int32 = 500
 
     internal func Primary(finalPrompt string, attachments JsonElement?, cwd string?, clock TimeProvider,
-                          notices UserMessageChangeNotices? = nil, reminders UserMessageReminders? = nil) string {
+                          notices UserMessageChangeNotices? = nil, reminders UserMessageReminders? = nil,
+                          selectionLimit int32 = DefaultSelectionLimit) string {
         let timestamp = clock.GetLocalNow().ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture)
-        return JoinSlots(Selection(attachments, cwd), "<current_datetime>$timestamp</current_datetime>",
+        return JoinSlots(Selection(attachments, cwd, selectionLimit), "<current_datetime>$timestamp</current_datetime>",
             RenderNotices(notices), finalPrompt, RenderReminders(reminders))
     }
 
     // Storage decides whether to persist this text; a notification bypasses the template entirely.
-    internal func Steering(finalPrompt string, attachments JsonElement?, cwd string?) string ->
-        JoinSlots(Selection(attachments, cwd), finalPrompt)
+    internal func Steering(finalPrompt string, attachments JsonElement?, cwd string?,
+                           selectionLimit int32 = DefaultSelectionLimit) string ->
+        JoinSlots(Selection(attachments, cwd, selectionLimit), finalPrompt)
 
     internal func PrecedingBatch(finalPrompt string, attachments JsonElement?, cwd string?, isFirst bool,
-                                hookContext string? = nil, rolloverRecovery string? = nil) string {
+                                hookContext string? = nil, rolloverRecovery string? = nil,
+                                selectionLimit int32 = DefaultSelectionLimit) string {
         var prompt = finalPrompt
         if let context = hookContext { prompt += "\n\n" + context }
         if isFirst && rolloverRecovery != nil { prompt += "\n\n" + rolloverRecovery }
-        return JoinSlots(Selection(attachments, cwd), prompt)
+        return JoinSlots(Selection(attachments, cwd, selectionLimit), prompt)
     }
 
     private func RenderNotices(notices UserMessageChangeNotices?) string ->
@@ -69,19 +72,19 @@ internal shared class UserMessageTemplate {
         }
     }
 
-    private func Selection(attachments JsonElement?, cwd string?) string? {
+    private func Selection(attachments JsonElement?, cwd string?, selectionLimit int32) string? {
         if cwd == nil || !Path.IsPathFullyQualified(cwd) || attachments == nil ||
            attachments.Value.ValueKind != JsonValueKind.Array { return nil }
 
         for attachment in attachments.Value.EnumerateArray() {
             if ProjectionField.Text(attachment, "type") == "selection" {
-                return RenderSelection(attachment, cwd)
+                return RenderSelection(attachment, cwd, selectionLimit)
             }
         }
         return nil
     }
 
-    private func RenderSelection(attachment JsonElement, cwd string) string? {
+    private func RenderSelection(attachment JsonElement, cwd string, selectionLimit int32) string? {
         let path = ProjectionField.Text(attachment, "filePath")
         let bounds = ProjectionField.Member(attachment, "selection")
         let start = Line(bounds, "start")
@@ -103,8 +106,10 @@ internal shared class UserMessageTemplate {
         let last = end.Value.ToString(CultureInfo.InvariantCulture)
         let lines = if first == last { "line $first" } else { "lines $first-$last" }
         let text = ProjectionField.Text(attachment, "text") ?? ""
-        let truncated = text.Length > SelectionLimit
-        let snippet = if truncated { text.Substring(0, SelectionLimit) + "..." } else { text }
+        let truncated = text.Length > selectionLimit
+        var cut = selectionLimit
+        if truncated && cut > 0 && char.IsSurrogatePair(text, cut - 1) { cut-- }
+        let snippet = if truncated { text.Substring(0, cut) + "..." } else { text }
         let note = if truncated { "\n" + InterfaceStrings.Format(StringKeys.S18_008) } else { "" }
         return "<ide_selection>\n" + InterfaceStrings.Format(StringKeys.S18_007) +
             "\nFile: $displayPath ($lines)\n```\n$snippet\n```$note\n</ide_selection>"

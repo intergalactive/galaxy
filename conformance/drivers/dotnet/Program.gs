@@ -11,13 +11,15 @@ import System.Threading.Channels
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
+    let stdio = StdioRuntimeWire()
     let wire = RuntimeWire()
-    let sdk = SdkWire()
+    let sdk = SdkWire(stdio)
     let result = await DriverShell.RunEntryAsync(args, driver -> {
         wire.Register(driver)
         sdk.Register(driver)
+        stdio.Register(driver)
     }).ConfigureAwait(false)
-    await Task.WhenAll(sdk.DisposeAsync().AsTask(), wire.DisposeAsync().AsTask()).ConfigureAwait(false)
+    await Task.WhenAll(sdk.DisposeAsync().AsTask(), wire.DisposeAsync().AsTask(), stdio.DisposeAsync().AsTask()).ConfigureAwait(false)
     return result
 }
 

@@ -438,7 +438,7 @@ public class TurnLoopDriverTests {
         admission.Dispose()
         await session.CloseCompletion.WaitAsync(TimeSpan.FromSeconds(15))
         Assert.False(engine.Routes.IsRegistered(route.Key))
-        AssertPairs(route.Events, []string{"0"}, prepared: true)
+        AssertPairs(route.Events, []string{"0"}, prepared: true, terminal: disconnectOwner && !retain)
     }
 
     @Fact
@@ -688,12 +688,14 @@ public class TurnLoopDriverTests {
 
     private func AssertPairs(rig Rig, ids []string) -> AssertPairs(rig.Events, ids)
 
-    private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false, terminalError bool = false) {
+    private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false, terminal bool = false,
+                             terminalError bool = false) {
         let records = events.Read(nil, 1000)
         let offset = if prepared { 1 } else { 0 }
-        Assert.Equal(ids.Length * 2 + offset + (if terminalError { 1 } else { 0 }), records.Length)
+        let turnRecords = ids.Length * 2 + offset
+        let afterError = turnRecords + (if terminalError { 1 } else { 0 })
+        Assert.Equal(afterError + (if terminal { 1 } else { 0 }), records.Length)
         if prepared { Assert.Equal("system.message", records[0].Type) }
-        if terminalError { Assert.Equal("session.error", records[records.Length - 1].Type) }
         for i in Enumerable.Range(0, ids.Length) {
             let start = records[2 * i + offset]
             let end = records[2 * i + offset + 1]
@@ -702,6 +704,8 @@ public class TurnLoopDriverTests {
             Assert.Equal(ids[i], start.Snapshot().Data.GetProperty("turnId").GetString())
             Assert.Equal(ids[i], end.Snapshot().Data.GetProperty("turnId").GetString())
         }
+        if terminalError { Assert.Equal("session.error", records[turnRecords].Type) }
+        if terminal { Assert.Equal("session.shutdown", records[afterError].Type) }
     }
 
     private func Work(model ScriptedModelClient) TurnRunWork ->

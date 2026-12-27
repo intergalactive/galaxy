@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from xml.etree import ElementTree as ET
 
-from checkpoint_p02 import CASES, RIDS, WIRE_SCENARIOS, verify_wire
+from checkpoint_p02 import CASES, RIDS, SESSION_LIFECYCLE_SCENARIOS, WIRE_SCENARIOS, verify_wire
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +18,7 @@ class CheckpointGateTests(unittest.TestCase):
         self.reports = Path(self.enterContext(TemporaryDirectory(prefix="checkpoint-p02-test-", dir=artifacts)))
         wire = ET.Element("testsuites", name="conformance.dotnet")
         suite = ET.SubElement(wire, "testsuite", name="conformance.dotnet")
-        for scenario in sorted(WIRE_SCENARIOS):
+        for scenario in sorted(WIRE_SCENARIOS | SESSION_LIFECYCLE_SCENARIOS):
             ET.SubElement(suite, "testcase", classname="dotnet", name=f"{scenario}: Example")
 
         for rid in RIDS:
@@ -51,6 +51,16 @@ class CheckpointGateTests(unittest.TestCase):
         result = self.verify()
         self.assertEqual(1, result.returncode, result.stdout)
         self.assertIn(f"checkpoint-p02-{self.rid}", result.stderr)
+
+    def test_requires_session_lifecycle_evidence_on_every_rid(self):
+        path = self.checkpoint.with_name("wire.xml")
+        report = ET.parse(path)
+        suite = report.find("testsuite")
+        suite.remove(next(case for case in suite if case.get("name").startswith("sessions-003: ")))
+        report.write(path)
+        result = self.verify()
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn(f"{self.rid}: missing p03-session-lifecycle wire scenarios: sessions-003", result.stderr)
 
     def test_rejects_invalid_checkpoint_evidence(self):
         original = self.checkpoint.read_bytes()

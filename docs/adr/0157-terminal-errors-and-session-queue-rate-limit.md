@@ -1,4 +1,4 @@
-# ADR-0153: Hand off terminal model errors to the session queue
+# ADR-0157: Hand off terminal model errors to the session queue
 
 - **Status:** Accepted
 - **Date:** 2026-12-27

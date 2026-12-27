@@ -14,9 +14,10 @@ internal enum ModelRequestStep {
 internal data class ModelRequestHooks(
     Observe Action[ModelRequestStep]? = nil,
     Guard Action[JsonElement, int32]? = nil,
-    Dispatch Func[TurnAttemptContext, ProviderAttempt, CancellationToken, Task[ProviderHttpResponse]]? = nil)
+    Dispatch Func[TurnAttemptContext, ProviderAttempt, CancellationToken, Task[ProviderHttpResponse]]? = nil,
+    ObserveStage Action[string]? = nil)
 
-internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?)
+internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?, AgentTaskId string? = nil)
 
 internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
     internal var PreparingToDispatch bool

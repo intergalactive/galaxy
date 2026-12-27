@@ -369,7 +369,8 @@ internal class RedactionPass {
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
             literalHits List[RegisteredMatch]? = nil, offset int64 = 0, preceding char = char(0),
             proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true,
-            additional MatcherSnapshot? = nil, omit IReadOnlyList[RegisteredMatch]? = nil) string {
+            additional MatcherSnapshot? = nil, omit IReadOnlyList[RegisteredMatch]? = nil,
+            segment Action[string, int32, int32, bool]? = nil) string {
         cut = boundary
         atInputStart = offset == 0
         beforeWindow = preceding
@@ -433,6 +434,7 @@ internal class RedactionPass {
             return WithoutSpans(text, omit)
         }
         if cursor == 0 && matches.Count == 0 {
+            if cut > 0 { segment?.Invoke(text, 0, cut, false) }
             return text.Substring(0, cut)
         }
 
@@ -445,13 +447,16 @@ internal class RedactionPass {
                 break
             }
             if hit.Start >= cursor {
+                if hit.Start > cursor { segment?.Invoke(text, cursor, hit.Start - cursor, false) }
                 let _ = output.Append(text, cursor, hit.Start - cursor)
                 if proxySchemes?.Contains(hit.Start) == true { let _ = output.Append("http://") }
+                segment?.Invoke(text, hit.Start, 0, true)
                 let _ = output.Append(RedactionFilter.Marker)
             }
             cursor = Math.Max(cursor, hit.End)
         }
         if cursor < cut {
+            segment?.Invoke(text, cursor, cut - cursor, false)
             let _ = output.Append(text, cursor, cut - cursor)
         }
         carry = Math.Max(0, cursor - cut)

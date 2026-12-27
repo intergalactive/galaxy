@@ -272,11 +272,12 @@ public class AnthropicRequestTests {
             cache: cache)
         let start = if cache { "{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\"two\"}" }
                     else { "{\"type\":\"text\",\"text\":\"one\\n\\n\\ntwo\"}" }
+        let marker = if cache { ",\"cache_control\":{\"type\":\"ephemeral\"}" } else { "" }
         AssertJson("[{\"role\":\"user\",\"content\":[$start]},{\"role\":\"user\",\"content\":[" +
             "{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"first\"}," +
             "{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"second\"}]}," +
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"three\"}," +
-            "{\"type\":\"text\",\"text\":\"four\"},{\"type\":\"text\",\"text\":\"five\"}]}]", body.GetProperty("messages"))
+            "{\"type\":\"text\",\"text\":\"four\"},{\"type\":\"text\",\"text\":\"five\"$marker}]}]", body.GetProperty("messages"))
     }
 
     @Theory
@@ -287,10 +288,22 @@ public class AnthropicRequestTests {
             "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"first\"}," +
             "{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":\"second\"}," +
             "{\"role\":\"user\",\"galaxyCompactionInstruction\":true,\"content\":\"compact\"}", cache: cache)
+        let marker = if cache { ",\"cache_control\":{\"type\":\"ephemeral\"}" } else { "" }
         AssertJson("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"ordinary\"}]}," +
             "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"first\"}," +
             "{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":[" +
-            "{\"type\":\"text\",\"text\":\"second\"},{\"type\":\"text\",\"text\":\"compact\"}]}]}]", body.GetProperty("messages"))
+            "{\"type\":\"text\",\"text\":\"second\"},{\"type\":\"text\",\"text\":\"compact\"}]$marker}]}]", body.GetProperty("messages"))
+    }
+
+    @Fact
+    public func ExplicitLongCacheSetsOneTtlForAutomaticAndExplicitBreakpoints() {
+        let body = Convert("{\"role\":\"system\",\"content\":\"prefix\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\",\"cache_control\":{\"type\":\"ephemeral\"}}," +
+            "{\"type\":\"text\",\"text\":\"latest\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}", cache: true)
+        Assert.Equal("1h", body.GetProperty("system")[0].GetProperty("cache_control").GetProperty("ttl").GetString())
+        for block in body.GetProperty("messages")[0].GetProperty("content").EnumerateArray() {
+            Assert.Equal("1h", block.GetProperty("cache_control").GetProperty("ttl").GetString())
+        }
     }
 
     @Fact

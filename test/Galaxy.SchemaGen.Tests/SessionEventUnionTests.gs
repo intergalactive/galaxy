@@ -929,11 +929,14 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(12, branches.Count)
+        Assert.Equal(18, branches.Count)
 
-        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified"} {
+        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified",
+                           "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",
+                           "assistant.tool_call_delta", "assistant.streaming_delta", "session.tools_updated"} {
             let branch = branches[tag]
-            Assert.Equal(if tag == "pending_messages.modified" { "experimental" } else { "stable" },
+            Assert.Equal(if tag is ("pending_messages.modified" or "assistant.tool_call_delta" or
+                "assistant.streaming_delta" or "session.tools_updated") { "experimental" } else { "stable" },
                 branch.GetProperty("stability").GetString())
             Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
             Assert.Equal(JsonValueKind.True, branch.GetProperty("properties").GetProperty("ephemeral").GetProperty("const").ValueKind)
@@ -969,6 +972,7 @@ public class SessionEventUnionTests {
         let repoRoot = RepoPaths.FindRepoRoot()
         let contractsProject = Path.Combine(repoRoot, "src", "Galaxy.Contracts", "Galaxy.Contracts.gsproj")
         let workRoot = Path.Combine(repoRoot, "artifacts", "event-union-aot-${Guid.NewGuid():N}")
+        let artifactsPath = Path.Combine(workRoot, "build")
         let probeDir = Path.Combine(workRoot, "probe")
         let host = RepoPaths.ResolveDotnetPath()
         let pairs = AllGoldenPairs()
@@ -1036,13 +1040,17 @@ public class SessionEventUnionTests {
             File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)
 
             let jitDir = Path.Combine(workRoot, "jit")
-            let _ = await RunAsync(host, []string{"build", probeDir, "-c", "Release", "-o", jitDir, "-nr:false"})
+            let _ = await RunAsync(host, []string{
+                "build", probeDir, "-c", "Release", "--artifacts-path", artifactsPath,
+                "-p:UseArtifactsOutput=true", "-o", jitDir, "-nr:false"
+            })
             let jitOut = await RunAsync(host, []string{Path.Combine(jitDir, "Probe.dll"), goldenFile})
             Assert.Contains("lifecycle-aot-ok", jitOut, StringComparison.Ordinal)
 
             let nativeDir = Path.Combine(workRoot, "native")
             let publishOut = await RunAsync(host, []string{
-                "publish", probeDir, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(), "-o", nativeDir,
+                "publish", probeDir, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(),
+                "--artifacts-path", artifactsPath, "-p:UseArtifactsOutput=true", "-o", nativeDir,
                 "-p:PublishAot=true", "-p:TrimMode=full", "-nr:false"
             })
             Assert.DoesNotMatch("IL[23][0-9]{3}", publishOut)

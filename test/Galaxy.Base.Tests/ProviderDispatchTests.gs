@@ -877,6 +877,7 @@ public class ProviderDispatchTests {
     @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
     @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
     @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"tool_search\",\"execution\":\"client\"}]}", nil)
+    @InlineData("{\"tool_choice\":{\"type\":\"web_search\",\"name\":\"web_search\"},\"tools\":[{\"type\":\"function\",\"name\":\"write\"}]}", nil)
     @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}", nil)
     @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true},{\"function\":{\"name\":\"write\"}}]}", nil)
     public async func UnavailableForcedToolFailsBeforeOmission(json string, allowedName string?) Task {
@@ -1282,9 +1283,16 @@ public class ProviderDispatchTests {
         using let response = await turn.PrepareAttempt(turn.PrepareHistory(request, nil)).OpenAsync(CancellationToken.None)
         let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
         let messages = sent.GetProperty("messages")
-        Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        if siblings && !signedFirst {
+            Assert.False(sent.TryGetProperty("thinking", out _))
+        } else {
+            Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        }
         Assert.Equal(if siblings { 3 } else { 5 }, messages.GetArrayLength())
-        Assert.Equal("[$thinking,$tool]", messages[1].GetProperty("content").GetRawText())
+        let visible = "{\"type\":\"text\",\"text\":\"plain reply\"}"
+        let expected = if !siblings { "[$thinking,$tool]" } else if signedFirst { "[$thinking,$tool,$visible]" }
+            else { "[$visible,$thinking,$tool]" }
+        Assert.Equal(expected, messages[1].GetProperty("content").GetRawText())
         Assert.Equal("call_read", messages[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
         if !siblings {
             Assert.Equal("plain reply", messages[3].GetProperty("content")[0].GetProperty("text").GetString())
@@ -1967,10 +1975,11 @@ public class ProviderDispatchTests {
         Assert.Equal(attempts, handler.Attempts)
         let retry = JsonElement.Parse(handler.Requests[1].Body)
         Assert.Empty(AnthropicRequest.InlineSystemIndices(retry))
-        Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
-            "{\"type\":\"text\",\"text\":\"third\"}]", retry.GetProperty("system").GetRawText())
+        let marker = ",\"cache_control\":{\"type\":\"ephemeral\"}"
+        Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"$marker},{\"type\":\"text\",\"text\":\"second\"}," +
+            "{\"type\":\"text\",\"text\":\"third\"$marker}]", retry.GetProperty("system").GetRawText())
         Assert.Equal("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}," +
-            "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"}]}]",
+            "{\"type\":\"text\",\"text\":\"adjacent\"},{\"type\":\"text\",\"text\":\"two\"$marker}]}]",
             retry.GetProperty("messages").GetRawText())
         Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
         for i in Enumerable.Range(2, extraRetries) { Assert.Equal(handler.Requests[1].Body, handler.Requests[i].Body) }
@@ -3628,7 +3637,7 @@ public class ProviderDispatchTests {
             }
 
             if invalid {
-                Assert.IsType[AttemptOutcome.ContinuationAdded](result.Outcome)
+                Assert.Empty(Assert.IsType[AttemptOutcome.ToolCallsReady](result.Outcome).CallIds)
                 Assert.Empty(final.RunnableTools)
                 return Task.FromResult(result)
             }
@@ -3715,13 +3724,15 @@ public class ProviderDispatchTests {
         let order = List[string]()
         let answers = List[RecordedSessionEvent]()
         using let listener = events.Listen(record -> {
+            if record.Type == "assistant.message_delta" { order.Add("published_delta") }
             if record.Type is ("assistant.usage" or "assistant.message") ||
                (mode == "cancelled" && record.Type == "model.call_failure") {
                 answers.Add(record)
                 order.Add(record.Type)
             }
         })
-        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false),
+        let work = TurnRunWork(ScriptedModelClient.Config() with { Streaming = mode == "cancelled" }, client,
+            ContinuationState(RetryBudgetRemaining: false),
             OnChunk: (chunk StreamingChunk) -> {
                 if !string.IsNullOrEmpty(chunk.Content) {
                     order.Add("delta")
@@ -3755,7 +3766,8 @@ public class ProviderDispatchTests {
         Assert.Empty(diagnostics)
         if mode == "body-500" { Assert.Equal[string]([]string{"assistant.usage"}, order) }
         else if mode == "cancelled" {
-            Assert.Equal("delta", order[0])
+            Assert.Equal("published_delta", order[0])
+            Assert.Equal("delta", order[1])
             Assert.Equal("assistant.usage", order[order.Count - 2])
             Assert.Equal("model.call_failure", order[order.Count - 1])
             let failure = Assert.Single(answers.Where(record -> record.Type == "model.call_failure"))
@@ -3795,6 +3807,193 @@ public class ProviderDispatchTests {
         if !failed {
             Assert.Equal(data.GetProperty("apiCallId").GetString(), answers[1].Snapshot().Data.GetProperty("apiCallId").GetString())
         }
+    }
+
+    @Theory
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func AttemptPublishesOrderedAssistantChunksAndResolvesToolsBeforeDispatch(streaming bool,
+                                                                                           allowParallel bool) Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"one\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n" +
+            "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"thought\",\"signature\":\"sig\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":1}\n\n" +
+            "event: content_block_start\ndata: {\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"tw\"}}\n\n" +
+            "event: content_block_delta\ndata: {\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"o\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":2}\n\n" +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":8}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"question\"}," +
+            "{\"role\":\"assistant\",\"content\":\"earlier\",\"galaxyInterruptedSeparator\":\"private marker\"}]," +
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\"}}}]}")
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let order = List[string]()
+        let stages = List[string]()
+        let hooks = ModelRequestHooks(ObserveStage: stages.Add, Observe: (step ModelRequestStep) -> {
+            if step == ModelRequestStep.Dispatch { order.Add("dispatch") }
+        })
+        let model = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent), _ -> request, hooks: hooks)
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("attempt-output"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        let seen = List[RecordedSessionEvent]()
+        using let listener = events.Listen(record -> {
+            order.Add(record.Type)
+            seen.Add(record)
+        })
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let defaults = ScriptedModelClient.Config() with { Streaming = streaming }
+        let config = if allowParallel { defaults } else { defaults with { AllowMultipleToolCalls = false } }
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, model, ContinuationState()), run)
+        Assert.IsType[RunResult.Completed](result)
+        Assert.Equal[string]([]string{"0a", "0b", "0c", "1", "2", "3", "4", "5", "6", "7", "7a", "8"}, stages)
+        let updated = order.IndexOf("session.tools_updated")
+        Assert.True(updated >= 0 && updated < order.IndexOf("dispatch"))
+        let usage = order.IndexOf("assistant.usage")
+        Assert.True(usage >= 0 && usage < order.IndexOf("assistant.message"))
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.DoesNotContain("galaxyInterruptedSeparator", wire.GetRawText())
+        let hasChoice = wire.TryGetProperty("tool_choice", out let choice)
+        if allowParallel {
+            Assert.False(hasChoice && choice.TryGetProperty("disable_parallel_tool_use", out _))
+        } else {
+            Assert.True(hasChoice)
+            Assert.True(choice.GetProperty("disable_parallel_tool_use").GetBoolean())
+        }
+        let final = seen.Where(item -> item.Type == "assistant.message").Select(item -> item.Snapshot().Data).ToArray()
+        Assert.Equal(2, final.Length)
+        for i in 0 ... final.Length {
+            Assert.Equal(i, final[i].GetProperty("chunkIndex").GetInt32())
+            Assert.Equal(2, final[i].GetProperty("chunkCount").GetInt32())
+            Assert.Equal(final[0].GetProperty("apiCallId").GetString(), final[i].GetProperty("apiCallId").GetString())
+            Assert.Equal("0", final[i].GetProperty("turnId").GetString())
+        }
+        Assert.False(final[0].TryGetProperty("outputTokens", out _))
+        Assert.Equal(8L, final[1].GetProperty("outputTokens").GetInt64())
+        let thought = Assert.Single(seen.Where(item -> item.Type == "assistant.reasoning"))
+        Assert.True(thought.Ephemeral)
+        if !streaming {
+            Assert.DoesNotContain(seen, item -> item.Type is ("assistant.message_start" or "assistant.message_delta" or
+                "assistant.reasoning_delta" or "assistant.tool_call_delta" or "assistant.streaming_delta"))
+            return
+        }
+        let starts = seen.Where(item -> item.Type == "assistant.message_start").ToArray()
+        Assert.Equal(2, starts.Length)
+        for i in 0 ... starts.Length {
+            let id = starts[i].Snapshot().Data.GetProperty("messageId").GetString()
+            Assert.Equal(id, final[i].GetProperty("messageId").GetString())
+            let deltas = seen.Where(item -> item.Type == "assistant.message_delta").Select(item -> item.Snapshot().Data)
+                .Where(data -> data.GetProperty("messageId").GetString() == id)
+            Assert.Equal(final[i].GetProperty("content").GetString(),
+                string.Concat(deltas.Select(data -> data.GetProperty("deltaContent").GetString())))
+        }
+        let reasoningDelta = Assert.Single(seen.Where(item -> item.Type == "assistant.reasoning_delta")).Snapshot().Data
+        Assert.Equal(reasoningDelta.GetProperty("reasoningId").GetString(), thought.Snapshot().Data.GetProperty("reasoningId").GetString())
+        Assert.True(order.LastIndexOf("assistant.streaming_delta") < usage)
+        Assert.True(order.LastIndexOf("assistant.message_delta") < usage)
+    }
+
+    @Theory
+    @InlineData("assistant.usage", false)
+    @InlineData("assistant.message", false)
+    @InlineData("tool.execution_complete", true)
+    public async func MainCancellationPreventsUncommittedCompletionEvents(cancelAt string, assistantCommitted bool) Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1}}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"invalid\",\"input\":{}}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n" +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":1}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("cancel-on-usage"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        using let listener = events.Listen(record -> {
+            if cancelAt == "assistant.usage" && record.Type == cancelAt { run.RequestCancellation() }
+        })
+        events.BeforeEventCommitForTest = type -> {
+            if cancelAt != "assistant.usage" && type == cancelAt { run.RequestCancellation() }
+        }
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState()), run)
+        Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
+        let durable = events.Read(nil, 100)
+        Assert.Equal(assistantCommitted, durable.Any(record -> record.Type == "assistant.message"))
+        Assert.DoesNotContain(durable, record -> record.Type == "tool.execution_complete")
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FailedOrCancelledDispatchFlushesSafeTextBeforePartialUsage(cancel bool) Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":7}}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+            "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"holdback-\"}}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let secret = filter.Register("holdback-complete")
+        using let events = SessionEventCore(RegistryKey.Issue("terminal-stream-flush"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let seen = List[RecordedSessionEvent]()
+        using let listener = events.Listen(record -> {
+            seen.Add(record)
+            if cancel && record.Type == "assistant.streaming_delta" { run.RequestCancellation() }
+        })
+        let config = ScriptedModelClient.Config() with { Streaming = true }
+        let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(config, model, ContinuationState()), run))
+        if cancel { Assert.IsType[FailedRun.AbortedRun](result.Failure) }
+        else { Assert.Equal("incomplete_stream", result.Failure.LastAttempt.ResultClass) }
+        let delta = Assert.Single(seen.Where(item -> item.Type == "assistant.message_delta"))
+        let usage = Assert.Single(seen.Where(item -> item.Type == "assistant.usage"))
+        Assert.Equal("holdback-", delta.Snapshot().Data.GetProperty("deltaContent").GetString())
+        Assert.Equal(7L, usage.Snapshot().Data.GetProperty("inputTokens").GetInt64())
+        Assert.True(seen.IndexOf(delta) < seen.IndexOf(usage))
+        Assert.DoesNotContain(seen, item -> item.Type == "assistant.message")
+    }
+
+    @Fact
+    public async func EmptyResponseIsTerminalEvenWhenInterruptionRecoveryIsEnabled() Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        let flags = SessionFeatureFlags(ImmutableDictionary[string, bool].Empty.Add("STREAM_INTERRUPTION_RECOVERY", true), nil)
+        using let events = SessionEventCore(RegistryKey.Issue("empty-terminal"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let seen = List[string]()
+        using let listener = events.Listen(record -> seen.Add(record.Type))
+        let result = await TurnLoopDriver(events, cancellation, clock, flags: flags).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState()), run).WaitAsync(TestLiveness.Watchdog)
+        Assert.IsType[RunResult.Completed](result)
+        Assert.Single(handler.Requests)
+        Assert.Contains("assistant.message", seen)
+        Assert.DoesNotContain("model.call_failure", seen)
     }
 
     @Fact

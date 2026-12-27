@@ -606,8 +606,12 @@ public class ProviderDispatchTests {
     @InlineData("claude-opus-5.5", "fixture-deployment")
     @InlineData("claude-opus-5-5", "fixture-deployment")
     @InlineData("claude-opus-5.5-20261130", "fixture-deployment")
+    @InlineData("claude-opus-5.6", "fixture-deployment")
+    @InlineData("claude-opus-5-6", "fixture-deployment")
     @InlineData("claude-sonnet-5.5", "fixture-deployment")
     @InlineData("claude-sonnet-5-5", "fixture-deployment")
+    @InlineData("claude-sonnet-5.6", "fixture-deployment")
+    @InlineData("claude-sonnet-5-6", "fixture-deployment")
     @InlineData("claude-sonnet-4.6", "claude-sonnet-5-5")
     public async func UnsupportedForcedChoiceFailsLocallyWithoutSending(model string, wireModel string) Task {
         let handler = CaptureHandler()
@@ -631,7 +635,6 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("claude-opus-5.6", "\"required\"", "{\"type\":\"any\"}")
     @InlineData("claude-fable-5.3", "{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "{\"type\":\"tool\",\"name\":\"read\"}")
     @InlineData("claude-fable-5.3", "{\"type\":\"custom\",\"custom\":{\"name\":\"render\"}}", "{\"type\":\"tool\",\"name\":\"render\"}")
     @InlineData("claude-fable-5.3", "{\"type\":\"tool\",\"name\":\"read\"}", "{\"type\":\"tool\",\"name\":\"read\"}")
@@ -661,8 +664,11 @@ public class ProviderDispatchTests {
     @InlineData("\"required\"", "any", "", nil, nil)
     @InlineData("{\"type\":\"function\",\"function\":{\"name\":\"read\"}}", "tool", "", nil, nil)
     @InlineData("\"auto\"", "auto", "", nil, "enabled")
+    @InlineData("\"none\"", "none", "", nil, "enabled")
     @InlineData("\"required\"", nil, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}", nil, nil)
     @InlineData("{\"type\":\"tool\",\"name\":\"read\"}", nil, ",\"requestOptions\":{\"thinkingBudget\":1024}", nil, nil)
+    @InlineData("\"required\"", nil, ",\"thinkingMode\":true", nil, nil)
+    @InlineData("{\"type\":\"tool\",\"name\":\"read\"}", nil, ",\"requestOptions\":{\"thinkingMode\":true}", nil, nil)
     @InlineData("\"required\"", nil, "", "low", nil)
     public async func AnthropicForcedChoiceSuppressesDefaultManualThinkingAndRejectsExplicitRequests(
         choice string, wireChoice string?, controls string, effort string?, thinking string?) Task {

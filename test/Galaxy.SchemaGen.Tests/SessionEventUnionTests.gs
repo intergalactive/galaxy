@@ -196,6 +196,7 @@ public class SessionEventUnionTests {
     @InlineData("assistant.turn_start", "{\"phase\":\"turnStart\"}", "turnId")
     @InlineData("assistant.turn_start", "{\"turnId\":\"0\",\"phase\":\"answer\"}", "phase")
     @InlineData("assistant.turn_end", "{\"turnId\":0}", "turnId")
+    @InlineData("assistant.turn_retry", "{\"turnId\":\"0\"}", "reason")
     public func TurnEventsRejectInvalidPayloads(tag string, payload string, field string) {
         let validation = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(payload))
         Assert.Equal(SessionEventPayloadStatus.Invalid, validation.Status)
@@ -929,7 +930,11 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(18, branches.Count)
+        Assert.Equal(19, branches.Count)
+        let retry = branches["assistant.turn_retry"]
+        Assert.Equal("internal", retry.GetProperty("visibility").GetString())
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.turn_retry"))
+        Assert.False(SessionEventRecordValidator.IsKnownType("session.binary_removed"))
 
         for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified",
                            "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",

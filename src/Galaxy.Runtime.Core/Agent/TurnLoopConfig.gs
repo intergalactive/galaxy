@@ -14,8 +14,7 @@ internal data class TurnLoopConfig(
     ErrorCodesToRetry ImmutableArray[RetryStatusRange], Streaming bool, AllowMultipleToolCalls bool,
     RateLimitRetryPolicy RateLimitRetryPolicy, TerminalToolNames ImmutableHashSet[string],
     InitialTurnCount uint32? = nil, MaxSlowStreamRetries uint32? = nil, ResponseFormat JsonElement? = nil,
-    Model string? = nil, ModelInfoJson string? = nil) {
-    internal prop MaxRetries uint32 -> DefaultMaxRetries
+    Model string? = nil, ModelInfoJson string? = nil, MaxRetries uint32 = 5U) {
     internal prop FirstTurn uint64 -> if InitialTurnCount == nil { 0UL } else { uint64(InitialTurnCount.Value) + 1UL }
 
     internal func AllowsExtraStatus(status int32) bool {
@@ -26,8 +25,6 @@ internal data class TurnLoopConfig(
     }
 
     shared {
-        private const DefaultMaxRetries uint32 = 5U
-
         private func RatePolicy(wireApi string?) RateLimitRetryPolicy ->
             RateLimitRetryPolicy(5.0, 1.0, 2.0, if wireApi == ClientKind.Responses { 60.0 } else { 180.0 })
 

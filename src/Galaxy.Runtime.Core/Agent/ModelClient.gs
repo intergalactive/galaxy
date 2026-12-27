@@ -21,14 +21,14 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        BoundModel ModelIdentity? = nil, ModelTurn ModelTurnScope? = nil,
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
                                        Origin ModelCallOrigin? = nil, UserInitiated bool = true,
-                                       UsageWriter SessionEventCore.RunWriter? = nil) {
+                                       UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
                                        Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false,
                                        Response ModelCompletionResult? = nil)
 
-internal data class ModelCompletionResult(Completion CanonicalCompletion, Assistant EventEmission,
+internal data class ModelCompletionResult(Completion CanonicalCompletion, AssistantEvents IReadOnlyList[EventEmission],
                                           RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage])
 
 internal interface IModelClient {
@@ -51,8 +51,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                               request Func[TurnAttemptContext, JsonElement], reader IProviderStreamReader? = nil,
                               hooks ModelRequestHooks? = nil) {
         init((context TurnAttemptContext) -> fetch.CreateProviderTurn(providers, context.BoundModel ??
-            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter), request, reader, hooks, true,
-            fetch.Clock)
+            throw ProviderHttpConfigurationException("The run has no bound model."), createConverter,
+            context.FlagSnapshot), request, reader, hooks, true, fetch.Clock)
     }
 
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
@@ -192,17 +192,24 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
         let completion = FinishResponse(reducer)
         hooks?.Observe?.Invoke(ModelRequestStep.PostProcess)
-        let processed = completion with { Completion = CompletionPostProcessing.MergeChoices(completion.Completion) }
-        let ids = ImmutableArray.CreateBuilder[string]()
-        for call in processed.RunnableTools { ids.Add(call.Id) }
-        let outcome AttemptOutcome = if ids.Count != 0 {
-            AttemptOutcome.ToolCallsReady(nil, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
-        } else if processed.ToolFailures.Count != 0 { AttemptOutcome.ContinuationAdded(nil) }
-        else { AttemptOutcome.ResponseEmitted(nil) }
-        let assistant = AnthropicResponse.AssistantEvent(processed, Guid.NewGuid().ToString("N"),
-            turnId: context.TurnId, interactionId: context.Origin?.InteractionId, apiCallId: attempt.Metadata.CallId)
-        let result = ModelCompletionResult(processed.Completion, assistant, processed.RunnableTools, processed.ToolFailures)
-        return ModelAttemptResult(outcome, context.Continuation, result.Completion.ProviderReportedUsage, Response: result)
+        return CompleteResponse(completion, context, attempt.Metadata.CallId)
+    }
+
+    shared {
+        internal func CompleteResponse(completion AnthropicStreamResult, context TurnAttemptContext,
+                                       callId string) ModelAttemptResult {
+            let processed = CompletionPostProcessing.ResolveResponse(completion)
+            let ids = ImmutableArray.CreateBuilder[string]()
+            for call in processed.RunnableTools { ids.Add(call.Id) }
+            let outcome AttemptOutcome = if ids.Count != 0 {
+                AttemptOutcome.ToolCallsReady(nil, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
+            } else if processed.ToolFailures.Count != 0 { AttemptOutcome.ContinuationAdded(nil) }
+            else { AttemptOutcome.ResponseEmitted(nil) }
+            let events = AnthropicResponse.AssistantEvents(completion, processed, context.TurnId,
+                context.Origin?.InteractionId, callId)
+            let result = ModelCompletionResult(processed.Completion, events, processed.RunnableTools, processed.ToolFailures)
+            return ModelAttemptResult(outcome, context.Continuation, result.Completion.ProviderReportedUsage, Response: result)
+        }
     }
 
     private async func PublishChunksAsync(reducer AnthropicStreamReducer, frame SseEvent,

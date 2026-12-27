@@ -98,6 +98,7 @@ public class ProcessScope {
             Handshake.Register(registry, Redaction)
             ServerShutdown.Register(registry)
             SessionCreate.Register(registry)
+            FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
         }
         for route in routes {
@@ -112,10 +113,6 @@ public class ProcessScope {
         let router = NativeRouter(routes, registry)
         let runtimeKnobs = knobs ?? EnvironmentKnobRegistry.Process
         let fetchStartup = FetchStartupEnvironment(environment, runtimeKnobs)
-        let thinkingDisplayUpdates bool? =
-            if environment != nil && environment.TryGet(EnvironmentKnobRegistry.ThinkingDisplayUpdatesName, out let value) {
-                EnvironmentKnobRegistry.IsEnabledValue(value)
-            } else { nil }
         let execution = ExecutionRouter(FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
             startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock))
@@ -124,7 +121,7 @@ public class ProcessScope {
             lock gate {
                 engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                     captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
-                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, thinkingDisplayUpdates, secrets,
+                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, secrets,
                     execution, runtimeKnobs)
                 if completeLaunch == nil { engine.IsPublished = true }
             }

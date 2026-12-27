@@ -140,7 +140,7 @@ public class TurnLoopDriverTests {
                 return emission.Data
             })
         using let cancellation = SessionTurnCancellation()
-        let driver = TurnLoopDriver(events, cancellation, clock, _ -> {
+        let driver = TurnLoopDriver(events, cancellation, clock, (_, _) -> {
             captured = true
             return inputs
         })

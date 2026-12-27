@@ -28,6 +28,7 @@ internal shared class AnthropicRequest {
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
             let turns = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            PreserveSignedToolChunks(turns)
             if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
         }
     }
@@ -118,6 +119,7 @@ internal shared class AnthropicRequest {
     private func ArrangeTurns(candidates List[AnthropicTurn], system List[JsonElement],
                               options ProviderWireOptions, manual bool, out manualThinking bool) List[AnthropicTurn] {
         let turns = List[AnthropicTurn]()
+        if manual { PreserveSignedToolChunks(candidates) }
         manualThinking = manual && !LastAssistantToolUseLacksThinking(candidates)
         if manualThinking { RestoreSignedToolResultBoundaries(candidates) }
         let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
@@ -223,7 +225,8 @@ internal shared class AnthropicRequest {
                                          else { (parts, nil) }
                 if blocks.Count != 0 {
                     let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
-                    candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction, UnsignedBlocks: unsigned))
+                    candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction, UnsignedBlocks: unsigned,
+                        ApiCallId: ProjectionField.Text(message, "apiCallId"), ProviderId: ProjectionField.Text(message, "providerId")))
                     leading = false
                 }
             }
@@ -453,6 +456,45 @@ internal shared class AnthropicRequest {
         return true
     }
 
+    private func PreserveSignedToolChunks(turns List[AnthropicTurn]) {
+        var start = 0
+        while start < turns.Count {
+            let first = turns[start]
+            if first.Role != MessageRole.Assistant || string.IsNullOrEmpty(first.ApiCallId) {
+                start++
+                continue
+            }
+            var end = start
+            var signed = false
+            var results = false
+            var supported = true
+            let plain = List[int32]()
+            while end < turns.Count {
+                let current = turns[end]
+                if current.ToolResults && signed {
+                    // Pair repair may already have moved results ahead of a plain sibling.
+                    results = true
+                } else if current.Role != MessageRole.Assistant ||
+                    current.ApiCallId != first.ApiCallId || current.ProviderId != first.ProviderId { break }
+                else if !signed && HasSignedToolCall(current) { signed = true }
+                else if IsPlainAssistant(current) { plain.Add(end) }
+                else { supported = false }
+                end++
+            }
+            if supported && results {
+                // Plain siblings stay in durable history, but on the wire they would
+                // rebuild the signed message or introduce an assistant prefill.
+                var i = plain.Count
+                while i > 0 {
+                    i--
+                    turns.RemoveAt(plain[i])
+                }
+                end -= plain.Count
+            }
+            start = end
+        }
+    }
+
     private func RestoreSignedToolResultBoundaries(turns List[AnthropicTurn]) {
         for i in 0 ... turns.Count {
             let signed = turns[i]
@@ -628,5 +670,6 @@ internal shared class AnthropicRequest {
 
     private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false,
                                      LeadingInstruction bool = false, Compaction bool = false,
-                                     UnsignedBlocks List[JsonElement]? = nil)
+                                     UnsignedBlocks List[JsonElement]? = nil, ApiCallId string? = nil,
+                                     ProviderId string? = nil)
 }

@@ -1626,6 +1626,22 @@ public class ConversationProjectionTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func HistoricalGithubSuffixIsReplacedWithoutRewritingFrozenPath(alreadyRendered bool) {
+        let tagged = "<tagged_files>\n* /old<name>\ncontinuation\n</tagged_files>"
+        let oldReference = "<github_references>\n#7 - A &amp; B [issue] [open] (https://example.test/?a=1&amp;b=2)\n</github_references>"
+        let expectedReference = "<github_references>\n#7 - A &amp; B [issue] [open] (https://example.test/?a=1&b=2)\n</github_references>"
+        let prompt = if alreadyRendered { "model\n\n\n\n$tagged\n\n$oldReference" } else { "model" }
+        let data = "{\"content\":\"display\",\"transformedContent\":" + JsonSerializer.Serialize(prompt) +
+            ",\"attachments\":[{\"type\":\"file\",\"path\":\"/old<name>\",\"taggedFilesEntry\":\"* /old<name>\\ncontinuation\"}," +
+            "{\"type\":\"github_reference\",\"number\":7,\"title\":\"A & B\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"https://example.test/?a=1&b=2\"}]}"
+        let state = Apply(ConversationProjection.Empty, "user.message", data)
+        Assert.Equal("model\n\n\n\n$tagged\n\n$expectedReference",
+            Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
+    }
+
+    @Theory
     @InlineData("\\n")
     @InlineData("\\r\\n")
     @InlineData("  ")

@@ -139,9 +139,6 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let planned = plan(SendQueueStatus(runningOrder != nil, pauses.Contains(QueuePause.ManualCompaction),
                 fifo.Count != 0 || pauses.Count != 0))
             let route = planned.Route
-            if let earlier = planned.Preparation {
-                return PendingMessageChange[SendDecision](SendDecision(route, preparation: earlier))
-            }
             let request = planned.Request
             let order = NextOrder()
             let decision = SendDecision(route, order)

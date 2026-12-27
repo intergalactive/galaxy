@@ -21,13 +21,13 @@ internal shared class AttachmentIntake {
             if kind is not ("file" or "directory") { continue }
             token.ThrowIfCancellationRequested()
             let path = ProjectionField.Text(item, "path")!!
-            let line = await DescribeAsync(filesForPath(path), path, kind, item, token).ConfigureAwait(false)
+            let line = await DescribeAsync(filesForPath(path), path, kind, token).ConfigureAwait(false)
             lines.Add(i, line)
         }
         return lines
     }
 
-    private async func DescribeAsync(files IWorkspaceFiles, path string, kind string, item JsonElement,
+    private async func DescribeAsync(files IWorkspaceFiles, path string, kind string,
                                     token CancellationToken) Task[string] {
         let prefix = "* " + path
         try {
@@ -54,15 +54,7 @@ internal shared class AttachmentIntake {
                 let label = (decimal(length) / (1024 * 1024)).ToString("0.##", CultureInfo.InvariantCulture)
                 return "$prefix (large file: ${label}MB)"
             }
-            // Line counts are not stat metadata. Report the requested range without reading contents.
-            let bounds = ProjectionField.Member(item, "lineRange")
-            if bounds.ValueKind == JsonValueKind.Object {
-                let start = bounds.GetProperty("start").GetInt64()
-                let end = bounds.GetProperty("end").GetInt64()
-                let first = start.ToString(CultureInfo.InvariantCulture)
-                let last = end.ToString(CultureInfo.InvariantCulture)
-                return if start == end { "$prefix (line $first)" } else { "$prefix (lines $first-$last)" }
-            }
+            // Stat cannot supply the total required by the line-count and line-range suffixes.
             return prefix
         } catch (UnauthorizedAccessException) { return "$prefix (error: access denied)" }
           catch (IOException) { return "$prefix (error: unable to inspect path)" }

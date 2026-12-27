@@ -38,12 +38,14 @@ public class SendAdmissionTests {
         internal var Current bool = true
         internal var Mode SessionMode = SessionMode.Interactive
 
-        internal init(nameOf Func[string, string?]? = nil, scheduler TaskScheduler? = nil) {
+        internal init(nameOf Func[string, string?]? = nil, scheduler TaskScheduler? = nil,
+                      files IWorkspaceFiles? = nil) {
             let clock = ManualTimeProvider()
             let key = RegistryKey.Issue("send")
             let stateLock = RecursiveReadWriteLock.CreateSessionLock(clock)
             Events = SessionEventCore(key, stateLock, clock, () -> Current)
-            Queue = SessionQueue(Events, stateLock, nameOf)
+            let filesForPath Func[string, IWorkspaceFiles]? = if files == nil { nil } else { (_ string) -> files }
+            Queue = SessionQueue(Events, stateLock, nameOf, filesForPath)
             tasks = if scheduler == nil { OwnedTaskScope(clock) } else { OwnedTaskScope(scheduler, nil) }
             Drainer = SessionQueueDrainer(Queue, Events, tasks, () -> Current, () -> false,
                 () -> "interactive", _ -> Task.CompletedTask, _ -> {})
@@ -498,6 +500,40 @@ public class SendAdmissionTests {
         Assert.Equal(directory, attachments[0].GetRawText())
         Assert.Equal(opaque, attachments[1].GetProperty("opaque").GetRawText())
         Assert.Equal("Original name", attachments[1].GetProperty("label").GetString())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OrdinarySendWaitsForEarlierAttachmentStatUnlessTheQueueWasCleared(clear bool) Task {
+        let entered = Gate()
+        let stat = TaskCompletionSource[WorkspaceStat?](TaskCreationOptions.RunContinuationsAsynchronously)
+        let files = RecordingExecutionTarget(stat: (_ string, token CancellationToken) -> {
+            entered.SetResult()
+            return ValueTask[WorkspaceStat?](stat.Task.WaitAsync(token))
+        })
+        await using let fixture = Fixture(files: files)
+        let first = fixture.Send("first", ",\"attachments\":[{\"type\":\"file\",\"path\":\"/attachment\"}]")
+        var second Task[string]
+        try {
+            await entered.Task.WaitAsync(timeout)
+            if clear { Assert.Equal(0, await fixture.Queue.ClearAllAsync().WaitAsync(timeout)) }
+            second = fixture.Send("second")
+            if clear { let _ = await second.WaitAsync(timeout) }
+            else {
+                Assert.False(second.IsCompleted)
+                Assert.Empty((await fixture.Queue.SnapshotAsync().WaitAsync(timeout)).Items)
+            }
+        } finally { stat.SetResult(WorkspaceStat(WorkspaceEntryKind.File, 0L, DateTimeOffset.UnixEpoch)) }
+        var ids []string
+        if clear {
+            let error = await Assert.ThrowsAsync[StructuredRequestException](() -> first.WaitAsync(timeout))
+            Assert.Equal(RequestErrorCode.RequestCancelled, error.Error.Code)
+            ids = []string{await second.WaitAsync(timeout)}
+        } else { ids = await Task.WhenAll(first, second).WaitAsync(timeout) }
+        let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
+        Assert.Equal(ids, snapshot.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).MessageId).ToArray())
+        Assert.Equal("stat:/attachment", Assert.Single(files.Calls))
     }
 
     @Fact

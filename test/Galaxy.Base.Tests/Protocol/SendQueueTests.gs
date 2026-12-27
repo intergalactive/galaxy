@@ -22,6 +22,28 @@ import Xunit
 
 public class SendQueueTests {
     @Theory
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"assetId\":\"id\"}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"displayName\":null}")
+    @InlineData("{\"type\":\"github_actions_job\",\"owner\":\"owner\",\"repo\":\"repo\",\"jobName\":\"job\",\"workflowName\":\"workflow\",\"url\":\"https://example.test\",\"conclusion\":null}")
+    public func SendRejectsRecordedFieldsAndNullKnownFields(attachment string) {
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single("\"attachments\":[$attachment]") })
+        Assert.Equal(-32602, error.Error.Code)
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"file\",\"path\":\"/name<example>\"}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/first\\nsecond\"}")
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue]\",\"state\":\"open\",\"url\":\"https://example.test\"}")
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\\r\",\"url\":\"https://example.test\"}")
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"https://example.test?a=1&b=2\"}")
+    public func SendRejectsDelimitersInUnescapedAttachmentFields(attachment string) {
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single("\"attachments\":[$attachment]") })
+        Assert.Equal(-32602, error.Error.Code)
+    }
+
+    @Theory
     @InlineData("{\"sessionId\":\"queue\"}", false)
     @InlineData("{\"sessionId\":\"queue\",\"prompt\":42}", false)
     @InlineData("{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":null}]}", true)
@@ -209,7 +231,7 @@ public class SendQueueTests {
         workspace.Workspace.SetOrThrow(TwoMemberWorkspace(large, leftMember, rightMember))
         using let fixture = QueueFixture(filesForPath: (path string) -> workspace.FilesForPath(execution, path))
         let fields = "\"attachments\":[" +
-            "{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(large) + ",\"taggedFilesEntry\":\"caller cannot freeze this\"}," +
+            "{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(large) + "}," +
             "{\"type\":\"directory\",\"path\":" + JsonSerializer.Serialize(right.Path) + "}," +
             "{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(selected) + ",\"lineRange\":{\"start\":2,\"end\":4}}]"
         let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
@@ -221,8 +243,10 @@ public class SendQueueTests {
         Assert.Equal[ExecutionTargetDescriptor](members.Concat(members), target.Descriptors)
         File.Delete(large)
         File.Delete(selected)
-        let expected = "\n\n<tagged_files>\n* $large (large file: 11MB)\n* ${right.Path} (1 items)\n* $selected (lines 2-4)\n</tagged_files>"
-        Assert.Equal(expected, ReplayAttachments(single.ParamsJson.GetProperty("attachments")))
+        let expected = "\n\n<tagged_files>\n* $large (large file: 11MB)\n* ${right.Path} (1 items)\n* $selected\n</tagged_files>"
+        let recorded = single.ParamsJson.GetProperty("attachments")
+        Assert.Equal(expected, ReplayAttachments(recorded))
+        Assert.Equal("{\"start\":2,\"end\":4}", recorded[2].GetProperty("lineRange").GetRawText())
         Assert.Equal(expected, ReplayAttachments(Assert.Single(batch.Items).Options.Attachments!!))
         await execution.CloseAsync()
     }
@@ -282,7 +306,7 @@ public class SendQueueTests {
     @Fact
     public async func AdmissionMarksCurrentDurableShapesInEveryLane() Task {
         using let fixture = QueueFixture()
-        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\",\"taggedFilesEntry\":\"* /dir\",\"assetId\":\"opaque\",\"__galaxyAttachment\":\"caller content\"}," +
+        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\",\"assetId\":\"opaque\",\"__galaxyAttachment\":\"caller content\"}," +
             "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"opaque\"}," +
             "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"," +
             "\"galaxyAttachmentShape\":{\"text\":\"caller metadata\",\"number\":1e+2},\"omittedReason\":42}]"
@@ -319,19 +343,10 @@ public class SendQueueTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func AdmittedDirectoryWithNullDisplayNamePassesBothDurableValidators(withOpaqueAssetId bool) {
+    public func RecordedDirectoryWithNullDisplayNamePassesBothDurableValidators(withOpaqueAssetId bool) {
         let extra = if withOpaqueAssetId { ",\"assetId\":42" } else { "" }
-        let admitted = SendRequests.AdmitAttachments(
-            Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\",\"displayName\":null$extra}]"), nil)
-        using let buffer = MemoryStream()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        writer.WriteString("content", admitted.Message.Prompt)
-        admitted.Message.WriteAttachmentData(writer)
-        writer.WriteEndObject()
-        writer.Flush()
-        let data = JsonElement.Parse(buffer.ToArray())
-        Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let data = JsonElement.Parse("{\"content\":\"prompt\",\"__galaxyAttachmentShapes\":1," +
+            "\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\",\"displayName\":null$extra}]}")
         let directory = data.GetProperty("attachments")[0]
         Assert.Equal(JsonValueKind.Null, directory.GetProperty("displayName").ValueKind)
         if withOpaqueAssetId { Assert.Equal(42, directory.GetProperty("assetId").GetInt32()) }

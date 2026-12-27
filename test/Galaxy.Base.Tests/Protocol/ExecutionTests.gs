@@ -452,7 +452,8 @@ internal sealed class ExecutionSessionHooks : ISessionConstruction, ISessionCont
     public prop FeatureId string -> "execution-tests"
 }
 
-internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil) : IExecutionTarget, IWorkspaceFiles {
+internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
+    stat Func[string, CancellationToken, ValueTask[WorkspaceStat?]]? = nil) : IExecutionTarget, IWorkspaceFiles {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
@@ -472,6 +473,7 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil) :
     }
     public func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?] {
         Calls.Add("stat:$path")
+        if let inspect = stat { return inspect(path, token) }
         if let files = backing { return files.StatAsync(path, token) }
         return ValueTask.FromResult[WorkspaceStat?](nil)
     }

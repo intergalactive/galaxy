@@ -188,10 +188,7 @@ internal shared class SendRequests {
                 if kind == nil || !SendAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
                 }
-                if (kind == "file" && Field(item, "lineRange").ValueKind == JsonValueKind.Null) ||
-                   (kind == "selection" && Field(item, "selection").ValueKind == JsonValueKind.Null) {
-                    throw Invalid("Invalid attachment fields.")
-                }
+                ValidateSendAttachmentFields(item, kind)
                 try {
                     let attachment = ContractWire.Read(item, SessionEventsJsonContext.Default.SendAttachment)
                     if attachment.ValidateRequiredAssigned("attachment", HashSet[object](ReferenceEqualityComparer.Instance)) != nil {
@@ -201,12 +198,23 @@ internal shared class SendRequests {
                         case file is SendAttachmentFile {
                             let path = file.Data.Path
                             let lines = file.Data.LineRange
-                            if !AbsoluteAttachmentPath(path) || (lines != nil && (lines.Start < 1 || lines.End < lines.Start)) {
+                            if !AbsoluteAttachmentPath(path) || !SafeRawAttachmentText(path, "") ||
+                               (lines != nil && (lines.Start < 1 || lines.End < lines.Start)) {
                                 throw Invalid("Invalid attachment fields.")
                             }
                         }
                         case directory is SendAttachmentDirectory {
-                            if !AbsoluteAttachmentPath(directory.Data.Path) { throw Invalid("Invalid attachment fields.") }
+                            let path = directory.Data.Path
+                            if !AbsoluteAttachmentPath(path) || !SafeRawAttachmentText(path, "") {
+                                throw Invalid("Invalid attachment fields.")
+                            }
+                        }
+                        case reference is SendAttachmentGithubReference {
+                            if !SafeRawAttachmentText(reference.Data.ReferenceType, "[]") ||
+                               !SafeRawAttachmentText(reference.Data.State, "[]") ||
+                               !SafeRawAttachmentText(reference.Data.Url, "()") {
+                                throw Invalid("Invalid attachment fields.")
+                            }
                         }
                         case selection is SendAttachmentSelection {
                             if let bounds = selection.Data.Selection {
@@ -215,12 +223,6 @@ internal shared class SendRequests {
                                 if start.Line < 0 || start.Character < 0 || end.Line < 0 || end.Character < 0 {
                                     throw Invalid("Invalid attachment fields.")
                                 }
-                            }
-                        }
-                        case _ is SendAttachmentGithubFileDiff {
-                            if Field(item, "base").ValueKind == JsonValueKind.Null ||
-                               Field(item, "head").ValueKind == JsonValueKind.Null {
-                                throw Invalid("Invalid attachment fields.")
                             }
                         }
                         case blob is SendAttachmentBlob {
@@ -233,11 +235,6 @@ internal shared class SendRequests {
                                 throw Invalid("Invalid attachment fields.")
                             }
                         }
-                        case _ is SendAttachmentSessionReference {
-                            if Field(item, "label").ValueKind == JsonValueKind.Null {
-                                throw Invalid("Invalid attachment fields.")
-                            }
-                        }
                     }
                 } catch (JsonException) {
                     throw Invalid("Invalid attachment fields.")
@@ -247,6 +244,44 @@ internal shared class SendRequests {
         return SendMessageOptions(prompt.GetString()!!, Text(args, "displayPrompt"),
             if attachments.ValueKind == JsonValueKind.Undefined { nil } else { attachments.Clone() },
             Text(args, "requiredTool"), source)
+    }
+
+    // The shared wire types can also describe recorded data, where these rules do not apply.
+    private func ValidateSendAttachmentFields(item JsonElement, kind string) {
+        for field in item.EnumerateObject() {
+            let name = field.Name
+            let runtimeOwned = switch kind {
+                case "file": name is "taggedFilesEntry" or "assetId" or "mimeType" or "byteLength" or "omittedReason"
+                case "directory": name == "taggedFilesEntry"
+                case "blob": name is "byteLength" or "omittedReason"
+                default: false
+            }
+            if runtimeOwned { throw Invalid("Invalid attachment fields.") }
+            if field.Value.ValueKind != JsonValueKind.Null { continue }
+            let optionalNonNullable = switch kind {
+                case "file": name is "displayName" or "lineRange"
+                case "directory": name == "displayName"
+                case "selection": name is "selection" or "text"
+                case "github_actions_job": name == "conclusion"
+                case "github_repository": name is "ref" or "description"
+                case "github_file_diff": name is "base" or "head"
+                case "blob": name is "displayName" or "data" or "assetId"
+                case "extension_context": name is "canvasId" or "instanceId"
+                case "session_reference": name == "label"
+                default: false
+            }
+            if optionalNonNullable { throw Invalid("Invalid attachment fields.") }
+        }
+    }
+
+    // These fields render verbatim; the contract has no encoding for structural delimiters.
+    private func SafeRawAttachmentText(value string, delimiters string) bool {
+        for c in value {
+            if (c is '<' or '>' or '&' or '\u2028' or '\u2029') || char.IsControl(c) || delimiters.Contains(c) {
+                return false
+            }
+        }
+        return true
     }
 
     private func AbsoluteAttachmentPath(path string) bool ->

@@ -35,6 +35,7 @@ internal class ConversationAttachments {
             for i in 0 ... Tags.Length { lines.Add(List[string]()) }
             let fallbackLines = List[string]()
             let historicalPaths = List[(string, bool, bool)]()
+            let historicalReferences = List[string]()
             let hasFrozenLine = attachments.Any(attachment ->
                 (Field(attachment, "type") is "file" or "directory") && Field(attachment, "taggedFilesEntry") != "")
             let parts = ImmutableList.CreateBuilder[ContentPart]()
@@ -68,6 +69,10 @@ internal class ConversationAttachments {
                     case "session_reference" {
                         lines[12].Add("<session id=\"${PromptXml.Attribute(Field(attachment, "sessionId"))}\">${Escaped(attachment, "label")}</session>")
                     }
+                    case "github_reference" {
+                        lines[1].Add(GithubReference(attachment, false))
+                        historicalReferences.Add(GithubReference(attachment, true))
+                    }
                     default { AddGithub(lines, attachment) }
                 }
             }
@@ -91,10 +96,24 @@ internal class ConversationAttachments {
                 let tagged = blocks[0]
                 // Older prompts omitted unfrozen paths when any attachment had a frozen line.
                 let historicalTagged = HistoricalTaggedFiles(historicalPaths)
+                let suffixes = List[string]([]string{rendered, tagged, historicalTagged})
+                let previousReferences = if historicalReferences.Count == 0 { nil } else {
+                    "<github_references>\n${string.Join("\n", historicalReferences)}\n</github_references>"
+                }
+                if previousReferences != nil {
+                    let currentReferences = blocks[1]
+                    blocks[1] = previousReferences
+                    suffixes.Add(string.Join("\n\n", blocks))
+                    blocks[1] = currentReferences
+                }
                 blocks[0] = historicalTagged
                 if historicalSessions != nil { blocks[blocks.Count - 1] = historicalSessions }
-                let historical = string.Join("\n\n", blocks)
-                UnrenderedPrompt(prompt, []string{rendered, historical, tagged, historicalTagged}, rejectRenderedAttachments)
+                suffixes.Add(string.Join("\n\n", blocks))
+                if previousReferences != nil {
+                    blocks[1] = previousReferences
+                    suffixes.Add(string.Join("\n\n", blocks))
+                }
+                UnrenderedPrompt(prompt, suffixes, rejectRenderedAttachments)
             } else { prompt }
             let text = if blocks.Count == 0 { baseText } else {
                 baseText + (if baseText == "" { "\n\n" } else { "\n\n\n\n" }) + rendered
@@ -118,7 +137,7 @@ internal class ConversationAttachments {
             return "<tagged_files>\n${string.Join("\n", lines)}\n</tagged_files>"
         }
 
-        private func UnrenderedPrompt(prompt string, suffixes []string, rejectRenderedAttachments bool) string {
+        private func UnrenderedPrompt(prompt string, suffixes List[string], rejectRenderedAttachments bool) string {
             // Match only the block derived from these attachments, as a standalone suffix.
             let trimmed = prompt.TrimEnd()
             var start int32? = nil
@@ -142,13 +161,17 @@ internal class ConversationAttachments {
             return if start == 0 || prompt[start - 1] == '\n' { start } else { nil }
         }
 
+        private func GithubReference(attachment JsonElement, historical bool) string {
+            let kind = if historical { Escaped(attachment, "referenceType") } else { Field(attachment, "referenceType") }
+            let state = if historical { Escaped(attachment, "state") } else { Field(attachment, "state") }
+            let url = if historical { Escaped(attachment, "url") } else { Field(attachment, "url") }
+            return "#${Number(attachment, "number")} - ${Escaped(attachment, "title")} [$kind] [$state] ($url)"
+        }
+
         private func AddGithub(lines List[List[string]], attachment JsonElement) {
             let repo = Repo(attachment)
             let url = Escaped(attachment, "url")
             switch Field(attachment, "type") {
-                case "github_reference" {
-                    lines[1].Add("#${Number(attachment, "number")} - ${Escaped(attachment, "title")} [${Field(attachment, "referenceType")}] [${Field(attachment, "state")}] (${Field(attachment, "url")})")
-                }
                 case "github_commit" { lines[2].Add("$repo - ${Escaped(attachment, "oid")} - ${Escaped(attachment, "message")} ($url)") }
                 case "github_release" { lines[3].Add("$repo - ${Escaped(attachment, "name")} (${Escaped(attachment, "tagName")}) ($url)") }
                 case "github_actions_job" {

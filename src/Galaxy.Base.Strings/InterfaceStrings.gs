@@ -18,8 +18,11 @@ public shared class StringKeys {
     public let S05_007 string = "S05-007"
     public let S05_008 string = "S05-008"
     public let S05_009 string = "S05-009"
+    public let S05_012 string = "S05-012"
     public let S05_033 string = "S05-033"
     public let S05_034 string = "S05-034"
+    public let S06_021 string = "S06-021"
+    public let S06_022 string = "S06-022"
     public let S06_024 string = "S06-024"
     public let S06_062 string = "S06-062"
     public let S06_084 string = "S06-084"
@@ -49,6 +52,8 @@ public shared class StringKeys {
     public let S16_012 string = "S16-012"
     public let S16_015 string = "S16-015"
     public let S16_016 string = "S16-016"
+    public let S16_017 string = "S16-017"
+    public let S16_018 string = "S16-018"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
     public let S16_024 string = "S16-024"
@@ -200,10 +205,13 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
         StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
+        StringEntry(StringKeys.S05_012, "Execution failed: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal(StringKeys.S05_034, "The model returned a tool call without an id."),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry.Literal(StringKeys.S06_021, "You've reached the usage limit of your ChatGPT plan. Try again later, or switch to another provider."),
+        StringEntry.Literal(StringKeys.S06_022, "This ChatGPT account cannot use its plan in other apps. Sign in with another account, or use an OpenAI API key."),
         StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
             "", []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_062, "Skipped provider \"<name>\": the claude-agent provider type is off (feature flag CLAUDE_AGENT_PROVIDER).",
@@ -282,6 +290,8 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_015, "Session disconnected while waiting for a response"),
         StringEntry(StringKeys.S16_016, "Session disconnected while waiting for a structured response"),
+        StringEntry(StringKeys.S16_017, "Session not found: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry(StringKeys.S16_018, "User input requested but no handler registered"),
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
         StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),

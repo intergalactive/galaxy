@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Replay
 
+import Galaxy.Base.Replay
 import System
 import System.Collections.Frozen
 import System.Collections.Generic
@@ -94,6 +95,7 @@ public class ReplayRequestInput {
     public let Endpoint string?
     internal prop IsNormalizedReplay bool -> ToolInterruptions != nil
     internal let ToolInterruptions FrozenSet[int32]? = nil
+    internal let RelocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil
 
     public init(
         body JsonObject,
@@ -106,9 +108,11 @@ public class ReplayRequestInput {
         Endpoint = endpoint
     }
 
-    internal init(body JsonObject, toolInterruptions FrozenSet[int32]) {
+    internal init(body JsonObject, toolInterruptions FrozenSet[int32]?,
+                  relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil) {
         this.body = body
         ToolInterruptions = toolInterruptions
+        RelocatedImages = relocatedImages
     }
 
     internal func CopyBody() JsonObject -> body.DeepClone().AsObject()
@@ -158,14 +162,16 @@ public class NormalizedReplayRequest {
     public let HasResponseFormat bool
     public let Mappings ReplayNormalizationMappings
     internal let ToolInterruptions FrozenSet[int32]
+    internal let RelocatedImages FrozenDictionary[int32, RelocatedImageOrigin]
 
     internal init(messages JsonArray, responseFormat JsonNode?, hasResponseFormat bool, mappings ReplayNormalizationMappings,
-                  toolInterruptions IReadOnlySet[int32]) {
+                  toolInterruptions IReadOnlySet[int32], relocatedImages Dictionary[int32, RelocatedImageOrigin]? = nil) {
         this.messages = messages.DeepClone().AsArray()
         this.responseFormat = ReplayJson.Clone(responseFormat)
         HasResponseFormat = hasResponseFormat
         Mappings = mappings
         ToolInterruptions = toolInterruptions.ToFrozenSet()
+        RelocatedImages = relocatedImages?.ToFrozenDictionary() ?? FrozenDictionary[int32, RelocatedImageOrigin].Empty
     }
 
     public func ToJsonObject() JsonObject {
@@ -179,6 +185,7 @@ public class NormalizedReplayRequest {
 
     public func ToJson() string -> ReplayJson.WriteCompact(ToJsonObject())
 
-    // Raw JSON does not carry the provenance needed to distinguish recorded text from normalized output.
-    public func ToReplayInput() ReplayRequestInput -> ReplayRequestInput(ToJsonObject(), ToolInterruptions)
+    // Normalization provenance is not serialized with the request body.
+    public func ToReplayInput() ReplayRequestInput ->
+        ReplayRequestInput(ToJsonObject(), ToolInterruptions, RelocatedImages)
 }

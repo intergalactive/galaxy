@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core

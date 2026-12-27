@@ -479,6 +479,12 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
   },
+  "S05-012": {
+    "sliceId": "P03.59",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "TerminalProviderRowsUseFirstMatch"
+  },
   "S05-033": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
@@ -502,6 +508,18 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
+  },
+  "S06-021": {
+    "sliceId": "P03.59",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "TerminalProviderRowsUseFirstMatch"
+  },
+  "S06-022": {
+    "sliceId": "P03.59",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "TerminalProviderRowsUseFirstMatch"
   },
   "S06-024": {
     "sliceId": "P03.72",
@@ -712,6 +730,18 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkSessionEventTests",
     "testMethod": "ForceStopFailsBothKindsOfWaitAndAbortsInvocations"
+  },
+  "S16-017": {
+    "sliceId": "P03.90",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "InvalidCallbackTargetsReturnExactCatalogErrors"
+  },
+  "S16-018": {
+    "sliceId": "P03.90",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkCreateSessionTests",
+    "testMethod": "InvalidCallbackTargetsReturnExactCatalogErrors"
   },
   "S16-021": {
     "sliceId": "P02.17",

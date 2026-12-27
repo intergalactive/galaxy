@@ -98,9 +98,9 @@ public class SdkRpcRepairTests {
     @InlineData(true)
     public async func CallbackReplyFlushFailureFaultsTheEngineWithoutPendingCalls(canceled bool) Task {
         let gate = SdkFlushGate(FlushResult(isCanceled: canceled, isCompleted: !canceled))
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
-            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch, flushGate: gate)
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] =
+            (_, _) -> _ -> Task.FromResult(JsonElement.Parse("true"))
+        let peer = RequestPeer(FramingKind.ContentLength, resolveCallback: resolve, flushGate: gate)
         try {
             await peer.ReplyAsync("7", "\"method\":\"model.resolve\"")
             await gate.Entered.Task.WaitAsync(peer.Deadline)
@@ -240,11 +240,11 @@ public class SdkRpcRepairTests {
             if !resume.Wait(TimeSpan.FromSeconds(15)) { throw TimeoutException() }
             return JsonSerializer.SerializeToUtf8Bytes(reply, SdkJsonContext.Outgoing.SdkCallbackReply)
         }
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
-            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] =
+            (_, _) -> _ -> Task.FromResult(JsonElement.Parse("true"))
         let gate = SdkFlushGate()
         let _ = gate.Release.TrySetResult(nil)
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch, callbackSerializer: serializer, flushGate: gate)
+        let peer = RequestPeer(FramingKind.ContentLength, resolveCallback: resolve, callbackSerializer: serializer, flushGate: gate)
         try {
             let pending = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let _ = await peer.ReadAsync()

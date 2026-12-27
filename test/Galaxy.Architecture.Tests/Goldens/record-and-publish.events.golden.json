@@ -36,7 +36,7 @@
   },
   {
     "data": {
-      "content": "You are Galaxy, an AI agent that works on code. You have no channel for communicating with the user. Do not stop until you have completed the entire task. Do not pause to ask questions or request confirmation. Where details are missing, you should make reasonable assumptions and continue the work on your own.\n\nYour job is to carry out the user\u0027s request.",
+      "content": "You are Galaxy, an AI agent that works on code. You have no channel for communicating with the user. Do not stop until you have completed the entire task. Do not pause to ask questions or request confirmation. Where details are missing, you should make reasonable assumptions and continue the work on your own.\n\nYour job is to carry out the user\u0027s request.\n\n\u003Cenvironment_limitations\u003E\u003C/environment_limitations\u003E",
       "interactionId": "__id_2__",
       "metadata": {
         "variables": {
@@ -100,19 +100,29 @@
   },
   {
     "data": {
+      "errorType": "query",
+      "message": "Execution failed: scripted failure"
+    },
+    "ephemeral": false,
+    "id": "__id_14__",
+    "parentId": "__id_13__",
+    "type": "session.error"
+  },
+  {
+    "data": {
       "infoType": "test",
       "message": "publication"
     },
     "ephemeral": true,
-    "id": "__id_14__",
-    "parentId": "__id_13__",
+    "id": "__id_15__",
+    "parentId": "__id_14__",
     "type": "session.info"
   },
   {
     "data": {},
     "ephemeral": true,
-    "id": "__id_15__",
-    "parentId": "__id_13__",
+    "id": "__id_16__",
+    "parentId": "__id_14__",
     "type": "assistant.idle"
   },
   {
@@ -120,8 +130,8 @@
       "mode": "interactive"
     },
     "ephemeral": true,
-    "id": "__id_16__",
-    "parentId": "__id_13__",
+    "id": "__id_17__",
+    "parentId": "__id_14__",
     "type": "session.idle"
   },
   {
@@ -129,8 +139,8 @@
       "mode": "interactive"
     },
     "ephemeral": false,
-    "id": "__id_17__",
-    "parentId": "__id_13__",
+    "id": "__id_18__",
+    "parentId": "__id_14__",
     "type": "session.run_settled"
   }
 ]

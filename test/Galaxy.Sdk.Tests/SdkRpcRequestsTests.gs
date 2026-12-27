@@ -267,7 +267,7 @@ internal class RequestPeer {
     internal prop Requests SdkRpcRequests { get; }
     internal prop Completion Task -> run
 
-    internal init(framing FramingKind, dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? = nil,
+    internal init(framing FramingKind, resolveCallback Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?]? = nil,
                   decoder Func[ReadOnlyMemory[uint8], JsonElement]? = nil,
                   serializer Func[SdkOutboundRequest, []uint8]? = nil,
                   callbackSerializer Func[SdkCancellationId.SdkCallbackReply, []uint8]? = nil,
@@ -280,7 +280,7 @@ internal class RequestPeer {
                   maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes, childExited Func[bool]? = nil) {
         wire = SdkJsonTransport(requests.Reader, replies.Writer, framing)
         let output PipeWriter = flushGate == nil ? requests.Writer : GatedSdkPipeWriter(requests.Writer, flushGate)
-        Requests = SdkRpcRequests(SdkJsonTransport(replies.Reader, output, framing, decoder, maxOutboundBodyBytes), dispatch, serializer,
+        Requests = SdkRpcRequests(SdkJsonTransport(replies.Reader, output, framing, decoder, maxOutboundBodyBytes), resolveCallback, serializer,
             callbackSerializer, scheduleCallback, logger, beforeEnvelopeLookup, beforeMemberCompare, childExited: childExited)
         run = Requests.RunAsync(connectionStop)
     }

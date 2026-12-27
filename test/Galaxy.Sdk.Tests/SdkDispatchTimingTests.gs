@@ -39,10 +39,10 @@ public class SdkDispatchTimingTests {
     public async func DebugDispatchRecordsContainOnlySafeTimingMetadata() Task {
         let canary = "synthetic-token-canary"
         let logger = TimingLog()
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, _, _) -> {
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (method, _) -> _ -> {
             throw InvalidOperationException(method)
         }
-        let peer = RequestPeer(FramingKind.Ndjson, dispatch: dispatch, logger: logger)
+        let peer = RequestPeer(FramingKind.Ndjson, resolveCallback: resolve, logger: logger)
         try {
             let connect = peer.Requests.CallAsync("connect", JsonElement.Parse("{\"token\":\"" + canary + "\"}"), CancellationToken.None)
             let request = await peer.ReadAsync()
@@ -66,9 +66,9 @@ public class SdkDispatchTimingTests {
     @InlineData(true)
     public async func LoggerExceptionsDoNotDisruptDispatchOrPendingCalls(failIsEnabled bool) Task {
         let logger = TimingLog(true, failIsEnabled)
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
-            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch, logger: logger)
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] =
+            (_, _) -> _ -> Task.FromResult(JsonElement.Parse("true"))
+        let peer = RequestPeer(FramingKind.ContentLength, resolveCallback: resolve, logger: logger)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()

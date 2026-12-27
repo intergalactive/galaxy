@@ -72,7 +72,7 @@ internal class SdkClientConnection {
     }
 
     internal func AttachRpc(framing RuntimeFraming, logger ILogger?,
-                            dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?],
+                            resolveCallback Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?],
                             notify Action[string, JsonElement?], recordWriteLoss Action[Exception],
                             initialization SdkSessionInitialization? = nil) {
         let network = socket == nil ? nil : NetworkStream(socket, ownsSocket: false)
@@ -82,7 +82,7 @@ internal class SdkClientConnection {
         let output = PipeWriter.Create(network ?? child!!.Input, StreamPipeWriterOptions(leaveOpen: true))
         let requests = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
-            dispatch, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock,
+            resolveCallback, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock,
             describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss, initialization: initialization)
         let _ = Interlocked.Exchange(ref rpc, requests)
         if Exit.Status == TaskStatus.RanToCompletion { requests.SuppressWrites() }

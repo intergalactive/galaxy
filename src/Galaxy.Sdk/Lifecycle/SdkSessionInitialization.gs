@@ -12,7 +12,8 @@ internal sealed class SdkSessionInitialization {
     private let pending List[Entry] = List[Entry]()
     private let callback AsyncLocal[CallbackContext?] = AsyncLocal[CallbackContext?]()
 
-    internal async func RunAsync[T](id string, token CancellationToken, initialize Func[Task[T]]) Task[T] {
+    internal async func RunAsync[T](id string, token CancellationToken,
+                                   initialize Func[Action[Task], Task[T]]) Task[T] {
         token.ThrowIfCancellationRequested()
         var entry Entry
         lock gate {
@@ -33,15 +34,16 @@ internal sealed class SdkSessionInitialization {
                 entry.Predecessors.Clear()
                 entry.Running = true
             }
-            return await initialize.Invoke().ConfigureAwait(false)
+            return await initialize.Invoke(settlement -> { entry.WireSettlement = settlement }).ConfigureAwait(false)
         } finally {
-            // Cancellation returns to the caller immediately but leaves this link in the chain.
+            // Caller completion does not release a slot that is still waiting on its predecessor or the runtime.
             SdkClientConnection.Observe(ReleaseAsync(entry))
         }
     }
 
     private async func ReleaseAsync(entry Entry) Task {
         await entry.Ready.ConfigureAwait(false)
+        if let settlement = entry.WireSettlement { await settlement.ConfigureAwait(false) }
         lock gate {
             entry.Predecessors.Clear()
             entry.Running = false
@@ -51,12 +53,7 @@ internal sealed class SdkSessionInitialization {
     }
 
     internal func CaptureCallback(parameters JsonElement?) CallbackContext? {
-        guard let payload = parameters, let rawId = SdkJsonMembers.FindLast(payload, "sessionId") else { return nil }
-        if rawId.ValueKind != JsonValueKind.String { return nil }
-        var id string?
-        try { id = rawId.GetString() }
-        catch (InvalidOperationException) { return nil }
-        if id == nil { return nil }
+        guard let id = SdkJsonMembers.ReadSessionId(parameters) else { return nil }
         let dependencies = HashSet[Entry]()
         lock gate {
             for entry in pending {
@@ -90,6 +87,7 @@ internal sealed class SdkSessionInitialization {
         internal let Ready Task
         internal let Completion TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Running bool
+        internal var WireSettlement Task?
 
         internal init(id string, predecessors List[Entry]) {
             Id = id

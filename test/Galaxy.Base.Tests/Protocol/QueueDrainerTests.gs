@@ -1,9 +1,12 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Network
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Linq
@@ -20,16 +23,19 @@ public class QueueDrainerTests {
         public func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] -> run(work, token)
     }
 
-    private sealed class WriterWaitClock : TimeProvider {
+    private sealed class ObservedClock : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
-        internal let WriterQueued TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Armed TaskCompletionSource[TimeSpan] =
+            TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
 
+        internal func Advance(delta TimeSpan) -> clock.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
         public override func GetTimestamp() int64 -> clock.GetTimestamp()
         public override prop TimestampFrequency int64 -> clock.TimestampFrequency
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
-            let _ = WriterQueued.TrySetResult()
+            let _ = Armed.TrySetResult(dueTime)
             return timer
         }
     }
@@ -46,14 +52,15 @@ public class QueueDrainerTests {
 
         internal init(flush Func[CancellationToken, Task]? = nil, setup Func[CancellationToken]? = nil,
                       lockClock TimeProvider? = nil, stamp Func[EventEmission, JsonElement]? = nil,
-                      flushDetached Func[CancellationToken, Task]? = nil) {
+                      flushDetached Func[CancellationToken, Task]? = nil, pauseClock TimeProvider? = nil) {
             let clock = ManualTimeProvider()
             StateLock = RecursiveReadWriteLock.CreateSessionLock(lockClock ?? clock)
             Events = SessionEventCore(RegistryKey.Issue("drainer"), StateLock, clock, () -> Current, stamp: stamp)
             Queue = SessionQueue(Events, StateLock)
             Tasks = OwnedTaskScope(clock)
             Drainer = SessionQueueDrainer(Queue, Events, Tasks, () -> Current, () -> TurnActive,
-                () -> "interactive", flushDetached ?? ((_ CancellationToken) -> Task.CompletedTask), Faults.Add, flush, setup)
+                () -> "interactive", flushDetached ?? ((_ CancellationToken) -> Task.CompletedTask), Faults.Add, flush, setup,
+                clock: pauseClock)
         }
 
         public async func DisposeAsync() ValueTask {
@@ -556,7 +563,7 @@ public class QueueDrainerTests {
 
     @Fact
     public async func SuspendWhilePopWaitsForWriterPreservesItem() Task {
-        let clock = WriterWaitClock()
+        let clock = ObservedClock()
         await using let fixture = Fixture(lockClock: clock)
         using let feed = fixture.Events.SubscribeBroadcast()
         let item = await fixture.Queue.EnqueueResumePendingAsync()
@@ -571,7 +578,7 @@ public class QueueDrainerTests {
             using let owner = LockOwnerScope.Enter()
             using let write = fixture.StateLock.TryAcquireWrite("hold pop writer")!!
             draining = fixture.Drainer.TryDrainAsync()
-            await clock.WriterQueued.Task.WaitAsync(timeout)
+            let _ = await clock.Armed.Task.WaitAsync(timeout)
             Assert.Equal(1, fixture.StateLock.WaitingWriterCount)
             suspendRequested.SetResult()
         }
@@ -631,8 +638,9 @@ public class QueueDrainerTests {
         }))
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
             processed.Add(work.Item.Order)
-            return if work.Item.Order == first.Order { Task.FromResult[DrainStep](DrainStep.RateLimited()) }
-                else { Task.FromResult[DrainStep](DrainStep.Continue()) }
+            return if work.Item.Order == first.Order {
+                Task.FromResult[DrainStep](DrainStep.TurnCompleted(outcome: RunOutcome(ErrorCode: RunOutcome.RateLimitedCode)))
+            } else { Task.FromResult[DrainStep](DrainStep.Continue()) }
         }))
         let draining = fixture.Drainer.TryDrainAsync()
         await retiring.Task.WaitAsync(timeout)
@@ -642,6 +650,95 @@ public class QueueDrainerTests {
         Assert.True(await draining.WaitAsync(timeout))
         let _ = await UntilSettledAsync(feed)
         Assert.Equal([]int64{first.Order, late.Order}, processed)
+    }
+
+    @Theory
+    @InlineData("7", 7, false)
+    @InlineData(nil, 120, false)
+    @InlineData("7", 7, true)
+    public async func Terminal429PausesQueuedRunsUntilRetryAfterOrAbort(retryAfter string?, seconds int32, abort bool) Task {
+        let clock = ObservedClock()
+        using let cancellation = SessionTurnCancellation()
+        await using let fixture = Fixture(setup: cancellation.BeginSetup, pauseClock: clock)
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase){
+            ["x-should-retry"] = []string{"false"}
+        }
+        if retryAfter != nil { headers.Add("retry-after", []string{retryAfter}) }
+        let wire = WireError(429, headers, "{\"error\":{\"message\":\"Busy\"}}")
+        let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid", nil, clock)
+        let limited = AttemptOutcome.ApiError(failure.Class, JsonElement.Parse("{\"status\":429}"), nil, nil,
+            false, false, false, nil, failure.Message, wire: wire, providerFailure: failure)
+        let model = ScriptedModelClient(clock,
+            []ModelScript{ModelScript(limited), ModelScript(AttemptOutcome.ResponseEmitted(nil)),
+                ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let turns = TurnLoopDriver(fixture.Events, cancellation, clock)
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        let processed = List[int64]()
+        let first = await fixture.Queue.EnqueueResumePendingAsync()
+        let second = await fixture.Queue.EnqueueResumePendingAsync()
+        let third = await fixture.Queue.EnqueueResumePendingAsync()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (item FifoWork, _ CancellationToken) -> {
+            processed.Add(item.Item.Order)
+            using let run = cancellation.BeginRun()
+            let result = await turns.RunAsync(work, run)
+            return result.ToDrainStep()
+        }))
+
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        Assert.Equal(TimeSpan.FromSeconds(seconds), await clock.Armed.Task.WaitAsync(timeout))
+        Assert.True(fixture.Queue.IsPaused)
+        Assert.Equal(first.Order, Assert.Single(processed))
+        if abort {
+            await cancellation.AbortAsync()
+        } else {
+            clock.Advance(TimeSpan.FromSeconds(seconds - 1))
+            Assert.True(fixture.Queue.IsPaused)
+            Assert.Equal(first.Order, Assert.Single(processed))
+            clock.Advance(TimeSpan.FromSeconds(1))
+        }
+        let records = await UntilSettledAsync(feed)
+        Assert.False(fixture.Queue.IsPaused)
+        Assert.Equal([]int64{first.Order, second.Order, third.Order}, processed)
+        let error = Assert.Single(records, item -> item.Type == "session.error")
+        let pause = Assert.Single(records, item -> item.Type == "session.info" &&
+            item.Snapshot().Data.GetProperty("infoType").GetString() == "rate_limit_pause")
+        let firstIdle = records.First(item -> item.Type == "assistant.idle")
+        Assert.True(error.Ordinal < pause.Ordinal && pause.Ordinal < firstIdle.Ordinal)
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
+    public async func ExpiringRateLimitAfterRemovingLastItemDoesNotPublishIdleAgain() Task {
+        let clock = ObservedClock()
+        await using let fixture = Fixture(pauseClock: clock)
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let last = await fixture.Queue.EnqueueResumePendingAsync()
+        var runs = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, _ CancellationToken) -> {
+            runs++
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted(outcome:
+                RunOutcome(ErrorCode: RunOutcome.RateLimitedCode, RetryAfterSeconds: 7)))
+        }))
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        let duration = await clock.Armed.Task.WaitAsync(timeout)
+        Assert.Equal(1, await fixture.Queue.RemoveAsync(last.Order))
+        let records = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.True(fixture.Queue.IsPaused)
+
+        clock.Advance(duration)
+        // The queue worker stays active; the other owned task is the timer that wakes it.
+        Assert.True(SpinWait.SpinUntil(() -> fixture.Tasks.ActiveTaskCount == 1, timeout))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        await fixture.Events.DrainAsync().WaitAsync(timeout)
+        records.AddRange(TakeEvents(feed))
+        Assert.False(fixture.Queue.IsPaused)
+        Assert.Equal(1, runs)
+        Assert.Single(records, item -> item.Type == "assistant.idle")
+        Assert.Single(records, item -> item.Type == "session.run_settled")
+        Assert.Empty(fixture.Faults)
     }
 
     @Fact

@@ -1,15 +1,9 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Ids
 import System
 import System.Collections.Generic
 import System.Globalization
-import System.Text
-
-internal enum ToolCallIdStyle {
-    Standard,
-    FunctionIndexed,
-    NameIndexed
-}
 
 internal class ToolCallIds {
     shared {
@@ -54,11 +48,8 @@ internal class ToolCallIds {
                         var id = call.Id
                         if call.Caller == nil {
                             if style != ToolCallIdStyle.Standard {
-                                let prefix = if style == ToolCallIdStyle.FunctionIndexed { "functions." } else { "" }
                                 for {
-                                    let suffix = ":" + ordinal.ToString(CultureInfo.InvariantCulture)
-                                    let name = SafeName(call.Input.Name, 40 - prefix.Length - suffix.Length)
-                                    id = prefix + name + suffix
+                                    id = WireToolCallIds.Indexed(call.Input.Name, style, ordinal)
                                     ordinal++
                                     if !blocked.Contains(id) { break }
                                 }
@@ -94,20 +85,8 @@ internal class ToolCallIds {
 
         private func IsWireSafe(id string) bool {
             if id.Length == 0 || id.Length > 64 { return false }
-            for c in id { if !IsSafeChar(c) { return false } }
+            for c in id { if !WireToolCallIds.IsSafeChar(c) { return false } }
             return true
         }
-
-        private func SafeName(name string, limit int32) string {
-            let result = StringBuilder()
-            for c in name {
-                if result.Length == limit { break }
-                let _ = result.Append(if IsSafeChar(c) { c } else { '_' })
-            }
-            return if result.Length == 0 { "tool" } else { result.ToString() }
-        }
-
-        private func IsSafeChar(c char) bool ->
-            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
     }
 }

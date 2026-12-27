@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
@@ -22,10 +23,10 @@ internal enum BackgroundWorkSource { Shell, Agent, Host }
 
 internal abstract class DrainStep {
     internal sealed class Continue : DrainStep {}
-    internal sealed class TurnCompleted(salvagedUserPromptOrder int64? = nil) : DrainStep {
+    internal sealed class TurnCompleted(salvagedUserPromptOrder int64? = nil, outcome RunOutcome? = nil) : DrainStep {
         internal let SalvagedUserPromptOrder int64? = salvagedUserPromptOrder
+        internal let Outcome RunOutcome? = outcome
     }
-    internal sealed class RateLimited : DrainStep {}
     internal sealed class NotProcessed : DrainStep {}
     internal sealed class StopAndClearThrough(order int64) : DrainStep { internal let Order int64 = order }
     internal sealed class StopAndClearAll : DrainStep {}
@@ -85,6 +86,7 @@ internal sealed class SessionQueueDrainer {
     private let flushWriter Func[CancellationToken, Task]
     private let reportFault Action[Exception]
     private let beginSetup Func[CancellationToken]?
+    private let clock TimeProvider
     private let gate object = Object()
     private let scheduled Channel[Scheduled] = Channel.CreateUnbounded[Scheduled](UnboundedChannelOptions{
         SingleReader: true, AllowSynchronousContinuations: false
@@ -99,6 +101,7 @@ internal sealed class SessionQueueDrainer {
     private var admittedOrder int64
     private var ignoreAdmissionsThrough int64
     private var resumePending bool
+    private var fifoResumePending bool
     private var survivorRestartPending bool
     private var idleCheckPending bool
     private var backgroundReleased bool
@@ -115,7 +118,8 @@ internal sealed class SessionQueueDrainer {
     internal init(queue SessionQueue, events SessionEventCore, tasks OwnedTaskScope,
                   isCurrent Func[bool], turnActive Func[bool], mode Func[string?],
                   flushDetached Func[CancellationToken, Task], reportFault Action[Exception],
-                  flushWriter Func[CancellationToken, Task]? = nil, beginSetup Func[CancellationToken]? = nil) {
+                  flushWriter Func[CancellationToken, Task]? = nil, beginSetup Func[CancellationToken]? = nil,
+                  clock TimeProvider? = nil) {
         this.queue = queue
         this.events = events
         this.tasks = tasks
@@ -125,6 +129,7 @@ internal sealed class SessionQueueDrainer {
         this.flushDetached = flushDetached
         this.reportFault = reportFault
         this.beginSetup = beginSetup
+        this.clock = clock ?? TimeProvider.System
         this.flushWriter = flushWriter ?? FlushEventWriterAsync
         queue.WakeDrainer.SetOrThrow(Wake)
         queue.ConsumingDrain.SetOrThrow(ActiveReservationResult)
@@ -239,6 +244,7 @@ internal sealed class SessionQueueDrainer {
         else {
             admittedOrder = Math.Max(admittedOrder, order)
             if kind == QueueWake.Resume { resumePending = true }
+            if kind == QueueWake.ResumeFifo { fifoResumePending = true }
         }
     }
 
@@ -262,7 +268,7 @@ internal sealed class SessionQueueDrainer {
             if idleOnly && !idleOwed { return false }
             let carriedOrder = if idleOnly { 0L } else { admittedOrder }
             work = NewScheduled(completion, idleOnly, Math.Max(order, carriedOrder),
-                carriedOrder != 0L || (!idleOnly && survivorRestartPending))
+                kind == QueueWake.ResumeFifo || carriedOrder != 0L || (!idleOnly && survivorRestartPending))
             if !Reserve(work, inline) { return false }
         }
         if inline {
@@ -357,6 +363,7 @@ internal sealed class SessionQueueDrainer {
                                earlierFailure Exception?) {
         var failure = earlierFailure
         var resume bool
+        var resumeFifo bool
         var replaySurvivors = false
         var idleCheck bool
         var order = 0L
@@ -377,6 +384,7 @@ internal sealed class SessionQueueDrainer {
             }
             if result.RestartSurvivors { survivorRestartPending = true }
             resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
+            resumeFifo = fifoResumePending
             idleCheck = idleOwed && (idleCheckPending ||
                 (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
             if restoreOrder { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
@@ -394,24 +402,27 @@ internal sealed class SessionQueueDrainer {
                     } else if admittedOrder != 0L && !restoreOrder {
                         if result.PauseBlocked {
                             // The release wake may not have arrived yet, even if the pause is gone.
-                            if resume { order = admittedOrder }
+                            if resume || resumeFifo { order = admittedOrder }
                         } else if result.Recheck || clearedThrough != nil { order = admittedOrder }
                         else { admittedOrder = 0L }
                     }
                 } catch (error Exception) { failure = CombineFailures(failure, error) }
             }
             resumePending = false
+            fifoResumePending = false
             idleCheckPending = false
             backgroundReleased = false
             if order != 0L || (resume && result.Declined) {
                 if order != 0L || idleOwed { let _ = Reserve(NewScheduled(nil, false, order, true)) }
                 resume = false
+                if order != 0L { resumeFifo = false }
             }
         }
         // Release observers only need completion; send receipts also read the outcome.
         let _ = work.Reservation.TrySetResult(failure)
         if failure != nil { reportFault(failure) }
         if resume { Wake(QueueWake.Resume, 0L) }
+        else if resumeFifo { Wake(QueueWake.ResumeFifo, 0L) }
         if replaySurvivors { WakeSurvivors() }
         if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
         if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
@@ -561,6 +572,8 @@ internal sealed class SessionQueueDrainer {
                 hooks.CheckManualCompactionAndRequestResume?.Invoke() == true { break }
             let afterPolicy = GetStop(hooks)
             if afterPolicy.IsPending { return PopResult(afterPolicy, salvage, false) }
+            // With no active run, a foreground abort targets the setup token.
+            let abortPause = beginSetup?.Invoke() ?? CancellationToken.None
             var rejected = false
             var atReservation = DrainStop.None
             let start = await queue.TryStartFifoItemAsync(token, candidate -> {
@@ -586,12 +599,15 @@ internal sealed class SessionQueueDrainer {
                 return PopResult(GetStop(hooks), salvage, true, Failure: error)
             }
             if step is not DrainStep.NotProcessed { work.Waiter?.Finish(ActiveReservationResult()) }
-            if let completed = step as DrainStep.TurnCompleted { salvage = completed.SalvagedUserPromptOrder }
-            let (halted, boundary) = await ApplyStepAsync(step, token).ConfigureAwait(false)
+            let completed = step as DrainStep.TurnCompleted
+            if completed != nil { salvage = completed.SalvagedUserPromptOrder }
+            let outcome = completed?.Outcome
+            let rateLimited = outcome?.ErrorCode == RunOutcome.RateLimitedCode
+            let (halted, boundary) = await ApplyStepAsync(step, outcome, hooks, abortPause, token).ConfigureAwait(false)
             let stop = GetStop(hooks)
             if halted || stop.IsPending {
                 return PopResult(stop, salvage, halted, boundary, PartialClear: step is DrainStep.StopAndClearThrough,
-                    RateLimited: step is DrainStep.RateLimited, Declined: step is DrainStep.NotProcessed)
+                    RateLimited: rateLimited, Declined: step is DrainStep.NotProcessed)
             }
         }
         return PopResult(DrainStop.None, salvage, false)
@@ -640,9 +656,13 @@ internal sealed class SessionQueueDrainer {
         return step
     }
 
-    private async func ApplyStepAsync(step DrainStep, token CancellationToken) Task[(bool, int64?)] {
-        if step is DrainStep.RateLimited {
-            let _ = await queue.PauseForRateLimitAsync(token).ConfigureAwait(false)
+    private async func ApplyStepAsync(step DrainStep, outcome RunOutcome?, hooks DrainHooks,
+                                     abortPause CancellationToken, token CancellationToken) Task[(bool, int64?)] {
+        if outcome != nil && outcome.ErrorCode == RunOutcome.RateLimitedCode {
+            if !abortPause.IsCancellationRequested && !GetStop(hooks).IsPending {
+                await PauseForRateLimitAsync(outcome.RetryAfterSeconds, abortPause, token).ConfigureAwait(false)
+            }
+            return (true, nil)
         } else if let clear = step as DrainStep.StopAndClearThrough {
             let boundary = await queue.ClearForStopAsync(clear.Order, token).ConfigureAwait(false)
             return (true, boundary)
@@ -652,7 +672,45 @@ internal sealed class SessionQueueDrainer {
         } else {
             return (step is DrainStep.NotProcessed, nil)
         }
-        return (true, nil)
+    }
+
+    private async func PauseForRateLimitAsync(retryAfterSeconds float64?, abortPause CancellationToken,
+                                             token CancellationToken) Task {
+        if !await queue.PauseForRateLimitAsync(token).ConfigureAwait(false) { return }
+        let seconds = retryAfterSeconds ?? 120.0
+        let delay = if float64.IsFinite(seconds) && seconds >= 0 && seconds < TimeSpan.MaxValue.TotalSeconds {
+            seconds
+        } else { 120.0 }
+        try {
+            let _ = await events.EmitInfoAsync(SessionInfoType.RateLimitPause,
+                "Queued work is paused because the model provider is rate limiting requests.", nil, token).ConfigureAwait(false)
+            let _ = tasks.StartInline(lifetime -> ReleaseRateLimitPauseAsync(delay, abortPause, lifetime))
+        } catch (Exception) {
+            if !token.IsCancellationRequested { let _ = await queue.SetPauseAsync(QueuePause.RateLimit, false, token).ConfigureAwait(false) }
+            rethrow
+        }
+    }
+
+    private async func ReleaseRateLimitPauseAsync(delaySeconds float64, abortPause CancellationToken,
+                                                 lifetime CancellationToken) Task {
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(abortPause, lifetime)
+        let started = clock.GetTimestamp()
+        var remaining = delaySeconds
+        try {
+            while remaining > 0 {
+                // System timers can't schedule a single delay of 2^32 milliseconds.
+                let slice = Math.Min(remaining, 49 * 86400)
+                let wait = Task.Delay(TimeSpan.FromSeconds(slice), clock, linked.Token)
+                await wait.ConfigureAwait(false)
+                if slice == remaining { break }
+                remaining = delaySeconds - clock.GetElapsedTime(started).TotalSeconds
+            }
+        } catch (OperationCanceledException) when (linked.IsCancellationRequested) {
+        } finally {
+            if !lifetime.IsCancellationRequested && isCurrent() {
+                let _ = await queue.SetPauseAsync(QueuePause.RateLimit, false, lifetime).ConfigureAwait(false)
+            }
+        }
     }
 
     private async func WaitForSetupAsync(hooks DrainHooks, token CancellationToken) Task[DrainStop] {

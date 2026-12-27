@@ -1,4 +1,4 @@
-# ADR-0152: Prepare the system prefix at the history boundary
+# ADR-0153: Prepare the system prefix at the history boundary
 
 - **Status:** Accepted
 - **Date:** 2026-12-26

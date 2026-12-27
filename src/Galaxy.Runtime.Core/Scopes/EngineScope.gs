@@ -539,6 +539,41 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
+    internal func AttachLiveSession(id string, owner ConnectionScope, token CancellationToken) SessionAttachResult {
+        lock SessionGate {
+            RequireSessionConstructionLocked(owner, token)
+            let session = FindSessionLocked(id)
+            return if session == nil || session.AttachmentCloseClaimed {
+                SessionAttachResult("not_found")
+            } else { SessionAttachResult("opened", owner.AttachLiveSessionLocked(session)) }
+        }
+    }
+
+    internal func RequireResumeTargetLocked(session SessionScope, owner ConnectionScope, token CancellationToken) {
+        RequireSessionConstructionLocked(owner, token)
+        if FindSessionLocked(session.PublicId) != session || session.AttachmentCloseClaimed {
+            throw InvalidOperationException("active session handle changed")
+        }
+    }
+
+    internal func ResolveWarmResumeModel(session SessionScope, options JsonElement) ModelSelectionResult {
+        ValidateLiveProviderOptions(session, options)
+        let requested = SessionProviderOptions.ExplicitModel(options)
+        if requested == nil || requested == session.ModelSelection.Model { return session.ModelSelection }
+        SessionProviderOptions.RequireTopLevelModel(requested, nil, Process.Catalog)
+        return session.Providers.SelectInitial(requested, settingsResolution.NamedModel)
+    }
+
+    private func ValidateLiveProviderOptions(session SessionScope, options JsonElement) {
+        if let provider = SessionProviderOptions.Read(options) {
+            using let validated = ValidateSessionProvider(provider, session.PublicId, session.Settings, session.FeatureFlags, _ -> {})
+            SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
+        } else if SessionProviderOptions.HasNamedRows(options) {
+            using let named = BuildNamedRegistry(options, session.Settings, session.FeatureFlags, session.PublicId, _ -> {})
+            let _ = named.SelectInitial(SessionProviderOptions.ExplicitModel(options), settingsResolution.NamedModel)
+        }
+    }
+
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
                                      ceiling SessionToolPolicy?, settings SessionCreatePlan) JsonElement? {
         var live SessionScope?
@@ -549,15 +584,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.")
             }
         }
-        let provider = SessionProviderOptions.Read(settings.Options)
-        if live == nil { return nil }
-        if provider != nil {
-            using let validated = ValidateSessionProvider(provider, id, live.Settings, live.FeatureFlags, _ -> {})
-            SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
-        } else if SessionProviderOptions.HasNamedRows(settings.Options) {
-            using let named = BuildNamedRegistry(settings.Options, live.Settings, live.FeatureFlags, id, _ -> {})
-            let _ = named.SelectInitial(settings.Model, settingsResolution.NamedModel)
+        if live == nil {
+            let _ = SessionProviderOptions.Read(settings.Options)
+            return nil
         }
+        ValidateLiveProviderOptions(live, settings.Options)
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)

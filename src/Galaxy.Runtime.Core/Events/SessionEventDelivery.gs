@@ -502,7 +502,7 @@ internal class SessionEventDelivery(session SessionScope) {
         private func BacklogExceeded() InvalidOperationException ->
             InvalidOperationException("Session event delivery exceeded its retained backlog budget.")
 
-        private func Encode(sessionId string, envelope SessionEventEnvelope) []uint8 {
+        internal func Encode(sessionId string, envelope SessionEventEnvelope) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting + 2})
             writer.WriteStartObject()

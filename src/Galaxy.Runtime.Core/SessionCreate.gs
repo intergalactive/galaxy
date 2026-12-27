@@ -1,10 +1,12 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
@@ -61,16 +63,13 @@ internal sealed class SessionCreatePlan(
         route.Settings.SkipCustomInstructions = SkipInstructions
         route.Settings.SkipEmbeddingRetrieval = SkipEmbeddings
         route.Settings.InfiniteSessions = InfiniteSessions
-        route.Tools.Policy = Tools
         let model = session.ModelSelection.Identity
         let providers = route.Model.Providers
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
                     else { model }
         let toolInputs = readToolInputs()
-        route.Tools.Inputs = toolInputs
         let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound), Tools, route.AgentTree.Depth == 0)
-        route.Tools.InitialSurface = surface
-        route.Tools.Builtins = builtins
+        route.Tools.Configuration = SessionToolConfiguration(Tools, toolInputs, surface, builtins)
         let selected = route.Model.SelectedModel
         let providerId = session.ModelSelection.Identity?.Provider?.Id
         route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
@@ -91,10 +90,11 @@ internal sealed class SessionCreatePlan(
                                capabilities ImmutableArray[string] = default(ImmutableArray[string]),
                                elicitation bool = false) JsonElement {
             let config = JsonObject()
-            config["availableTools"] = Names(route.Tools.Policy.Available)
-            config["excludedTools"] = Names(route.Tools.Policy.Excluded)
+            let tools = route.Tools.Configuration
+            config["availableTools"] = Names(tools.Policy.Available)
+            config["excludedTools"] = Names(tools.Policy.Excluded)
             let active = ImmutableArray.CreateBuilder[string]()
-            if let surface = route.Tools.InitialSurface {
+            if let surface = tools.Surface {
                 for tool in surface.Tools { active.Add(tool.Name) }
             }
             config["activeTools"] = Names(active.ToImmutable())
@@ -106,8 +106,8 @@ internal sealed class SessionCreatePlan(
                 let offline = JsonObject()
                 let removed = JsonArray()
                 let removedNodes IList[JsonNode?] = removed
-                for name in route.Tools.Builtins?.OfflineRemoved ?? ImmutableArray[string].Empty {
-                    if route.Tools.Policy.AllowsOfflineBuiltin(name) { removedNodes.Add(JsonValue.Create(name)) }
+                for name in tools.Builtins?.OfflineRemoved ?? ImmutableArray[string].Empty {
+                    if tools.Policy.AllowsOfflineBuiltin(name) { removedNodes.Add(JsonValue.Create(name)) }
                 }
                 offline["removedTools"] = removed
                 offline["unreachableProviders"] = Names(route.Model.Providers.UnreachableProviders())
@@ -177,18 +177,13 @@ internal shared class SessionCreate {
         let engine = connection.Engine
         let options = if input.ValueKind == JsonValueKind.Undefined { JsonElement.Parse("{}") } else { input }
         if options.ValueKind != JsonValueKind.Object { throw Invalid("Session options must be an object.") }
-        let permission = InitialPermissionMode(EnumIndex(options, "permissionMode", permissionModes))
+        let permission = ReadPermission(options)
         if creator != nil && creator.Engine != engine {
             throw Invalid("The creating session belongs to another runtime.")
         }
         let host = engine.Process.SessionHost
         host.ValidateCreateHandoff(connection, options)
-        let trust = Flag(options, "trustWorkingDirectory")
-        let cwd = OptionText(options, "workingDirectory")
-        if (trust && String.IsNullOrEmpty(cwd)) ||
-            (cwd != nil && (!Path.IsPathFullyQualified(cwd) || cwd.IndexOf('\0') >= 0)) {
-            throw Invalid("workingDirectory must be an absolute path for this session.")
-        }
+        let (cwd, trust) = ReadWorkingDirectory(options)
         let id = SessionId.ForCreate(options)
         ValidateAgents(options, "excludedBuiltinAgents")
         ValidateAgents(options, "includedBuiltinAgents")
@@ -201,19 +196,8 @@ internal shared class SessionCreate {
         }
         ValidateOptions(options)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
-        let requested = if options.TryGetProperty("requestedTools", out _) { Names(options, "requestedTools") }
-                        else { default(ImmutableArray[string]) }
-        let agent = ReadToolSelection(options)
-        let seam = engine.Process.FeatureHooks.ToolHandlers.Lookup()
-        if !seam.IsCompiledOut {
-            seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, external)
-        }
-        let settings = SessionCreatePlan(id, options, cwd, trust, policy, () -> {
-            let mcp = if seam.IsCompiledOut { ImmutableArray[SessionTool].Empty } else {
-                SessionToolComposition.Mcp(seam.Provider.BuildSessionToolSurface(id, policy.Available, policy.Excluded, external))
-            }
-            return SessionToolInputs(requested, SessionToolComposition.External(external), agent, mcp)
-        }, permission,
+        let readInputs = PlanToolInputs(engine, id, options, policy, external)
+        let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, permission,
             engine.RuntimeInstanceId, emitStart, dispatch)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
@@ -245,7 +229,45 @@ internal shared class SessionCreate {
         return descriptor
     }
 
-    private func ValidateOptions(options JsonElement) {
+    internal func ReadPermission(options JsonElement) InitialPermissionMode ->
+        InitialPermissionMode(EnumIndex(options, "permissionMode", permissionModes))
+
+    internal func PermissionName(mode InitialPermissionMode) string -> permissionModes[int32(mode)]
+
+    internal func ReadWorkingDirectory(options JsonElement) (string?, bool) {
+        let trust = Flag(options, "trustWorkingDirectory")
+        let cwd = OptionText(options, "workingDirectory")
+        if (trust && String.IsNullOrEmpty(cwd)) ||
+            (cwd != nil && (!Path.IsPathFullyQualified(cwd) || cwd.IndexOf('\0') >= 0)) {
+            throw Invalid("workingDirectory must be an absolute path for this session.")
+        }
+        return (cwd, trust)
+    }
+
+    internal func PlanToolInputs(engine EngineScope, id string, options JsonElement, policy SessionToolPolicy,
+                                 external JsonElement, live SessionToolInputs? = nil) Func[SessionToolInputs] {
+        let requested = if options.TryGetProperty("requestedTools", out _) { Names(options, "requestedTools") }
+                        else { live?.Requested ?? default(ImmutableArray[string]) }
+        let agent = if live != nil && !options.TryGetProperty("defaultAgent", out _) {
+            live.Agent
+        } else { ReadToolSelection(options) }
+        let seam = engine.Process.FeatureHooks.ToolHandlers.Lookup()
+        let externalDefinitions = if external.ValueKind == JsonValueKind.Undefined {
+            live?.ExternalDefinitions ?? external
+        } else { external }
+        if !seam.IsCompiledOut {
+            seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, externalDefinitions)
+        }
+        return () -> {
+            let mcp = if seam.IsCompiledOut { ImmutableArray[SessionTool].Empty } else {
+                SessionToolComposition.Mcp(seam.Provider.BuildSessionToolSurface(id, policy.Available, policy.Excluded, externalDefinitions))
+            }
+            return SessionToolInputs(requested, SessionToolComposition.External(externalDefinitions), agent, mcp,
+                live?.BuiltinInstructions, externalDefinitions: externalDefinitions)
+        }
+    }
+
+    internal func ValidateOptions(options JsonElement) {
         let _ = OptionText(options, "clientName")
         let _ = Flag(options, "streaming")
         let _ = Flag(options, "includeSubAgentStreamingEvents", true)
@@ -288,6 +310,30 @@ internal shared class SessionCreate {
         return SessionCreateFeatures(ambient, callbacks, ReadCapabilities(options, ambient, callbacks))
     }
 
+    internal func MergePromptOptions(previous JsonElement, updates JsonElement) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        writer.WriteStartObject()
+        WritePromptOptions(writer, previous, updates, ambientOptIns)
+        WritePromptOptions(writer, previous, updates, callbackOptIns)
+        let rest = []string{"systemMessage", "requestedTools", "tools", "sessionCapabilities", "skipCustomInstructions",
+            "skipEmbeddingRetrieval", "embeddingCacheStorage", "mcpOAuthTokenStorage", "memory"}
+        WritePromptOptions(writer, previous, updates, rest)
+        writer.WriteEndObject()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+    }
+
+    private func WritePromptOptions(writer Utf8JsonWriter, previous JsonElement, updates JsonElement, names []string) {
+        for name in names {
+            if (updates.ValueKind == JsonValueKind.Object && updates.TryGetProperty(name, out var member)) ||
+                (previous.ValueKind == JsonValueKind.Object && previous.TryGetProperty(name, out member)) {
+                writer.WritePropertyName(name)
+                member.WriteTo(writer)
+            }
+        }
+    }
+
     private func ReadCapabilities(options JsonElement, ambient JsonElement, callbacks ImmutableHashSet[string]) ImmutableArray[string] {
         let elicitation = callbacks.Contains("requestElicitation")
         if options.TryGetProperty("sessionCapabilities", out _) { return Names(options, "sessionCapabilities") }
@@ -323,14 +369,14 @@ internal shared class SessionCreate {
             suppressStart: !settings.EmitStart, operation: operation, construction: settings, dispatch: settings.Dispatch)
     }
 
-    private func ValidateAgents(options JsonElement, field string) {
+    internal func ValidateAgents(options JsonElement, field string) {
         let agents = Names(options, field)
         for name in agents {
             if !builtInAgents.Contains(name) { throw Invalid("Unknown built-in agent '$name' in $field.") }
         }
     }
 
-    private func ExternalTools(options JsonElement) JsonElement {
+    internal func ExternalTools(options JsonElement) JsonElement {
         if !options.TryGetProperty("tools", out let external) { return default(JsonElement) }
         if external.ValueKind != JsonValueKind.Array { throw Invalid("tools must be an array.") }
         for tool in external.EnumerateArray() {
@@ -344,7 +390,7 @@ internal shared class SessionCreate {
         return external
     }
 
-    private func Names(options JsonElement, field string, required bool = false) ImmutableArray[string] {
+    internal func Names(options JsonElement, field string, required bool = false) ImmutableArray[string] {
         if !options.TryGetProperty(field, out let value) {
             if required { throw Invalid("Missing required field '$field'.") }
             return if field == "availableTools" { default(ImmutableArray[string]) } else { ImmutableArray[string].Empty }

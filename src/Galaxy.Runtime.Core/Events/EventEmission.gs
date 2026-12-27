@@ -8,7 +8,10 @@ import System.Text.Json
 
 internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool? = nil, AgentId string? = nil,
                                   Id string? = nil, Timestamp string? = nil, ParentId string? = nil,
-                                  HasParent bool = false)
+                                  HasParent bool = false) {
+    internal prop ResumeReplyConnection uint32? { get; init; }
+    internal prop JoinedActiveWork bool { get; init; }
+}
 
 internal data class PendingMessageChange[T](Result T, Apply Action? = nil, SuppressPreview bool = false,
                                              TryApply Func[bool]? = nil) {

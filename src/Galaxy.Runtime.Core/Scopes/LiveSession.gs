@@ -53,10 +53,10 @@ internal sealed class SessionModeState {
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
-internal sealed class SessionModelState(providers ProviderRegistry, selectedModel string?) {
+internal sealed class SessionModelState(providers ProviderRegistry, session SessionScope) {
     // Providers own the runtime-only ProviderCredential, never the incoming JSON.
     internal let Providers ProviderRegistry = providers
-    internal let SelectedModel string? = selectedModel
+    internal prop SelectedModel string? -> session.ModelSelection.Model
     internal var InitialSelection EventModelSelection? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
@@ -74,15 +74,28 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
 
 internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
 
+internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs SessionToolInputs? = nil,
+                                             Surface SessionToolSurface? = nil, Builtins SessionBuiltinTools? = nil)
+
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
-    internal var Policy SessionToolPolicy = SessionToolPolicy.Empty
-    internal var Inputs SessionToolInputs? = nil
-    internal var InitialSurface SessionToolSurface? = nil
-    internal var Builtins SessionBuiltinTools? = nil
+    private var configuration SessionToolConfiguration = SessionToolConfiguration(SessionToolPolicy.Empty)
+    internal prop Configuration SessionToolConfiguration {
+        get -> Volatile.Read(in configuration)
+        set -> Volatile.Write(ref configuration, value)
+    }
+    internal prop Policy SessionToolPolicy {
+        get -> Configuration.Policy
+        set -> Configuration = Configuration with { Policy = value }
+    }
+    internal prop Inputs SessionToolInputs? {
+        get -> Configuration.Inputs
+        set -> Configuration = Configuration with { Inputs = value }
+    }
+    internal prop Builtins SessionBuiltinTools? -> Configuration.Builtins
 
     internal async func ReportConfigurationAsync(route LiveSession) Task {
-        if let surface = InitialSurface {
+        if let surface = Configuration.Surface {
             for message in surface.Diagnostics {
                 let info = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Configuration), message)
                 let pending Task = route.Events.TryEmitAsync(route.Key.Id,
@@ -95,6 +108,8 @@ internal sealed class SessionToolState {
 internal sealed class SessionPermissionState {
     internal let Slots ScopeSlots = ScopeSlots()
     internal var Initial InitialPermissionMode = InitialPermissionMode.Manual
+    internal var TemporaryAllowAll bool
+    internal prop Effective InitialPermissionMode -> if TemporaryAllowAll { InitialPermissionMode.AllowAll } else { Initial }
 }
 
 // The workspace slice supplies the resolved model; no workspace is inferred here.
@@ -185,6 +200,7 @@ internal sealed class LiveSession : IDisposable {
     internal let Lifetime AdmissionGate = AdmissionGate()
     private let lifecycle SessionLifecyclePin
     internal prop StateLock RecursiveReadWriteLock -> Scope.StateLock
+    internal let PromptInputs SessionPromptInputs
     internal prop Key RegistryKey -> Identity.Key
     internal prop NativeId string -> Identity.NativeId
     internal prop StartedAt DateTimeOffset -> Identity.StartedAt
@@ -221,7 +237,7 @@ internal sealed class LiveSession : IDisposable {
         this.lifecycle = lifecycle
         let engine = session.Engine
         let logging = engine.Process.Logging
-        Model = SessionModelState(session.Providers, session.ModelSelection.Model)
+        Model = SessionModelState(session.Providers, session)
         Conversation = SessionEventCore(key, StateLock, engine.Clock, () -> engine.Routes.IsCurrent(key), publisher,
             queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
                 "Recorded event subscriber backlog: $queued.", clock: engine.Clock),
@@ -253,9 +269,10 @@ internal sealed class LiveSession : IDisposable {
         let admission = SessionSendAdmission(key, queue, drainer,
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
             () -> Mode.Current, engine.Clock)
+        PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags), queue, drainer, admission)
+                PromptInputs.Capture, flags: session.FeatureFlags), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

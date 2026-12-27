@@ -23,14 +23,14 @@ internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks
 internal class SessionEventRecipient {
     internal let Target WeakReference[SessionAttachment]
     internal let IsExtension bool
-    private let streaming bool
-    private let includeSubAgentStreamingEvents bool
+    internal let Streaming bool
+    internal let IncludeSubAgentStreamingEvents bool
 
     internal init(target SessionAttachment, extension bool, streaming bool, includeSubAgentStreamingEvents bool) {
         Target = WeakReference[SessionAttachment](target)
         IsExtension = extension
-        this.streaming = streaming
-        this.includeSubAgentStreamingEvents = includeSubAgentStreamingEvents
+        Streaming = streaming
+        IncludeSubAgentStreamingEvents = includeSubAgentStreamingEvents
     }
 
     internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionEventRecipient?) bool {
@@ -38,7 +38,7 @@ internal class SessionEventRecipient {
             return owner != nil && (!owner.IsExtension || Object.ReferenceEquals(owner, this))
         }
         if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
-            return if envelope.AgentId != nil { includeSubAgentStreamingEvents } else { !IsExtension || streaming }
+            return if envelope.AgentId != nil { IncludeSubAgentStreamingEvents } else { !IsExtension || Streaming }
         }
         return true
     }
@@ -48,8 +48,8 @@ internal class SessionAttachment : IDisposable {
     internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
-    internal let EventRecipient SessionEventRecipient
-    internal let CallbackFlags ImmutableHashSet[string]
+    internal prop EventRecipient SessionEventRecipient { get; private set; }
+    internal prop CallbackFlags ImmutableHashSet[string] { get; private set; }
     internal var LastDeliveredSequence int64
     private var pendingClaims Dictionary[RequestDispatch, CreateEventGate]?
     // The reply batch preserves interleaving; this copy survives a rejected claim as observer traffic.
@@ -76,6 +76,21 @@ internal class SessionAttachment : IDisposable {
         claims.Add(dispatch, queue)
         pendingClaims = claims
         Session.PendingCreateClaimsLocked++
+    }
+
+    internal func ApplyResumeOptionsLocked(options JsonElement, callbacks ImmutableHashSet[string]) {
+        let streaming = EventEmissionFields.BooleanOption(options, "streaming", EventRecipient.Streaming)
+        let subagents = EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents",
+            EventRecipient.IncludeSubAgentStreamingEvents)
+        if streaming != EventRecipient.Streaming || subagents != EventRecipient.IncludeSubAgentStreamingEvents {
+            EventRecipient = SessionEventRecipient(this, Connection.IsExtension, streaming, subagents)
+        }
+        let flags = CallbackFlags.ToBuilder()
+        for flag in CallbackFlags {
+            if options.TryGetProperty(flag, out _) { let _ = flags.Remove(flag) }
+        }
+        flags.UnionWith(callbacks)
+        CallbackFlags = flags.ToImmutable()
     }
 
     internal func AppendClaimLocked(dispatch RequestDispatch, frames List[ReadOnlyMemory[uint8]]) {
@@ -600,6 +615,9 @@ internal class ConnectionScope : IDisposable {
             if method == SessionCreate.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
                 return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token)))
             }
+            if method == SessionResume.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
+                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionResume.ResumeAsync(this, args, token)))
+            }
             return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
@@ -713,6 +731,29 @@ internal class ConnectionScope : IDisposable {
         } else if dispatch != nil && (current.IsProvisional || session.CreateGenerationLocked == CreateGeneration.AwaitingReply) {
             current.ClaimLocked(dispatch)
         }
+    }
+
+    internal func AttachResumedSessionLocked(session SessionScope, options JsonElement,
+                                            callbacks ImmutableHashSet[string], dispatch RequestDispatch?) {
+        if IsDirect { return }
+        if attachments.TryGetValue(session, out let current) {
+            if current.IsProvisional && dispatch != nil { current.ClaimLocked(dispatch) }
+            current.ApplyResumeOptionsLocked(options, callbacks)
+        } else {
+            AddCreatedAttachmentLocked(session, options, dispatch, callbackFlags: callbacks)
+        }
+    }
+
+    internal func AttachLiveSessionLocked(session SessionScope) SessionAttachment {
+        if IsDirect { throw InvalidOperationException("The direct connection does not attach to sessions.") }
+        if !attachments.TryGetValue(session, out let current) { return AddAttachmentLocked(session, false) }
+        if current.IsProvisional { throw InvalidOperationException("Session attachment is awaiting its open response.") }
+        WithdrawSessionEventsLocked(current)
+        let handle = SessionAttachment(this, session, current.Borrowed, current.EventRecipient.Streaming,
+            current.EventRecipient.IncludeSubAgentStreamingEvents, current.CallbackFlags)
+        attachments[session] = handle
+        session.EventDelivery.RoutingChangedLocked()
+        return handle
     }
 
     internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
@@ -853,6 +894,7 @@ internal class ConnectionScope : IDisposable {
     internal func FindEventRecipientLocked(session SessionScope, record RecordedSessionEvent, envelope SessionEventEnvelope,
                                            owner SessionEventRecipient?) SessionEventRecipient? {
         if IsDirect || closeReason != nil || !PassesTokenGateLocked ||
+           record.ResumeReplyConnection == ConnectionId ||
            !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
             return nil
         }

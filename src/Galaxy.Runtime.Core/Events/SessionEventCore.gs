@@ -535,7 +535,7 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets)
+        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets, input.ResumeReplyConnection)
         if record.Type == "assistant.usage" { shutdownMetrics.Observe(envelope.Data) }
         if record.Ephemeral {
             if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
@@ -772,6 +772,7 @@ internal class SessionEventCore : IDisposable {
             Set(fields, "verbosity", model.Verbosity)
             if model.ContextTier.ValueKind != JsonValueKind.Undefined { fields["contextTier"] = model.ContextTier }
         }
+        if emission.JoinedActiveWork { Set(fields, "sessionWasActive", true) }
         return (emission with { Data = EventEmissionFields.Payload(fields) }, controls)
     }
 
@@ -796,6 +797,10 @@ internal class SessionEventCore : IDisposable {
 
     internal func LastDurableTimestamp() string? {
         lock stateLock { return if durable.Count == 0 { nil } else { durable[durable.Count - 1].Timestamp } }
+    }
+
+    internal func DurableEventCount() int64 {
+        lock stateLock { return int64(durable.Count) }
     }
 
     internal func LastSteeringMessageId() string? {

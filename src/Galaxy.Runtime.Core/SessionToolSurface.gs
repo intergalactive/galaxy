@@ -47,11 +47,17 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
 
 internal sealed class SessionToolInputs(requested ImmutableArray[string], external ImmutableArray[SessionTool],
     agent SessionToolSelection, mcp ImmutableArray[SessionTool],
-    builtinInstructions ImmutableDictionary[string, string]? = nil) {
+    builtinInstructions ImmutableDictionary[string, string]? = nil, externalDefinitions JsonElement = default(JsonElement)) {
     internal let Fingerprint string = SessionToolComposition.InputFingerprint(requested, external, agent, mcp, builtinInstructions)
+    internal let Requested ImmutableArray[string] = requested
+    internal let Agent SessionToolSelection = agent
+    internal let BuiltinInstructions ImmutableDictionary[string, string]? = builtinInstructions
+    internal let ExternalDefinitions JsonElement = if externalDefinitions.ValueKind == JsonValueKind.Undefined {
+        externalDefinitions
+    } else { externalDefinitions.Clone() }
 
     internal func WithBuiltinInstructions(instructions ImmutableDictionary[string, string]) SessionToolInputs ->
-        SessionToolInputs(requested, external, agent, mcp, instructions)
+        SessionToolInputs(requested, external, agent, mcp, instructions, ExternalDefinitions)
 
     internal func ResolveFacts(route LiveSession, model ModelIdentity?) BuiltinToolFacts {
         let policies = ModelPolicyCatalog.BuiltIn

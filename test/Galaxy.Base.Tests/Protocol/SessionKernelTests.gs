@@ -35,12 +35,157 @@ public class SessionKernelTests {
 
     private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil,
                                 dataDirectory string? = nil, requestHooks RequestPipelineHooks? = nil,
-                                configSources IReadOnlyList[string]? = nil) EngineScope {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+                                configSources IReadOnlyList[string]? = nil,
+                                repositoryFiles IRepositorySettingsReader? = nil) EngineScope {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host, repositoryFiles: repositoryFiles))
         // Fetch startup reads proxy and trust settings even in tests that never use the network.
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory, configSources: configSources), clock: clock, knobs: knobs,
             requestHooks: requestHooks)
+    }
+
+    @Fact
+    public async func WarmResumeSharesNarrowedPolicyAndReplaysOnlyAfterReply() Task {
+        using let directory = TestTempDirectory("warm-resume")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let a = Pipe()
+        let b = Pipe()
+        let firstFrames = Channel.CreateUnbounded[JsonElement]()
+        let secondFrames = Channel.CreateUnbounded[JsonElement]()
+        let servingFirst = first.RunFramedAsync(a.Reader, FramingKind.Ndjson, CaptureFrames(firstFrames),
+            engine.Clock, () -> {}, CancellationToken.None)
+        let servingSecond = second.RunFramedAsync(b.Reader, FramingKind.Ndjson, CaptureFrames(secondFrames),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+            await WriteFlagFrameAsync(a.Writer, 1, "session.create",
+                "{\"sessionId\":\"warm-resume\",\"availableTools\":[\"view\",\"glob\"],\"workingDirectory\":\"$cwd\"}")
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(firstFrames.Reader))
+            AssertSessionEvent(await ReadFlagReplyAsync(firstFrames.Reader), "warm-resume", "session.start")
+            let session = engine.FindSession("warm-resume")!!
+            let route = session.Route!!
+            let workspace = ResumeWorkspace()
+            route.WorkingDirectory.Workspace.SetOrThrow(workspace)
+            route.Mode.Current = SessionMode.Plan
+            route.Permissions.TemporaryAllowAll = true
+
+            await WriteFlagFrameAsync(b.Writer, 2, "session.resume",
+                "{\"sessionId\":\"warm-resume\",\"availableTools\":[\"view\",\"custom:missing\"],\"continuePendingWork\":true}")
+            let config = AssertCreateReply(await ReadFlagReplyAsync(secondFrames.Reader), 2).GetProperty("sessionConfiguration")
+            Assert.Equal("[\"view\"]", config.GetProperty("availableTools").GetRawText())
+            Assert.Equal("[\"custom:missing\"]", config.GetProperty("droppedAvailableTools").GetRawText())
+            let replay = await ReadFlagReplyAsync(secondFrames.Reader)
+            let live = await ReadFlagReplyAsync(firstFrames.Reader)
+            AssertSessionEvent(replay, "warm-resume", "session.resume")
+            let resumed = replay.GetProperty("params").GetProperty("event")
+            Assert.Equal(live.GetProperty("params").GetProperty("event").GetProperty("id").GetString(), resumed.GetProperty("id").GetString())
+            Assert.Equal(directory.Path, resumed.GetProperty("data").GetProperty("context").GetProperty("cwd").GetString())
+            Assert.Same(session, engine.FindSession("warm-resume"))
+            Assert.True(route.WorkingDirectory.Workspace.TryGet(out let resumedWorkspace))
+            Assert.Same(workspace, resumedWorkspace)
+            Assert.Equal(SessionMode.Plan, route.Mode.Current)
+            Assert.Equal(InitialPermissionMode.Manual, route.Permissions.Effective)
+            let before = route.Events.DurableEventCount()
+
+            await WriteFlagFrameAsync(a.Writer, 3, "session.resume", "{\"sessionId\":\"warm-resume\",\"disableResume\":true}")
+            let firstConfig = AssertCreateReply(await ReadFlagReplyAsync(firstFrames.Reader), 3).GetProperty("sessionConfiguration")
+            Assert.Equal("[\"view\"]", firstConfig.GetProperty("availableTools").GetRawText())
+            Assert.False(firstConfig.TryGetProperty("droppedAvailableTools", out _))
+            Assert.Equal(before, route.Events.DurableEventCount())
+            await WriteFlagFrameAsync(a.Writer, 4, "ping", "{}")
+            await WriteFlagFrameAsync(b.Writer, 5, "ping", "{}")
+            Assert.Equal(4, (await ReadFlagReplyAsync(firstFrames.Reader)).GetProperty("id").GetInt32())
+            Assert.Equal(5, (await ReadFlagReplyAsync(secondFrames.Reader)).GetProperty("id").GetInt32())
+            await WriteFlagFrameAsync(b.Writer, 6, "session.resume", "{\"sessionId\":\"warm-res\"}")
+            let missing = await ReadFlagReplyAsync(secondFrames.Reader)
+            Assert.Equal(6, missing.GetProperty("id").GetInt32())
+            Assert.Contains("Session not found for sessionId: warm-res", missing.GetProperty("error").GetProperty("message").GetString())
+
+            await WriteFlagFrameAsync(b.Writer, 7, "session.resume", "{\"sessionId\":\"warm-resume\"}")
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(secondFrames.Reader), 7)
+            let next = await ReadFlagReplyAsync(secondFrames.Reader)
+            AssertSessionEvent(next, "warm-resume", "session.resume")
+            Assert.NotEqual(resumed.GetProperty("id").GetString(),
+                next.GetProperty("params").GetProperty("event").GetProperty("id").GetString())
+            await WriteFlagFrameAsync(b.Writer, 8, "ping", "{}")
+            Assert.Equal(8, (await ReadFlagReplyAsync(secondFrames.Reader)).GetProperty("id").GetInt32())
+        } finally {
+            a.Writer.Complete()
+            b.Writer.Complete()
+            await Task.WhenAll(servingFirst, servingSecond).WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func WarmResumeRejectsReplacementUnderTheDispatchWriter() Task {
+        using let directory = TestTempDirectory("resume-replacement")
+        let host = ResumeReplacementHost()
+        await using let engine = OpenTestEngine(host, dataDirectory: directory.Path)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let token = CancellationToken.None
+        await using let original = engine.OpenSession(token, publicId: "original")
+        await using let replacement = engine.OpenSession(token, publicId: "replacement")
+        host.Replacement = replacement
+        original.Route!!.Permissions.TemporaryAllowAll = true
+        let eventCount = original.Route!!.Events.DurableEventCount()
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() ->
+            SessionResume.ResumeAsync(connection, JsonElement.Parse("{\"sessionId\":\"original\",\"availableTools\":[]}"), token)
+                .WaitAsync(watchdog))
+        Assert.Equal("active session handle changed", error.Message)
+        Assert.True(original.Route!!.Permissions.TemporaryAllowAll)
+        Assert.Equal(eventCount, original.Route!!.Events.DurableEventCount())
+        Assert.False(connection.HasOwningAttachment(original))
+    }
+
+    private class ResumeReplacementHost : SessionHost, IHostProtocolEngine {
+        public prop FeatureId string -> "resume-replacement-test"
+        public func CreateSessionHost() SessionHost -> this
+        internal var Replacement SessionScope?
+
+        internal override func ResumeLiveSession(connection ConnectionScope, session SessionScope, options JsonElement,
+                                                 token CancellationToken) SessionScope {
+            Assert.True(session.Route!!.Locks.Dispatch.IsWriteLockHeldByCurrentFlow)
+            return Replacement!!
+        }
+    }
+
+    private class ResumeWorkspace : IResolvedSessionWorkspace {
+        public func TargetForPath(path string) ExecutionTargetDescriptor -> ExecutionTargetDescriptor.Local
+    }
+
+    @Fact
+    public async func AttachUsesOnlyTheLiveRegistryAndRefreshesTheHandle() Task {
+        using let directory = TestTempDirectory("live-attach")
+        let files = AttachFileSpy()
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path,
+            repositoryFiles: files)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let token = CancellationToken.None
+        let missing = engine.AttachLiveSession("non-live", connection, token)
+        Assert.Equal("not_found", missing.Status)
+        Assert.Null(missing.Handle)
+        Assert.Empty(files.Reads)
+
+        await using let session = engine.OpenSession(token, publicId: "non-live")
+        let attached = engine.AttachLiveSession("non-live", connection, token).Handle!!
+        using let refreshed = engine.AttachLiveSession("non-live", connection, token).Handle!!
+        attached.Dispose()
+        Assert.NotSame(attached, refreshed)
+        Assert.Same(session, refreshed.Session)
+        Assert.True(refreshed.IsAttached)
+        Assert.Empty(files.Reads)
+    }
+
+    private class AttachFileSpy : IRepositorySettingsReader {
+        public prop FeatureId string -> "attach-file-spy"
+        internal let Reads List[string] = List[string]()
+
+        public func ReadSettings(path string, maximumBytes int32) ReadOnlyMemory[uint8]? {
+            Reads.Add(path)
+            return nil
+        }
     }
 
     @Theory

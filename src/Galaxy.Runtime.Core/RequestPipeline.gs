@@ -93,9 +93,13 @@ internal class RequestDispatch {
         }
         writer.WriteEndObject()
         writer.Flush()
+        QueueAfterResponse(buffer.WrittenMemory)
+    }
+
+    internal func QueueAfterResponse(frame ReadOnlyMemory[uint8]) {
         lock gate {
             if sealedDispatch { throw InvalidOperationException("Request dispatch has completed.") }
-            notifications.Add(buffer.WrittenMemory)
+            notifications.Add(frame)
         }
     }
 
@@ -439,7 +443,8 @@ internal class RequestPipeline {
                 dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
                 return Task.FromResult(default(JsonElement))
             }
-            if method == SessionCreate.Method && engine.Queries != nil && router.HasInboundBinding(method) {
+            if (method == SessionCreate.Method || method == SessionResume.Method) &&
+                engine.Queries != nil && router.HasInboundBinding(method) {
                 return InvokeBodyAsync(connection, method, parameters, token)
             }
             if let lifecycle = hooks.DispatchLifecycle {

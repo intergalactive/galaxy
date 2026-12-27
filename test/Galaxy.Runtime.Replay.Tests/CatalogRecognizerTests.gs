@@ -130,16 +130,21 @@ public class CatalogRecognizerTests {
         let dotted = InterfaceStrings.Format(StringKeys.S08_001, []StringSlot{
             StringSlot("name value", "ghost_tool"), StringSlot("joined names", "server.v2.build, view")
         })
+        let empty = InterfaceStrings.Format(StringKeys.S08_001, []StringSlot{
+            StringSlot("name value", "ghost_tool"), StringSlot("joined names", "")
+        })
         let quoted = "Log entry: " + dotted
         let incomplete = dotted.TrimEnd('.')
         let appended = dotted + " Try again with different arguments."
         let normalized = ReplayRequestNormalizer.NormalizeJson(
             "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonString(dotted)}},{\"role\":\"tool\",\"content\":${JsonString(quoted)}}," +
-            "{\"role\":\"tool\",\"content\":${JsonString(incomplete)}},{\"role\":\"tool\",\"content\":${JsonString(appended)}}]}"
+            "{\"role\":\"tool\",\"content\":${JsonString(incomplete)}},{\"role\":\"tool\",\"content\":${JsonString(appended)}}," +
+            "{\"role\":\"tool\",\"content\":${JsonString(empty)}}]}"
         )
         Assert.Equal(withoutList, normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal(quoted, normalized.Messages[1]!!["content"]!!.GetValue[string]())
         Assert.Equal(incomplete, normalized.Messages[2]!!["content"]!!.GetValue[string]())
+        Assert.Equal(withoutList, normalized.Messages[4]!!["content"]!!.GetValue[string]())
         Assert.Equal(appended, normalized.Messages[3]!!["content"]!!.GetValue[string]())
     }
 

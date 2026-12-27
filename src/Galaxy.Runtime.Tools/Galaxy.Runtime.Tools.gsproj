@@ -8,6 +8,8 @@
   <ItemGroup>
     <Compile Include="../Shared/JsonNesting.gs" Link="JsonNesting.gs" />
     <Compile Include="../Shared/JsonStringCodeUnits.gs" Link="JsonStringCodeUnits.gs" />
+    <Compile Include="../Shared/JsonWholeNumbers.gs" Link="JsonWholeNumbers.gs" />
+    <Compile Include="../Shared/ToolArgumentJson.gs" Link="ToolArgumentJson.gs" />
     <ProjectReference Include="..\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
   </ItemGroup>
 </Project>

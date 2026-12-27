@@ -217,7 +217,7 @@ internal shared class CatalogRecognizers {
             if name == "name" {
                 let _ = builder.Append("(?<tool>[^'\\r\\n]+)")
             } else {
-                let _ = builder.Append(toolName).Append("(?:, ").Append(toolName).Append(")*")
+                let _ = builder.Append("(?:").Append(toolName).Append("(?:, ").Append(toolName).Append(")*)?")
             }
             cursor = match.Index + match.Length
         }

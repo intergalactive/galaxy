@@ -18,12 +18,15 @@ public shared class SessionToolPlanning {
         let prepared = List[PlannedToolCall](calls.Count)
         for call in calls {
             let failure = if string.IsNullOrWhiteSpace(call.Input.Name) {
-                ToolResult(InterfaceStrings.Format("SX-027"), ToolResultType.Failure)
+                MissingName()
             } else { nil }
             prepared.Add(PlannedToolCall(call, duplicates.Contains(call.Id), failure))
         }
         return prepared.AsReadOnly()
     }
+
+    internal func MissingName() ToolResult ->
+        ToolResult(InterfaceStrings.Format("SX-027"), ToolResultType.Failure)
 }
 
 public shared class ToolPhaseSequencer {

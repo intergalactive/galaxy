@@ -23,9 +23,10 @@ calls in this reasoning-only recovery path.
 S18-025 specifies a prose contract, not a verbatim paragraph. The catalog
 owns one exact rendering for both new receipts and any exact-text matching.
 The paragraph uses the literal S18-024 as its final sentence. The S18-027
-builder lives with the tool-result types and uses its catalog template; it
-accepts the saved path and original byte count but does not write files. Its
-preview label uses the active profile's plain UTF-16 head limit.
+builder lives beside the model-facing tool-result projection, outside system
+prompt assembly and tool planning. It uses the catalog template and accepts
+the saved path and original byte count without writing files. Its preview
+label uses the active profile's plain UTF-16 head limit.
 
 ## Consequences
 

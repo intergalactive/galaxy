@@ -444,15 +444,17 @@ x64 runs test projects with one MSBuild worker again; Windows ARM64 was
 already serial. Linux and musl legs keep the quota-aware overlap.
 
 The first `main` run after the overlap landed failed on Windows x64. A
-recorded-session event-order test exceeded its 15-second real-time drain
-bound and ran for 36 seconds ([main failure][win-x64-overlap-main]).
-The same day, a PR run on the same leg failed two provider-variable child
-process cases that took 22 and 38 seconds ([PR failure][win-x64-overlap-pr]).
-Neither test failed on serial Windows runs. Two independent timing-bound
-failures in the first two overlapped runs are enough to restore serial
-scheduling until Windows contention is understood. Re-enable overlap only
-with repeated green Windows runs and tests that do not depend on short
-real-time bounds.
+recorded-session event-order test hit its 15-second real-time drain bound;
+the whole test took 36.84 seconds ([main failure][win-x64-overlap-main]).
+On the same merged base, a PR run on the same leg failed two
+provider-variable cases in 22.79 and 38.39 seconds. Runtime startup
+returned zero where the tests expected a failure; the logs do not record a
+timeout ([PR failure][win-x64-overlap-pr]). Two other PR runs on that base
+passed with two workers, so overlap is not an established cause. Neither
+test has failed on serial Windows runs, and a red `main` outweighs the
+saving. Restore serial scheduling until Windows contention is understood.
+Re-enable overlap only with repeated green Windows runs and tests that do
+not depend on short real-time bounds.
 
 [win-x64-overlap-main]: https://github.com/intergalactive/galaxy/actions/runs/52147561089/job/161254672875
 [win-x64-overlap-pr]: https://github.com/intergalactive/galaxy/actions/runs/52149189175/job/161255957153

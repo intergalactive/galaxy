@@ -69,7 +69,8 @@ For the layer rules, Core API review process, and registration contract, see
 
 The architecture suite also checks compiled product IL for async-discipline
 violations and for compare instructions on `Nullable<T>` struct values,
-which ECMA-335 disallows.
+which ECMA-335 disallows. Build the solution first: the nullable comparison
+check needs the product assemblies for every shipped target framework.
 
 ## Contract schemas
 

@@ -160,6 +160,16 @@ public class RepositoryTests {
             for assembly in assemblies {
                 findings.AddRange(NullableCompareGuard.Check(assembly))
             }
+            for path in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "nullable-guard-alternate-outputs.txt")) {
+                if !File.Exists(path) {
+                    findings.Add("Missing product assembly for nullable comparison scan: $path. Build Galaxy.slnx for all target frameworks before running this test.")
+                    continue
+                }
+                using let assembly = ManagedAssembly(path)
+                for finding in NullableCompareGuard.Check(assembly) {
+                    findings.Add("$finding [$path]")
+                }
+            }
             Assert.True(findings.Count == 0, string.Join("\n", findings))
         } finally {
             for assembly in assemblies {

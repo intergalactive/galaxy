@@ -11,6 +11,7 @@ import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 import Xunit
 
 public class AnthropicReplayReplyTests {
@@ -19,6 +20,7 @@ public class AnthropicReplayReplyTests {
         let recording = Fixture()
         let renderer = FixedRenderer()
         let context = Context()
+        Assert.Empty(context.Mappings.Normalization.ToolCallIds)
         let reply = renderer.Render(recording.Conversations[0].Messages[1], context)
         Assert.Equal(200, reply.Status)
         Assert.Equal("text/event-stream", Assert.Single(reply.Headers["content-type"]))
@@ -54,10 +56,10 @@ public class AnthropicReplayReplyTests {
         Assert.False(result.WireResponse.GetProperty("content")[0].TryGetProperty("signature", out _))
         let calls = parsed.Message.ToolCalls!!
         Assert.Equal(recorded.ToolCalls.Length, calls.Count)
-        Assert.Equal("toolu_prior", calls[0].Id)
+        Assert.Equal("toolu_1", calls[0].Id)
         Assert.Equal("powershell", calls[0].Input.Name)
         Assert.Equal("/live/work/run", JsonElement.Parse(Assert.IsType[FunctionInput](calls[0].Input).Arguments).GetProperty("path").GetString())
-        Assert.Equal("toolu_1", calls[1].Id)
+        Assert.Equal("toolu_2", calls[1].Id)
         Assert.Equal("read_powershell", calls[1].Input.Name)
         Assert.Equal(recorded.ToolCalls[1].Payload, Assert.IsType[FunctionInput](calls[1].Input).Arguments)
         let usage = recorded.Usage!!
@@ -69,6 +71,63 @@ public class AnthropicReplayReplyTests {
         Assert.Equal(usage.CacheWriteTokens, reported.CacheWriteTokens)
         Assert.Equal(usage.ReasoningTokens, reported.ReasoningTokens)
         Assert.Equal(usage.CostUsd, normalized.GetProperty("cost").GetDouble())
+    }
+
+    @Theory
+    @InlineData("file")
+    @InlineData("image")
+    @InlineData("image_url")
+    @InlineData("tool_reference")
+    public func FunctionArgumentsExpandPathsRegardlessOfObjectType(kind string) {
+        let recorded = Fixture().Conversations[0].Messages[1]
+        let call = recorded.ToolCalls[0] with {
+            Payload = "{\"type\":\"$kind\",\"path\":\"" + ReplayPlaceholders.Workdir + "/sample.txt\"}"
+        }
+        let reply = recorded with { ToolCalls = recorded.ToolCalls.SetItem(0, call) }
+        let result = Parse(FixedRenderer().Render(reply, Context()).Body)
+        let actual = Assert.IsType[FunctionInput](Assert.Single(result.Completion.Choices).Message.ToolCalls!![0].Input)
+        let input = JsonElement.Parse(actual.Arguments)
+        Assert.Equal(kind, input.GetProperty("type").GetString())
+        Assert.Equal("/live/work/sample.txt", input.GetProperty("path").GetString())
+    }
+
+    @Theory
+    @InlineData("read_agent")
+    @InlineData("write_agent")
+    public func AgentAliasesExpandOnlyInAgentToolIdFields(tool string) {
+        let task = HistoryCall("prior", "task", "{\"name\":\"build\"}")
+        let context = Context("{\"messages\":[" + task +
+            ",{\"role\":\"tool\",\"tool_call_id\":\"prior\",\"content\":\"agent_id: agent_123\"}]}")
+        Assert.Equal("build", context.Mappings.Normalization.AgentIds["agent_123"])
+        let recorded = Fixture().Conversations[0].Messages[1]
+        let payload = "{\"agent_id\":\"build\",\"agent_ids\":[\"build\",\"unknown\"],\"nested\":{\"agent_id\":\"build\"},\"message\":\"The build passed.\"}"
+        let call = recorded.ToolCalls[0] with { Name = tool, Payload = payload }
+        let ordinary = recorded.ToolCalls[1] with { Name = "inspect", Payload = payload }
+        let reply = recorded with { Content = "The build passed.", Reasoning = "Check the build.", ToolCalls =
+            recorded.ToolCalls.SetItem(0, call).SetItem(1, ordinary) }
+        let message = Assert.Single(Parse(FixedRenderer().Render(reply, context).Body).Completion.Choices).Message
+        Assert.Equal(reply.Content, Assert.IsType[TextContent](message.Content).Value)
+        Assert.Equal(reply.Reasoning, message.ReasoningText)
+        let calls = message.ToolCalls!!
+        let args = JsonElement.Parse(Assert.IsType[FunctionInput](calls[0].Input).Arguments)
+        Assert.Equal("agent_123", args.GetProperty("agent_id").GetString())
+        Assert.Equal("agent_123", args.GetProperty("agent_ids")[0].GetString())
+        Assert.Equal("unknown", args.GetProperty("agent_ids")[1].GetString())
+        Assert.Equal("build", args.GetProperty("nested").GetProperty("agent_id").GetString())
+        Assert.Equal("The build passed.", args.GetProperty("message").GetString())
+        Assert.Equal(payload, Assert.IsType[FunctionInput](calls[1].Input).Arguments)
+    }
+
+    @Theory
+    @InlineData(0.00001, "0.00001")
+    @InlineData(1e20, "100000000000000000000")
+    public func TinyAndLargeRetryDelaysUseDecimalSeconds(seconds float64, expected string) {
+        let error = Fixture().Conversations[1].Error!! with { RetryAfter = seconds }
+        let reply = FixedRenderer().RenderError(error, Context().Mappings)
+        let value = Assert.Single(reply.Headers["retry-after"])
+        Assert.Equal(expected, value)
+        let delay = RetryDelay.ReadRetryAfterSeconds(value, TimeProvider.System)
+        Assert.Equal(seconds, delay)
     }
 
     @Fact
@@ -111,7 +170,10 @@ public class AnthropicReplayReplyTests {
     @InlineData(1, "functions.read_powershell:1")
     @InlineData(2, "read_powershell:1")
     public func BufferedRepliesUseTheSameCallIdsButFreshMessageIds(style int32, id string) {
-        let context = Context() with { IdStyle = ToolCallIdStyle(style) }
+        let prior = HistoryCall("toolu_prior", "powershell", "{}")
+        let context = Context("{\"messages\":[" + prior +
+            ",{\"role\":\"tool\",\"tool_call_id\":\"toolu_prior\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":\"Continue\"}]}"
+            ) with { IdStyle = ToolCallIdStyle(style) }
         let recording = Fixture().Conversations[0].Messages[1]
         let renderer = FixedRenderer()
         let first = Parse(renderer.Render(recording, context).Body).WireResponse
@@ -120,6 +182,8 @@ public class AnthropicReplayReplyTests {
         Assert.Equal("application/json", Assert.Single(buffered.Headers["content-type"]))
         let second = JsonElement.Parse(buffered.Body)
         Assert.NotEqual(first.GetProperty("id").GetString(), second.GetProperty("id").GetString())
+        Assert.Equal("toolu_prior", first.GetProperty("content")[2].GetProperty("id").GetString())
+        Assert.Equal("toolu_prior", second.GetProperty("content")[2].GetProperty("id").GetString())
         Assert.Equal(id, first.GetProperty("content")[3].GetProperty("id").GetString())
         Assert.Equal(id, second.GetProperty("content")[3].GetProperty("id").GetString())
         Assert.Equal("tool_use", second.GetProperty("stop_reason").GetString())
@@ -146,14 +210,16 @@ public class AnthropicReplayReplyTests {
         })
     }
 
-    private func Context() ReplayReplyContext {
-        let toolIds = Dictionary[string, string]()
-        toolIds.Add("toolu_prior", "toolcall_0")
-        let none = Dictionary[string, string]()
-        let normalization = ReplayNormalizationMappings(toolIds, none, none, none, none)
+    private func Context(request string = "{\"messages\":[{\"role\":\"user\",\"content\":\"\"}]}") ReplayReplyContext {
+        let normalization = ReplayRequestNormalizer.NormalizeJson(request,
+            ReplayNormalizationOptions(workingDirectory: "/live/work")).Mappings
         return ReplayReplyContext("claude-live", true, ReplayRenderMappings("/live/work", "powershell",
             "read_powershell", normalization), ReplayReplyConversation())
     }
+
+    private func HistoryCall(id string, name string, arguments string) string ->
+        "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"$id\",\"type\":\"function\",\"function\":{\"name\":\"$name\",\"arguments\":" +
+        JsonValue.Create(arguments).ToJsonString() + "}}]}"
 
     private func Fixture() Recording -> RecordingReader.Parse(Encoding.UTF8.GetBytes(
         "format: 1\nruntimeVersion: test\nconversations:\n" +

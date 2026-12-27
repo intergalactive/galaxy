@@ -2,11 +2,12 @@ package Galaxy.Runtime.Replay
 
 import Galaxy.Base.Ids
 import Galaxy.Base.Replay
+import Galaxy.Base.Yaml
 import System
 import System.Collections.Generic
 import System.Collections.ObjectModel
 import System.Globalization
-import System.Linq
+import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
@@ -86,6 +87,7 @@ internal sealed class ReplayReplyConversation {
 internal sealed class ReplayReplyExpansion {
     private let mapping ReplayRenderMappings
     private let replacements Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    private let agentIds Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     private let tokens Regex
 
     internal init(mappings ReplayRenderMappings) {
@@ -93,17 +95,12 @@ internal sealed class ReplayReplyExpansion {
         replacements.Add(ReplayPlaceholders.Workdir, mappings.WorkingDirectory)
         replacements.Add(ReplayPlaceholders.Shell, mappings.ShellToolName)
         replacements.Add(ReplayPlaceholders.ReadShell, mappings.ReadShellToolName)
-        let agents = List[string]()
         for pair in mappings.Normalization.AgentIds {
-            if pair.Value != "" && replacements.TryAdd(pair.Value, pair.Key) {
-                agents.Add(Regex.Escape(pair.Value))
-            }
+            let _ = agentIds.TryAdd(pair.Value, pair.Key)
         }
         let placeholders = string.Join("|", []string{Regex.Escape(ReplayPlaceholders.Workdir),
             Regex.Escape(ReplayPlaceholders.Shell), Regex.Escape(ReplayPlaceholders.ReadShell)})
-        tokens = Regex(if agents.Count == 0 { placeholders } else {
-            placeholders + "|(?<![\\w-])(?:" + string.Join("|", agents.OrderByDescending(alias -> alias.Length)) + ")(?![\\w-])"
-        }, RegexOptions.CultureInvariant)
+        tokens = Regex(placeholders, RegexOptions.CultureInvariant)
     }
 
     internal func Text(text string) string -> tokens.Replace(text, match -> replacements[match.Value])
@@ -112,7 +109,30 @@ internal sealed class ReplayReplyExpansion {
         if name == ReplayPlaceholders.Shell { mapping.ShellToolName }
         else if name == ReplayPlaceholders.ReadShell { mapping.ReadShellToolName } else { name }
 
-    internal func JsonOrText(text string) string -> ReplayJson.TransformOrderedToolStrings(text, Text)
+    internal func JsonOrText(text string) string -> ReplayJson.TransformStringValues(text, Text, decodeNestedJson: true)
+
+    internal func FunctionArguments(name string, arguments string) string {
+        let expanded = JsonOrText(arguments)
+        // Only these top-level fields carry aliases in assistant turns.
+        if name is not ("read_agent" or "write_agent") || agentIds.Count == 0 ||
+            !ReplayJson.TryParseJson(expanded, out let parsed) || parsed is not JsonObject fields {
+            return expanded
+        }
+        var changed = false
+        if ReplayJson.TryGetString(fields["agent_id"], out let alias) && agentIds.TryGetValue(alias, out let id) {
+            fields["agent_id"] = JsonValue.Create(id)
+            changed = true
+        }
+        if fields["agent_ids"] is JsonArray ids {
+            for i in 0 ... ids.Count {
+                if ReplayJson.TryGetString(ids[i], out let item) && agentIds.TryGetValue(item, out let id) {
+                    ids[i] = JsonValue.Create(id)
+                    changed = true
+                }
+            }
+        }
+        return if changed { ReplayJson.WriteCompact(fields) } else { expanded }
+    }
 }
 
 internal shared class ReplayReplyDeltas {
@@ -131,6 +151,15 @@ internal shared class ReplayReplyDeltas {
         return parts
     }
 
-    internal func RetryAfter(seconds float64?) string? ->
-        if let value = seconds { value.ToString("R", CultureInfo.InvariantCulture) } else { nil }
+    internal func RetryAfter(seconds float64?) string? {
+        guard let value = seconds else { return nil }
+        let text = value.ToString("R", CultureInfo.InvariantCulture)
+        if !text.Contains('E') { return text }
+        let (negative, digits, exponent) = YamlNumbers.DecomposeDecimal(text)
+        let point = digits.Length + int32(exponent)
+        let decimal = if point <= 0 { "0." + System.String('0', -point) + digits }
+            else if point >= digits.Length { digits + System.String('0', point - digits.Length) }
+            else { digits.Insert(point, ".") }
+        return if negative { "-" + decimal } else { decimal }
+    }
 }

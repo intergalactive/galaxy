@@ -13,6 +13,8 @@ ID, including when the provider uses message threads.
 
 The caller supplies conversation-scoped call ID state and the reverse mappings
 from matching the current request. Generated call IDs persist across turns.
+Agent aliases expand only in the top-level ID fields of `read_agent` and
+`write_agent` arguments, not in ordinary text.
 Text and reasoning deltas contain at most 64 UTF-16 code units without splitting
 a surrogate pair. Each tool call has one argument delta. Recorded usage drives
 the input and output counters and optional cost; thinking summaries carry no

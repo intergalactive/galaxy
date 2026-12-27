@@ -30,7 +30,7 @@ internal sealed class AnthropicReplyRenderer(freshId Func[string]) : IReplayRepl
                 let input = JsonObject()
                 input["input"] = JsonValue.Create(expansion.Text(call.Payload))
                 ReplayJson.WriteCompact(input)
-            } else { expansion.JsonOrText(call.Payload) }
+            } else { expansion.FunctionArguments(call.Name, call.Payload) }
             calls[i] = call with { Name = expansion.ToolName(call.Name), Payload = payload }
         }
         let resolved = context.Conversation.ResolveCalls(calls, context.Mappings.Normalization.ToolCallIds,

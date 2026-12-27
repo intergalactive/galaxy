@@ -154,12 +154,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
         let captured = preparedRun.Capture
-        let prompt = preparedRun.Prompt
+        var prompt = preparedRun.Prompt
+        let refresh Func[PreparedPromptContext]? = if captured == nil { nil } else {
+            () -> writer.PreparePrompt(promptCache, promptInputs!!.Invoke(work, flagSnapshot, captured))
+        }
+        let refreshOnAttempt = captured?.BuildTools != nil
         for {
             let context = AttemptContext(work, number, state, phase, conversation, origin, flagSnapshot, captured, prompt, progress)
-            let pending = DriveTurnAsync(work, context, cancellation, writer, if captured == nil { nil } else {
-                () -> writer.PreparePrompt(promptCache, promptInputs!!.Invoke(work, flagSnapshot, captured))
-            })
+            let pending = DriveTurnAsync(work, context, cancellation, writer, if refreshOnAttempt { refresh } else { nil })
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
                 return await FinishRunFailureAsync(work, context, cancellation, writer, failed).ConfigureAwait(false)
@@ -173,6 +175,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 "turnStart"
             } else { "toolFollowUp" }
             state = succeeded.Continuation.ForNextTurn(retryBudgetRemaining: true)
+            if !refreshOnAttempt && refresh != nil {
+                let refreshed = refresh()
+                if refreshed.Fingerprint != prompt?.Fingerprint { prompt = refreshed }
+            }
             number++
         }
     }

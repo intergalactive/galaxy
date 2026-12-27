@@ -295,10 +295,19 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func WaitForRetryAsync(token CancellationToken, delay TimeSpan) Task[TimeSpan] {
         let started = clock.GetTimestamp()
+        var cancelledAt = started
+        using let sleepCancellation = CancellationTokenSource()
+        using let registration = token.UnsafeRegister((_ object?) -> {
+            // Record the end before releasing the sleep's asynchronous continuation.
+            cancelledAt = clock.GetTimestamp()
+            sleepCancellation.Cancel()
+        }, nil)
         try {
-            let sleep = RetryDelay.SleepAsync(delay, clock, token)
+            let sleep = RetryDelay.SleepAsync(delay, clock, sleepCancellation.Token)
             await sleep.ConfigureAwait(false)
-        } catch (OperationCanceledException) when (token.IsCancellationRequested) {}
+        } catch (OperationCanceledException) when (sleepCancellation.IsCancellationRequested) {
+            return clock.GetElapsedTime(started, cancelledAt)
+        }
         return clock.GetElapsedTime(started)
     }
 

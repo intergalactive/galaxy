@@ -664,9 +664,9 @@ public class TurnLoopDriverTests {
         let work = Work(model)
         let pending = driver.RunAsync(work with { Config = work.Config with { Model = "fixture" } }, run)
         var total = TimeSpan.Zero
-        for nominal in []float64{6, 7, 9, 13, 21} {
+        for nominalMs in []int32{6000, 7000, 9000, 13000, 21000} {
             let delay = await clock.NextDelayAsync()
-            Assert.InRange(delay.TotalSeconds, nominal * 0.8, nominal * 1.2 + 0.000001)
+            Assert.InRange(delay.Ticks / TimeSpan.TicksPerMillisecond, int64(nominalMs * 8 / 10), int64(nominalMs * 12 / 10))
             total += delay
             rig.Clock.Advance(delay)
         }
@@ -763,20 +763,30 @@ public class TurnLoopDriverTests {
         Assert.Equal(2, model.Calls.Length)
     }
 
-    @Fact
-    public async func CancellingLongBackoffReportsOnlyElapsedWaitAndNeverDispatchesAgain() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CancellingLongBackoffReportsOnlyElapsedWaitAndNeverDispatchesAgain(delayedResumption bool) Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
-        let clock = RetryClock(rig.Clock)
+        let waited = TimeSpan.FromMilliseconds(35)
+        let beforeTimerReturns Action? = if delayedResumption { () -> {
+            rig.Clock.Advance(waited)
+            run.CancelAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            // Task.Delay cannot resume the turn until CreateTimer returns.
+            rig.Clock.Advance(TimeSpan.FromSeconds(5))
+        } } else { nil }
+        let clock = RetryClock(rig.Clock, beforeTimerReturns)
         let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
         let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(ApiError(429, "retry-after", "21"))})
         let work = Work(model)
         let config = work.Config with { RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 21.0 } }
         let pending = driver.RunAsync(work with { Config = config }, run)
         Assert.Equal(TimeSpan.FromSeconds(21), await clock.NextDelayAsync())
-        let waited = TimeSpan.FromMilliseconds(35)
-        rig.Clock.Advance(waited)
-        run.RequestCancellation()
+        if !delayedResumption {
+            rig.Clock.Advance(waited)
+            run.RequestCancellation()
+        }
         let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
         Assert.Equal("user_abort", failed.Outcome.TerminalReason)
         Assert.Equal("Error: Request was aborted.", failed.Message)
@@ -827,7 +837,7 @@ public class TurnLoopDriverTests {
             wire: wire, responseStatus: status, recognizedUploadTimeout: upload)
     }
 
-    private sealed class RetryClock(inner ManualTimeProvider) : TimeProvider {
+    private sealed class RetryClock(inner ManualTimeProvider, beforeTimerReturns Action? = nil) : TimeProvider {
         internal let Armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
 
         internal func NextDelayAsync() Task[TimeSpan] -> Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
@@ -837,6 +847,7 @@ public class TurnLoopDriverTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = inner.CreateTimer(callback, state, dueTime, period)
+            beforeTimerReturns?.Invoke()
             let _ = Armed.Writer.TryWrite(dueTime)
             return timer
         }

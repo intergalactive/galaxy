@@ -10,7 +10,8 @@
   use the shared retry helper and the injected clock. Delay rejection returns
   the raw API failure; an accepted delay without retry budget uses the
   catalog exhaustion format. Cancellation wins over either result and
-  preserves the elapsed backoff, including a partial sleep.
+  preserves the elapsed backoff, including a partial sleep. The cancellation
+  callback records the end before the retry loop can resume.
 - A provider retry veto precedes scheduling. Otherwise processor delay wins
   over a credential refresh, which wins over status policy and the bounded
   transient 401 fallback. Request-changing recoveries share one extra
@@ -22,10 +23,12 @@
   the transport recovery slice. No current route opts into immediate
   shrink; any future route opt-in belongs to that recovery, not to generic
   shrink.
-- Register `assistant.turn_retry` as an ephemeral internal event. The
+- Append `assistant.turn_retry` as an ephemeral internal event without
+  changing the positions of existing schema branches. The
   specification calls for attachment removal events but does not specify
-  their payload; use a single ephemeral internal `session.binary_removed`
-  per reduction, with the turn and part count and no attachment data.
+  their payload; use a single runtime-only scratch diagnostic
+  `session.binary_removed` per reduction, with the turn and part count and
+  no attachment data. It has no public or durable schema entry.
   Interpret historical as before the latest user message group. Omit parts
   from the outgoing copy, not from durable history, and preserve replay
   envelopes and tool pairing.

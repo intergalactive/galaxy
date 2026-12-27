@@ -258,25 +258,6 @@
         "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
       }
     },
-    "SessionBinaryRemovedRecord": {
-      "visibility": "internal",
-      "type": "object",
-      "description": "Historical attachments omitted from a retry request, not erased from the conversation.",
-      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
-      "required": ["ephemeral"],
-      "properties": {
-        "type": {"type": "string", "const": "session.binary_removed"},
-        "data": {
-          "type": "object",
-          "required": ["turnId", "count"],
-          "properties": {
-            "turnId": {"type": "string"},
-            "count": {"type": "integer", "minimum": 1}
-          }
-        },
-        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
-      }
-    },
     "AssistantMessageStartRecord": {
       "type": "object",
       "stability": "stable",
@@ -482,13 +463,12 @@
         { "$ref": "#/definitions/PendingMessagesModifiedRecord" },
         { "$ref": "#/definitions/AssistantUsageRecord" },
         { "$ref": "#/definitions/AssistantMessageStartRecord" },
-        { "$ref": "#/definitions/AssistantTurnRetryRecord" },
-        { "$ref": "#/definitions/SessionBinaryRemovedRecord" },
         { "$ref": "#/definitions/AssistantMessageDeltaRecord" },
         { "$ref": "#/definitions/AssistantReasoningDeltaRecord" },
         { "$ref": "#/definitions/AssistantToolCallDeltaRecord" },
         { "$ref": "#/definitions/AssistantStreamingDeltaRecord" },
-        { "$ref": "#/definitions/SessionToolsUpdatedRecord" }
+        { "$ref": "#/definitions/SessionToolsUpdatedRecord" },
+        { "$ref": "#/definitions/AssistantTurnRetryRecord" }
       ]
     },
     "MessageResponsesReasoning": {

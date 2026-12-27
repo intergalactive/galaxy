@@ -2535,6 +2535,8 @@ public class ProviderDispatchTests {
         let removal = Assert.Single(removals)
         Assert.True(removal.Ephemeral)
         Assert.Equal(2, removal.Snapshot().Data.GetProperty("count").GetInt32())
+        Assert.Null(Externalizer().Live(removal.Snapshot()))
+        Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "session.binary_removed")
     }
 
     @Theory

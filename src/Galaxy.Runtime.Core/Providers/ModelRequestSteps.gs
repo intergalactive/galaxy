@@ -16,7 +16,7 @@ internal data class ModelRequestHooks(
     Guard Action[JsonElement, int32]? = nil,
     Dispatch Func[TurnAttemptContext, ProviderAttempt, CancellationToken, Task[ProviderHttpResponse]]? = nil)
 
-internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?)
+internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?, AgentTaskId string? = nil)
 
 internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
     internal var PreparingToDispatch bool

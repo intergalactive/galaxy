@@ -1,0 +1,9 @@
+{
+  "testCoverage": {
+    "05a-U015": [
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.BatchPreparesAllMessagesAndSystemSnapshotBeforeRequest",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.NativeDocumentRequiresWireAndCatalogMimeSupport",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.PreparationEmitFailureEndsRunWithoutCallingModel"
+    ]
+  }
+}

@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -13,6 +14,7 @@ import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Globalization
 import System.IO.Pipelines
 import System.Linq
@@ -23,6 +25,126 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Fact
+    public async func BatchPreparesAllMessagesAndSystemSnapshotBeforeRequest() Task {
+        let cwdNotice = InterfaceStrings.Format(StringKeys.S18_002, []StringSlot{
+            StringSlot("previous cwd", "/previous"), StringSlot("new cwd", "/current")})
+        let modelNotice = InterfaceStrings.Format(StringKeys.S18_001, []StringSlot{
+            StringSlot("previous model", "previous"), StringSlot("new model", "current")})
+        Assert.Equal("The working directory changed from `/previous` to `/current`. " +
+            "Work from the new directory from now on: shell commands run there, and relative paths resolve from it. " +
+            "Absolute paths mentioned earlier may still point into the old directory, so resolve them again relative to the new directory before using them.", cwdNotice)
+        Assert.Equal("The model has been switched from previous to current.", modelNotice)
+        var cwd = "/previous"
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture(cwd))
+        let baseline = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(baseline) with { Config = ScriptedModelClient.Config() with { Model = "previous" } }))
+        Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        cwd = "/current"
+        let request = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"clientTurnId\":\"client-turn\"," +
+            "\"messages\":[{\"prompt\":\"first\"},{\"prompt\":\"second\"},{\"prompt\":\"primary\",\"displayPrompt\":\"display\"}]}"))
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
+        let batch = await queue.EnqueueMessagesAsync(request)
+        let chunks = StreamingChunkBuilder("test-stream")
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil),
+            []ModelStep{ModelStep.Chunk(chunks.Build(true, content: "answer"))})})
+        let result = Work(model) with {
+            Config = ScriptedModelClient.Config() with { Model = "current" },
+            Input = FifoWork(batch),
+            OnChunk = _ -> {
+                let records = rig.Events.Read(nil, 100).Where(record ->
+                    record.Type is "user.message" or "system.message").Skip(1).ToArray()
+                Assert.Equal([]string{"user.message", "user.message", "user.message", "system.message"},
+                    records.Select(record -> record.Type).ToArray())
+                let primary = records[2].Snapshot().Data
+                let interaction = primary.GetProperty("interactionId").GetString()!!
+                Assert.True(Guid.TryParseExact(interaction, "D", out let guid))
+                Assert.Equal(4, guid.Version)
+                for i in 0 ... 3 {
+                    let data = records[i].Snapshot().Data
+                    Assert.Equal(batch.Items[i].MessageId, data.GetProperty("messageId").GetString())
+                    Assert.Equal("client-turn", data.GetProperty("clientTurnId").GetString())
+                    Assert.Equal(interaction, data.GetProperty("interactionId").GetString())
+                }
+                Assert.Equal("first", records[0].Snapshot().Data.GetProperty("transformedContent").GetString())
+                Assert.Equal("second", records[1].Snapshot().Data.GetProperty("transformedContent").GetString())
+                Assert.Equal("display", primary.GetProperty("content").GetString())
+                let transformed = primary.GetProperty("transformedContent").GetString()!!
+                Assert.StartsWith("<current_datetime>", transformed)
+                Assert.Contains("<working_directory_changed>\n$cwdNotice\n</working_directory_changed>\n\n" +
+                    "<tools_changed_notice>\n$modelNotice\n</tools_changed_notice>\n\nprimary", transformed)
+                Assert.Equal(interaction, records[3].Snapshot().Data.GetProperty("interactionId").GetString())
+                let context = Assert.Single(model.Calls)
+                let origin = context.Origin!!
+                Assert.Equal(interaction, origin.InteractionId)
+                Assert.True(Guid.TryParseExact(origin.AgentTaskId, "D", out _))
+                Assert.Equal(records[3].Snapshot().Data.GetProperty("content").GetString(), context.PreparedPrompt!!.SystemMessage)
+                return ValueTask.CompletedTask
+            }
+        }
+        Assert.True(rig.Driver.TryEnqueue(result))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.Single(model.Calls)
+    }
+
+    @Theory
+    @InlineData(true, true, true)
+    @InlineData(true, false, false)
+    @InlineData(false, true, false)
+    @InlineData(false, false, false)
+    public func NativeDocumentRequiresWireAndCatalogMimeSupport(wire bool, catalog bool, expected bool) {
+        let provider = ProviderPlanning.Bind(if wire { "anthropic" } else { "openai" }, nil, nil, _ -> {})
+        let media = if catalog { ImmutableArray.Create("APPLICATION/PDF") } else { ImmutableArray.Create("image/png") }
+        let attachments = JsonElement.Parse("[{\"type\":\"file\",\"path\":\"/work/document.pdf\",\"assetId\":\"document\",\"mimeType\":\"application/pdf\"}]")
+        let plan = NativeDocumentRouting.Plan(attachments, UserMessageModel(ProviderPlanning.Route(provider), media))
+        let builder = Galaxy.Contracts.UserMessageEventBuilder("prompt")
+            .WithSupportedNativeDocumentMimeTypes(plan.Supported).WithNativeDocumentPathFallbackPaths(plan.FallbackPaths)
+        let payload = Dictionary[string, JsonElement]()
+        payload.Add("attachments", attachments)
+        for field in builder.BuildRawData().EnumerateObject() { payload[field.Name] = field.Value }
+        let assets = Dictionary[string, JsonElement]()
+        assets.Add("document", JsonElement.Parse("{\"mimeType\":\"application/pdf\",\"data\":\"cGRm\"}"))
+        let projected = ConversationAttachments.Compose(assets, EventEmissionFields.Payload(payload), "prompt", true)
+        if expected {
+            Assert.Equal("application/pdf", Assert.Single(plan.Supported))
+            Assert.Empty(plan.FallbackPaths)
+            let parts = Assert.IsType[PartsContent](projected)
+            Assert.Equal("data:application/pdf;base64,cGRm", Assert.Single(parts.Value.OfType[FilePart]()).FileData)
+        } else {
+            Assert.Empty(plan.Supported)
+            Assert.Equal("/work/document.pdf", Assert.Single(plan.FallbackPaths))
+            Assert.Contains("* /work/document.pdf", Assert.IsType[TextContent](projected).Value)
+        }
+    }
+
+    @Fact
+    public async func PreparationEmitFailureEndsRunWithoutCallingModel() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"), stamp: emission -> {
+            if emission.Type == "user.message" { throw InvalidOperationException("private attachment detail") }
+            return emission.Data
+        })
+        let send = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"messages\":[{\"prompt\":\"primary\"}]}"))
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
+        let batch = await queue.EnqueueMessagesAsync(send)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(batch) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        let run = Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
+        Assert.IsType[FailedRun.InternalRunError](run.Failure)
+        Assert.Equal("ok", run.Outcome.Kind)
+        Assert.Empty(model.Calls)
+        let records = rig.Events.Read(nil, 100).Where(record -> record.Type != "pending_messages.modified").ToArray()
+        let failure = Assert.Single(records)
+        Assert.Equal("session.error", failure.Type)
+        let data = failure.Snapshot().Data
+        Assert.Equal(batch.Primary!!.MessageId, data.GetProperty("originatingMessageId").GetString())
+        Assert.DoesNotContain("private attachment detail", data.GetProperty("message").GetString()!!)
+    }
+
+    private func PreparationCapture(cwd string) PromptCapture ->
+        PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"$cwd\",\"osType\":\"linux\"},\"variables\":{}}"))
+
     @Fact
     public async func ReusesPreparedPromptAndToolsAcrossRunsAtDifferentTimes() Task {
         let clock = ManualTimeProvider()
@@ -719,10 +841,11 @@ public class TurnLoopDriverTests {
         internal let Events SessionEventCore
         internal let Driver TurnLoopDriver
 
-        internal init() {
+        internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
+                      stamp Func[EventEmission, JsonElement]? = nil) {
             let key = RegistryKey.Issue("turns")
-            Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true)
-            Driver = TurnLoopDriver(Events, Cancellation, Clock)
+            Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp)
+            Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs)
         }
 
         public func Dispose() {

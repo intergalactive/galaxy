@@ -20,7 +20,7 @@ internal data class PreparedPromptContext(Fingerprint string, SystemMessage stri
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
 
-internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil)
+internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil, UserModel UserMessageModel? = nil)
 
 internal sealed class PromptPublication(cache PreparedPromptCache, capture PromptCapture, interactionId string?) {
     internal prop Prepared PreparedPromptContext? { get; private set; }

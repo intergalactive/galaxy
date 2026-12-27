@@ -21,7 +21,7 @@ internal data class TurnRunWork(Config TurnLoopConfig, Model IModelClient, Conti
                                 Settle Func[RunResult, Task]? = nil,
                                 InteractionId string? = nil, AgentMode string? = nil, Effort string? = nil,
                                 AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false,
-                                OriginatingMessageId string? = nil)
+                                OriginatingMessageId string? = nil, Input FifoWork? = nil)
 
 internal abstract class RunResult(continuation ContinuationState, outcome RunOutcome) {
     internal let Continuation ContinuationState = continuation
@@ -51,8 +51,9 @@ internal abstract class QueueDrainResult {
 
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
                                     promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
-                                    flags SessionFeatureFlags? = nil) {
+                                    flags SessionFeatureFlags? = nil, userMessages UserMessagePreparation? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
+    private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
         private var active int32 = 1
@@ -72,6 +73,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private var draining int32
     internal var BeforeFinishAttemptForTest Action[AttemptOutcome]? = nil
     private let promptCache PreparedPromptCache = PreparedPromptCache()
+    private let preparation UserMessagePreparation = userMessages ?? UserMessagePreparation(clock)
 
     internal func TryEnqueue(work TurnRunWork) bool -> queue.Writer.TryWrite(work)
     internal func StopAccepting() { let _ = queue.Writer.TryComplete() }
@@ -131,25 +133,32 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return result
     }
 
-    private async func TurnLoopAsync(work TurnRunWork, cancellation RunCancellation,
+    private async func TurnLoopAsync(runWork TurnRunWork, cancellation RunCancellation,
                                     writer SessionEventCore.RunWriter,
                                     conversation SessionEventCore.RunConversation?) Task[RunResult] {
         let flagSnapshot = flags?.Snapshot()
-        var number = work.Config.FirstTurn
-        var state = work.Continuation
-        let origin = ModelCallOrigin(events.SessionId, work.AgentId, work.InteractionId)
-        var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
-        let captured = promptInputs?.Invoke(work, flagSnapshot, nil)
-        var prompt PreparedPromptContext? = nil
-        if captured != nil {
-            let publication = PromptPublication(promptCache, captured, work.InteractionId)
-            let recorded = await writer.EmitPromptAsync(publication, work.AgentId).ConfigureAwait(false)
-            let prepared = publication.Prepared!!
-            let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
-            prompt = if published == prepared.SystemMessage { prepared } else {
-                prepared with { SystemMessage = published, Blocks = nil }
-            }
+        var number = runWork.Config.FirstTurn
+        var state = runWork.Continuation
+        let batch = runWork.Input?.Item as FifoItem.Messages
+        let message = runWork.Input?.Item as FifoItem.Message
+        let work = runWork with {
+            InteractionId = (if runWork.Input == nil { runWork.InteractionId } else { nil }) ?? Guid.NewGuid().ToString("D"),
+            ContinuationRun = runWork.ContinuationRun || batch?.IsContinuation == true,
+            OriginatingMessageId = runWork.OriginatingMessageId ?? batch?.Primary?.MessageId ?? message?.MessageId
         }
+        let identity = UserMessageRunIdentity(work.InteractionId!!, Guid.NewGuid().ToString("D"))
+        let origin = ModelCallOrigin(events.SessionId, work.AgentId, identity.InteractionId, identity.AgentTaskId)
+        var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
+        var preparedRun PreparedRun
+        try {
+            let pendingPreparation = PrepareRunAsync(work, identity, flagSnapshot, writer)
+            preparedRun = await pendingPreparation.ConfigureAwait(false)
+        } catch (Exception) {
+            return await FinishPreparationFailureAsync(work, writer).ConfigureAwait(false)
+        }
+        if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
+        let captured = preparedRun.Capture
+        var prompt = preparedRun.Prompt
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
             let context = TurnAttemptContext(id, work.Config, state, phase, conversation,
@@ -177,6 +186,45 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             }
             number++
         }
+    }
+
+    private async func PrepareRunAsync(work TurnRunWork, identity UserMessageRunIdentity, flagSnapshot FeatureFlagSnapshot?,
+                                      writer SessionEventCore.RunWriter) Task[PreparedRun] {
+        let captured = promptInputs?.Invoke(work, flagSnapshot, nil)
+        if work.Input != nil && captured == nil { throw InvalidOperationException("Queued work requires prompt inputs.") }
+        if work.ContinuationRun && preparation.ShouldSkip(captured?.UserModel?.Route.ClientKind,
+            events.ReadConversation().ChatMessages) {
+            return PreparedRun(nil, nil, Skip: true)
+        }
+        let cwd = if captured != nil {
+            EventEmissionFields.Text(ProjectionField.Member(captured.Document, "assembler"), "currentWorkingDirectory")
+        } else { nil }
+        let model = captured?.Model?.SelectionId ?? work.Config.Model
+        await preparation.EmitUsersAsync(work, identity, cwd, model, captured?.UserModel, writer).ConfigureAwait(false)
+        var prompt PreparedPromptContext? = nil
+        if captured != nil {
+            let publication = PromptPublication(promptCache, captured, identity.InteractionId)
+            let recorded = await writer.EmitPromptAsync(publication, work.AgentId).ConfigureAwait(false)
+            let prepared = publication.Prepared!!
+            let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
+            prompt = if published == prepared.SystemMessage { prepared } else {
+                prepared with { SystemMessage = published, Blocks = nil }
+            }
+        }
+        await preparation.SessionStartAsync(identity).ConfigureAwait(false)
+        preparation.Complete(cwd, model, work.AgentId == nil)
+        return PreparedRun(captured, prompt)
+    }
+
+    private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter) Task[RunResult] {
+        // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
+        let error = AttemptOutcome.NonRetryableError("internal", "User-message preparation failed.")
+        let input = TerminalErrorPlanner.FromAttempt(error, error.Message)
+        let plan = TerminalErrorPlanner.Plan(input)
+        if let builder = plan.Event(input, work.OriginatingMessageId) {
+            await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
+        }
+        return RunResult.Failed(FailedRun.InternalRunError(error), error.Message, work.Continuation, plan.Outcome)
     }
 
     private async func DriveTurnAsync(work TurnRunWork, context TurnAttemptContext,

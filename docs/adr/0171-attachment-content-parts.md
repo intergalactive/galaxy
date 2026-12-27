@@ -23,11 +23,27 @@
   order. Inline text shares a per-message 4 MiB UTF-8 budget after XML
   escaping and framing. An over-budget or undecodable element contributes
   only its label and leaves the remaining budget unchanged.
-- Honor the [native-document MIME interim](https://github.com/intergalactive/galaxy/issues/597):
-  a PDF suffix alone is not trusted metadata and never enables a document
-  upload. Render existing file assets as documents only when their MIME is
-  negotiated. The document reminder uses the recorded negotiated list, not
-  the number of document parts.
+- Apply the [native-document decision](https://github.com/intergalactive/galaxy/issues/597)
+  during user-message preparation. Intersect wire and model MIME support;
+  prefer the execution target's version-bound MIME, using a `.pdf` suffix
+  only to nominate a candidate when target MIME is absent. Client MIME,
+  display names and asset IDs do not establish type. Ranges remain path-only.
+- For a candidate of at most 10 MiB, require the resolved workspace member's
+  read, sandbox and exclusion grant for that file version. Read through the
+  same target once. Match the opened handle's identity, regular-file kind
+  and size, then recheck both handle and path after the bounded read. The
+  owned PDF detector checks the header, end marker and cross-reference
+  structure; it does not parse or render the document. Failure, conflicting
+  evidence or a missing detector freezes path delivery; denial records a
+  denied path line. Only fully verified bytes become a resource asset.
+- The local Linux and macOS seam compares device, inode, change and
+  modification times and size. Other targets must supply equivalent
+  versioned metadata and handles. Where the policy or versioned seam is
+  unavailable, including the default live workspace today, delivery stays
+  path-only. Retry and replay reuse the asset and recorded negotiation;
+  a frozen range stays path-only even when another occurrence of the same
+  path uploaded the whole document. The document reminder uses the recorded
+  negotiated list, not the number of document parts.
 - Treat only a declared `supports.vision: true` (provider or static catalog)
   as vision support. A missing declaration stays unknown in model metadata;
   for the current request it gets the same containment as an explicit

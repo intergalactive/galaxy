@@ -168,8 +168,10 @@ public class ExecutionBoundaryTests {
                     (((method is "OpenRead" or "OpenWriteAsync") && call.MethodName == "OpenWorkspaceFile") ||
                      (method == "RenameAsync" && call.MethodName == "RenameWorkspaceEntry"))
             }
-            if call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" && call.MethodName == "ReadLink" {
-                return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && method == "Stat"
+            if call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" {
+                return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" &&
+                    (((method is "Stat" or "InspectAsync") && call.MethodName == "ReadLink") ||
+                     (method == "InspectAsync" && call.MethodName == "Read" && call.FullKey().Contains("(Microsoft.Win32.SafeHandles.SafeFileHandle)")))
             }
             if call.DeclaringType == "Galaxy.Base.IO.ProcessLogFiles" {
                 return owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink"

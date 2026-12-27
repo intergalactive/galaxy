@@ -102,6 +102,12 @@ internal interface IResolvedSessionWorkspace {
     func TargetForPath(path string) ExecutionTargetDescriptor;
 }
 
+internal interface INativeDocumentWorkspacePolicy {
+    // True grants the read, sandbox and exclusion checks; nil means policy is unavailable.
+    func AuthorizeDocumentReadAsync(target ExecutionTargetDescriptor, path string, version DocumentFileVersion,
+                                    token CancellationToken) ValueTask[bool?];
+}
+
 internal sealed class SessionWorkingDirectoryState(cwd string?) {
     internal let Cwd string? = cwd
     internal var Trusted bool
@@ -110,6 +116,19 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
     internal func FilesForPath(execution ExecutionRouter, path string) IWorkspaceFiles {
         let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
         return execution.Bind(ExecutionPlacement.Workspace, target).Files()
+    }
+
+    internal func AuthorizeDocumentAsync(execution ExecutionRouter, path string, token CancellationToken) ValueTask[NativeDocumentAccess] {
+        token.ThrowIfCancellationRequested()
+        if !Workspace.TryGet(out let workspace) { return ValueTask.FromResult(NativeDocumentAccess()) }
+        guard let policy = workspace as INativeDocumentWorkspacePolicy else {
+            return ValueTask.FromResult(NativeDocumentAccess())
+        }
+        let target = workspace.TargetForPath(path)
+        let files = execution.Bind(ExecutionPlacement.Workspace, target).Files() as IVersionedDocumentFiles
+        return ValueTask.FromResult(NativeDocumentAccess(files, AuthorizeVersion:
+            (version DocumentFileVersion, cancellation CancellationToken) ->
+                policy.AuthorizeDocumentReadAsync(target, path, version, cancellation)))
     }
 }
 
@@ -255,7 +274,10 @@ internal sealed class LiveSession : IDisposable {
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags), queue, drainer, admission)
+                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags,
+                userMessages: UserMessagePreparation(engine.Clock, documentStage: NativeDocumentStage(
+                    (path string, token CancellationToken) -> WorkingDirectory.AuthorizeDocumentAsync(engine.Execution, path, token)))),
+            queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

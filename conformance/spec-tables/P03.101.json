@@ -4,11 +4,14 @@
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.BlobPartsMatchGolden",
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.InlineTextOneByteOverRenderedBudgetKeepsOnlyTheLabel",
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.NativeDocumentMimeTypesIgnoreCaseButFallbackPathsDoNot",
-      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LocalImageUsesWorkspaceBytesAndVisionGatesRequest"
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LocalImageUsesWorkspaceBytesAndVisionGatesRequest",
+      "xunit:Galaxy.Base.Tests.NativeDocumentStageTests.OnlyVerifiedAuthorizedFilesAreInterned",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.VerifiedDocumentIsRecordedOnceAndReusedOnRetryAndReplay"
     ],
     "18-U037": [
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.AdmittedPdfWithNoTrustedMimeFallsBackToPath",
-      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LocalImageUsesWorkspaceBytesAndVisionGatesRequest"
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LocalImageUsesWorkspaceBytesAndVisionGatesRequest",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.UnstagedImagesKeepOnlyTheFrozenPathAndNoReminder"
     ]
   }
 }

@@ -25,6 +25,8 @@ public class SendQueueTests {
     @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
     @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
     @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"assetId\":\"id\"}")
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment.pdf\",\"mimeType\":\"application/pdf\"}")
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment.pdf\",\"assetData\":\"YQ==\"}")
     @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"displayName\":null}")
     @InlineData("{\"type\":\"github_actions_job\",\"owner\":\"owner\",\"repo\":\"repo\",\"jobName\":\"job\",\"workflowName\":\"workflow\",\"url\":\"https://example.test\",\"conclusion\":null}")
     public func SendRejectsRecordedFieldsAndNullKnownFields(attachment string) {

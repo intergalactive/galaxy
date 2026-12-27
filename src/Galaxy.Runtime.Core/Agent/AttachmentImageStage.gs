@@ -10,7 +10,24 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal data class StagedAttachmentImage(AssetId string, MimeType string, ByteLength int32, Payload JsonElement)
+internal data class StagedAttachmentAsset(AssetId string, MimeType string, ByteLength int32, Payload JsonElement) {
+    shared {
+        internal func Encode(bytes ReadOnlySpan[uint8], mime string, kind string) StagedAttachmentAsset {
+            let id = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes))
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            writer.WriteString("assetId", id)
+            writer.WriteString("type", kind)
+            writer.WriteString("mimeType", mime)
+            writer.WriteNumber("byteLength", bytes.Length)
+            writer.WriteBase64String("data", bytes)
+            writer.WriteEndObject()
+            writer.Flush()
+            return StagedAttachmentAsset(id, mime, bytes.Length, JsonElement.Parse(buffer.WrittenSpan))
+        }
+    }
+}
 internal data class StagedAttachmentFiles(Attachments JsonElement, HasImage bool)
 
 internal shared class AttachmentImageStage {
@@ -37,7 +54,7 @@ internal shared class AttachmentImageStage {
 
     // The resolver must authorize attachment reads on the resolved member before returning its execution seam.
     internal async func PrepareAsync(attachments JsonElement, authorizedFiles Func[string, IWorkspaceFiles?],
-                                    record Func[StagedAttachmentImage, Task],
+                                    record Func[StagedAttachmentAsset, Task],
                                     token CancellationToken) Task[StagedAttachmentFiles] {
         let paths = Dictionary[string, ImageReference?](StringComparer.Ordinal)
         let budget = ReadBudget()
@@ -91,9 +108,9 @@ internal shared class AttachmentImageStage {
     }
 
     private async func StageFileAsync(authorizedFiles Func[string, IWorkspaceFiles?],
-        record Func[StagedAttachmentImage, Task], budget ReadBudget, path string, mime string,
+        record Func[StagedAttachmentAsset, Task], budget ReadBudget, path string, mime string,
         token CancellationToken) Task[ImageReference?] {
-        var image StagedAttachmentImage
+        var image StagedAttachmentAsset
         try {
             guard let files = authorizedFiles(path) else { return nil }
             let stat = await files.StatAsync(path, token).ConfigureAwait(false)
@@ -110,7 +127,7 @@ internal shared class AttachmentImageStage {
             let read = await stream.ReadAtLeastAsync(bytes.AsMemory(), bytes.Length, false, token).ConfigureAwait(false)
             if read > ImageLimit { return ImageReference(nil, mime, 0, "too_large") }
             if read != length { return nil }
-            image = Encode(bytes.AsSpan(0, length), mime)
+            image = StagedAttachmentAsset.Encode(bytes.AsSpan(0, length), mime, "image")
         } catch (IOException) { return nil }
           catch (UnauthorizedAccessException) { return nil }
           catch (ArgumentException) { return nil }
@@ -119,18 +136,4 @@ internal shared class AttachmentImageStage {
         return ImageReference(image.AssetId, image.MimeType, image.ByteLength)
     }
 
-    private func Encode(bytes ReadOnlySpan[uint8], mime string) StagedAttachmentImage {
-        let id = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes))
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        writer.WriteString("assetId", id)
-        writer.WriteString("type", "image")
-        writer.WriteString("mimeType", mime)
-        writer.WriteNumber("byteLength", bytes.Length)
-        writer.WriteBase64String("data", bytes)
-        writer.WriteEndObject()
-        writer.Flush()
-        return StagedAttachmentImage(id, mime, bytes.Length, JsonElement.Parse(buffer.WrittenSpan))
-    }
 }

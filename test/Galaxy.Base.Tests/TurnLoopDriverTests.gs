@@ -138,6 +138,63 @@ public class TurnLoopDriverTests {
         Assert.Equal("stat:/work/document.pdf", Assert.Single(files.Calls))
     }
 
+    @Fact
+    public async func VerifiedDocumentIsRecordedOnceAndReusedOnRetryAndReplay() Task {
+        let path = "/work/document.pdf"
+        let pdf = NativeDocumentFixture.Pdf()
+        let files = NativeDocumentFixture(pdf, DocumentFileVersion("fixture", WorkspaceEntryKind.File, pdf.LongLength))
+        let stage = NativeDocumentStage((_ string, _ CancellationToken) -> ValueTask.FromResult(
+            NativeDocumentAccess(files, AuthorizeVersion: (_ DocumentFileVersion, _ CancellationToken) -> ValueTask.FromResult[bool?](true))))
+        let provider = ProviderPlanning.Bind("anthropic", nil, nil, _ -> {})
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
+            UserModel = UserMessageModel(ProviderPlanning.Route(provider), ImmutableArray.Create("application/pdf"))
+        }, documentStage: stage)
+        let admissionFiles = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, pdf.LongLength, DateTimeOffset.UnixEpoch)))
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> admissionFiles)
+        let full = "{\"type\":\"file\",\"path\":\"$path\"}"
+        let ranged = "{\"type\":\"file\",\"path\":\"$path\",\"lineRange\":{\"start\":1,\"end\":2}}"
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[$ranged,$full,$full]}"),
+            "turns", false)
+        let queued = await queue.EnqueueMessageAsync(request)
+        Assert.Equal(0, files.Opens)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "retry")),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let requests = List[JsonElement]()
+        let work = Work(model) with { Input = FifoWork(queued), FinishAttempt = (context, result) -> {
+            requests.Add(HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), context.Conversation,
+                HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "test", true)))
+            return Task.FromResult(result)
+        } }
+        Assert.True(rig.Driver.TryEnqueue(work))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.Equal(2, requests.Count)
+        let rows = rig.Events.Read(nil, 100).Where(row -> row.Type is "session.binary_asset" or "user.message").ToArray()
+        Assert.Equal([]string{"session.binary_asset", "user.message"}, rows.Select(row -> row.Type).ToArray())
+        let recorded = rows[1].Snapshot().Data.GetProperty("attachments")
+        Assert.Equal("* $path", recorded[0].GetProperty("taggedFilesEntry").GetString())
+        Assert.Equal(recorded[1].GetProperty("assetId").GetString(), recorded[2].GetProperty("assetId").GetString())
+        let url = "data:application/pdf;base64," + Convert.ToBase64String(pdf)
+        for prepared in requests {
+            let user = Assert.Single(prepared.GetProperty("messages").EnumerateArray().Where(
+                row -> row.GetProperty("role").GetString() == "user"))
+            let content = user.GetProperty("content")
+            Assert.Equal(url, content[2].GetProperty("file").GetProperty("file_data").GetString())
+            Assert.Equal(url, content[4].GetProperty("file").GetProperty("file_data").GetString())
+        }
+        let replayed = ConversationReducer.Replay(rows.Select(row -> row.Snapshot()))
+        let parts = Assert.IsType[PartsContent](Assert.Single(replayed.ChatMessages).Content).Value
+        Assert.Contains("<tagged_files>\n* $path\n</tagged_files>", Assert.IsType[TextPart](parts[0]).Text)
+        Assert.Equal(url, Assert.IsType[FilePart](parts[2]).FileData)
+        Assert.Equal(url, Assert.IsType[FilePart](parts[4]).FileData)
+        Assert.Equal(1, files.Opens)
+        Assert.Equal(1, files.Reads)
+        Assert.All(admissionFiles.Calls, (call string) -> Assert.Equal("stat:$path", call))
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)
@@ -1331,11 +1388,12 @@ public class TurnLoopDriverTests {
         internal let Driver TurnLoopDriver
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
-                      stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil) {
+                      stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
+                      documentStage NativeDocumentStage? = nil) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp)
             Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs,
-                userMessages: UserMessagePreparation(Clock, authorizedImageFiles: authorizedImageFiles))
+                userMessages: UserMessagePreparation(Clock, authorizedImageFiles: authorizedImageFiles, documentStage: documentStage))
         }
 
         public func Dispose() {

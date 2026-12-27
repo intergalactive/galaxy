@@ -241,7 +241,7 @@ internal class SessionEventCore : IDisposable {
 
         internal prop Redaction RedactionFilter? -> core.redaction
 
-        internal func EnsureImageAssetAsync(asset StagedAttachmentImage, agentId string?) Task {
+        internal func EnsureAttachmentAssetAsync(asset StagedAttachmentAsset, agentId string?) Task {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAdmittedAsync(EventEmission("session.binary_asset", asset.Payload, AgentId: agentId),
                 CancellationToken.None, nil, binaryAssetId: asset.AssetId)

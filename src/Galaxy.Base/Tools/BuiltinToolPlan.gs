@@ -19,11 +19,13 @@ internal data class BuiltinToolPlanResult(Tools ImmutableArray[BuiltinToolDefini
 internal enum BuiltinToolRow {
     Shell, OtherShells, Memory, Search, Editing, WebFetch, ImageGeneration, Scenario,
     Skill, AskUser, Canvas, Workflows, Sql, TaskComplete, ExitPlan, Lsp, TaskSuite,
-    LiteralRequests, Schedule, Advisor, ShellInput, WebSearch, Notebook, CodeIndex
+    LiteralRequests, Schedule, Advisor, ShellInput, WebSearch, Notebook, CodeIndex,
+    GitHub, Ci
 }
 
 internal shared class BuiltinToolPlan {
     public const DefaultShellWaitSeconds int32 = 30
+    // Assembly positions are independent of ToolOrder ranks.
     private let rows []BuiltinToolRow = Enum.GetValues[BuiltinToolRow]()
     private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.")
     private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.")

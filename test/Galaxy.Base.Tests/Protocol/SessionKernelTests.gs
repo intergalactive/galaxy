@@ -528,6 +528,39 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func CreateAdoptsLiveDescriptorWithoutRebuildingToolSurface() Task {
+        let tools = BuildOnceToolHandlers()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let options = "{\"sessionId\":\"adopt-tool-surface\",\"availableTools\":[]}"
+        let created = await CreateAsync(first, options)
+        let adopted = await CreateAsync(second, options)
+        Assert.Equal(created.GetRawText(), adopted.GetRawText())
+        Assert.Equal(2, tools.Validations)
+        Assert.Equal(1, tools.Builds)
+    }
+
+    private class BuildOnceToolHandlers : IToolHandlers {
+        public prop FeatureId string -> "fixture-tools"
+        internal prop Validations int32 { get; private set; }
+        internal prop Builds int32 { get; private set; }
+
+        public func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement) {
+            Validations++
+        }
+
+        public func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
+                                            external JsonElement) JsonElement {
+            Builds++
+            if Builds > 1 { throw InvalidOperationException("An adopted session must not rebuild its tools.") }
+            return JsonElement.Parse("[]")
+        }
+    }
+
+    @Fact
     public async func CreateAdoptsLiveDescriptorAndRecordsOneRootStart() Task {
         let clock = ManualTimeProvider()
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), clock)

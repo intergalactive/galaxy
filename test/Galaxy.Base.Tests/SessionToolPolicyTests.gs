@@ -17,7 +17,7 @@ public class SessionToolPolicyTests {
 
     @Theory
     @InlineData("mcp:Tools", "mcp:tools", "mcp:tools/*")
-    @InlineData("grep", "rg", "builtin:grep")
+    @InlineData("grep", "rg", "rg")
     public func WarmResumePreservesFlatOverlaps(liveEntry string, requested string, retained string) {
         let live = SessionToolPolicy(ImmutableArray.Create(liveEntry), ImmutableArray[string].Empty)
         let resumed = live.WarmResume(ImmutableArray.Create(requested), ImmutableArray[string].Empty)
@@ -25,6 +25,38 @@ public class SessionToolPolicyTests {
         Assert.Empty(resumed.DroppedAvailableTools)
         Assert.True(resumed.Policy.IsWithin(live))
         Assert.True(resumed.Policy.IsWithin(SessionToolPolicy(ImmutableArray.Create(requested), ImmutableArray[string].Empty)))
+    }
+
+    @Fact
+    public func BareSearchAliasOffersAndExcludesTheExternalToolAfterNarrowing() {
+        let builtin = SessionTool("grep", SessionToolSource.Builtin, JsonElement.Parse("{}"))
+        let external = SessionToolComposition.External(JsonElement.Parse("[{\"name\":\"grep\",\"description\":\"external\"}]"))
+        let live = SessionToolPolicy(ImmutableArray.Create("grep"), ImmutableArray.Create("builtin:*"))
+        let resumed = live.WarmResume(ImmutableArray.Create("rg"), ImmutableArray[string].Empty)
+        Assert.Empty(resumed.DroppedAvailableTools)
+        let offered = SessionToolComposition.Compose(ImmutableArray.Create(builtin), ImmutableArray[SessionTool].Empty,
+            external, resumed.Policy, SessionToolSelection.Default)
+        let tool = Assert.Single(offered.Tools)
+        Assert.Equal("grep", tool.Name)
+        Assert.Equal(SessionToolSource.Custom, tool.Source)
+        Assert.False((live with { Excluded = ImmutableArray.Create("rg") }).Allows(tool))
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func WarmResumeDropsAnEntryOnlyWhenItsSourcesAreAllExcluded(denyCustom bool) {
+        let exclusions = if denyCustom { ImmutableArray.Create("builtin:*", "mcp:*", "custom:*") }
+                         else { ImmutableArray.Create("builtin:*", "mcp:*") }
+        let live = SessionToolPolicy(ImmutableArray.Create("view"), exclusions)
+        let resumed = live.WarmResume(ImmutableArray.Create("view"), ImmutableArray[string].Empty)
+        if denyCustom {
+            Assert.Equal("view", Assert.Single(resumed.DroppedAvailableTools))
+            Assert.Empty(resumed.Policy.Available)
+        } else {
+            Assert.Empty(resumed.DroppedAvailableTools)
+            Assert.Equal("view", Assert.Single(resumed.Policy.Available))
+        }
     }
 
     @Fact

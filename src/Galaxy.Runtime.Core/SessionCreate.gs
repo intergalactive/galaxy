@@ -19,7 +19,7 @@ internal data class SessionCreateFeatures(Ambient JsonElement, Callbacks Immutab
 
 internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
-    toolInputs SessionToolInputs, permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
+    readToolInputs Func[SessionToolInputs], permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
     dispatch RequestDispatch?) {
     internal let Id string = internalId
     internal let Options JsonElement = options
@@ -66,6 +66,7 @@ internal sealed class SessionCreatePlan(
         let providers = route.Model.Providers
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
                     else { model }
+        let toolInputs = readToolInputs()
         route.Tools.Inputs = toolInputs
         let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound), Tools, route.AgentTree.Depth == 0)
         route.Tools.InitialSurface = surface
@@ -202,9 +203,17 @@ internal shared class SessionCreate {
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let requested = if options.TryGetProperty("requestedTools", out _) { Names(options, "requestedTools") }
                         else { default(ImmutableArray[string]) }
-        let mcp = ReadToolCandidates(engine, id, policy, external)
-        let toolInputs = SessionToolInputs(requested, SessionToolComposition.External(external), ReadToolSelection(options), mcp)
-        let settings = SessionCreatePlan(id, options, cwd, trust, policy, toolInputs, permission,
+        let agent = ReadToolSelection(options)
+        let seam = engine.Process.FeatureHooks.ToolHandlers.Lookup()
+        if !seam.IsCompiledOut {
+            seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, external)
+        }
+        let settings = SessionCreatePlan(id, options, cwd, trust, policy, () -> {
+            let mcp = if seam.IsCompiledOut { ImmutableArray[SessionTool].Empty } else {
+                SessionToolComposition.Mcp(seam.Provider.BuildSessionToolSurface(id, policy.Available, policy.Excluded, external))
+            }
+            return SessionToolInputs(requested, SessionToolComposition.External(external), agent, mcp)
+        }, permission,
             engine.RuntimeInstanceId, emitStart, dispatch)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
@@ -291,14 +300,6 @@ internal shared class SessionCreate {
         if ambient.GetProperty("enableSessionStore").GetBoolean() { result.Add("session-store") }
         if ambient.GetProperty("memory").GetProperty("enabled").GetBoolean() { result.Add("memory") }
         return result.ToImmutable()
-    }
-
-    private func ReadToolCandidates(engine EngineScope, id string, policy SessionToolPolicy,
-                                    external JsonElement) ImmutableArray[SessionTool] {
-        let seam = engine.Process.FeatureHooks.ToolHandlers.Lookup()
-        if seam.IsCompiledOut { return ImmutableArray[SessionTool].Empty }
-        seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, external)
-        return SessionToolComposition.Mcp(seam.Provider.BuildSessionToolSurface(id, policy.Available, policy.Excluded, external))
     }
 
     private func ReadToolSelection(options JsonElement) SessionToolSelection {

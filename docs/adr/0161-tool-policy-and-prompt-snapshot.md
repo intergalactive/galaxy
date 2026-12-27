@@ -13,8 +13,9 @@ same offering, even when tool inputs change between requests.
 
 Compose ordered built-in, MCP, and external candidates before publishing the
 prompt. Apply overrides, session allow and deny selectors, then agent selection.
-Snapshot the tool-handler seam's MCP candidates at construction and fingerprint
-those inputs alongside the policy and model tool facts. A prepared-prompt
+Snapshot the tool-handler seam's MCP candidates only when constructing a new
+session, after checking for adoption. Fingerprint those inputs alongside the
+policy and model tool facts. A prepared-prompt
 cache miss composes the definitions and built-in instruction blocks together.
 Instructions go in the dynamic system block; backend-specific projection still
 happens at request time.

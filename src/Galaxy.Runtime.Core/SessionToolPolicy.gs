@@ -12,6 +12,7 @@ internal data class McpSelectorSplit(Server string, Name string)
 
 internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
     private prop IsPath bool -> Pattern.Length > 1 && Pattern.IndexOf('/', 1) >= 0
+    private prop IsSearchAlias bool -> Pattern is "grep" or "rg"
 
     internal func Matches(tool SessionTool) bool {
         if Source != nil && Source != tool.Source { return false }
@@ -21,25 +22,18 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
                 ServerMatches(tool, pair.Server) && (pair.Name == "*" ||
                     String.Equals(pair.Name, tool.ServerTool, StringComparison.OrdinalIgnoreCase)))
         }
-        return Pattern == tool.Name ||
+        return Pattern == tool.Name || (IsSearchAlias && (tool.Name is "grep" or "rg")) ||
             (tool.Source == SessionToolSource.Builtin && Name(Pattern) == Name(tool.Name)) ||
-            (tool.Source == SessionToolSource.Mcp && ServerMatches(tool, Pattern))
+            (tool.Source == SessionToolSource.Mcp &&
+                (MatchesServerName(tool.Server) || MatchesServerName(tool.ServerDisplayName)))
     }
 
     internal func Covers(other ToolSelector) bool {
         if Source != nil && Source != other.EffectiveSource() { return false }
         if Pattern == "*" { return Source != nil }
         if other.Pattern == "*" { return false }
-        let paths = other.Splits().ToArray()
-        if paths.Length > 0 {
-            let ours = Splits().ToArray()
-            return paths.All(candidate -> if ours.Length == 0 {
-                SameServer(Pattern, candidate.Server)
-            } else {
-                ours.Any(pair -> SameServer(pair.Server, candidate.Server) &&
-                    (pair.Name == "*" || SameServer(pair.Name, candidate.Name)))
-            })
-        }
+        if other.IsPath { return other.Splits().All(candidate -> CoversPath(candidate)) }
+        if IsSearchAlias && other.IsSearchAlias { return true }
         return if other.EffectiveSource() == SessionToolSource.Builtin {
             Name(Pattern) == Name(other.Pattern)
         } else { Pattern == other.Pattern }
@@ -68,6 +62,30 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
         }
         return nil
     }
+
+    internal func CoveredByUnion(exclusions []ToolSelector) bool {
+        if let source = EffectiveSource() { return CoveredAtSource(exclusions, source) }
+        return CoveredAtSource(exclusions, SessionToolSource.Builtin) &&
+            CoveredAtSource(exclusions, SessionToolSource.Mcp) &&
+            CoveredAtSource(exclusions, SessionToolSource.Custom)
+    }
+
+    private func CoveredAtSource(exclusions []ToolSelector, source SessionToolSource) bool {
+        let scoped = ToolSelector(source, Pattern)
+        if !IsPath { return exclusions.Any(denied -> denied.Covers(scoped)) }
+        return Splits().All(candidate -> exclusions.Any(denied -> denied.CoversPath(candidate)))
+    }
+
+    private func CoversPath(candidate McpSelectorSplit) bool {
+        if Source != nil && Source != SessionToolSource.Mcp { return false }
+        if Pattern == "*" { return Source == SessionToolSource.Mcp }
+        if !IsPath { return MatchesServerName(candidate.Server) }
+        return Splits().Any(pair -> SameServer(pair.Server, candidate.Server) &&
+            (pair.Name == "*" || SameServer(pair.Name, candidate.Name)))
+    }
+
+    private func MatchesServerName(server string?) bool ->
+        SameServer(Pattern, server) || (IsSearchAlias && (SameServer("grep", server) || SameServer("rg", server)))
 
     private func Splits() List[McpSelectorSplit] {
         let result = List[McpSelectorSplit]()
@@ -120,6 +138,7 @@ internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded
         let kept = ImmutableArray.CreateBuilder[string]()
         let dropped = ImmutableArray.CreateBuilder[string]()
         let seen = HashSet[string](StringComparer.Ordinal)
+        let denied = Excluded.Select(entry -> ToolSelector.Parse(entry)).ToArray()
         for supplied in available {
             let entry = ToolSelector.Parse(supplied)
             var overlapped = false
@@ -141,7 +160,7 @@ internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded
                     }
                 }
                 if let retained = narrowed {
-                    if !Excluded.Any(denied -> ToolSelector.Parse(denied).Covers(ToolSelector.Parse(retained))) {
+                    if !ToolSelector.Parse(retained).CoveredByUnion(denied) {
                         overlapped = true
                         if seen.Add(retained) { kept.Add(retained) }
                         if retained == supplied { break }

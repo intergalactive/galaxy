@@ -803,20 +803,24 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData(true, true)
-    @InlineData(true, false)
-    @InlineData(false, true)
-    public async func ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally(signedFirst bool, nextUser bool) Task {
+    @InlineData(true, true, false)
+    @InlineData(true, false, false)
+    @InlineData(false, true, false)
+    @InlineData(true, false, true)
+    @InlineData(false, false, true)
+    public async func ManualThinkingFollowupPreservesSignedToolResultBoundaryOrFailsLocally(signedFirst bool, nextUser bool,
+                                                                                           siblings bool) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
         let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
         let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
-        let signed = "{\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+        let identity = if siblings { "\"apiCallId\":\"same-call\",\"providerId\":\"fixture\"," } else { "" }
+        let signed = "{$identity\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
             "\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]},\"tool_calls\":[{\"type\":\"function\"," +
             "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"
-        let plain = "{\"role\":\"assistant\",\"content\":\"plain reply\"}"
+        let plain = "{$identity\"role\":\"assistant\",\"content\":\"plain reply\"}"
         let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
         let history = if signedFirst { "$signed,$plain,$result" } else { "$plain,$signed,$result" }
         let next = if nextUser { ",{\"role\":\"user\",\"content\":\"continue\"}" } else { "" }
@@ -825,7 +829,7 @@ public class ProviderDispatchTests {
         let makeTurn = () -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
             "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
             _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
-        if !signedFirst || !nextUser {
+        if !siblings && (!signedFirst || !nextUser) {
             let client = ProviderModelClient(_ -> makeTurn(), _ -> request, FailingReader())
             let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
             let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
@@ -844,11 +848,13 @@ public class ProviderDispatchTests {
         let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
         let messages = sent.GetProperty("messages")
         Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
-        Assert.Equal(5, messages.GetArrayLength())
+        Assert.Equal(if siblings { 3 } else { 5 }, messages.GetArrayLength())
         Assert.Equal("[$thinking,$tool]", messages[1].GetProperty("content").GetRawText())
         Assert.Equal("call_read", messages[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
-        Assert.Equal("plain reply", messages[3].GetProperty("content")[0].GetProperty("text").GetString())
-        Assert.Equal("user", messages[4].GetProperty("role").GetString())
+        if !siblings {
+            Assert.Equal("plain reply", messages[3].GetProperty("content")[0].GetProperty("text").GetString())
+            Assert.Equal("user", messages[4].GetProperty("role").GetString())
+        }
     }
 
     @Theory
@@ -2672,6 +2678,51 @@ public class ProviderDispatchTests {
         let result = ProviderModelClient.CompleteResponse(buffered, ModelContext(), "call")
         Assert.Equal("onetwothreefour",
             Assert.Single(result.Response!!.AssistantEvents).Data.GetProperty("content").GetString())
+    }
+
+    @Fact
+    public async func BufferedSignedChunksRedactSplitSecretsBeforePublication() Task {
+        let secretLeft = "example-split-head-"
+        let secretRight = "example-split-tail"
+        let first = SignedChoice(7, "before $secretLeft", "sig-one", "call-first", "tool_calls")
+        let second = SignedChoice(2, "$secretRight after", "sig-two", "call-second", "tool_calls")
+        let choices = []CompletionChoice{
+            first with { Message = first.Message with { ReasoningText = secretLeft } },
+            second with { Message = second.Message with { ReasoningText = secretRight } }
+        }
+        let calls = []ToolCall{first.Message.ToolCalls!![0], second.Message.ToolCalls!![0]}
+        let buffered = AnthropicStreamResult(default(JsonElement),
+            CanonicalCompletion("id", "fixture", 0L, choices, nil, ProviderReportedUsage()),
+            []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, calls[0]), CheckedToolCall(ToolArgumentStatus.Ready, calls[1])},
+            calls, []CanonicalMessage{}, []AnthropicToolMetadata{AnthropicToolMetadata("read", nil, false),
+                AnthropicToolMetadata("read", nil, false)})
+        using let fetch = FixtureFetch(CaptureHandler())
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            BufferedReader(buffered))
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let registration = filter.Register(secretLeft + secretRight)
+        using let events = SessionEventCore(RegistryKey.Issue("buffered-redaction"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) ->
+                Task.FromResult(result with { Outcome = AttemptOutcome.ResponseEmitted(nil) }))
+        Assert.IsType[RunResult.Completed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        let published = events.Read(nil, 100).Where(item -> item.Type == "assistant.message").Select(item -> item.Snapshot().Data).ToArray()
+        Assert.Equal(2, published.Length)
+        Assert.Equal("before ****** after", string.Concat(published.Select(data -> data.GetProperty("content").GetString())))
+        Assert.Equal("******", string.Concat(published.Select(data -> ProjectionField.Text(data, "reasoningText"))))
+        for data in published {
+            Assert.DoesNotContain(secretLeft, data.GetRawText())
+            Assert.DoesNotContain(secretRight, data.GetRawText())
+            Assert.False(data.TryGetProperty("reasoningBlocks", out _))
+            Assert.Single(data.GetProperty("toolRequests").EnumerateArray())
+        }
+        Assert.All(events.ReadConversation().ChatMessages, message -> Assert.Null(message.ReasoningBlocks))
     }
 
     private sealed class BufferedReader(buffered AnthropicStreamResult) : IProviderStreamReader {

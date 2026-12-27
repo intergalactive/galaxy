@@ -338,7 +338,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func PersistCompletionAsync(response ModelCompletionResult, context TurnAttemptContext,
                                               work TurnRunWork, writer SessionEventCore.RunWriter) Task {
-        for assistant in response.AssistantEvents {
+        for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
             let pending = writer.EmitAsync(assistant with { AgentId = work.AgentId })
             await pending.ConfigureAwait(false)
         }

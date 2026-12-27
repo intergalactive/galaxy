@@ -38,7 +38,12 @@ one terminal `content_filter` message, discarding tool calls, their metadata and
 replay envelopes. Otherwise use `length`, then `tool_calls` (requested or
 present), then `stop`. Publish signed reasoning on its original chunk, with its
 own content and calls intact for history replay. The final chunk reports the
-merged finish reason. Usage belongs to the response, not to individual choices.
+merged finish reason. Redact joined visible text and reasoning before any chunk
+is published, and discard replay payloads if those channels need rewriting.
+Sibling tool calls in one turn share a phase. For manual thinking follow-ups,
+omit plain siblings of a signed tool chunk from the Anthropic wire history when
+tool results follow; the durable history keeps them and the signed chunk
+remains byte-for-byte intact. Usage belongs to the response, not individual choices.
 See [#556](https://github.com/intergalactive/galaxy/issues/556). Live Anthropic
 returns a single choice. Indexed stream reduction, format-1 recording, retry
 and error classification, and per-call usage events remain separate changes.

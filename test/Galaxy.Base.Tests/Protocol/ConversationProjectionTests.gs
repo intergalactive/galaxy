@@ -65,7 +65,9 @@ public class ConversationProjectionTests {
         let content = ConversationAttachments.Compose(ImmutableDictionary[string, JsonElement].Empty,
             JsonElement.Parse(buffer.GetBuffer().AsSpan(0, int32(buffer.Length))), "read", false)
         let parts = Assert.IsType[PartsContent](content).Value
-        Assert.Equal[ContentPart]([]ContentPart{TextPart("read"), TextPart("Document")}, parts)
+        Assert.Equal(2, parts.Count)
+        Assert.Equal("read", Assert.IsType[TextPart](parts[0]).Text)
+        Assert.Equal("Document", Assert.IsType[TextPart](parts[1]).Text)
     }
 
     @Theory
@@ -1651,12 +1653,16 @@ public class ConversationProjectionTests {
             "{\"type\":\"file\",\"path\":\"Doc.pdf\",\"assetId\":\"pdf\",\"displayName\":\"Summary\"}," +
             "{\"type\":\"file\",\"path\":\"Other.pdf\",\"assetId\":\"pdf\"}," +
             "{\"type\":\"blob\",\"mimeType\":\"application/pdf\",\"assetId\":\"pdf\",\"displayName\":\" \"}]}")
-        let parts = Assert.IsType[PartsContent](Assert.Single(state.ChatMessages).Content).Value
         let url = "data:application/pdf;base64,YQ=="
-        Assert.Equal[ContentPart]([]ContentPart{TextPart("read"),
-            TextPart("Document file \"Summary\" at path \"Doc.pdf\""), FilePart("Doc.pdf", url),
-            TextPart("Document at path \"Other.pdf\""), FilePart("Other.pdf", url),
-            TextPart("attached-3.pdf"), FilePart("attached-3.pdf", url)}, parts)
+        let expected = "[{\"type\":\"text\",\"text\":\"read\"}," +
+            "{\"type\":\"text\",\"text\":\"Document file \\\"Summary\\\" at path \\\"Doc.pdf\\\"\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"Doc.pdf\",\"file_data\":\"$url\"}}," +
+            "{\"type\":\"text\",\"text\":\"Document at path \\\"Other.pdf\\\"\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"Other.pdf\",\"file_data\":\"$url\"}}," +
+            "{\"type\":\"text\",\"text\":\"attached-3.pdf\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"attached-3.pdf\",\"file_data\":\"$url\"}}]"
+        let content = JsonElement.Parse(CanonicalText(Assert.Single(state.ChatMessages))).GetProperty("content")
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), content), content.GetRawText())
     }
 
     @Fact

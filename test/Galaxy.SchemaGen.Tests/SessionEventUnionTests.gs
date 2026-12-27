@@ -929,11 +929,14 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(12, branches.Count)
+        Assert.Equal(18, branches.Count)
 
-        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified"} {
+        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified",
+                           "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",
+                           "assistant.tool_call_delta", "assistant.streaming_delta", "session.tools_updated"} {
             let branch = branches[tag]
-            Assert.Equal(if tag == "pending_messages.modified" { "experimental" } else { "stable" },
+            Assert.Equal(if tag is ("pending_messages.modified" or "assistant.tool_call_delta" or
+                "assistant.streaming_delta" or "session.tools_updated") { "experimental" } else { "stable" },
                 branch.GetProperty("stability").GetString())
             Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
             Assert.Equal(JsonValueKind.True, branch.GetProperty("properties").GetProperty("ephemeral").GetProperty("const").ValueKind)

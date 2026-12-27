@@ -116,6 +116,121 @@ public class AnthropicStreamTests {
         Assert.Equal("text", switched.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("type").GetString())
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SplitSignedResponseReplaysAsOneAssistantBeforeToolResult(plainPrefix bool) Task {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let signed = "{\"type\":\"thinking\",\"thinking\":\"first thought\",\"signature\":\"first sig\"}"
+        let second = "{\"type\":\"thinking\",\"thinking\":\"second thought\",\"signature\":\"second sig\"}"
+        let before = "{\"type\":\"text\",\"text\":\"before the tool\"}"
+        let blocks = if plainPrefix { []string{"{\"type\":\"text\",\"text\":\"prefix \"}",
+            "{\"type\":\"text\",\"text\":\"suffix  \"}", signed, before, second} }
+            else { []string{signed, before, second} }
+        for i in 0 ... blocks.Length {
+            let _ = Event(reducer, "content_block_start", "{\"index\":$i,\"content_block\":${blocks[i]}}")
+            let _ = Event(reducer, "content_block_stop", "{\"index\":$i}")
+        }
+        AddToolBlock(reducer, blocks.Length, "read-id", ",\"name\":\"read\"", "{}", true)
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"tool_use\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let response = reducer.Finish()
+        let key = RegistryKey.Issue("split-anthropic")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let events = AnthropicResponse.AssistantEvents(response, response, "0", nil, "same-provider-call")
+        Assert.Equal(if plainPrefix { 3 } else { 2 }, events.Count)
+        let records = List[RecordedSessionEvent]()
+        for emission in events { records.Add(await core.EmitAsync(key.Id, emission, CancellationToken.None)) }
+        records.Add(await core.EmitAsync(key.Id, EventEmission("tool.execution_complete", JsonElement.Parse(
+            "{\"toolCallId\":\"read-id\",\"success\":true,\"result\":{\"content\":\"ok\"}}")), CancellationToken.None))
+        let history = Replay(records.ToArray())
+        let canonical = JsonElement.Parse("{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024},\"messages\":" +
+            Chat(history).GetRawText() + "}")
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let options = ProviderWireOptions(4096.0, nil, caps, AnthropicGeneration: true, AnthropicCacheControl: false)
+        let validation = AnthropicRequest.PrepareHistoryValidation(canonical, options)
+        Assert.NotNull(validation)
+        let wire = AnthropicRequest.Convert(canonical, options)
+        let turns = wire.GetProperty("messages")
+        Assert.Equal(2, turns.GetArrayLength())
+        Assert.True(JsonElement.DeepEquals(response.WireResponse.GetProperty("content"), turns[0].GetProperty("content")))
+        Assert.Equal("read-id", turns[1].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
+    }
+
+    @Fact
+    public async func OfferedStructuredToolRejectsStringParameterAndReplaysDiagnostic() Task {
+        let reducer = AnthropicStreamReducer("stream", offeredTools: JsonElement.Parse(
+            "[{\"name\":\"read\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"filter\":{\"type\":\"object\"}}}}]"))
+        let _ = Start(reducer)
+        AddToolBlock(reducer, 0, "read-id", ",\"name\":\"read\"", "{\"filter\":\"{}\"}", true)
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"tool_use\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let result = reducer.Finish()
+        Assert.Empty(result.RunnableTools)
+        let diagnostic = Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value
+        Assert.Contains("filter", diagnostic)
+        let key = RegistryKey.Issue("structured-tool")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let recorded = await core.EmitAsync(key.Id, AnthropicResponse.AssistantEvent(result, "assistant", nil, nil), CancellationToken.None)
+        Assert.Equal(diagnostic, Assert.Single(Replay([]RecordedSessionEvent{recorded}).ChatMessages[0].ToolCalls!!).PrecomputedFailure)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PublicDeltasRedactFragmentedSecretsAndPreserveProgressChannel(display bool) Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let secret = filter.Register("registered-fragment-value")
+        using let core = SessionEventCore(RegistryKey.Issue("stream-redaction"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: filter)
+        using let writer = core.AdmitRun()!!
+        let streaming = AttemptStreaming(writer, RunStreamProgress(), nil, nil)
+        let records = List[RecordedSessionEvent]()
+        using let listener = core.Listen(records.Add)
+        let policy = AnthropicThinkingPolicy(AdaptiveThinking.Unsupported, false, display, nil, false, false)
+        let reducer = AnthropicStreamReducer("stream", policy)
+        let chunks = List[StreamingChunk]()
+        chunks.AddRange(Start(reducer))
+        chunks.AddRange(Event(reducer, "content_block_start",
+            "{\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"registered-fragment-\",\"signature\":\"sig\"}}"))
+        chunks.AddRange(Event(reducer, "content_block_delta",
+            "{\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"value\"}}"))
+        chunks.AddRange(Event(reducer, "content_block_stop", "{\"index\":0}"))
+        chunks.AddRange(Event(reducer, "content_block_start",
+            "{\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"registered-fragment-\"}}"))
+        chunks.AddRange(Event(reducer, "content_block_delta",
+            "{\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"value\"}}"))
+        chunks.AddRange(Event(reducer, "content_block_stop", "{\"index\":1}"))
+        chunks.AddRange(Event(reducer, "content_block_start",
+            "{\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"read-id\",\"name\":\"read\",\"input\":{}}}"))
+        chunks.AddRange(Event(reducer, "content_block_delta",
+            "{\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"token\\\":\\\"registered-fragment-\"}}"))
+        chunks.AddRange(Event(reducer, "content_block_delta",
+            "{\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"value\\\"}\"}}"))
+        for chunk in chunks { await streaming.PublishAsync(chunk) }
+        await streaming.CompleteAsync()
+        let text = System.Text.StringBuilder()
+        let reasoning = System.Text.StringBuilder()
+        let tool = System.Text.StringBuilder()
+        for record in records {
+            let data = record.Snapshot().Data
+            Assert.DoesNotContain("registered-fragment-", data.GetRawText())
+            switch record.Type {
+                case "assistant.message_delta": { let _ = text.Append(data.GetProperty("deltaContent").GetString()) }
+                case "assistant.reasoning_delta": { let _ = reasoning.Append(data.GetProperty("deltaContent").GetString()) }
+                case "assistant.tool_call_delta": { let _ = tool.Append(data.GetProperty("inputDelta").GetString()) }
+            }
+        }
+        let marker = RedactionFilter.Marker
+        Assert.Equal(if display { marker + "\n\n" + marker } else { marker }, text.ToString())
+        Assert.Equal(if display { "" } else { marker }, reasoning.ToString())
+        Assert.Equal("{\"token\":\"$marker\"}", tool.ToString())
+    }
+
     @Fact
     public func AppendsCitationsWithoutExtraChunks() {
         let (chunks, result) = Read("citations")

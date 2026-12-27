@@ -296,6 +296,17 @@ public class AnthropicRequestTests {
     }
 
     @Fact
+    public func ExplicitLongCacheSetsOneTtlForAutomaticAndExplicitBreakpoints() {
+        let body = Convert("{\"role\":\"system\",\"content\":\"prefix\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\",\"cache_control\":{\"type\":\"ephemeral\"}}," +
+            "{\"type\":\"text\",\"text\":\"latest\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}", cache: true)
+        Assert.Equal("1h", body.GetProperty("system")[0].GetProperty("cache_control").GetProperty("ttl").GetString())
+        for block in body.GetProperty("messages")[0].GetProperty("content").EnumerateArray() {
+            Assert.Equal("1h", block.GetProperty("cache_control").GetProperty("ttl").GetString())
+        }
+    }
+
+    @Fact
     public func DroppedUserDoesNotAuthorizeAnInlineInstruction() {
         let body = Convert("{\"role\":\"system\",\"content\":\"first\"}," +
             "{\"role\":\"user\",\"content\":\"prompt\"},{\"role\":\"developer\",\"content\":\"second\"}," +

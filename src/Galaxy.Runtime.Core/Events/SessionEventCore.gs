@@ -233,6 +233,13 @@ internal class SessionEventCore : IDisposable {
             return core.EmitAdmittedAsync(emission, CancellationToken.None, nil)
         }
 
+        internal func EmitCompletionAsync(emission EventEmission, token CancellationToken) Task[RecordedSessionEvent?] {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            return core.EmitAdmittedAsync(emission, token, nil)
+        }
+
+        internal prop Redaction RedactionFilter? -> core.redaction
+
         internal func PrepareAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] ->
             core.RedactAssistantChunks(chunks)
 

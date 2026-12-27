@@ -204,9 +204,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let turnStarted = clock.GetTimestamp()
         var slowFailures = 0U
         for {
-            let canReissueEmpty = current.Continuation.RetryBudgetRemaining &&
-                budget.TryRetry(current.Config, 1.0, processorRecovery: false) != nil
-            let pending = AttemptAsync(work, current with { EmptyRetryAvailable = canReissueEmpty }, cancellation, writer)
+            let pending = AttemptAsync(work, current, cancellation, writer)
             let attempt = await pending.ConfigureAwait(false)
             current = current with { Continuation = attempt.Result.Continuation }
             var outcome = ApplyAbort(current, cancellation, attempt.Result.Outcome)
@@ -340,9 +338,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             else { ApplyAbort(context, cancellation, attempt.Result.Outcome) }
         let failure = FailureEvent(work, outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
-        if let response = attempt.Result.Response {
-            let pending = PersistCompletionAsync(response, current, work, writer)
-            await pending.ConfigureAwait(false)
+        let mainToken = cancellation.MainToken
+        if !mainToken.IsCancellationRequested && attempt.Result.Response is ModelCompletionResult response {
+            try {
+                let pending = PersistCompletionAsync(response, current, work, writer, mainToken)
+                await pending.ConfigureAwait(false)
+            } catch (OperationCanceledException) when (mainToken.IsCancellationRequested) {
+                // The handoff below observes the same cancellation.
+            }
         }
         if work.FinishAttempt != nil { BeforeFinishAttemptForTest?.Invoke(attempt.Result.Outcome) }
         let interrupted = attempt.Result.Outcome is AttemptOutcome.SteeringInterrupted
@@ -363,15 +366,15 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func PersistCompletionAsync(response ModelCompletionResult, context TurnAttemptContext,
-                                              work TurnRunWork, writer SessionEventCore.RunWriter) Task {
+                                              work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
         var index = 0
         for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
-            let pending = writer.EmitAsync(assistant with { AgentId = work.AgentId })
+            let pending = writer.EmitCompletionAsync(assistant with { AgentId = work.AgentId }, token)
             await pending.ConfigureAwait(false)
             if let reasoning = EventEmissionFields.Text(assistant.Data, "reasoningText") {
                 if reasoning != "" {
                     let emission = AttemptStreaming.ReasoningEvent(assistant.Data, reasoning, context.Streaming?.ReasoningId(index))
-                    await writer.EmitAsync(emission with { AgentId = work.AgentId }).ConfigureAwait(false)
+                    await writer.EmitCompletionAsync(emission with { AgentId = work.AgentId }, token).ConfigureAwait(false)
                 }
             }
             index++
@@ -380,7 +383,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value)
             let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
                 .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
-            await EmitAsync(writer, result, work.AgentId).ConfigureAwait(false)
+            await writer.EmitCompletionAsync(EventEmission(result.EventType, result.BuildRawData(), AgentId: work.AgentId), token).ConfigureAwait(false)
         }
     }
 

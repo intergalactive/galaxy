@@ -9,7 +9,7 @@ import System.Text
 import System.Text.Json
 
 internal sealed class AnthropicStreamReducer(streamingId string, thinking AnthropicThinkingPolicy? = nil,
-                                            redaction RedactionFilter? = nil) {
+                                            redaction RedactionFilter? = nil, offeredTools JsonElement = default(JsonElement)) {
     private let chunks StreamingChunkBuilder = StreamingChunkBuilder(streamingId)
     private let blocks List[AnthropicStreamBlock] = List[AnthropicStreamBlock]()
     private let indexed Dictionary[int32, AnthropicStreamBlock] = Dictionary[int32, AnthropicStreamBlock]()
@@ -217,7 +217,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 tool with { Input = FunctionInput("invalid_tool_call", "{}"),
                     PrecomputedFailure = ToolArguments.MissingNameFailure(original), MissingName = true }
             } else { tool with { Input = FunctionInput(tool.Input.Name, raw) } }
-            let checked = ToolArguments.Check(call, ClientKind.Anthropic)
+            let checked = ToolArguments.CheckOffered(ToolArguments.Check(call, ClientKind.Anthropic), offeredTools)
             if let error = checked.ArgumentError {
                 let detail = RedactDiagnostic(error)
                 let arguments = RedactDiagnostic(raw)
@@ -261,9 +261,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
         if text == "" { return chunks.Build(tokenEvent) }
         let separator = if let previous = previousProgress { previous != progress } else { false }
         previousProgress = progress
-        return chunks.Build(tokenEvent, content: if separator { "\n\n" + text } else { text }) with {
-            DisplayReasoning = progress, SyntheticSeparator = separator
-        }
+        return chunks.Build(tokenEvent, content: if separator { "\n\n" + text } else { text })
     }
 
     private func MergeUsage(update JsonElement?, initial bool) {

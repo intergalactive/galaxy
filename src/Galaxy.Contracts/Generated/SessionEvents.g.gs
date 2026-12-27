@@ -5167,29 +5167,15 @@ public partial class AssistantMessageData {
 }
 
 public partial class AssistantMessageDeltaData {
-    private var _v_MessageId string
-    internal var _hasMessageId bool
     @JsonPropertyName("messageId")
     @JsonPropertyOrder(0)
-    public prop MessageId string {
-        get -> _v_MessageId
-        set {
-            _v_MessageId = value
-            _hasMessageId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MessageId string?
 
-    private var _v_DeltaContent string
-    internal var _hasDeltaContent bool
     @JsonPropertyName("deltaContent")
     @JsonPropertyOrder(1)
-    public prop DeltaContent string {
-        get -> _v_DeltaContent
-        set {
-            _v_DeltaContent = value
-            _hasDeltaContent = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DeltaContent string?
 
     @JsonPropertyName("parentToolCallId")
     @JsonPropertyOrder(2)
@@ -5197,26 +5183,17 @@ public partial class AssistantMessageDeltaData {
     public prop ParentToolCallId string?
 
     public init() {
-        _v_MessageId = ""
-        _hasMessageId = false
-        _v_DeltaContent = ""
-        _hasDeltaContent = false
+        MessageId = nil
+        DeltaContent = nil
         ParentToolCallId = nil
     }
 }
 
 public partial class AssistantMessageStartData {
-    private var _v_MessageId string
-    internal var _hasMessageId bool
     @JsonPropertyName("messageId")
     @JsonPropertyOrder(0)
-    public prop MessageId string {
-        get -> _v_MessageId
-        set {
-            _v_MessageId = value
-            _hasMessageId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MessageId string?
 
     @JsonPropertyName("phase")
     @JsonPropertyOrder(1)
@@ -5224,36 +5201,21 @@ public partial class AssistantMessageStartData {
     public prop Phase string?
 
     public init() {
-        _v_MessageId = ""
-        _hasMessageId = false
+        MessageId = nil
         Phase = nil
     }
 }
 
 public partial class AssistantReasoningData {
-    private var _v_ReasoningId string
-    internal var _hasReasoningId bool
     @JsonPropertyName("reasoningId")
     @JsonPropertyOrder(0)
-    public prop ReasoningId string {
-        get -> _v_ReasoningId
-        set {
-            _v_ReasoningId = value
-            _hasReasoningId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningId string?
 
-    private var _v_Content string
-    internal var _hasContent bool
     @JsonPropertyName("content")
     @JsonPropertyOrder(1)
-    public prop Content string {
-        get -> _v_Content
-        set {
-            _v_Content = value
-            _hasContent = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Content string?
 
     @JsonPropertyName("turnId")
     @JsonPropertyOrder(2)
@@ -5271,10 +5233,8 @@ public partial class AssistantReasoningData {
     public prop Model string?
 
     public init() {
-        _v_ReasoningId = ""
-        _hasReasoningId = false
-        _v_Content = ""
-        _hasContent = false
+        ReasoningId = nil
+        Content = nil
         TurnId = nil
         ApiCallId = nil
         Model = nil
@@ -5282,69 +5242,38 @@ public partial class AssistantReasoningData {
 }
 
 public partial class AssistantReasoningDeltaData {
-    private var _v_ReasoningId string
-    internal var _hasReasoningId bool
     @JsonPropertyName("reasoningId")
     @JsonPropertyOrder(0)
-    public prop ReasoningId string {
-        get -> _v_ReasoningId
-        set {
-            _v_ReasoningId = value
-            _hasReasoningId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningId string?
 
-    private var _v_DeltaContent string
-    internal var _hasDeltaContent bool
     @JsonPropertyName("deltaContent")
     @JsonPropertyOrder(1)
-    public prop DeltaContent string {
-        get -> _v_DeltaContent
-        set {
-            _v_DeltaContent = value
-            _hasDeltaContent = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DeltaContent string?
 
     public init() {
-        _v_ReasoningId = ""
-        _hasReasoningId = false
-        _v_DeltaContent = ""
-        _hasDeltaContent = false
+        ReasoningId = nil
+        DeltaContent = nil
     }
 }
 
 public partial class AssistantStreamingDeltaData {
-    private var _v_TotalResponseSizeBytes int64
-    internal var _hasTotalResponseSizeBytes bool
     @JsonPropertyName("totalResponseSizeBytes")
     @JsonPropertyOrder(0)
-    public prop TotalResponseSizeBytes int64 {
-        get -> _v_TotalResponseSizeBytes
-        set {
-            _v_TotalResponseSizeBytes = value
-            _hasTotalResponseSizeBytes = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TotalResponseSizeBytes int64?
 
     public init() {
-        _v_TotalResponseSizeBytes = default(int64)
-        _hasTotalResponseSizeBytes = false
+        TotalResponseSizeBytes = nil
     }
 }
 
 public partial class AssistantToolCallDeltaData {
-    private var _v_ToolCallId string
-    internal var _hasToolCallId bool
     @JsonPropertyName("toolCallId")
     @JsonPropertyOrder(0)
-    public prop ToolCallId string {
-        get -> _v_ToolCallId
-        set {
-            _v_ToolCallId = value
-            _hasToolCallId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallId string?
 
     @JsonPropertyName("toolName")
     @JsonPropertyOrder(1)
@@ -5356,25 +5285,16 @@ public partial class AssistantToolCallDeltaData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ToolType string?
 
-    private var _v_InputDelta string
-    internal var _hasInputDelta bool
     @JsonPropertyName("inputDelta")
     @JsonPropertyOrder(3)
-    public prop InputDelta string {
-        get -> _v_InputDelta
-        set {
-            _v_InputDelta = value
-            _hasInputDelta = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InputDelta string?
 
     public init() {
-        _v_ToolCallId = ""
-        _hasToolCallId = false
+        ToolCallId = nil
         ToolName = nil
         ToolType = nil
-        _v_InputDelta = ""
-        _hasInputDelta = false
+        InputDelta = nil
     }
 }
 

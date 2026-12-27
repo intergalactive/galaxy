@@ -10,6 +10,7 @@ import System.Text
 public class StreamingRedactor : IDisposable {
     private let filter RedactionFilter
     private let writer TextWriter
+    private let registeredOnly bool
     private let pending StringBuilder = StringBuilder()
     private let pass RedactionPass = RedactionPass()
     private let hits List[RegisteredMatch] = List[RegisteredMatch]()
@@ -25,9 +26,10 @@ public class StreamingRedactor : IDisposable {
     internal prop ClientCursorCount int32 -> scan.CursorCount
     internal prop ContinuationCount int32 -> pass.ContinuationCount
 
-    internal init(filter RedactionFilter, writer TextWriter) {
+    internal init(filter RedactionFilter, writer TextWriter, registeredOnly bool = false) {
         this.filter = filter
         this.writer = writer
+        this.registeredOnly = registeredOnly
     }
 
     public func Write(chunk string) {
@@ -52,6 +54,10 @@ public class StreamingRedactor : IDisposable {
             }
             scan.SaveAnchors(snapshot.Client)
         }
+        if registeredOnly {
+            let available = pending.Length - scan.Tail(accepted)
+            if available > 0 { Drain(available) }
+        }
     }
 
     private func Scan(chunk string, offset int32, count int32, matcher ClientMatcher) {
@@ -62,7 +68,7 @@ public class StreamingRedactor : IDisposable {
     }
 
     private func Drain(count int32) {
-        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding)
+        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding, scanTokens: !registeredOnly)
         if pass.Cut > 0 {
             preceding = pending[pass.Cut - 1]
         }

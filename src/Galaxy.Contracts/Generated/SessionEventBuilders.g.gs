@@ -97,18 +97,6 @@ public partial class AssistantMessageDeltaData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
-        if !_hasMessageId {
-            return "Missing required field '" + path + "." + "messageId" + "'."
-        }
-        if MessageId == nil {
-            return "Missing required field '" + path + "." + "messageId" + "'."
-        }
-        if !_hasDeltaContent {
-            return "Missing required field '" + path + "." + "deltaContent" + "'."
-        }
-        if DeltaContent == nil {
-            return "Missing required field '" + path + "." + "deltaContent" + "'."
-        }
         return nil
     }
 }
@@ -117,12 +105,6 @@ public partial class AssistantMessageStartData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
-        if !_hasMessageId {
-            return "Missing required field '" + path + "." + "messageId" + "'."
-        }
-        if MessageId == nil {
-            return "Missing required field '" + path + "." + "messageId" + "'."
-        }
         return nil
     }
 }
@@ -131,18 +113,6 @@ public partial class AssistantReasoningData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
-        if !_hasReasoningId {
-            return "Missing required field '" + path + "." + "reasoningId" + "'."
-        }
-        if ReasoningId == nil {
-            return "Missing required field '" + path + "." + "reasoningId" + "'."
-        }
-        if !_hasContent {
-            return "Missing required field '" + path + "." + "content" + "'."
-        }
-        if Content == nil {
-            return "Missing required field '" + path + "." + "content" + "'."
-        }
         return nil
     }
 }
@@ -151,18 +121,6 @@ public partial class AssistantReasoningDeltaData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
-        if !_hasReasoningId {
-            return "Missing required field '" + path + "." + "reasoningId" + "'."
-        }
-        if ReasoningId == nil {
-            return "Missing required field '" + path + "." + "reasoningId" + "'."
-        }
-        if !_hasDeltaContent {
-            return "Missing required field '" + path + "." + "deltaContent" + "'."
-        }
-        if DeltaContent == nil {
-            return "Missing required field '" + path + "." + "deltaContent" + "'."
-        }
         return nil
     }
 }
@@ -171,9 +129,6 @@ public partial class AssistantStreamingDeltaData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
-        if !_hasTotalResponseSizeBytes {
-            return "Missing required field '" + path + "." + "totalResponseSizeBytes" + "'."
-        }
         return nil
     }
 }
@@ -182,18 +137,6 @@ public partial class AssistantToolCallDeltaData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
-        if !_hasToolCallId {
-            return "Missing required field '" + path + "." + "toolCallId" + "'."
-        }
-        if ToolCallId == nil {
-            return "Missing required field '" + path + "." + "toolCallId" + "'."
-        }
-        if !_hasInputDelta {
-            return "Missing required field '" + path + "." + "inputDelta" + "'."
-        }
-        if InputDelta == nil {
-            return "Missing required field '" + path + "." + "inputDelta" + "'."
-        }
         return nil
     }
 }
@@ -5501,28 +5444,17 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
 }
 
 public partial class AssistantMessageDeltaEventBuilder : SessionEventBuilder {
-    private var hasMessageId bool = false
-    private var hasDeltaContent bool = false
     private let data AssistantMessageDeltaData = AssistantMessageDeltaData()
 
     public init() : base("assistant.message_delta", true) { }
 
-    public init($messageId string, $deltaContent string) : base("assistant.message_delta", true) {
-        let _ = WithMessageId($messageId)
-        let _ = WithDeltaContent($deltaContent)
-    }
-
-    public func WithMessageId(value string) AssistantMessageDeltaEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithMessageId(value string?) AssistantMessageDeltaEventBuilder {
         data.MessageId = value
-        hasMessageId = true
         return this
     }
 
-    public func WithDeltaContent(value string) AssistantMessageDeltaEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithDeltaContent(value string?) AssistantMessageDeltaEventBuilder {
         data.DeltaContent = value
-        hasDeltaContent = true
         return this
     }
 
@@ -5532,12 +5464,6 @@ public partial class AssistantMessageDeltaEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() AssistantMessageDeltaData {
-        if !hasMessageId {
-            throw InvalidOperationException("Missing required field '" + "messageId" + "' on event '" + "assistant.message_delta" + "'.")
-        }
-        if !hasDeltaContent {
-            throw InvalidOperationException("Missing required field '" + "deltaContent" + "' on event '" + "assistant.message_delta" + "'.")
-        }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message_delta" + "': " + missing)
         }
@@ -5572,19 +5498,12 @@ public partial class AssistantMessageDeltaEventBuilder : SessionEventBuilder {
 }
 
 public partial class AssistantMessageStartEventBuilder : SessionEventBuilder {
-    private var hasMessageId bool = false
     private let data AssistantMessageStartData = AssistantMessageStartData()
 
     public init() : base("assistant.message_start", true) { }
 
-    public init($messageId string) : base("assistant.message_start", true) {
-        let _ = WithMessageId($messageId)
-    }
-
-    public func WithMessageId(value string) AssistantMessageStartEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithMessageId(value string?) AssistantMessageStartEventBuilder {
         data.MessageId = value
-        hasMessageId = true
         return this
     }
 
@@ -5594,9 +5513,6 @@ public partial class AssistantMessageStartEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() AssistantMessageStartData {
-        if !hasMessageId {
-            throw InvalidOperationException("Missing required field '" + "messageId" + "' on event '" + "assistant.message_start" + "'.")
-        }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message_start" + "': " + missing)
         }
@@ -5631,28 +5547,17 @@ public partial class AssistantMessageStartEventBuilder : SessionEventBuilder {
 }
 
 public partial class AssistantReasoningEventBuilder : SessionEventBuilder {
-    private var hasReasoningId bool = false
-    private var hasContent bool = false
     private let data AssistantReasoningData = AssistantReasoningData()
 
     public init() : base("assistant.reasoning", false) { }
 
-    public init($reasoningId string, $content string) : base("assistant.reasoning", false) {
-        let _ = WithReasoningId($reasoningId)
-        let _ = WithContent($content)
-    }
-
-    public func WithReasoningId(value string) AssistantReasoningEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithReasoningId(value string?) AssistantReasoningEventBuilder {
         data.ReasoningId = value
-        hasReasoningId = true
         return this
     }
 
-    public func WithContent(value string) AssistantReasoningEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithContent(value string?) AssistantReasoningEventBuilder {
         data.Content = value
-        hasContent = true
         return this
     }
 
@@ -5672,12 +5577,6 @@ public partial class AssistantReasoningEventBuilder : SessionEventBuilder {
     }
 
     public func BuildData() AssistantReasoningData {
-        if !hasReasoningId {
-            throw InvalidOperationException("Missing required field '" + "reasoningId" + "' on event '" + "assistant.reasoning" + "'.")
-        }
-        if !hasContent {
-            throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "assistant.reasoning" + "'.")
-        }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning" + "': " + missing)
         }
@@ -5709,38 +5608,21 @@ public partial class AssistantReasoningEventBuilder : SessionEventBuilder {
 }
 
 public partial class AssistantReasoningDeltaEventBuilder : SessionEventBuilder {
-    private var hasReasoningId bool = false
-    private var hasDeltaContent bool = false
     private let data AssistantReasoningDeltaData = AssistantReasoningDeltaData()
 
     public init() : base("assistant.reasoning_delta", true) { }
 
-    public init($reasoningId string, $deltaContent string) : base("assistant.reasoning_delta", true) {
-        let _ = WithReasoningId($reasoningId)
-        let _ = WithDeltaContent($deltaContent)
-    }
-
-    public func WithReasoningId(value string) AssistantReasoningDeltaEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithReasoningId(value string?) AssistantReasoningDeltaEventBuilder {
         data.ReasoningId = value
-        hasReasoningId = true
         return this
     }
 
-    public func WithDeltaContent(value string) AssistantReasoningDeltaEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithDeltaContent(value string?) AssistantReasoningDeltaEventBuilder {
         data.DeltaContent = value
-        hasDeltaContent = true
         return this
     }
 
     public func BuildData() AssistantReasoningDeltaData {
-        if !hasReasoningId {
-            throw InvalidOperationException("Missing required field '" + "reasoningId" + "' on event '" + "assistant.reasoning_delta" + "'.")
-        }
-        if !hasDeltaContent {
-            throw InvalidOperationException("Missing required field '" + "deltaContent" + "' on event '" + "assistant.reasoning_delta" + "'.")
-        }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning_delta" + "': " + missing)
         }
@@ -5775,25 +5657,16 @@ public partial class AssistantReasoningDeltaEventBuilder : SessionEventBuilder {
 }
 
 public partial class AssistantStreamingDeltaEventBuilder : SessionEventBuilder {
-    private var hasTotalResponseSizeBytes bool = false
     private let data AssistantStreamingDeltaData = AssistantStreamingDeltaData()
 
     public init() : base("assistant.streaming_delta", true) { }
 
-    public init($totalResponseSizeBytes int64) : base("assistant.streaming_delta", true) {
-        let _ = WithTotalResponseSizeBytes($totalResponseSizeBytes)
-    }
-
-    public func WithTotalResponseSizeBytes(value int64) AssistantStreamingDeltaEventBuilder {
+    public func WithTotalResponseSizeBytes(value int64?) AssistantStreamingDeltaEventBuilder {
         data.TotalResponseSizeBytes = value
-        hasTotalResponseSizeBytes = true
         return this
     }
 
     public func BuildData() AssistantStreamingDeltaData {
-        if !hasTotalResponseSizeBytes {
-            throw InvalidOperationException("Missing required field '" + "totalResponseSizeBytes" + "' on event '" + "assistant.streaming_delta" + "'.")
-        }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.streaming_delta" + "': " + missing)
         }
@@ -5828,21 +5701,12 @@ public partial class AssistantStreamingDeltaEventBuilder : SessionEventBuilder {
 }
 
 public partial class AssistantToolCallDeltaEventBuilder : SessionEventBuilder {
-    private var hasToolCallId bool = false
-    private var hasInputDelta bool = false
     private let data AssistantToolCallDeltaData = AssistantToolCallDeltaData()
 
     public init() : base("assistant.tool_call_delta", true) { }
 
-    public init($toolCallId string, $inputDelta string) : base("assistant.tool_call_delta", true) {
-        let _ = WithToolCallId($toolCallId)
-        let _ = WithInputDelta($inputDelta)
-    }
-
-    public func WithToolCallId(value string) AssistantToolCallDeltaEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithToolCallId(value string?) AssistantToolCallDeltaEventBuilder {
         data.ToolCallId = value
-        hasToolCallId = true
         return this
     }
 
@@ -5856,20 +5720,12 @@ public partial class AssistantToolCallDeltaEventBuilder : SessionEventBuilder {
         return this
     }
 
-    public func WithInputDelta(value string) AssistantToolCallDeltaEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithInputDelta(value string?) AssistantToolCallDeltaEventBuilder {
         data.InputDelta = value
-        hasInputDelta = true
         return this
     }
 
     public func BuildData() AssistantToolCallDeltaData {
-        if !hasToolCallId {
-            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "assistant.tool_call_delta" + "'.")
-        }
-        if !hasInputDelta {
-            throw InvalidOperationException("Missing required field '" + "inputDelta" + "' on event '" + "assistant.tool_call_delta" + "'.")
-        }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.tool_call_delta" + "': " + missing)
         }

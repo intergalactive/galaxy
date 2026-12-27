@@ -23,8 +23,7 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        DispatchState ModelDispatchState? = nil, Reasoning ProviderReasoningOptions? = nil,
                                        Origin ModelCallOrigin? = nil, UserInitiated bool = true,
                                        UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil,
-                                       StreamProgress RunStreamProgress? = nil, Streaming AttemptStreaming? = nil,
-                                       EmptyRetryAvailable bool = false) {
+                                       StreamProgress RunStreamProgress? = nil, Streaming AttemptStreaming? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -131,6 +130,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let pending = SendAsync(turn, attempt, count, context, observation, token)
             let received = await pending.ConfigureAwait(false)
             result = received
+            if received.Response != nil && context.Streaming is AttemptStreaming streaming {
+                await streaming.CompleteAsync().ConfigureAwait(false)
+            }
             return received
         } finally {
             if let writer = context.UsageWriter {
@@ -192,7 +194,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     private async func ReadAnthropicAsync(turn ProviderTurn, attempt ProviderAttempt, response ProviderHttpResponse,
                                          context TurnAttemptContext, observation ModelUsageObservation,
                                          token CancellationToken) Task[ModelAttemptResult] {
-        let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction)
+        let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction,
+            attempt.ProjectedTools)
         observation.Anthropic = reducer
         let chunks = AnthropicChunks(response, reducer)
         await ReadChunksAsync(chunks, observation, token).ConfigureAwait(false)
@@ -217,27 +220,17 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                     if string.IsNullOrEmpty(call.Id) { throw MissingToolCallIdException() }
                 }
             }
-            let state = context.Continuation
-            if context.EmptyRetryAvailable && state.ConsecutiveEmptyResponses < 3U &&
-                context.FlagSnapshot?.IsEnabled("STREAM_INTERRUPTION_RECOVERY") == true &&
-                CompletionPostProcessing.IsEmpty(choice) {
-                return ModelAttemptResult(AttemptOutcome.NonApiRetry(nil, 1.0, "empty_response", ""),
-                    state with { ConsecutiveEmptyResponses = state.ConsecutiveEmptyResponses + 1U },
-                    processed.Completion.ProviderReportedUsage)
-            }
+            let empty = CompletionPostProcessing.IsEmpty(choice)
             let ids = ImmutableArray.CreateBuilder[string]()
             for call in processed.RunnableTools { ids.Add(call.Id) }
             let toolsReady = ids.Count != 0 || processed.ToolFailures.Count != 0
-            let outcome AttemptOutcome = if toolsReady {
+            let outcome AttemptOutcome = if !empty && toolsReady {
                 AttemptOutcome.ToolCallsReady(nil, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
             } else { AttemptOutcome.ResponseEmitted(nil) }
             let events = AnthropicResponse.AssistantEvents(completion, processed, context.TurnId,
                 context.Origin?.InteractionId, callId, context.Streaming)
             let result = ModelCompletionResult(processed.Completion, events, processed.RunnableTools, processed.ToolFailures)
-            let next = if toolsReady {
-                state with { ConsecutiveEmptyResponses = 0U, ConsecutiveTokenExhaustions = 0U, ConsecutiveReasoningOnlyTurns = 0U }
-            } else if state.ConsecutiveEmptyResponses != 0U { state with { ConsecutiveEmptyResponses = 0U } } else { state }
-            return ModelAttemptResult(outcome, next, result.Completion.ProviderReportedUsage, Response: result)
+            return ModelAttemptResult(outcome, context.Continuation, result.Completion.ProviderReportedUsage, Response: result)
         }
     }
 

@@ -43,9 +43,7 @@ internal data class StreamingChunk(
     ChunkBoundary bool?,
     ServerToolProgress ServerToolProgress?,
     AdvisorStarted bool?,
-    AdvisorCompleted bool?,
-    DisplayReasoning bool = false,
-    SyntheticSeparator bool = false
+    AdvisorCompleted bool?
 )
 
 // Reducer-owned, one per stream. Whether the wire event counts as a token is

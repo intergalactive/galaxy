@@ -405,11 +405,20 @@ the upper tail with bounded test-project concurrency.
 ## Update (2026-12-27): Extend bounded test-project overlap to native runners
 
 Supersede the Linux ARM64-only scheduling rule. Run up to two MSBuild
-test projects on native runners with at least four effective logical CPUs;
-otherwise use one worker. Unix uses `nproc` or macOS `sysctl`; on Linux,
-including Alpine, any visible cgroup v2 `cpu.max` or v1 CFS quota below
-four CPUs keeps tests serial even if the affinity mask is larger. Windows
-uses .NET's process-visible logical CPU count.
+test projects on native Unix runners and `win-x64` with at least four
+effective logical CPUs; otherwise use one worker. Keep `win-arm64` serial:
+the [two-worker Windows ARM64 trial][win-arm64-embedded-timeout] timed out
+in an embedded-host startup test and failed the required gate.
+
+Unix uses `nproc` without OpenMP overrides or macOS `sysctl`. On Linux,
+including Alpine, map the process cgroup through its controller mount and
+use one worker if any visible ancestor's v2 `cpu.max` or v1 CFS quota is
+below four CPUs, even if the affinity mask is larger. Windows jobs run
+directly on a hosted VM, not in a Linux cgroup, and this workflow sets no
+fractional Windows Job Object CPU limit. On `win-x64`, .NET's process-visible
+logical CPU count measures that integer allocation. If Windows jobs gain a
+fractional cap, revisit this check: [.NET rounds detected limits up][dotnet-cpu-count]
+rather than applying Linux's floor.
 
 Keep the `--no-build` solution invocation, tier checks, per-project TRX,
 hang sequences, and failure propagation. The lifecycle event NativeAOT
@@ -429,6 +438,8 @@ restore serial scheduling on an affected platform if contention or
 flakiness offsets the benefit.
 
 [windows-two-workers]: https://github.com/intergalactive/galaxy/actions/runs/52125887064/job/161181341019
+[win-arm64-embedded-timeout]: https://github.com/intergalactive/galaxy/actions/runs/52137303614/job/161217893418
+[dotnet-cpu-count]: https://learn.microsoft.com/dotnet/api/system.environment.processorcount#remarks
 [win-x64-timeout-594]: https://github.com/intergalactive/galaxy/actions/runs/52110311666/job/161134531353
 [arm64-serial]: https://github.com/intergalactive/galaxy/actions/runs/52087445004/job/161058267431
 [arm64-serial-advisory]: https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281768

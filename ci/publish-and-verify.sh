@@ -99,7 +99,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
   phase test
   # shellcheck source=ci/test-worker-count.sh
   source "$(dirname "${BASH_SOURCE[0]}")/test-worker-count.sh"
-  test_workers="$(test_worker_count /sys/fs/cgroup /proc/self/cgroup)"
+  test_workers="$(test_worker_count /proc/self/mountinfo /proc/self/cgroup)"
   echo "==> Running dotnet test Galaxy.slnx (Release; ${test_workers} MSBuild test worker(s))"
   test_filter=()
   case "${CI_CLEAN_BUILD_TIER:-full}" in

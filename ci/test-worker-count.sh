@@ -27,29 +27,51 @@ four_cpus_in_quota() {
     (( $1 / $2 >= 4 ))
 }
 
+mounted_cpu_quota_allows_two_workers() {
+  local mountinfo=$1 group=$2 version=$3 line root mount relative found=false
+  local -a mount_fields fs_fields
+  while IFS= read -r line; do
+    [[ "$line" == *" - "* ]] || continue
+    read -r -a fs_fields <<< "${line#* - }"
+    case "$version:${fs_fields[0]}" in
+      2:cgroup2) ;;
+      1:cgroup) [[ ",${fs_fields[2]}," == *,cpu,* ]] || continue ;;
+      *) continue ;;
+    esac
+    read -r -a mount_fields <<< "${line%% - *}"
+    # mountinfo escapes whitespace and backslashes in paths as octal bytes.
+    printf -v root '%b' "${mount_fields[3]}"
+    printf -v mount '%b' "${mount_fields[4]}"
+    root="${root%/}"
+    case "$group" in
+      "$root"|"$root/"*) relative="${group#"$root"}" ;;
+      *) continue ;;
+    esac
+    [ -d "${mount%/}$relative" ] || continue
+    found=true
+    cpu_quota_allows_two_workers "${mount%/}" "${relative%/}" "$version" || return 1
+  done < "$mountinfo"
+  [ "$found" = true ]
+}
+
 test_worker_count() {
-  local root=$1 membership=$2 cores hierarchy controllers group mount
-  if ! cores="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null)" ||
+  local mountinfo=$1 membership=$2 cores hierarchy controllers group version
+  if ! cores="$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null)" ||
       ! [[ "$cores" =~ ^[0-9]+$ ]] || [ "$cores" -lt 4 ]; then
     echo 1
     return
   fi
   if [ -r "$membership" ]; then
     while IFS=: read -r hierarchy controllers group; do
-      group="${group%/}"
-      case "$group/" in */../*) group="" ;; /*) ;; *) continue ;; esac
       case "$hierarchy:$controllers" in
-        0:)
-          cpu_quota_allows_two_workers "$root" "$group" 2 || { echo 1; return; }
-          ;;
-        *)
-          if [[ ",$controllers," == *,cpu,* ]]; then
-            for mount in "$root/cpu" "$root/cpu,cpuacct" "$root/cpuacct,cpu"; do
-              cpu_quota_allows_two_workers "$mount" "$group" 1 || { echo 1; return; }
-            done
-          fi
-          ;;
+        0:) version=2 ;;
+        *) [[ ",$controllers," == *,cpu,* ]] || continue; version=1 ;;
       esac
+      case "$group/" in */../*|*/./*) echo 1; return ;; /*) ;; *) echo 1; return ;; esac
+      if [ ! -r "$mountinfo" ] || ! mounted_cpu_quota_allows_two_workers "$mountinfo" "$group" "$version"; then
+        echo 1
+        return
+      fi
     done < "$membership"
   fi
   echo 2

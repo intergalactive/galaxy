@@ -131,42 +131,55 @@ class ProductTimingTests(unittest.TestCase):
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
     def test_worker_count_respects_cgroup_v1_and_v2_limits(self):
         scenarios = (
-            ("unlimited", "0::/\n", {"cpu.max": "max 100000"}, 8, 2),
-            ("nested-v2", "0::/parent/leaf\n",
+            ("unlimited", "0::/\n", "/", 2, {"cpu.max": "max 100000"}, 8, 2),
+            ("nested-v2", "0::/parent/leaf\n", "/", 2,
              {"parent/cpu.max": "399999 100000", "parent/leaf/cpu.max": "max 100000"}, 8, 1),
-            ("private-v2", "0::/\n", {"cpu.max": "400000 100000"}, 8, 2),
-            ("v1", "4:cpu,cpuacct:/container\n", {"cpu,cpuacct/container/cpu.cfs_quota_us": "200000",
-             "cpu,cpuacct/container/cpu.cfs_period_us": "100000"}, 8, 1),
-            ("private-v1", "4:cpu:/docker/container\n", {"cpu/cpu.cfs_quota_us": "200000",
-             "cpu/cpu.cfs_period_us": "100000"}, 8, 1),
-            ("affinity", "0::/\n", {"cpu.max": "800000 100000"}, 3, 1),
-            ("macos", "", {}, None, 2),
+            ("private-v2", "0::/\n", "/", 2, {"cpu.max": "400000 100000"}, 8, 2),
+            ("subtree-v2", "0::/tenant name/container\n", "/tenant name", 2,
+             {"container/cpu.max": "200000 100000"}, 8, 1),
+            ("v1", "4:cpu,cpuacct:/container\n", "/", 1, {"container/cpu.cfs_quota_us": "200000",
+             "container/cpu.cfs_period_us": "100000"}, 8, 1),
+            ("subtree-v1", "4:cpu:/docker/container\n", "/docker/container", 1,
+             {"cpu.cfs_quota_us": "200000", "cpu.cfs_period_us": "100000"}, 8, 1),
+            ("unmapped", "0::/tenant-other/container\n", "/tenant", 2, {}, 8, 1),
+            ("affinity", "0::/\n", "/", 2, {"cpu.max": "800000 100000"}, 3, 1),
+            ("macos", "", "/", 2, {}, None, 2),
         )
-        for name, membership, files, cores, workers in scenarios:
+        for name, membership, mount_root, version, files, cores, workers in scenarios:
             with self.subTest(name=name):
                 work = self.directory / name
                 work.mkdir()
                 (work / "membership").write_text(membership)
+                mount = work / "mounted cpu controller"
+                mount.mkdir()
+                fs = "cgroup2 cgroup rw" if version == 2 else "cgroup cgroup rw,cpu,cpuacct"
+                root_field = mount_root.replace(" ", r"\040")
+                mount_field = str(mount).replace(" ", r"\040")
+                (work / "mountinfo").write_text(f"10 5 0:16 {root_field} {mount_field} ro - {fs}\n")
                 for relative, value in files.items():
-                    path = work / "cgroup" / relative
+                    path = mount / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(value + "\n")
-                for probe, body in (("nproc", f"echo {cores}" if cores else "exit 1"),
+                count = f"echo {cores}" if cores is not None else "exit 1"
+                for probe, body in (("nproc", 'if [ -n "$OMP_NUM_THREADS$OMP_THREAD_LIMIT" ]; then echo 1; '
+                                     f"else {count}; fi"),
                                     ("sysctl", "echo 4")):
                     script = work / probe
                     script.write_text(f"#!/bin/sh\n{body}\n")
                     script.chmod(0o755)
                 result = subprocess.check_output(
                     ["bash", "-euc", 'source "$1"; test_worker_count "$2" "$3"', "test",
-                     ROOT / "ci/test-worker-count.sh", work / "cgroup", work / "membership"],
-                    env={**os.environ, "PATH": f"{work}{os.pathsep}{os.environ['PATH']}"},
+                     ROOT / "ci/test-worker-count.sh", work / "mountinfo", work / "membership"],
+                    env={**os.environ, "PATH": f"{work}{os.pathsep}{os.environ['PATH']}",
+                         "OMP_NUM_THREADS": "1", "OMP_THREAD_LIMIT": "1"},
                     text=True, timeout=10)
                 self.assertEqual(str(workers), result.strip())
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("pwsh"), "PowerShell Unix fixture unavailable")
     def test_windows_product_script_preserves_success_and_failure_status(self):
-        self.script_outcome(["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")],
-                            rid="win-x64", cases=((0, 3, 1), (0, 4, 2), (7, 4, 2)))
+        command = ["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")]
+        self.script_outcome(command, rid="win-x64", cases=((0, 3, 1), (0, 4, 2), (7, 4, 2)))
+        self.script_outcome(command, rid="win-arm64", cases=((0, 8, 1),))
 
     def script_outcome(self, command, rid="linux-x64", cases=((0, 4, None), (7, 4, None))):
         for return_code, cores, workers in cases:

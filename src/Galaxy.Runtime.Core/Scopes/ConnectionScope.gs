@@ -53,7 +53,7 @@ internal class SessionAttachment : IDisposable {
     internal var LastDeliveredSequence int64
     internal var ResumeGate CreateEventGate? = nil
     internal var ResumeJoining bool
-    internal var ResumeEventId string? = nil
+    internal var ResumeOverflowed bool
     private var pendingClaims Dictionary[RequestDispatch, CreateEventGate]?
     // The reply batch preserves interleaving; this copy survives a rejected claim as observer traffic.
     private var committedLifecycle CreateEventGate?
@@ -274,7 +274,7 @@ internal class ConnectionScope : IDisposable {
                 MoveTo(ConnectionPhase.Active)
                 if CanOwnForCleanupLocked() {
                     for entry in attachments {
-                        if !entry.Value.Borrowed && Engine.IsSessionLiveLocked(entry.Key) {
+                        if !entry.Value.Borrowed && !entry.Value.ResumeJoining && Engine.IsSessionLiveLocked(entry.Key) {
                             let reference = Engine.Routes.TryReference(entry.Key.Route!!.Key)
                             entry.Key.Attachments.SetReference(this, reference)
                             if reference != nil { entry.Key.OwnerAttachedLocked() }
@@ -697,14 +697,14 @@ internal class ConnectionScope : IDisposable {
     internal func AddAttachmentLocked(session SessionScope, borrowed bool, constructing bool = false,
                                       dispatch RequestDispatch? = nil, streaming bool = false,
                                       includeSubAgentStreamingEvents bool = true,
-                                      callbackFlags ImmutableHashSet[string]? = nil) SessionAttachment {
+                                      callbackFlags ImmutableHashSet[string]? = nil, deferOwnership bool = false) SessionAttachment {
         if session.AttachmentCloseClaimed { throw ObjectDisposedException(nameof(SessionScope)) }
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
         let handle = SessionAttachment(this, session, borrowed, streaming, includeSubAgentStreamingEvents, callbackFlags)
         if dispatch != nil { handle.ClaimLocked(dispatch) }
-        let owns = !borrowed && CanOwnForCleanupLocked()
+        let owns = !borrowed && !deferOwnership && CanOwnForCleanupLocked()
         let reference = if !owns { nil } else {
             Engine.Routes.TryReference(session.Route!!.Key, constructing: constructing) ?? throw ObjectDisposedException("SessionScope")
         }
@@ -736,41 +736,55 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func StageResumeLocked(session SessionScope, options JsonElement, cursor int64,
-                                    resumeEventId string?) (SessionAttachment?, bool) {
+    internal func StageResumeLocked(session SessionScope, options JsonElement, cursor int64) (SessionAttachment?, bool) {
         if IsDirect { return (nil, false) }
         let exists = attachments.TryGetValue(session, out let current)
         let target = current ?? AddAttachmentLocked(session, false,
             streaming: EventEmissionFields.BooleanOption(options, "streaming", false),
-            includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents", true))
+            includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents", true),
+            deferOwnership: true)
         if target.IsProvisional || target.ResumeGate != nil {
             throw InvalidOperationException("Session attachment is awaiting its open response.")
         }
         target.ResumeGate = CreateEventGate()
         target.ResumeJoining = !exists
-        target.ResumeEventId = resumeEventId
+        target.ResumeOverflowed = false
         if !exists { target.LastDeliveredSequence = cursor }
         return (target, !exists)
     }
 
-    internal func CommitResumeLocked(target SessionAttachment, options JsonElement, callbacks ImmutableHashSet[string], replied bool) {
+    internal func ReserveResumeOwnerLocked(target SessionAttachment?) SessionRouteReference? {
+        if target?.ResumeJoining != true || !CanOwnForCleanupLocked() { return nil }
+        return Engine.Routes.TryReference(target.Session.Route!!.Key) ??
+            throw ObjectDisposedException(nameof(SessionScope))
+    }
+
+    internal func RequiresResumeOwnerLocked(target SessionAttachment?) bool ->
+        target?.ResumeJoining == true && CanOwnForCleanupLocked()
+
+    internal func CommitResumeLocked(target SessionAttachment, options JsonElement, callbacks ImmutableHashSet[string],
+                                     replied bool, reference SessionRouteReference?) {
         if !replied && writer != nil { target.ResumeGate?.EnqueueTo(writer!!) }
         target.ApplyResumeOptionsLocked(options, callbacks)
+        if reference != nil {
+            target.Session.Attachments.SetReference(this, reference)
+            target.Session.OwnerAttachedLocked()
+        }
         target.ResumeGate = nil
-        target.ResumeEventId = nil
         target.ResumeJoining = false
     }
 
-    internal func AbortResume(target SessionAttachment, isNew bool, resumeEventId string?) {
+    internal func AbortResume(target SessionAttachment, isNew bool) {
         lock Engine.SessionGate {
             let buffered = target.ResumeGate
-            target.ResumeGate = nil
-            target.ResumeEventId = nil
-            if !isNew && buffered != nil && writer != nil && IsEventRecipientLocked(target) {
-                buffered.EnqueueTo(writer!!, resumeEventId)
+            if !isNew && !target.ResumeOverflowed {
+                target.ResumeGate = nil
+                if buffered != nil && writer != nil && IsEventRecipientLocked(target) { buffered.EnqueueTo(writer!!) }
+                return
             }
         }
-        if isNew { DetachSession(target.Session, target) }
+        DetachSession(target.Session, target)
+        lock Engine.SessionGate { target.ResumeGate = nil }
     }
 
     internal func AttachLiveSessionLocked(session SessionScope) SessionAttachment {
@@ -929,7 +943,7 @@ internal class ConnectionScope : IDisposable {
            !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
             return nil
         }
-        if record.ResumeReplyConnection == ConnectionId && record.Id != target.ResumeEventId { return nil }
+        if record.ResumeReplyConnection == ConnectionId { return nil }
         return if target.EventRecipient.IncludesEvent(envelope, owner) { target.EventRecipient } else { nil }
     }
 
@@ -945,10 +959,7 @@ internal class ConnectionScope : IDisposable {
                                             id string, type string, ephemeral bool, clock TimeProvider?, start int64,
                                             configuration bool = false) bool {
         if !IsEventRecipientLocked(target) || ordinal <= target.LastDeliveredSequence { return true }
-        if let resume = target.ResumeGate {
-            if !resume.TryAdd(ReadOnlyMemory[uint8](body), eventId: id) {
-                target.Session.EventDelivery.FailCreateGateLocked()
-            }
+        if TryGateResumeLocked(target, ReadOnlyMemory[uint8](body)) {
             target.LastDeliveredSequence = ordinal
             return true
         }
@@ -983,14 +994,25 @@ internal class ConnectionScope : IDisposable {
 
     internal func HandoffLifecycleLocked(session SessionScope, body ReadOnlyMemory[uint8]) {
         if !ReceivesLifecycleLocked { return }
-        if attachments.TryGetValue(session, out let target) && target.TryGateCommittedLifecycleLocked(body) { return }
+        if attachments.TryGetValue(session, out let target) &&
+            (TryGateResumeLocked(target, body) || target.TryGateCommittedLifecycleLocked(body)) { return }
         if let output = writer { let _ = output.TryEnqueue(body) }
+    }
+
+    private func TryGateResumeLocked(target SessionAttachment, body ReadOnlyMemory[uint8]) bool {
+        guard let resume = target.ResumeGate else { return false }
+        if !target.ResumeOverflowed && !resume.TryAdd(body) { target.ResumeOverflowed = true }
+        return true
     }
 
     internal func CommitObservedLifecycleLocked(session SessionScope, pending CreateEventGate) {
         if !ReceivesLifecycleLocked { return }
         let attachment = attachments.GetValueOrDefault(session)
-        if attachment?.IsProvisional == true {
+        if attachment?.ResumeGate != nil {
+            let frames = List[ReadOnlyMemory[uint8]]()
+            pending.AppendTo(frames)
+            for body in frames { let _ = TryGateResumeLocked(attachment, body) }
+        } else if attachment?.IsProvisional == true {
             attachment.KeepCommittedLifecycleLocked(pending)
         } else if let output = writer { pending.EnqueueTo(output) }
     }

@@ -99,11 +99,7 @@ internal sealed class SessionCreatePlan(
             let config = JsonObject()
             config["availableTools"] = Names(tools.Policy.Available)
             config["excludedTools"] = Names(tools.Policy.Excluded)
-            let active = ImmutableArray.CreateBuilder[string]()
-            if let surface = tools.Surface {
-                for tool in surface.Tools { active.Add(tool.Name) }
-            }
-            config["activeTools"] = Names(active.ToImmutable())
+            config["activeTools"] = ActiveToolNames(tools)
             config["sessionCapabilities"] = if capabilities.IsDefault { JsonArray() } else { Names(capabilities) }
             config["ambientFeatures"] = JsonNode.Parse((if ambient.ValueKind == JsonValueKind.Undefined {
                 SessionCreate.ReadAmbientFeatures(default(JsonElement))
@@ -145,6 +141,21 @@ internal sealed class SessionCreatePlan(
                 descriptor["modelState"] = state
             }
             return JsonElement.Parse(descriptor.ToJsonString())
+        }
+
+        internal func RefreshToolDescriptor(descriptor JsonElement, tools SessionToolConfiguration) JsonElement {
+            if descriptor.ValueKind == JsonValueKind.Undefined { return descriptor }
+            let copy = JsonNode.Parse(descriptor.GetRawText())!!.AsObject()
+            copy["sessionConfiguration"]!!.AsObject()["activeTools"] = ActiveToolNames(tools)
+            return JsonElement.Parse(copy.ToJsonString())
+        }
+
+        private func ActiveToolNames(tools SessionToolConfiguration) JsonArray {
+            let active = ImmutableArray.CreateBuilder[string]()
+            if let surface = tools.Surface {
+                for tool in surface.Tools { active.Add(tool.Name) }
+            }
+            return Names(active.ToImmutable())
         }
 
         private func Names(values ImmutableArray[string]) JsonArray {
@@ -364,12 +375,7 @@ internal shared class SessionCreate {
     internal func Construct(connection ConnectionScope, settings SessionCreatePlan, operation SessionConstructionOperation,
                             token CancellationToken) SessionScope {
         let engine = connection.Engine
-        let stateRoot = if settings.InfiniteSessions { engine.SessionStateRoot } else { nil }
-        let local = if let root = stateRoot {
-            LocalSessionContext(Path.Combine(root, settings.Id), if OperatingSystem.IsWindows() {
-                SessionPathStyle.Windows
-            } else { SessionPathStyle.Posix })
-        } else { nil }
+        let local = if settings.InfiniteSessions { engine.SessionStateFiles?.Context(settings.Id) } else { nil }
         return engine.OpenSession(token, isExperimentalMode: settings.IsExperimentalMode, overrides: settings.FeatureOverrides,
             owner: connection, publicId: settings.Id, localContext: local, cwd: settings.Cwd,
             enableConfigDiscovery: settings.EnableDiscovery, trusted: settings.Trust, sessionOptions: settings.Options,

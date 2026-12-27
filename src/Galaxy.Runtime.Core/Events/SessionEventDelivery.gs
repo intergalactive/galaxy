@@ -15,7 +15,7 @@ internal class SessionEventDelivery(session SessionScope) {
     private data class Entry(Record RecordedSessionEvent?, Start int64, Barrier TaskCompletionSource? = nil,
                              PayloadBytes int64 = 0, EvaluationOnly bool = false)
     private class Pending(ordinal int64, start int64, body []uint8, id string, type string, ephemeral bool,
-                          configuration bool, resumeReplyConnection uint32?) {
+                          configuration bool) {
         internal prop Ordinal int64 -> ordinal
         internal prop Start int64 -> start
         internal prop Body []uint8 -> body
@@ -23,7 +23,6 @@ internal class SessionEventDelivery(session SessionScope) {
         internal prop Type string -> type
         internal prop Ephemeral bool -> ephemeral
         internal prop Configuration bool -> configuration
-        internal prop ResumeReplyConnection uint32? -> resumeReplyConnection
         internal var References int32
         internal var FanningOut bool = true
     }
@@ -432,7 +431,7 @@ internal class SessionEventDelivery(session SessionScope) {
             EventEmissionFields.Text(publicEnvelope.Data, "infoType") == SessionInfoType.Configuration
         return Fanout(publicEnvelope, ownerRecipient, recipients,
             Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope), record.Id, record.Type,
-                record.Ephemeral, configuration, record.ResumeReplyConnection))
+                record.Ephemeral, configuration))
     }
 
     private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) bool {
@@ -473,7 +472,6 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     private func HandoffLocked(target SessionAttachment, delivery Pending) bool {
-        if delivery.ResumeReplyConnection == target.Connection.ConnectionId && delivery.Id != target.ResumeEventId { return true }
         BeforeHandoffForTest?.Invoke(target)
         if stopped { return false }
         let clock = if Bounded { session.Engine.Clock } else { nil }

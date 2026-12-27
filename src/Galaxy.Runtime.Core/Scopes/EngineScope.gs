@@ -28,6 +28,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let HostId uint32
     internal let RuntimeInstanceId Guid
     internal let SessionStateRoot string?
+    internal let SessionStateFiles LocalSessionStateFiles?
     internal let CacheDirectory string?
     internal let GlobalState JsonFileStore?
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
@@ -147,10 +148,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         RuntimeInstanceId = runtimeInstanceId
         if let data = launch.DataDirectory {
             SessionStateRoot = Path.Combine(data, PersistenceLayout.SessionState)
+            SessionStateFiles = LocalSessionStateFiles(SessionStateRoot!!, execution)
             CacheDirectory = Path.Combine(data, PersistenceLayout.Cache)
             GlobalState = PersistenceLayout.OpenGlobalState(data, clock)
         } else {
             SessionStateRoot = nil
+            SessionStateFiles = nil
             CacheDirectory = nil
             GlobalState = nil
         }
@@ -539,7 +542,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
-    internal func AttachLiveSession(id string, owner ConnectionScope, token CancellationToken) SessionAttachResult {
+    internal func AttachLiveSessionAsync(id string, owner ConnectionScope, token CancellationToken) Task[SessionAttachResult] ->
+        Routes.Lifecycle.RunSessionAsync[SessionAttachResult](id, false, false,
+            _ -> Task.FromResult(AttachLiveSessionLocked(id, owner, token)), token)
+
+    private func AttachLiveSessionLocked(id string, owner ConnectionScope, token CancellationToken) SessionAttachResult {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)

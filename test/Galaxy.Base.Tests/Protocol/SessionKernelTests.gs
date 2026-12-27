@@ -177,8 +177,10 @@ public class SessionKernelTests {
         let _ = await CreateAsync(owner, "{\"sessionId\":\"overlap\",\"availableTools\":[\"view\",\"glob\"]}")
         let _ = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(Channel.CreateUnbounded[JsonElement]()), UnexpectedWriterFailure)
         let session = engine.FindSession("overlap")!!
+        await session.Route!!.Events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainForResumeAsync(CancellationToken.None).WaitAsync(watchdog)
         let frames = Channel.CreateUnbounded[JsonElement]()
-        let output = joiner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
+        let output = joiner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames, lifecycle: true), UnexpectedWriterFailure)
         let first = StartResume(engine, joiner, output, 2, "{\"sessionId\":\"overlap\",\"availableTools\":[\"view\"]}")
         try {
             await firstGate.Task.WaitAsync(watchdog)
@@ -194,12 +196,21 @@ public class SessionKernelTests {
             Assert.False(frames.Reader.TryRead(out _))
             release.SetResult()
             let _ = AssertCreateReply(await ReadFlagReplyAsync(frames.Reader), 2)
-            AssertSessionEvent(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.resume")
             let intervening = await ReadFlagReplyAsync(frames.Reader)
             AssertSessionEvent(intervening, "overlap", "fixture.between-resumes")
             Assert.Equal(marker.Id, intervening.GetProperty("params").GetProperty("event").GetProperty("id").GetString())
-            let _ = AssertCreateReply(await ReadFlagReplyAsync(frames.Reader), 3)
+            let _ = AssertLifecycle(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.updated")
             AssertSessionEvent(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.resume")
+            let afterFirst = await ReadFlagReplyAsync(frames.Reader)
+            if afterFirst.TryGetProperty("method", out _) {
+                let _ = AssertLifecycle(afterFirst, "overlap", "session.updated")
+                let _ = AssertCreateReply(await ReadFlagReplyAsync(frames.Reader), 3)
+            } else {
+                let _ = AssertCreateReply(afterFirst, 3)
+                let _ = AssertLifecycle(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.updated")
+            }
+            AssertSessionEvent(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.resume")
+            let _ = AssertLifecycle(await ReadFlagReplyAsync(frames.Reader), "overlap", "session.updated")
             await Task.WhenAll(first, second).WaitAsync(watchdog)
             Assert.False(frames.Reader.TryRead(out _))
         } finally {
@@ -210,23 +221,102 @@ public class SessionKernelTests {
 
     @Fact
     public async func RejectedWarmJoinDoesNotCommitItsPolicyOrAttachment() Task {
-        let hooks = RequestPipelineHooks{BeforeResumeReply: (_, _) ->
-            Task.FromException(InvalidOperationException("reject staged resume"))}
+        let suspended = CreateSignal()
+        let reject = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeResumeReply: (_, token) -> {
+            suspended.TrySetResult()
+            return reject.Task.WaitAsync(token)
+        }}
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
         using let owner = engine.OpenConnection(authenticated: true)
         using let joiner = engine.OpenConnection(authenticated: true)
         let _ = await CreateAsync(owner, "{\"sessionId\":\"failed-join\",\"availableTools\":[\"view\",\"glob\"]}")
-        let _ = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(Channel.CreateUnbounded[JsonElement]()), UnexpectedWriterFailure)
+        let peerFrames = Channel.CreateUnbounded[JsonElement]()
+        let peerOutput = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(peerFrames), UnexpectedWriterFailure)
         let session = engine.FindSession("failed-join")!!
+        let route = session.Route!!
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainForResumeAsync(CancellationToken.None).WaitAsync(watchdog)
+        let count = route.Events.DurableEventCount()
         let frames = Channel.CreateUnbounded[JsonElement]()
         let output = joiner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
         let rejected = StartResume(engine, joiner, output, 2, "{\"sessionId\":\"failed-join\",\"availableTools\":[]}")
+        try {
+            await suspended.Task.WaitAsync(watchdog)
+            let original = owner.FindOwningAttachment(session)!!
+            lock engine.SessionGate {
+                Assert.True(session.Attachments.IsLastOwner(original, out let provisional))
+                Assert.False(provisional)
+            }
+        } finally {
+            reject.TrySetException(InvalidOperationException("reject staged resume"))
+        }
         let response = await ReadFlagReplyAsync(frames.Reader)
         Assert.True(response.TryGetProperty("error", out _))
         await rejected.WaitAsync(watchdog)
         Assert.False(joiner.HasOwningAttachment(session))
         Assert.Contains("glob", session.Route!!.Tools.Policy.Available)
         Assert.False(frames.Reader.TryRead(out _))
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainForResumeAsync(CancellationToken.None).WaitAsync(watchdog)
+        Assert.Equal(count, route.Events.DurableEventCount())
+        Assert.DoesNotContain(route.Events.Read(nil, 100), record -> record.Type == "session.resume")
+        await engine.Requests.Start(owner, Assert.IsType[Request](JsonRpcClassifier.Classify(
+             ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\",\"params\":{}}")))),
+             peerOutput).Completion.WaitAsync(watchdog)
+        var peer = await ReadFlagReplyAsync(peerFrames.Reader)
+        while peer.TryGetProperty("method", out _) {
+            Assert.NotEqual("session.resume", peer.GetProperty("params").GetProperty("event").GetProperty("type").GetString())
+            peer = await ReadFlagReplyAsync(peerFrames.Reader)
+        }
+        Assert.Equal(4, peer.GetProperty("id").GetInt32())
+    }
+
+    @Fact
+    public async func ResumeOverflowRejectsOnlyTheJoinerAndUnblocksSameConnectionRefresh() Task {
+        let suspended = CreateSignal()
+        let release = CreateSignal()
+        let hooks = RequestPipelineHooks{BeforeResumeReply: (_, token) -> {
+            suspended.TrySetResult()
+            return release.Task.WaitAsync(token)
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), requestHooks: hooks)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let joiner = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"overflow\",\"availableTools\":[]}")
+        let _ = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(Channel.CreateUnbounded[JsonElement]()), UnexpectedWriterFailure)
+        let session = engine.FindSession("overflow")!!
+        await session.Route!!.Events.DrainAsync().WaitAsync(watchdog)
+        await session.EventDelivery.DrainForResumeAsync(CancellationToken.None).WaitAsync(watchdog)
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let output = joiner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames, lifecycle: true), UnexpectedWriterFailure)
+        let token = CancellationToken.None
+        let original = (await engine.AttachLiveSessionAsync("overflow", joiner, token)).Handle!!
+        let pending = StartResume(engine, joiner, output, 2, "{\"sessionId\":\"overflow\"}")
+        try {
+            await suspended.Task.WaitAsync(watchdog)
+            let refresh = engine.AttachLiveSessionAsync("overflow", joiner, token)
+            Assert.False(refresh.IsCompleted)
+            lock engine.SessionGate {
+                let frame = SessionLifecycleNotification.Encode(session.Route!!, "session.updated",
+                    SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()))
+                for i in 0 ... (EventCoreLimits.PendingDeliveryEntries + 1) { joiner.HandoffLifecycleLocked(session, frame) }
+            }
+            release.SetResult()
+            let response = await ReadFlagReplyAsync(frames.Reader)
+            Assert.Contains("reattach and resync", response.GetProperty("error").GetProperty("message").GetString())
+            let result = await refresh.WaitAsync(watchdog)
+            using let refreshed = result.Handle!!
+            Assert.NotSame(original, refreshed)
+            Assert.False(original.IsAttached)
+            Assert.Equal("opened", result.Status)
+            Assert.Same(session, engine.FindSession("overflow"))
+            Assert.True(owner.HasOwningAttachment(session))
+            Assert.DoesNotContain(session.Route!!.Events.Read(nil, 100), record -> record.Type == "session.resume")
+        } finally {
+            release.TrySetResult()
+            await pending.WaitAsync(watchdog)
+        }
     }
 
     @Fact
@@ -270,6 +360,13 @@ public class SessionKernelTests {
             "\"baseUrl\":\"https://provider.invalid\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}"), token))
         Assert.Contains("Cannot override provider bindings", credentials.Message)
         Assert.Equal(directory.Path, session.Route!!.WorkingDirectory.Cwd)
+        let _ = await SessionResume.ResumeAsync(joiner, JsonElement.Parse(
+            "{\"sessionId\":\"warm-options\",\"disableResume\":true,\"tools\":[{\"name\":\"peer\",\"description\":\"peer tool\"}]}"), token)
+        joiner.DetachSession(session)
+        let adopted = await CreateAsync(owner,
+            "{\"sessionId\":\"warm-options\",\"availableTools\":[\"custom:owned\",\"custom:peer\"]}")
+        let active = adopted.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText()
+        Assert.Equal("[\"owned\"]", active)
     }
 
     private func StartResume(engine EngineScope, connection ConnectionScope, output OutboundFrameWriter,
@@ -281,44 +378,33 @@ public class SessionKernelTests {
     @Fact
     public async func AttachUsesOnlyTheLiveRegistryAndRefreshesTheHandle() Task {
         using let directory = TestTempDirectory("live-attach")
-        let files = AttachFileSpy()
-        await using let engine = OpenTestEngine(files, dataDirectory: directory.Path)
+        await using let engine = OpenTestEngine(dataDirectory: directory.Path)
+        let files = engine.SessionStateFiles!!
+        let reads = List[string]()
+        files.BeforeReadForTest = path -> reads.Add(path)
         using let connection = engine.OpenConnection(authenticated: true)
         let token = CancellationToken.None
         let cold = Path.Combine(engine.SessionStateRoot!!, "cold-only")
         let _ = Directory.CreateDirectory(cold)
         File.WriteAllText(Path.Combine(cold, "session.yaml"), "id: cold-only\n")
-        File.WriteAllText(Path.Combine(cold, "events.jsonl"), "")
-        let missing = engine.AttachLiveSession("cold-only", connection, token)
+        File.WriteAllText(Path.Combine(cold, PersistenceLayout.SessionEvents), "")
+        let missing = await engine.AttachLiveSessionAsync("cold-only", connection, token)
         Assert.Equal("not_found", missing.Status)
         Assert.Null(missing.Handle)
-        Assert.Empty(files.Reads)
+        Assert.Empty(reads)
 
         await using let session = engine.OpenSession(token, publicId: "non-live")
-        let attached = engine.AttachLiveSession("non-live", connection, token).Handle!!
-        using let refreshed = engine.AttachLiveSession("non-live", connection, token).Handle!!
+        let attached = (await engine.AttachLiveSessionAsync("non-live", connection, token)).Handle!!
+        using let refreshed = (await engine.AttachLiveSessionAsync("non-live", connection, token)).Handle!!
         attached.Dispose()
         Assert.NotSame(attached, refreshed)
         Assert.Same(session, refreshed.Session)
         Assert.True(refreshed.IsAttached)
-        Assert.Empty(files.Reads)
-        let _ = await session.InvokeHostEffectAsync("session_fs_call", JsonElement.Parse("{}"), token)
-        Assert.Equal("session_fs_call", Assert.Single(files.Reads))
-    }
-
-    private class AttachFileSpy : SessionHost, IHostProtocolEngine {
-        public prop FeatureId string -> "attach-file-spy"
-        public func CreateSessionHost() SessionHost -> this
-        internal let Reads List[string] = List[string]()
-
-        internal override func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
-                                           token CancellationToken) Task[CallbackReply] {
-            if Galaxy.Runtime.Core.Hosting.SessionFsEffects.Names.Contains(request.Effect) {
-                Reads.Add(request.Effect)
-                return Task.FromResult[CallbackReply](CallbackResult(JsonElement.Parse("{}")))
-            }
-            return base.InvokeAsync(session, request, token)
-        }
+        Assert.Empty(reads)
+        Assert.NotNull(await files.StatAsync("cold-only", token))
+        using let transcript = await files.OpenTranscriptAsync("cold-only", token)
+        Assert.Equal(0L, transcript.Length)
+        Assert.Equal([]string{cold, Path.Combine(cold, PersistenceLayout.SessionEvents)}, reads.ToArray())
     }
 
     @Theory

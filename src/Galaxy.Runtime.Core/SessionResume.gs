@@ -52,13 +52,13 @@ internal shared class SessionResume {
         var isNew = false
         var eventCount int64 = 0
         var accepted = false
+        var reference SessionRouteReference? = nil
         let reply = dispatch?.ResumeReply
-        let resumeEventId = if !plan.Disable && reply != nil { Guid.NewGuid().ToString("D") } else { nil }
         try {
             lock engine.SessionGate {
                 engine.RequireResumeTargetLocked(session, connection, token)
                 let (cursor, count) = route.Events.CaptureResumeBaseline()
-                let (attachment, added) = connection.StageResumeLocked(session, plan.Options, cursor, resumeEventId)
+                let (attachment, added) = connection.StageResumeLocked(session, plan.Options, cursor)
                 target = attachment
                 isNew = added
                 eventCount = count
@@ -90,27 +90,36 @@ internal shared class SessionResume {
                 if plan.Tier.ValueKind == JsonValueKind.Undefined { prior?.ContextTier ?? plan.Tier } else { plan.Tier })
             let prompt = route.PromptInputs.PrepareResume(plan.Options)
             let (descriptor, result) = ResumeDescriptor(route, plan, tools, selection, prompt.Features, narrowed.DroppedAvailableTools, applied)
-            if !plan.Disable {
+            let emission = if plan.Disable { nil } else {
                 let builder = SessionResumeEventBuilder(SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()), eventCount)
                 let _ = builder.WithRuntimeInstanceId(engine.RuntimeInstanceId.ToString("D"))
                 if context != nil { let _ = builder.WithContext(WorkingDirectoryContextBuilder(context)) }
-                let emission = EventEmission(builder.EventType, builder.BuildRawData(), false, Id: resumeEventId) with {
-                    ResumeReplyConnection = if reply == nil { nil } else { connection.ConnectionId },
+                EventEmission(builder.EventType, builder.BuildRawData(), false) with {
+                    ResumeReplyConnection = if reply == nil || engine.Router.FindOutbound(SessionEventDelivery.Method) == nil {
+                        nil
+                    } else { connection.ConnectionId },
                     JoinedActiveWork = session.TurnCancellation.HasActiveRun,
                     ResumeSelection = selection
                 }
-                let _ = await route.Events.EmitAsync(id, emission, token).ConfigureAwait(false)
             }
+            if let pause = dispatch?.BeforeResumeReply { await pause(token).ConfigureAwait(false) }
+            lock engine.SessionGate { reference = connection.ReserveResumeOwnerLocked(target) }
+            using let writer = await route.StateLock.AcquireWriteAsync("configure warm resume", token).ConfigureAwait(false)
             if reply != nil {
                 await route.Events.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), engine.Clock, token).ConfigureAwait(false)
                 await session.EventDelivery.DrainForResumeAsync(token).ConfigureAwait(false)
-                if let pause = dispatch?.BeforeResumeReply { await pause(token).ConfigureAwait(false) }
             }
-            using let writer = await route.StateLock.AcquireWriteAsync("configure warm resume", token).ConfigureAwait(false)
-            lock engine.SessionGate {
+            let accept Action[ReadOnlyMemory[uint8]] = frame -> {
+              lock engine.SessionGate {
                 engine.RequireResumeCommitLocked(session, route, connection, token)
                 if session.EventDelivery.HasFailed || target?.IsAttached == false {
                     throw InvalidOperationException("Session event delivery failed before the resume reply.")
+                }
+                if target?.ResumeOverflowed == true {
+                    throw InvalidOperationException("Resume delivery overflowed; reattach and resync session events.")
+                }
+                if reference == nil && connection.RequiresResumeOwnerLocked(target) {
+                    throw InvalidOperationException("Connection ownership changed during warm resume; retry.")
                 }
                 if !Object.ReferenceEquals(route.Tools.Configuration, previous) {
                     throw InvalidOperationException("Session tool registrations changed during warm resume; retry.")
@@ -118,6 +127,7 @@ internal shared class SessionResume {
                 if reply != nil {
                     let frames = List[ReadOnlyMemory[uint8]]()
                     target?.ResumeGate?.AppendTo(frames)
+                    if !frame.IsEmpty { frames.Add(frame) }
                     if !reply(result, frames) { throw InvalidOperationException("Could not enqueue the resume reply.") }
                     dispatch!!.ResumeReplyAccepted = true
                 }
@@ -146,14 +156,19 @@ internal shared class SessionResume {
                 route.PromptInputs.CommitResume(prompt)
                 route.Identity.Metadata = route.Identity.Metadata with { Descriptor = descriptor }
                 if target != nil {
-                    connection.CommitResumeLocked(target, plan.Options, plan.Features.Callbacks, reply != nil)
+                    connection.CommitResumeLocked(target, plan.Options, plan.Features.Callbacks, reply != nil, reference)
+                    reference = nil
                 }
                 session.TouchActivityLocked()
                 accepted = true
+              }
             }
+            if emission != nil { route.Events.CommitResume(emission, accept, token) }
+            else { accept(ReadOnlyMemory[uint8].Empty) }
             return result
         } finally {
-            if !accepted && target != nil { connection.AbortResume(target, isNew, resumeEventId) }
+            reference?.Dispose()
+            if !accepted && target != nil { connection.AbortResume(target, isNew) }
         }
     }
 
@@ -211,6 +226,9 @@ internal shared class SessionResume {
         } else { identity }
         let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), previous.Policy, route.AgentTree.Depth == 0)
         route.Tools.Configuration = SessionToolConfiguration(previous.Policy, inputs, surface, builtins, remaining)
+        route.Identity.Metadata = route.Identity.Metadata with {
+            Descriptor = SessionCreatePlan.RefreshToolDescriptor(route.Identity.Metadata.Descriptor, route.Tools.Configuration)
+        }
     }
 
     private func UnionExternal(registrations ImmutableSortedDictionary[uint32, JsonElement]) JsonElement {

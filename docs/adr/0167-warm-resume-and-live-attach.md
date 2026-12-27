@@ -21,16 +21,16 @@ session, not the connection. Clear temporary allow-all independently of the
 underlying permission mode (spec 09 §8.1).
 
 Gate the initiating connection at its existing delivery cursor, or at the
-current recording cursor for a new attachment. Record one durable
-`session.resume`, unless disabled, and drain publication and forwarding into
-the gate. If either drain times out, reject the resume without committing its
-settings or attachment. Enqueue the response and gated events in order,
-commit the staged settings and attachment, and open delivery before
-releasing the dispatch writer (spec 03 §6.2). Other subscribers get the live
-record. No record at or before a new attachment's cursor is replayed.
-If delivery fails after the event was recorded, the existing transcript
-keeps that record and peers may already have seen it. The rejected caller
-does not replay it, and the staged settings and attachment are discarded.
+current recording cursor for a new attachment. Drain earlier publication and
+forwarding before attempting to record `session.resume`. The gate holds both
+session events and lifecycle notifications. When accepting, enqueue the
+response, the gated prefix, and the prepared resume event (unless disabled)
+in one batch. Commit the settings and ownership, and record and publish the
+accepted event before releasing the dispatch writer (spec 03 §6.2, §10.3).
+Peers receive the live event, not a second replay. A rejected resume adds no
+event to the transcript and does not promote the staged owner. If the gate
+overflows, detach only the initiating subscriber and require it to reattach
+and resync.
 
 External tool changes replace only the caller's registration. Compose the
 registrations of attached connections under the shared tool policy. Retry
@@ -38,6 +38,7 @@ and host streaming overrides update the run configuration; an extension's
 streaming flag only changes its delivery interest.
 
 Attach looks up only the live registry; a missing ID returns `not_found`.
+Attach serializes with resume for the same session ID.
 Refreshing an existing attachment keeps its single owning reference and
 starts delivery from the new cursor. Attach does not apply settings, append a
 resume record, or invoke filesystem seams.

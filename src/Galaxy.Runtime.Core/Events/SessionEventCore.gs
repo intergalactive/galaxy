@@ -177,6 +177,39 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
+    // The caller holds the session state writer, keeping the drained prefix stable.
+    internal func CommitResume(emission EventEmission, accept Action[ReadOnlyMemory[uint8]], token CancellationToken) {
+        var reservation PublicationTicket? = nil
+        try {
+            var record RecordedSessionEvent
+            lock publicationLock {
+                token.ThrowIfCancellationRequested()
+                if closed || sealedForShutdown { throw ObjectDisposedException(nameof(SessionEventCore)) }
+                if ordinal == int64.MaxValue { throw OverflowException("Session event sequence exhausted.") }
+                let prepared = Prepare(emission)
+                let envelope = prepared.Envelope
+                if FindRecorded(envelope.Id) != nil { throw EventEmissionException("Duplicate resume event ID.") }
+                envelope.ParentId = envelopes.LiveParent()
+                let projected = Project(ReadConversation(), prepared)
+                let frame = if emission.ResumeReplyConnection == nil { ReadOnlyMemory[uint8].Empty } else {
+                    let publicEnvelope = externalizer.History(envelope) ??
+                        throw EventEmissionException("The resume event is not public.")
+                    ReadOnlyMemory[uint8](SessionEventDelivery.Encode(key.Id, publicEnvelope))
+                }
+                let timestamp = clock.GetUtcNow()
+                let ticket = sequencer.Reserve()
+                reservation = ticket
+                BeforeEventCommitForTest?.Invoke(emission.Type)
+                accept(frame)
+                modifiedAt = timestamp
+                record = Record(prepared, ticket, projected)
+            }
+            reservation!!.Release(record)
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
     internal async func EmitShutdownAsync(startedAt DateTimeOffset, shutdownType string, runtimeInstanceId string) Task {
         RejectListenerReentry()
         using let owner = LockOwnerScope.Enter()

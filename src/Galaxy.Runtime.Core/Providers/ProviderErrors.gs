@@ -32,8 +32,7 @@ internal shared class ProviderErrors {
         let publish = sanitize ?? ((text string) -> ProviderErrorSanitizer().Redact(text, RedactionFilter(TimeProvider.System)))
         if status == 402 || anthropicCreditMessage || (status == 429 &&
             (IsOpenAiCredit(signal) || (signal == "enforced_spend_limit_reached" && !hasRetryHint))) {
-            let detail = error.StructuredMessage ?? error.TopLevelMessage
-            let message = if detail == nil { InterfaceStrings.Format(StringKeys.SX_020) } else { publish(detail) }
+            let message = Display(error, publish, credits: true)
             let url = urlPattern.Match(message)
             return ProviderFailure("out_of_credits", message, status, code, diagnostic,
                 if url.Success { url.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') } else { nil }, NeverRetry: true)
@@ -65,9 +64,14 @@ internal shared class ProviderErrors {
             message, status, code, diagnostic, NeverRetry: status == 400)
     }
 
-    internal func Display(error WireError, sanitize Func[string, string]) string {
+    internal func Display(error WireError, sanitize Func[string, string], credits bool = false) string {
         let detail = error.StructuredMessage ?? error.TopLevelMessage
-        return error.Display(if detail == nil { nil } else { sanitize(detail) })
+        if detail == nil { return if credits { InterfaceStrings.Format(StringKeys.SX_020) } else { error.Display(nil) } }
+        let candidate = sanitize(detail)
+        if string.IsNullOrWhiteSpace(candidate) || candidate.AsSpan().IndexOfAny("?#\"{}\\`=&".AsSpan()) >= 0 {
+            return error.Display(nil)
+        }
+        return if credits { candidate } else { error.Display(candidate) }
     }
 
     internal func Offline(target string, model string) ProviderFailure ->

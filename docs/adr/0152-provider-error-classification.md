@@ -22,7 +22,9 @@
   and render their union once, omitting URL userinfo, queries, and fragments
   before extracting billing links. Only structured plain-text messages can
   reach users; serialized bodies, HTTP status lines and headers get a
-  status-only fallback. Request IDs remain separate from error messages.
+  status-only fallback. Apply the final display check after sanitization:
+  remaining URL or serialization delimiters also trigger the status-only
+  fallback. Request IDs remain separate from error messages.
 - Carry the retry veto into the existing retry policy. Preserve the separate
   inline-system recovery and do not change rate-limit scheduling.
 - Translate the network gate's typed offline refusal into a terminal

@@ -480,6 +480,7 @@ public class ProviderDispatchTests {
         using let engine = fixture.Process.OpenEngine(LaunchConfiguration(), clock: fixture.Clock)
         using let session = engine.OpenSession(CancellationToken.None, suppressStart: true, cwd: "C:\\workspace\\example")
         let route = session.Route!!
+        route.Tools.Policy = SessionToolPolicy(ImmutableArray.Create("builtin:*"), ImmutableArray[string].Empty)
         route.Tools.Inputs = SessionToolInputs(default(ImmutableArray[string]), ImmutableArray[SessionTool].Empty,
             SessionToolSelection.Default, ImmutableArray[SessionTool].Empty)
         let inputs = SessionPromptInputs(route, default(JsonElement), engine.Knobs.ReadExact, windowsFlavor: true)

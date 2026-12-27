@@ -80,3 +80,31 @@ full plan in bounded, numbered comments on that issue. A failed comment
 write does not suppress the alert; a retry checks which chunks arrived.
 If a job's retry plan cannot be recovered, report the other jobs and mark
 the reporter unsuccessful so the missing plan can be retried.
+
+## Update (2026-12-26): Report failures on pushes to main
+
+[Main CI reporter](../../.github/workflows/main-ci-reporter.yml) checks
+completed `CI` pushes to `main` in this repository. It runs the reporter
+from the trusted default-branch checkout. It never checks out the source
+run's SHA or executes artifact contents. The issue-writer has only read access to
+Actions, Checks, commits and PR metadata, and write access to issues.
+
+One open `bug` / `P0` issue tracks main CI. The reporter comments once per
+failed attempt using the same bot-owned event receipts as nightly reporting.
+Closed incidents also suppress exact replays but are never updated.
+The reporter records the failing jobs, the commit and its associated PR when available,
+and collects qualified test names from TRX or job logs within a shared
+deadline. It does not copy raw logs or test arguments. An Actions timeout
+annotation on a cancelled job makes that job red, as for nightly runs.
+Ordinary cancellations do not file, and cancellations never signal recovery.
+
+Do not report a failure superseded by a newer successful main push or a
+successful retry of the same push. Order by CI run number and then by
+attempt, not by webhook delivery time. A later cancelled or in-progress
+retry does not erase an intervening success.
+If newer green evidence is unavailable, report the failure rather than
+silently dropping it. The first newer green attempt after the latest
+reported failure leaves a recovery comment unless a newer failed attempt
+is visible, including a confirmed timeout or a failure followed by a
+cancelled retry. It does not close the issue; a human or the fix PR does
+that. This does not change required checks.

@@ -190,6 +190,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
     internal prop RequestId int64 -> stream.RequestId
+    internal prop BodyStarted bool -> stream.BodyStarted
     internal prop Metadata ResponseMetadata -> ResponseMetadata(Headers)
 
     internal init(stream FetchStream) {

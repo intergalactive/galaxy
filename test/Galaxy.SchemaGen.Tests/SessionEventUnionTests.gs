@@ -42,6 +42,14 @@ public class SessionEventUnionTests {
                 EnvelopeJson("assistant.turn_end", "{\"turnId\":\"4\",\"model\":\"model\",\"parentToolCallId\":\"tool\"}", nil)
             ),
             Tuple.Create(
+                "assistant.usage",
+                EnvelopeJson("assistant.usage", "{\"model\":\"model\"}", true),
+                EnvelopeJson("assistant.usage",
+                    "{\"model\":\"model\",\"inputTokens\":16,\"outputTokens\":0,\"cacheReadTokens\":2,\"cacheWriteTokens\":3," +
+                    "\"timings\":{\"prefillMs\":12.5},\"phase\":\"turnStart\",\"interactionType\":\"conversation-user\"," +
+                    "\"apiCallId\":\"call\",\"providerCallId\":\"request\",\"finishReason\":\"stop\"}", true)
+            ),
+            Tuple.Create(
                 "session.start",
                 EnvelopeJson(
                     "session.start",
@@ -166,7 +174,7 @@ public class SessionEventUnionTests {
     public func AuthoredEventsRoundTripMinimalAndFullGoldensByteIdentically() {
         let context = SessionEventsJsonContext.Default
         let pairs = AllGoldenPairs()
-        Assert.Equal(12, pairs.Length)
+        Assert.Equal(13, pairs.Length)
 
         for entry in pairs {
             let tag = entry.Item1
@@ -902,6 +910,7 @@ public class SessionEventUnionTests {
     public func SchemaPinsEphemeralAndStabilityMarkersMatchSpecification() {
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("session.idle"))
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.idle"))
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.usage"))
         Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.run_settled"))
         Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.holder_registered"))
         Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.start"))
@@ -920,9 +929,9 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(11, branches.Count)
+        Assert.Equal(12, branches.Count)
 
-        for tag in []string{"session.idle", "assistant.idle", "pending_messages.modified"} {
+        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified"} {
             let branch = branches[tag]
             Assert.Equal(if tag == "pending_messages.modified" { "experimental" } else { "stable" },
                 branch.GetProperty("stability").GetString())

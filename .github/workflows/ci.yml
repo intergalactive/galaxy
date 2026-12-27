@@ -399,7 +399,7 @@ jobs:
       - name: Require P00 verdict inventory, target coverage, and blockers
         run: dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release --no-build -- --p00-exit --repo-root .
 
-      - name: Test CI classification, checkpoint verification, and publish forms
+      - name: Test CI classification, reporting, checkpoint verification, and publish forms
         run: |
           python3 -m unittest discover -s ci -p test_classify_changes.py
           python3 -m unittest discover -s ci -p test_component_shadow.py
@@ -407,6 +407,7 @@ jobs:
           python3 -m unittest discover -s ci -p test_schema_gates.py
           python3 -m unittest discover -s ci -p test_publish_forms.py
           python3 -m unittest discover -s ci -p test_test_tiers.py
+          python3 -m unittest discover -s ci -p test_report_main_failure.py
 
   spike-compile:
     name: Spike compile

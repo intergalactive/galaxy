@@ -11,7 +11,13 @@ internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool?
                                   HasParent bool = false)
 
 internal data class PendingMessageChange[T](Result T, Apply Action? = nil, SuppressPreview bool = false,
-                                             CanApply Func[bool]? = nil)
+                                             TryApply Func[bool]? = nil) {
+    internal func Commit() bool {
+        if let apply = TryApply { return apply() }
+        Apply?.Invoke()
+        return true
+    }
+}
 
 internal class EventEmissionException(message string, cause Exception? = nil) : ArgumentException(message, cause) {}
 

@@ -162,7 +162,8 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal var BeforeSteeringCommitForTest Action? = nil
 
     internal func AdmitSendAsync(position LinkedListNode[FifoPosition], isCurrent Func[uint64, bool],
-                                 plan Func[SendQueueStatus, SendPlan], messageId string, visible bool,
+                                 plan Func[SendQueueStatus, SendPlan], publishSteering Func[Task, Action, bool],
+                                 messageId string, visible bool,
                                  submission SendSubmission?, waiter SendDrainWait?, token CancellationToken) Task[SendDecision] ->
         events.ChangePendingMessagesAsync[SendDecision](() -> {
             let fence = position.Value.Fence
@@ -190,19 +191,19 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let delivery = if route == SendRoute.Start { FifoDelivery.Idle } else { FifoDelivery.Queued }
             let item = FifoItem.Message(order, messageId, request.ParamsJson, request.Message.DisplayText, visible, delivery, nil)
             let work = FifoWork(item, request.Options, submission, waiter, background)
-            return PendingMessageChange[SendDecision](decision, () -> {
-                if decision.Route == SendRoute.Steering { AppendImmediate(steering!!) }
-                else { AppendFifo(work, request.Options.Prepend) }
-            }, SuppressPreview: background, CanApply: () -> {
-                if consumer == nil { return true }
-                BeforeSteeringCommitForTest?.Invoke()
-                if !consumer.IsCompleted {
-                    decision.Route = SendRoute.Steering
-                    return true
+            return PendingMessageChange[SendDecision](decision, SuppressPreview: background, TryApply: () -> {
+                if consumer != nil {
+                    BeforeSteeringCommitForTest?.Invoke()
+                    if publishSteering(consumer, () -> AppendImmediate(steering!!)) {
+                        decision.Route = SendRoute.Steering
+                        return true
+                    }
+                    // A lost steering claim can use FIFO only if its predecessor has published.
+                    decision.RetryAfter = EarlierPreparation(position)
+                    if decision.RetryAfter != nil { return false }
                 }
-                // A lost steering claim can use FIFO only if its predecessor has published.
-                decision.RetryAfter = EarlierPreparation(position)
-                return decision.RetryAfter == nil
+                AppendFifo(work, request.Options.Prepend)
+                return true
             })
         }, token)
 

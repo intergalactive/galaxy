@@ -53,7 +53,8 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
             let prepared = await queue.PrepareSendAsync(request, token).ConfigureAwait(false)
             while true {
                 decision = await queue.AdmitSendAsync(position, generation -> generation == key.Generation && isCurrent(),
-                    status -> Plan(prepared, context, status), messageId, context.Visible, submission, waiter, token)
+                    status -> Plan(prepared, context, status), drainer.TryPublishSteering,
+                    messageId, context.Visible, submission, waiter, token)
                     .ConfigureAwait(false)
                 guard let earlier = decision.RetryAfter else { break }
                 await earlier.Task.WaitAsync(token).ConfigureAwait(false)

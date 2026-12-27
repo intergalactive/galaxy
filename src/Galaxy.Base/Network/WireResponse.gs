@@ -10,6 +10,7 @@ import System.Net.Http.Headers
 import System.Net.Sockets
 import System.Threading
 import System.Text.Json
+import System.Text.RegularExpressions
 
 public sealed class ResponseMetadata {
     public let Headers IReadOnlyDictionary[string, string]
@@ -60,40 +61,59 @@ public sealed class WireError {
     public let Param string?
     public let Type string?
     public let Cause WireCause?
+    public let StructuredMessage string?
+    public let TopLevelMessage string?
+    public let DetailsCode string?
+    internal let EmbeddedMessage string?
+    internal let RawStructuredMessage string?
+    internal let RawTopLevelMessage string?
+    internal let UnstructuredBody string?
+    internal prop EnvelopeMessage string? -> if let envelope = Error { Field(envelope, "message") } else { nil }
 
     public init(status int32?, headers IReadOnlyDictionary[string, []string]?, body string?, cause WireCause? = nil,
                 midStream bool = false, transport TransportFailure? = nil, githubCopilot bool = false) {
-        Status = if status == 0 { nil } else { status }
+        let root = Parse(body)
+        let embedded = FindEmbedded(root, body)
+        let nested = ReadEnvelopes(root)
+        let recovered = ReadEnvelopes(embedded.Body)
+        let reportedStatus = ReadStatus(root) ?? embedded.Status ?? ReadStatus(embedded.Body)
+        let responseStatus = if status == 0 { nil } else { status }
+        Status = if responseStatus == nil || (midStream && status >= 200 && status < 300) {
+            reportedStatus ?? responseStatus
+        } else { responseStatus }
         Headers = headers
         Cause = cause
         RequestId = if headers == nil { nil } else { ResponseMetadata(headers, githubCopilot).RequestId }
         Category = if transport?.Kind == TransportFailureKind.Cancelled { "user_abort" }
             else if transport?.Kind == TransportFailureKind.Timeout { "connection_timeout" }
             else if midStream { "api_error" } else { Categorize(Status, headers != nil) }
-        var detail = body
-        if !string.IsNullOrWhiteSpace(body) && body.TrimStart().StartsWith("{", StringComparison.Ordinal) {
-            try {
-                using let json = JsonDocument.Parse(body)
-                let root = json.RootElement
-                if root.TryGetProperty("error", out let error) && error.ValueKind == JsonValueKind.Object {
-                    Error = error.Clone()
-                    Code = Field(error, "code")
-                    Param = Field(error, "param")
-                    Type = Field(error, "type")
-                    detail = Field(error, "message") ?? Field(root, "message") ?? body
-                } else { detail = Field(root, "message") ?? body }
-            } catch (JsonException) { }
-        }
+        let envelope = Member(root, "error")
+        let recoveredEnvelope = Member(embedded.Body, "error")
+        Error = if envelope.ValueKind == JsonValueKind.Object { envelope }
+            else if recoveredEnvelope.ValueKind == JsonValueKind.Object { recoveredEnvelope } else { nil }
+        Code = nested.Code ?? Field(root, "code") ?? recovered.Code ?? Field(embedded.Body, "code")
+        Param = nested.Param ?? Field(root, "param") ?? recovered.Param ?? Field(embedded.Body, "param")
+        Type = nested.Type ?? recovered.Type ?? Field(embedded.Body, "type") ?? Field(root, "type")
+        DetailsCode = nested.DetailsCode ?? recovered.DetailsCode
+        RawStructuredMessage = nested.Message
+        RawTopLevelMessage = Field(root, "message")
+        StructuredMessage = nested.DisplayMessage
+        TopLevelMessage = ExtractMessage(RawTopLevelMessage)
+        EmbeddedMessage = recovered.Message ?? Field(embedded.Body, "message")
+        UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Body.ValueKind == JsonValueKind.Undefined {
+            body
+        } else { nil }
+        Message = Display(StructuredMessage ?? TopLevelMessage)
+    }
+
+    internal func Display(detail string?) string {
+        if Category == "user_abort" { return InterfaceStrings.Format(StringKeys.S05_006) }
         let prefix = Status?.ToString(CultureInfo.InvariantCulture)
-        let message = if Category == "user_abort" { InterfaceStrings.Format(StringKeys.S05_006) }
-            else if string.IsNullOrWhiteSpace(detail) {
-                if prefix == nil { InterfaceStrings.Format(StringKeys.S06_087, 1) }
+        if string.IsNullOrWhiteSpace(detail) {
+            return if prefix == nil { InterfaceStrings.Format(StringKeys.S06_087, 1) }
                 else { InterfaceStrings.Format(StringKeys.S06_087, []StringSlot{StringSlot("status", prefix)}) }
-            } else if prefix == nil { detail } else { "$prefix $detail" }
-        let suffix = "(Request ID: $RequestId)"
-        Message = if Category == "user_abort" || RequestId == nil || message.IndexOf(suffix, StringComparison.Ordinal) >= 0 {
-            message
-        } else { "$message $suffix" }
+        }
+        return if prefix == nil { detail } else { "$prefix $detail" }
     }
 
     shared {
@@ -110,10 +130,114 @@ public sealed class WireError {
             default: if status.Value >= 500 { "internal_server" } else { "other" }
         }
     }
+
+    private let statusLine Regex = Regex("\\bHTTP(?:/[0-9.]+)?[ \\t]+(?<status>[1-5][0-9]{2})\\b|^(?<status>[1-5][0-9]{2})(?:[: \\t]|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let httpVersion Regex = Regex("\\bHTTP/[0-9]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let headerName Regex = Regex("^[!#$%&'*+.^_`|~a-z0-9-]+[ \\t]*:",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     }
 
-    private func Field(json JsonElement, name string) string? ->
-        if json.TryGetProperty(name, out let value) && value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
+    private func ReadEnvelopes(root JsonElement) EnvelopeFields {
+        var message string? = nil
+        var display string? = nil
+        var code string? = nil
+        var param string? = nil
+        var kind string? = nil
+        var details string? = nil
+        var current = Member(root, "error")
+        for depth in 0 ... 4 {
+            if current.ValueKind != JsonValueKind.Object { break }
+            let field = Field(current, "message")
+            message = field ?? message
+            display = ExtractMessage(field) ?? display
+            code = Field(current, "code") ?? code
+            param = Field(current, "param") ?? param
+            kind = Field(current, "type") ?? kind
+            details = Field(Member(current, "details"), "error_code") ?? details
+            current = Member(current, "error")
+        }
+        return EnvelopeFields(message, display, code, param, kind, details)
+    }
+
+    private func FindEmbedded(root JsonElement, body string?) EmbeddedError {
+        var current = root
+        for depth in 0 ... 5 {
+            if current.ValueKind != JsonValueKind.Object { break }
+            let parsed = Embedded(Field(current, "message"))
+            if parsed.Body.ValueKind == JsonValueKind.Object { return parsed }
+            current = Member(current, "error")
+        }
+        return if root.ValueKind == JsonValueKind.Undefined { Embedded(body) } else { default(EmbeddedError) }
+    }
+
+    private func Embedded(message string?) EmbeddedError {
+        if message == nil || message.Length > 16 * 1024 { return default(EmbeddedError) }
+        let start = message.AsSpan().IndexOfAny('{', '[', '"')
+        if start < 0 || message[start] != '{' { return default(EmbeddedError) }
+        let prefix = message.Substring(0, start).Trim()
+        let line = statusLine.Match(prefix)
+        if !line.Success && !prefix.EndsWith(':') { return default(EmbeddedError) }
+        let json = Parse(message.Substring(start), 16)
+        let status = if line.Success && int32.TryParse(line.Groups["status"].Value, NumberStyles.None,
+            CultureInfo.InvariantCulture, out let value) { value } else { nil }
+        return EmbeddedError(status, json)
+    }
+
+    private func ExtractMessage(message string?) string? {
+        if string.IsNullOrWhiteSpace(message) || message.AsSpan().IndexOfAny("{}[]\\".AsSpan()) >= 0 { return nil }
+        for c in message {
+            if char.IsControl(c) || c is ('\u2028' or '\u2029') { return nil }
+        }
+        let text = message.Trim()
+        if headerName.IsMatch(text) && !text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) { return nil }
+        return if httpVersion.IsMatch(text) || statusLine.IsMatch(text) || IsSerializedValue(text) { nil } else { text }
+    }
+
+    private func IsSerializedValue(text string) bool {
+        if text.Length == 0 { return false }
+        let first = text[0]
+        if first is ('{' or '[' or '"') { return true }
+        if first != '-' && !char.IsAsciiDigit(first) { return text.TrimEnd() is ("true" or "false" or "null") }
+        try {
+            using let _ = JsonDocument.Parse(text)
+            return true
+        } catch (JsonException) { return false }
+    }
+
+    private func Parse(text string?, maxDepth int32 = 0) JsonElement {
+        if string.IsNullOrWhiteSpace(text) || !text.TrimStart().StartsWith("{", StringComparison.Ordinal) {
+            return default(JsonElement)
+        }
+        try {
+            using let json = JsonDocument.Parse(text, JsonDocumentOptions{MaxDepth: maxDepth})
+            return json.RootElement.Clone()
+        } catch (JsonException) { return default(JsonElement) }
+    }
+
+    private func ReadStatus(json JsonElement) int32? {
+        let value = Member(json, "status")
+        return if value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let status) &&
+            status >= 100 && status <= 599 { status } else { nil }
+    }
+
+    private func Member(json JsonElement, name string) JsonElement ->
+        if json.ValueKind == JsonValueKind.Object && json.TryGetProperty(name, out let value) { value } else { default(JsonElement) }
+
+    private func Field(json JsonElement, name string) string? {
+        let value = Member(json, name)
+        if value.ValueKind != JsonValueKind.String { return nil }
+        try {
+            let text = value.GetString()
+            return if string.IsNullOrWhiteSpace(text) { nil } else { text }
+        } catch (InvalidOperationException) { return nil }
+    }
+
+    private data struct EmbeddedError(Status int32?, Body JsonElement)
+    private data struct EnvelopeFields(Message string?, DisplayMessage string?, Code string?, Param string?, Type string?,
+                                       DetailsCode string?)
 }
 
 public enum TransportFailureKind { Configuration, Timeout, Connection, Cancelled, TlsVersionUnsupported }

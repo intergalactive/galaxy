@@ -150,10 +150,15 @@ internal sealed class ProviderRegistry : IDisposable {
     }
 
     internal func BindRunModel(selected ModelIdentity?, requested string?) ModelIdentity? {
-        if requested == nil || requested == selected?.SelectionId {
+        if requested == nil || (requested == selected?.SelectionId && selected?.Provider != nil) {
             return if selected != nil { BindModel(selected) } else { nil }
         }
-        return BindModel(ModelIdentity(requested, requested, requested))
+        let model = FindModel(CollectModels(picker: false), requested)
+        // An explicit run may bind an offline offering so the shared admission gate can refuse it.
+        // Automatic selection and ordinary resolution still require an executable offering.
+        return if model != nil && !model.SubagentOnly && (model.Executable || model.UnavailableReason == "offline") {
+            model.Identity with { SelectionId = requested, CatalogSelectionId = model.Entry.Id }
+        } else if requested == selected?.SelectionId { selected } else { ModelIdentity(requested, requested, requested) }
     }
 
     internal func BoundCatalogModel(selection ModelIdentity) CataloguedProviderModel? {

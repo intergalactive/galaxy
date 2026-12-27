@@ -5,8 +5,15 @@ import System.IO
 import System.Net
 import System.Net.Http
 import System.Net.Sockets
+import System.Runtime.InteropServices
 import System.Threading
 import System.Threading.Tasks
+
+internal sealed class RequestWriteMarker {
+    private var dispatched int32
+    internal prop IsDispatched bool -> Volatile.Read(in dispatched) != 0
+    internal func MarkDispatched() -> Volatile.Write(ref dispatched, 1)
+}
 
 internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRoots,
                                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
@@ -14,6 +21,24 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                                   shutdown CancellationToken = default(CancellationToken)) {
     private let pinsKey HttpRequestOptionsKey[[]IPAddress] = HttpRequestOptionsKey[[]IPAddress]("Galaxy.Fetch.Pins")
     private let tunnelTarget HttpRequestOptionsKey[Uri] = HttpRequestOptionsKey[Uri]("Galaxy.Fetch.TunnelTarget")
+    private let writing AsyncLocal[DispatchScope?] = AsyncLocal[DispatchScope?]()
+    private let sendingBytes AsyncLocal[RequestWriteMarker?] = AsyncLocal[RequestWriteMarker?]()
+
+    internal func TrackDispatch(dispatch RequestWriteMarker?, token CancellationToken) IDisposable? {
+        let previous = writing.Value
+        if dispatch == nil && previous == nil { return nil }
+        let tracking = DispatchScope(writing, previous, dispatch, token)
+        writing.Value = tracking
+        return tracking
+    }
+
+    private sealed class DispatchScope(context AsyncLocal[DispatchScope?], previous DispatchScope?,
+                                       dispatch RequestWriteMarker?, token CancellationToken) : IDisposable {
+        internal let Marker RequestWriteMarker? = dispatch
+        internal let Token CancellationToken = token
+
+        public func Dispose() { context.Value = previous }
+    }
 
     internal func AttachPins(message HttpRequestMessage, addresses []IPAddress) { message.Options.Set(pinsKey, addresses) }
 
@@ -29,7 +54,13 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                 DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
             } else { DecompressionMethods.None }
         }
-        if key.NetworkingId != nil { handler.ActivityHeadersPropagator = nil }
+        if key.NetworkingId != nil {
+            handler.ActivityHeadersPropagator = nil
+            // Observe provider writes after TCP, proxy tunneling, and TLS setup.
+            handler.PlaintextStreamFilter = (context, _) -> ValueTask[Stream](
+                if context.InitialRequestMessage.Method == HttpMethod.Connect { context.PlaintextStream }
+                else { RequestWriteStream(context.PlaintextStream, writing, sendingBytes) })
+        }
         var tunnel HttpMessageInvoker? = nil
         try {
             if proxy != nil {
@@ -58,6 +89,68 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
             tunnel?.Dispose()
             handler.Dispose()
             rethrow
+        }
+    }
+
+    private sealed class RequestWriteStream(inner Stream, writing AsyncLocal[DispatchScope?],
+                                            sendingBytes AsyncLocal[RequestWriteMarker?]) : Stream {
+        public override prop CanRead bool -> inner.CanRead
+        public override prop CanSeek bool -> inner.CanSeek
+        public override prop CanWrite bool -> inner.CanWrite
+        public override prop Length int64 -> inner.Length
+        public override prop Position int64 {
+            get { return inner.Position }
+            set { inner.Position = value }
+        }
+
+        public override func Flush() -> inner.Flush()
+        public override func FlushAsync(token CancellationToken) Task -> inner.FlushAsync(token)
+        public override func Seek(offset int64, origin SeekOrigin) int64 -> inner.Seek(offset, origin)
+        public override func SetLength(value int64) -> inner.SetLength(value)
+        public override func Read(buffer []uint8, offset int32, count int32) int32 -> inner.Read(buffer, offset, count)
+        public override func Read(buffer Span[uint8]) int32 -> inner.Read(buffer)
+        public override func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] -> inner.ReadAsync(buffer, token)
+        public override func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] ->
+            inner.ReadAsync(buffer, offset, count, token)
+
+        // The stream is pooled. Use the sending request's scope, not the request that opened the connection.
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            if !buffer.IsEmpty {
+                if let request = writing.Value {
+                    if let marker = request.Marker {
+                        if !marker.IsDispatched { return WriteObservedAsync(buffer, token, marker, request.Token) }
+                    }
+                }
+            }
+            return inner.WriteAsync(buffer, token)
+        }
+
+        private async func WriteObservedAsync(buffer ReadOnlyMemory[uint8], token CancellationToken,
+                                             marker RequestWriteMarker, requestToken CancellationToken) ValueTask {
+            requestToken.ThrowIfCancellationRequested()
+            let previous = sendingBytes.Value
+            sendingBytes.Value = marker
+            try {
+                let pending = inner.WriteAsync(buffer, if token.CanBeCanceled { token } else { requestToken })
+                await pending.ConfigureAwait(false)
+                marker.MarkDispatched()
+            } finally { sendingBytes.Value = previous }
+        }
+
+        public override func WriteAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task ->
+            WriteAsync(ReadOnlyMemory[uint8](buffer, offset, count), token).AsTask()
+
+        public override func Write(buffer ReadOnlySpan[uint8]) {
+            inner.Write(buffer)
+            if !buffer.IsEmpty { writing.Value?.Marker?.MarkDispatched() }
+        }
+
+        public override func Write(buffer []uint8, offset int32, count int32) ->
+            Write(ReadOnlySpan[uint8](buffer, offset, count))
+
+        protected override func Dispose(disposing bool) {
+            if disposing { inner.Dispose() }
+            base.Dispose(disposing)
         }
     }
 
@@ -157,6 +250,50 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         }
     }
 
+    internal sealed class RequestSocketStream(socket Socket, sendingBytes AsyncLocal[RequestWriteMarker?])
+                                      : NetworkStream(socket, true) {
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            if let marker = sendingBytes.Value {
+                if !marker.IsDispatched && !buffer.IsEmpty { return SendObservedAsync(buffer, token, marker) }
+            }
+            return base.WriteAsync(buffer, token)
+        }
+
+        public override func WriteAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task ->
+            WriteAsync(ReadOnlyMemory[uint8](buffer, offset, count), token).AsTask()
+
+        private async func SendObservedAsync(buffer ReadOnlyMemory[uint8], token CancellationToken,
+                                            marker RequestWriteMarker) ValueTask {
+            token.ThrowIfCancellationRequested()
+            using let send = SocketAsyncEventArgs()
+            send.SetBuffer(MemoryMarshal.AsMemory(buffer))
+            let completed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            send.Completed += (_, _) -> { let _ = completed.TrySetResult() }
+            using let registration = token.Register(() -> socket.Dispose())
+            if socket.SendAsync(send) { await completed.Task.ConfigureAwait(false) }
+            let count = send.BytesTransferred
+            CheckSendResult(count, send.SocketError, token, marker)
+            if count < buffer.Length {
+                token.ThrowIfCancellationRequested()
+                let remaining = base.WriteAsync(buffer.Slice(count), token)
+                await remaining.ConfigureAwait(false)
+            }
+        }
+
+        shared {
+            internal func CheckSendResult(count int32, error SocketError, token CancellationToken,
+                                          marker RequestWriteMarker) {
+                // Record any reported prefix before interpreting the completion status.
+                if count > 0 { marker.MarkDispatched() }
+                if error != SocketError.Success {
+                    token.ThrowIfCancellationRequested()
+                    throw IOException("HTTP transport write failed.", SocketException(int32(error)))
+                }
+                if count == 0 { throw IOException("HTTP transport accepted no bytes.") }
+            }
+        }
+    }
+
     private func ConnectAsync(context SocketsHttpConnectionContext, cancellation CancellationToken, authorization string?) ValueTask[Stream] {
         let request = context.InitialRequestMessage
         // The handler creates a fresh CONNECT message for a new tunnel.
@@ -209,17 +346,17 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
 
         private func Resolve(host string, cancellation CancellationToken) Task[[]IPAddress] ->
             Dns.GetHostAddressesAsync(host, cancellation)
+    }
 
-        private async func DialAsync(addresses []IPAddress, port int32, cancellation CancellationToken) ValueTask[Stream] {
-            let socket = Socket(SocketType.Stream, ProtocolType.Tcp)
-            try {
-                let connecting = socket.ConnectAsync(addresses, port, cancellation)
-                await connecting.ConfigureAwait(false)
-                return NetworkStream(socket, ownsSocket: true)
-            } catch (Exception) {
-                socket.Dispose()
-                rethrow
-            }
+    private async func DialAsync(addresses []IPAddress, port int32, cancellation CancellationToken) ValueTask[Stream] {
+        let socket = Socket(SocketType.Stream, ProtocolType.Tcp)
+        try {
+            let connecting = socket.ConnectAsync(addresses, port, cancellation)
+            await connecting.ConfigureAwait(false)
+            return RequestSocketStream(socket, sendingBytes)
+        } catch (Exception) {
+            socket.Dispose()
+            rethrow
         }
     }
 }

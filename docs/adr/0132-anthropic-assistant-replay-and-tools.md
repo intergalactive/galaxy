@@ -49,7 +49,7 @@ the projected message. The request mapping does not define that comparison.
   the resolved behavior and wire model IDs and projected callable tools.
   Verify the converted choice and offer before dispatch. Reject unsatisfiable choices
   with S06-093; do not send, retry, or substitute `auto`. Fable 5.1/5.2,
-  Opus 5.5, and Sonnet 5.5 cannot honor forced choices, including via catalog
+  Opus 5.5/5.6, and Sonnet 5.5/5.6 cannot honor forced choices, including via catalog
   aliases. On Messages, canonical `required` maps to `any`, and both named
   function and named custom choices map to `tool`.
 

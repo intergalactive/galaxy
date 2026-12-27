@@ -369,6 +369,40 @@ savings to this change. Do not compare the full main-push publish wall
 clock directly with a PR run that skips product publish. Keep the
 45-minute ceiling pending more hosted samples.
 
+## Update (2026-12-27): Headroom for four product legs
+
+[The Windows x64 incident][win-x64-timeout-594] reached the 45-minute job
+ceiling after 12:17 building and 23:03 testing, in the last ReadyToRun
+publish before verification. GitHub still uploaded the test evidence.
+The whole leg was slow, not hung. Raising the ceiling avoids discarding
+that work; it does not make successful jobs faster or change selection.
+
+Sample: the latest 22 main-push CI runs and four nightly runs as of
+2026-12-27 14:46 UTC. Of those, 24 had concluded, with creation times from
+2026-12-24 06:27 to 2026-12-27 12:43 UTC. Use successful first-attempt native
+product jobs, even if their parent run did not succeed. Durations are job
+start to completion, excluding queue time. The Windows x64 timeout is
+reported separately rather than treated as a successful maximum.
+
+| RID | Successful jobs | Median | Max | Jobs above 38:15 |
+| --- | ---: | ---: | ---: | ---: |
+| `linux-x64` | 20 | 30:10 | [42:44](https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281805) | 5 |
+| `linux-arm64` | 18 | 31:04 | 33:50 | 0 |
+| `linux-musl-x64` | 20 | 29:03 | [42:09](https://github.com/intergalactive/galaxy/actions/runs/52054231158/job/160952948927) | 3 |
+| `linux-musl-arm64` | 20 | 34:02 | 37:21 | 0 |
+| `osx-arm64` | 20 | 30:38 | [41:15](https://github.com/intergalactive/galaxy/actions/runs/52101385609/job/161102946509) | 1 |
+| `win-x64` | 19 | 32:33 | [42:38](https://github.com/intergalactive/galaxy/actions/runs/52070524477/job/161005599177) | 5 |
+| `win-arm64` | 18 | 33:37 | 36:40 | 0 |
+
+Raise only the four RIDs above 38:15 (85% of 45 minutes) to 55 minutes.
+That leaves at least 12:16 against successful sample maxima and about
+10 minutes beyond the timed-out observation, whose actual completion time
+is unknown. A 50-minute ceiling would put the two longest successful
+maxima back above 85%. Keep the other three RIDs at 45 minutes. Use the
+same ceiling for the job and its advisory cutoffs. Revisit after measuring
+the upper tail with bounded test-project concurrency.
+
+[win-x64-timeout-594]: https://github.com/intergalactive/galaxy/actions/runs/52110311666/job/161134531353
 [arm64-serial]: https://github.com/intergalactive/galaxy/actions/runs/52087445004/job/161058267431
 [arm64-serial-advisory]: https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281768
 [arm64-two-workers]: https://github.com/intergalactive/galaxy/actions/runs/52112647760/job/161139082624

@@ -23,12 +23,17 @@ internal data class TurnRunWork(Config TurnLoopConfig, Model IModelClient, Conti
                                 AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false,
                                 OriginatingMessageId string? = nil)
 
-internal abstract class RunResult(continuation ContinuationState) {
+internal abstract class RunResult(continuation ContinuationState, outcome RunOutcome) {
     internal let Continuation ContinuationState = continuation
-    internal sealed class Completed(flags TurnResultFlags, continuation ContinuationState) : RunResult(continuation) {
+    internal let Outcome RunOutcome = outcome
+    internal func ToDrainStep(salvagedUserPromptOrder int64? = nil) DrainStep ->
+        DrainStep.TurnCompleted(salvagedUserPromptOrder, Outcome)
+
+    internal sealed class Completed(flags TurnResultFlags, continuation ContinuationState) : RunResult(continuation, RunOutcome()) {
         internal let Flags TurnResultFlags = flags
     }
-    internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState) : RunResult(continuation) {
+    internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState, outcome RunOutcome)
+        : RunResult(continuation, outcome) {
         internal let Failure FailedRun = failure
         internal let Message string = message
     }
@@ -155,15 +160,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
-                if failed.Failure.LastAttempt is AttemptOutcome.NonRetryableError terminal {
-                    if terminal.ResultClass == "offline" && cancellation.MainToken.IsCancellationRequested {
-                        let abort = (Abort(context).Outcome as AttemptOutcome.UserAbort)!!
-                        return RunResult.Failed(FailedRun.AbortedRun(abort), AbortMessage(abort), failed.Continuation)
-                    }
-                    let builder = TerminalProviderError(terminal, work.OriginatingMessageId)
-                    if builder != nil { await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false) }
-                }
-                return RunResult.Failed(failed.Failure, failed.Message, failed.Continuation)
+                return await FinishRunFailureAsync(work, context, cancellation, writer, failed).ConfigureAwait(false)
             }
             let succeeded = (result as RetryResult.Succeeded)!!
             let flags = AttemptResults.TurnFlags(succeeded.Outcome)
@@ -428,14 +425,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent?] ->
         writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId))
 
-    private func TerminalProviderError(error AttemptOutcome.NonRetryableError, origin string?) SessionErrorEventBuilder? {
-        if error.ResultClass == "offline" {
-            return SessionErrorEventBuilder(SessionErrorType(SessionErrorType.Offline), error.Message).WithOriginatingMessageId(origin)
+    private async func FinishRunFailureAsync(work TurnRunWork, context TurnAttemptContext, cancellation RunCancellation,
+                                            writer SessionEventCore.RunWriter, failed RetryResult.Failed) Task[RunResult] {
+        let attempt = ApplyAbort(context, cancellation, failed.Failure.LastAttempt)
+        let abort = attempt as AttemptOutcome.UserAbort
+        let message = if abort == nil { failed.Message } else { AbortMessage(abort) }
+        let input = TerminalErrorPlanner.FromAttempt(attempt, message)
+        let plan = TerminalErrorPlanner.Plan(input)
+        if let builder = plan.Event(input, work.OriginatingMessageId) {
+            await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
         }
-        return if error.Transport?.Kind == TransportFailureKind.TlsVersionUnsupported {
-            SessionErrorEventBuilder(SessionErrorType(SessionErrorType.Query), error.Message)
-                .WithErrorCode(TlsVersionUnsupportedException.ErrorCode).WithOriginatingMessageId(origin)
-        } else { nil }
+        return RunResult.Failed(if abort == nil { failed.Failure } else { FailedRun.AbortedRun(abort) },
+            message, failed.Continuation, plan.Outcome)
     }
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {

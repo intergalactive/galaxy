@@ -3,6 +3,7 @@ package Galaxy.Base.Network
 import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Collections.ObjectModel
 import System.Globalization
 import System.Net.Http
@@ -64,6 +65,8 @@ public sealed class WireError {
     public let StructuredMessage string?
     public let TopLevelMessage string?
     public let DetailsCode string?
+    // Ungated provider text for classification only.
+    internal let RawEnvelopeMessages ImmutableArray[string]
     internal let EmbeddedMessage string?
     internal let RawStructuredMessage string?
     internal let RawTopLevelMessage string?
@@ -74,8 +77,12 @@ public sealed class WireError {
                 midStream bool = false, transport TransportFailure? = nil, githubCopilot bool = false) {
         let root = Parse(body)
         let embedded = FindEmbedded(root, body)
-        let nested = ReadEnvelopes(root)
-        let recovered = ReadEnvelopes(embedded.Body)
+        let rawMessages = ImmutableArray.CreateBuilder[string]()
+        RawTopLevelMessage = ReadRawMessage(root, rawMessages)
+        let nested = ReadEnvelopes(root, rawMessages)
+        let recoveredTopLevelMessage = ReadRawMessage(embedded.Body, rawMessages)
+        let recovered = ReadEnvelopes(embedded.Body, rawMessages)
+        RawEnvelopeMessages = rawMessages.ToImmutable()
         let reportedStatus = ReadStatus(root) ?? embedded.Status ?? ReadStatus(embedded.Body)
         let responseStatus = if status == 0 { nil } else { status }
         Status = if responseStatus == nil || (midStream && status >= 200 && status < 300) {
@@ -96,10 +103,9 @@ public sealed class WireError {
         Type = nested.Type ?? recovered.Type ?? Field(embedded.Body, "type") ?? Field(root, "type")
         DetailsCode = nested.DetailsCode ?? recovered.DetailsCode
         RawStructuredMessage = nested.Message
-        RawTopLevelMessage = Field(root, "message")
         StructuredMessage = nested.DisplayMessage
         TopLevelMessage = ExtractMessage(RawTopLevelMessage)
-        EmbeddedMessage = recovered.Message ?? Field(embedded.Body, "message")
+        EmbeddedMessage = recovered.Message ?? recoveredTopLevelMessage
         UnstructuredBody = if root.ValueKind == JsonValueKind.Undefined && embedded.Body.ValueKind == JsonValueKind.Undefined {
             body
         } else { nil }
@@ -139,7 +145,7 @@ public sealed class WireError {
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     }
 
-    private func ReadEnvelopes(root JsonElement) EnvelopeFields {
+    private func ReadEnvelopes(root JsonElement, rawMessages ImmutableArray[string].Builder) EnvelopeFields {
         var message string? = nil
         var display string? = nil
         var code string? = nil
@@ -149,7 +155,7 @@ public sealed class WireError {
         var current = Member(root, "error")
         for depth in 0 ... 4 {
             if current.ValueKind != JsonValueKind.Object { break }
-            let field = Field(current, "message")
+            let field = ReadRawMessage(current, rawMessages)
             message = field ?? message
             display = ExtractMessage(field) ?? display
             code = Field(current, "code") ?? code
@@ -159,6 +165,12 @@ public sealed class WireError {
             current = Member(current, "error")
         }
         return EnvelopeFields(message, display, code, param, kind, details)
+    }
+
+    private func ReadRawMessage(envelope JsonElement, rawMessages ImmutableArray[string].Builder) string? {
+        let message = Field(envelope, "message")
+        if message != nil { rawMessages.Add(message) }
+        return message
     }
 
     private func FindEmbedded(root JsonElement, body string?) EmbeddedError {

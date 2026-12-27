@@ -139,6 +139,13 @@ internal shared class SendRequests {
         return ValidatedSendBatch(items.MoveToImmutable(), options)
     }
 
+    internal func ReadAdmittedMessage(args JsonElement) SendMessageOptions {
+        let attachments = Field(args, "attachments")
+        return SendMessageOptions(Text(args, "prompt") ?? throw Invalid("Missing admitted prompt."), Text(args, "displayPrompt"),
+            if attachments.ValueKind == JsonValueKind.Array { attachments } else { nil },
+            Text(args, "requiredTool"), Text(args, "source"), ProjectionField.Int(args, ConversationAttachments.ShapeVersionMember))
+    }
+
     internal func ExperimentalAttachmentField(args JsonElement, batch bool) string? {
         if !batch { return if HasExperimentalAttachment(args) { "attachments" } else { nil } }
         let messages = Field(args, "messages")

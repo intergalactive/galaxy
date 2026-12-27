@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from classify_changes import (
-    DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, lightweight,
+    DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, git_platform_source, lightweight,
     matching, pr_labels, select_rids,
 )
 from checkpoint_p02 import RIDS
@@ -51,8 +51,10 @@ PRODUCT_ROOTS = {"src", "test", "strings", "schema", "schemas", "conformance"}
 BROAD_PLATFORM_PATH = re.compile(
     r"(?:^|[/._-])(?:native|windows|linux|macos|osx|win32|darwin|freebsd|android|"
     r"x64|x86|arm64|musl|glibc|libc)(?=$|[/._-])", re.I)
-BROAD_TEST_GATE = (r"TestOs[[:space:]]*\.|os-gated:|"
-                   r"(^|[^[:alnum:]_])(OsFact|OsTheory|SupportedOSPlatform|UnsupportedOSPlatform)([^[:alnum:]_]|$)")
+BROAD_TEST_GATE = (
+    r"os-gated:|(^|[^[:alnum:]_])(OsFact|OsTheory|SupportedOSPlatform|UnsupportedOSPlatform|"
+    r"TestOs|OperatingSystem|RuntimeInformation|IsOSPlatform|OSPlatform|OSVersion)([^[:alnum:]_]|$)"
+)
 BROAD_PLATFORM_HUNK = re.compile(
     rb"(?<![a-zA-Z0-9])(?:windows|linux|macos|osx|win32|darwin|freebsd|android|"
     rb"x64|x86|arm64|musl|glibc|libc)(?![a-zA-Z0-9])"
@@ -62,6 +64,8 @@ BROAD_PLATFORM_HUNK = re.compile(
     rb"DirectorySeparatorChar|AltDirectorySeparatorChar|PathSeparator|VolumeSeparatorChar|"
     rb"NewLine|AppendLine|GetFolderPath|UnixFileMode|GetUnixFileMode|SetUnixFileMode|chmod|chown|umask|"
     rb"FileSecurity|DirectorySecurity|FileSystemAccessRule|GetAccessControl|SetAccessControl|"
+    rb"CreateSymbolicLink|ResolveLinkTarget|LinkTarget|CreateHardLink|ReparsePoint|"
+    rb"symlink|symlinkat|readlink|readlinkat|lstat|"
     rb"SafeFileHandle|SafeProcessHandle|ProcessStartInfo|Process\s*\.\s*Start|CreateProcess|posix_spawn|execve|"
     rb"Socket|SocketAddress|SocketException|UnixDomainSocketEndPoint|SslStream|TestOs|OsFact|OsTheory)"
     rb"(?![a-zA-Z0-9_])|os-gated:|System\s*\.\s*Net\s*\.\s*(?:Sockets|Security)\b",
@@ -493,6 +497,7 @@ def plan(workspace, base, head, checkout, event, labels):
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
         mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
         detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
+        deployed_platform = lambda risky: git_platform_source(merge_base, head, risky, cwd=workspace)
         detect_broad_platform = lambda risky: broad_platform_risk(workspace, merge_base, head, risky)
         prompt_safe = lambda inputs: prompt_inputs_safe(workspace, merge_base, head, inputs)
         selected = candidate(graph, mapping, paths, labels, detect_platform, prompt_safe=prompt_safe)
@@ -501,7 +506,7 @@ def plan(workspace, base, head, checkout, event, labels):
         result = {**identity, **selected}
         if "ci:full" in labels:
             normal_labels = set(labels) - {"ci:full"}
-            result["existing_without_full_label"] = existing_coverage(paths, normal_labels, detect_platform)
+            result["existing_without_full_label"] = existing_coverage(paths, normal_labels, deployed_platform)
             result["without_full_label"] = candidate(graph, mapping, paths, normal_labels, detect_platform,
                                                     prompt_safe=prompt_safe)
             broad = candidate(graph, mapping, paths, normal_labels, detect_broad_platform, broad_full=full_globs)
@@ -510,7 +515,7 @@ def plan(workspace, base, head, checkout, event, labels):
                 result["would_skip_without_full_label"] = prompt_omissions(result["existing_without_full_label"],
                                                                         result["without_full_label"])
         elif selected["reason"] == PROMPT_RID_REASON:
-            result["would_skip"] = prompt_omissions(existing_coverage(paths, labels, detect_platform), selected)
+            result["would_skip"] = prompt_omissions(existing_coverage(paths, labels, deployed_platform), selected)
         return result
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Component shadow could not classify: {error}", file=sys.stderr)

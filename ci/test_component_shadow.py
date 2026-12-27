@@ -194,6 +194,37 @@ class SelectionTests(unittest.TestCase):
             test.write_text(test.read_text().replace("1, 2", "1, 1"))
             self.assertTrue(broad_platform_risk(root, gated, fixture_commit(root), ["test/PortableTests.gs"]))
 
+            for gate in ("OperatingSystem.IsMacOS()", "RuntimeInformation.IsOSPlatform(OSPlatform.OSX)",
+                         "TestOs . IsCurrent()"):
+                with self.subTest(inline_gate=gate):
+                    body = f"@Fact\npublic func Gated() {{\n    if !{gate} {{ return }}\n    Probe(1)\n}}\n"
+                    test.write_text(body)
+                    before = fixture_commit(root)
+                    test.write_text(body.replace("Probe(1)", "Probe(2)"))
+                    self.assertTrue(broad_platform_risk(root, before, fixture_commit(root), ["test/PortableTests.gs"]))
+
+    def test_broad_guard_checks_added_and_removed_symlink_apis(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            path = "src/Portable.gs"
+            source = root / path
+            source.parent.mkdir()
+            source.write_text("let value = File.ReadAllText(path)\n")
+            neutral = fixture_commit(root)
+            for api in ("File.CreateSymbolicLink(path, target)", "Directory.CreateSymbolicLink(path, target)",
+                        "File.ResolveLinkTarget(path, true)", "DirectoryInfo(path).LinkTarget",
+                        "FileAttributes.ReparsePoint", "readlink(path)"):
+                with self.subTest(api=api):
+                    source.write_text(f"let value = {api}\n")
+                    changed = fixture_commit(root)
+                    source.write_text("let value = File.ReadAllText(path)\n")
+                    reverted = fixture_commit(root)
+                    self.assertTrue(broad_platform_risk(root, neutral, changed, [path]))
+                    self.assertTrue(broad_platform_risk(root, changed, reverted, [path]))
+                    neutral = reverted
+
     def test_missing_git_identity_is_explicit(self):
         with patch("component_shadow.git", side_effect=subprocess.CalledProcessError(1, "git merge-base")):
             result = plan(ROOT, "1" * 40, "2" * 40, "3" * 40, "pull_request", [])
@@ -449,6 +480,32 @@ class PromptRidShadowTests(unittest.TestCase):
                 updated = plan(root, new_base, head, head, "pull_request", [])
             self.assertNotEqual(ordinary["policy"], updated["policy"])
             self.assertEqual(broad["policy"], updated["candidates"][BROAD_CANDIDATE]["policy"])
+
+    def test_full_label_uses_the_exact_deployed_platform_predicate(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            root = Path(temp)
+            fixture_git(root, "init", "-q")
+            path = "src/Galaxy.Base.Strings/InterfaceStrings.gs"
+            for policy_file in DIGEST_INPUTS:
+                (root / policy_file).parent.mkdir(parents=True, exist_ok=True)
+                (root / policy_file).write_bytes((ROOT / policy_file).read_bytes())
+            source = root / path
+            source.parent.mkdir(parents=True)
+            source.write_text('let message = "file. Linux instructions"\n')
+            fixture_commit(root)
+            (root / PROJECT_GRAPH).write_text(json.dumps({**GRAPH, "inputs": fingerprint(root), "imports": []}))
+            base = fixture_commit(root)
+            source.write_text(source.read_text() + 'let hint = "Try again"\n')
+            head = fixture_commit(root)
+            fixture_git(root, "checkout", "--quiet", "--detach", base)
+            with patch("component_shadow.ROOT", root):
+                result = plan(root, base, head, head, "pull_request", ["ci:full"])
+            self.assertTrue(platform_risk(root, base, head, [path]))
+            baseline = result["existing_without_full_label"]["rids"]
+            broad = result["candidates"][BROAD_CANDIDATE]["without_full_label"]["rids"]
+            self.assertEqual({"linux-x64", "linux-musl-arm64", "win-x64"}, set(baseline))
+            self.assertEqual(baseline, broad)
 
 
 class WorkflowIsolationTests(unittest.TestCase):

@@ -85,12 +85,19 @@ internal sealed class SessionPermissionState {
 }
 
 // The workspace slice supplies the resolved model; no workspace is inferred here.
-internal interface IResolvedSessionWorkspace {}
+internal interface IResolvedSessionWorkspace {
+    func TargetForPath(path string) ExecutionTargetDescriptor;
+}
 
 internal sealed class SessionWorkingDirectoryState(cwd string?) {
     internal let Cwd string? = cwd
     internal var Trusted bool
     internal let Workspace SetOnce[IResolvedSessionWorkspace] = SetOnce[IResolvedSessionWorkspace]()
+
+    internal func FilesForPath(execution ExecutionRouter, path string) IWorkspaceFiles {
+        let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
+        return execution.Bind(ExecutionPlacement.Workspace, target).Files()
+    }
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
@@ -218,7 +225,8 @@ internal sealed class LiveSession : IDisposable {
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
         let sessionName Func[string, string?] = id -> engine.FindSession(id)?.Route?.Identity.Name
-        let queue = SessionQueue(Conversation, StateLock, sessionName)
+        let queue = SessionQueue(Conversation, StateLock, sessionName,
+            (path string) -> WorkingDirectory.FilesForPath(engine.Execution, path))
         let drainer = SessionQueueDrainer(queue, Conversation, session.Tasks,
             () -> engine.Routes.IsCurrent(key), () -> session.TurnCancellation.HasActiveRun,
             () -> switch Mode.Current {

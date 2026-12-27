@@ -242,29 +242,56 @@ internal class ConversationAttachments {
             return "$opening$value</extension_context>"
         }
 
-        private func AppendBinary(parts ImmutableList[ContentPart].Builder, assets IReadOnlyDictionary[string, JsonElement],
-                                  native HashSet[string], attachment JsonElement, position int32, ref inlineBytes int32) bool {
+        internal func HasImage(attachments JsonElement?, assets IReadOnlyDictionary[string, JsonElement],
+                               fallbacks List[string]) bool {
+            guard let items = attachments else { return false }
+            for attachment in items.EnumerateArray() {
+                if !CanUseBinary(attachment) { continue }
+                if Field(attachment, "type") == "file" &&
+                    (Field(attachment, "taggedFilesEntry") != "" || fallbacks.Contains(Field(attachment, "path"))) { continue }
+                let (mime, data) = Binary(assets, attachment)
+                if CanRenderImage(attachment, mime, data) { return true }
+            }
+            return false
+        }
+
+        private func CanUseBinary(attachment JsonElement) bool ->
+            Field(attachment, "type") == "blob" || (Field(attachment, "type") == "file" && Field(attachment, "assetId") != "")
+
+        private func SupportedImageMime(mime string) bool ->
+            mime is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+
+        private func CanRenderImage(attachment JsonElement, mime string, data string?) bool ->
+            SupportedImageMime(mime) && !string.IsNullOrEmpty(data) && Field(attachment, "omittedReason") != "unsupported_format"
+
+        private func Binary(assets IReadOnlyDictionary[string, JsonElement], attachment JsonElement) (string, string?) {
             let blob = Field(attachment, "type") == "blob"
-            if !blob && Field(attachment, "type") != "file" { return false }
             let assetId = Field(attachment, "assetId")
-            if !blob && assetId == "" { return false }
             let asset = assets.GetValueOrDefault(assetId)
             let mediaType = if blob { ProjectionField.Text(asset, "mimeType") ?? Field(attachment, "mimeType") }
                 else { ProjectionField.Text(attachment, "mimeType") ?? Field(asset, "mimeType") }
             let separator = mediaType.IndexOf(';')
             let mime = (if separator < 0 { mediaType } else { mediaType.Substring(0, separator) }).Trim().ToLowerInvariant()
             let data = ProjectionField.Text(asset, "data") ?? (if blob { ProjectionField.Text(attachment, "data") } else { nil })
+            return (mime, data)
+        }
+
+        private func AppendBinary(parts ImmutableList[ContentPart].Builder, assets IReadOnlyDictionary[string, JsonElement],
+                                  native HashSet[string], attachment JsonElement, position int32, ref inlineBytes int32) bool {
+            if !CanUseBinary(attachment) { return false }
+            let blob = Field(attachment, "type") == "blob"
+            let (mime, data) = Binary(assets, attachment)
             let path = Field(attachment, "path")
             let displayName = Field(attachment, "displayName")
             let name = if string.IsNullOrWhiteSpace(displayName) { "" } else { displayName }
             if mime.StartsWith("image/", StringComparison.Ordinal) {
                 let label = if !blob { "Image file at path " + path } else if name == "" { "Attached image" } else { name }
                 if Field(attachment, "omittedReason") == "unsupported_format" || (!string.IsNullOrEmpty(data) &&
-                   mime is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif")) {
+                   !SupportedImageMime(mime)) {
                     if blob { AddOmission(parts, label, StringKeys.S18_010, "mime type", mime) }
                     return false
                 }
-                if string.IsNullOrEmpty(data) { return false }
+                if !CanRenderImage(attachment, mime, data) { return false }
                 parts.Add(TextPart(label))
                 parts.Add(ImagePart("data:$mime;base64,$data", nil))
                 return true

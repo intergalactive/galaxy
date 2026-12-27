@@ -78,7 +78,8 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
             } else { nil }
             let options = item.Options with { Attachments = staged?.Attachments ?? native.Attachments }
             let reminders = preamble.Reminders with {
-                Image = if userModel?.Vision == true && staged?.HasImage == true {
+                Image = if userModel?.Vision == true &&
+                    ConversationAttachments.HasImage(options.Attachments, writer.AttachmentAssets, native.FallbackPaths) {
                     "The images the user referred to accompany this message, in the order the user named them."
                 } else { nil },
                 NativeDocument = if supported.Count != 0 {

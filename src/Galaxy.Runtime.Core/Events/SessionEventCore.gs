@@ -241,6 +241,8 @@ internal class SessionEventCore : IDisposable {
 
         internal prop Redaction RedactionFilter? -> core.redaction
 
+        internal prop AttachmentAssets IReadOnlyDictionary[string, JsonElement] -> core.ReadConversation().BinaryAssets
+
         internal func EnsureAttachmentAssetAsync(asset StagedAttachmentAsset, agentId string?) Task {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAdmittedAsync(EventEmission("session.binary_asset", asset.Payload, AgentId: agentId),

@@ -35,12 +35,16 @@
   owned PDF detector checks the header, end marker and cross-reference
   structure; it does not parse or render the document. Failure, conflicting
   evidence or a missing detector freezes path delivery; denial records a
-  denied path line. Only fully verified bytes become a resource asset.
+  denied path line, and a later grant cannot override an intake denial.
+  Only fully verified bytes become a resource asset. Each delivered
+  occurrence counts its JSON-encoded base64 bytes toward the 64 MiB per-message
+  budget, even for shared assets. Excess occurrences keep frozen path lines.
 - The local Linux and macOS seam compares device, inode, change and
   modification times and size. Other targets must supply equivalent
   versioned metadata and handles. Where the policy or versioned seam is
-  unavailable, including the default live workspace today, delivery stays
-  path-only. Retry and replay reuse the asset and recorded negotiation;
+  unavailable, delivery stays path-only. Default live workspaces are
+  path-only in P03; P14.11 wires authorization into preparation.
+  Retry and replay reuse the asset and recorded negotiation;
   a frozen range stays path-only even when another occurrence of the same
   path uploaded the whole document. The document reminder uses the recorded
   negotiated list, not the number of document parts.
@@ -48,9 +52,9 @@
   as vision support. A missing declaration stays unknown in model metadata;
   for the current request it gets the same containment as an explicit
   negative: replace each user image part with S18-013 and do not add an
-  image reminder. Declared vision gets the image reminder only if an
-  authorized image was staged. Reminders occupy their existing ordered
-  template slots.
+  image reminder. Declared vision gets the image reminder only if
+  projection can render a prepared file image or an image blob.
+  Reminders occupy their existing ordered template slots.
 - Measure image asset staging time, managed allocations, and cold process
   time. PR comparisons are advisory. Nightly comparisons enforce the same
   +10% p50 and +15% p95 limits when a matching pinned baseline is available.

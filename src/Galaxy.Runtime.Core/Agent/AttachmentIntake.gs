@@ -13,6 +13,8 @@ internal shared class AttachmentIntake {
     private const FileLimit int64 = 10 * 1024 * 1024
     private const LargeFileMarker string = " (large file: "
 
+    internal func DeniedFileLine(path string) string -> "* $path (error: access denied)"
+
     internal func HasLargeFileLine(line string, prefix string) bool ->
         line.StartsWith(prefix + LargeFileMarker, StringComparison.Ordinal)
 
@@ -60,7 +62,7 @@ internal shared class AttachmentIntake {
             }
             // Stat cannot supply the total required by the line-count and line-range suffixes.
             return prefix
-        } catch (UnauthorizedAccessException) { return "$prefix (error: access denied)" }
+        } catch (UnauthorizedAccessException) { return DeniedFileLine(path) }
           catch (IOException) { return "$prefix (error: unable to inspect path)" }
           catch (ArgumentException) { return "$prefix (error: invalid path)" }
           catch (NotSupportedException) { return "$prefix (error: unsupported path)" }

@@ -14,7 +14,7 @@ internal shared class NativeDocumentDetector {
     private let Size []uint8 = Encoding.ASCII.GetBytes("/Size")
     private let OpenDict []uint8 = Encoding.ASCII.GetBytes("<<")
     private let CloseDict []uint8 = Encoding.ASCII.GetBytes(">>")
-    private let Obj []uint8 = Encoding.ASCII.GetBytes(" obj")
+    private let Obj []uint8 = Encoding.ASCII.GetBytes("obj")
     private let EndObj []uint8 = Encoding.ASCII.GetBytes("endobj")
     private let StreamStart []uint8 = Encoding.ASCII.GetBytes("stream")
     private let StreamEnd []uint8 = Encoding.ASCII.GetBytes("endstream")
@@ -56,12 +56,26 @@ internal shared class NativeDocumentDetector {
                 ValidDictionary(section.Slice(trailer + Trailer.Length), Root)
         }
         // PDF 1.5+ can point at a cross-reference stream instead of a table.
-        let obj = section.IndexOf(Obj)
-        let stream = section.IndexOf(StreamStart)
-        let streamEnd = section.LastIndexOf(StreamEnd)
-        return section[0] >= uint8('0') && section[0] <= uint8('9') && obj > 0 && stream > obj &&
-            streamEnd > stream && section.LastIndexOf(EndObj) > streamEnd &&
-            ValidDictionary(section.Slice(obj + Obj.Length, stream - obj - Obj.Length), XrefType)
+        let headerEnd = ObjectHeaderEnd(section)
+        if headerEnd < 0 { return false }
+        let body = section.Slice(headerEnd)
+        let stream = body.IndexOf(StreamStart)
+        let streamEnd = body.LastIndexOf(StreamEnd)
+        return stream >= 0 && streamEnd > stream && body.LastIndexOf(EndObj) > streamEnd &&
+            ValidDictionary(body.Slice(0, stream), XrefType)
+    }
+
+    private func ObjectHeaderEnd(bytes ReadOnlySpan[uint8]) int32 {
+        var index = 0
+        for _ in 0 ... 2 {
+            let start = index
+            while index < bytes.Length && bytes[index] >= 48 && bytes[index] <= 57 { index++ }
+            if index == start || index == bytes.Length || !IsWhitespace(bytes[index]) { return -1 }
+            while index < bytes.Length && IsWhitespace(bytes[index]) { index++ }
+        }
+        let tail = bytes.Slice(index)
+        return if tail.StartsWith(Obj) && tail.Length > Obj.Length &&
+            (IsWhitespace(tail[Obj.Length]) || tail[Obj.Length] == uint8('<')) { index + Obj.Length } else { -1 }
     }
 
     private func ValidDictionary(bytes ReadOnlySpan[uint8], required []uint8) bool {

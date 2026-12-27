@@ -257,6 +257,47 @@ public class TurnLoopDriverTests {
     }
 
     @Theory
+    @InlineData("vision")
+    @InlineData("unknown")
+    @InlineData("absent")
+    public async func BlobOnlyImageUsesTheSameVisionGateForReminderAndPart(capability string) Task {
+        let vision = capability == "vision"
+        let route = ProviderPlanning.Route(ProviderPlanning.Bind("openai", nil, nil, _ -> {}))
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
+            UserModel = if capability == "absent" { nil } else {
+                UserMessageModel(route, ImmutableArray[string].Empty, if vision { true } else { nil })
+            }
+        })
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
+        let data = Convert.ToBase64String(TinyPng())
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
+            "{\"type\":\"blob\",\"mimeType\":\"image/png\",\"data\":\"$data\"}]}"), "turns", false)
+        let queued = await queue.EnqueueMessageAsync(request)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        var prepared = default(JsonElement)
+        let work = Work(model) with { Input = FifoWork(queued), FinishAttempt = (context, result) -> {
+            prepared = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), context.Conversation,
+                HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "test", vision))
+            return Task.FromResult(result)
+        } }
+        Assert.True(rig.Driver.TryEnqueue(work))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        let user = Assert.Single(prepared.GetProperty("messages").EnumerateArray().Where(
+            row -> row.GetProperty("role").GetString() == "user"))
+        let content = user.GetProperty("content")
+        let text = content[0].GetProperty("text").GetString()!!
+        Assert.Equal(vision, text.Contains("<system_reminder>\nThe images the user referred to", StringComparison.Ordinal))
+        Assert.Equal(3, content.GetArrayLength())
+        if vision { Assert.Equal("data:image/png;base64,$data", content[2].GetProperty("image_url").GetProperty("url").GetString()) }
+        else {
+            Assert.Equal("text", content[2].GetProperty("type").GetString())
+            Assert.Equal("<an image attachment was omitted from this request because image input is unavailable for the current model>",
+                content[2].GetProperty("text").GetString())
+        }
+    }
+
+    @Theory
     @InlineData("no_policy")
     @InlineData("denied")
     @InlineData("missing")

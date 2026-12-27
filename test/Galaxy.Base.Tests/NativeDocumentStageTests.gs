@@ -15,6 +15,7 @@ import Xunit
 public class NativeDocumentStageTests {
     @Theory
     @InlineData("verified", 1, 1, 1)
+    @InlineData("xref_stream", 1, 1, 1)
     @InlineData("metadata", 1, 1, 1)
     @InlineData("mislabeled", 1, 1, 0)
     @InlineData("conflicting_metadata", 0, 0, 0)
@@ -22,6 +23,7 @@ public class NativeDocumentStageTests {
     @InlineData("unsupported", 0, 0, 0)
     @InlineData("range", 0, 0, 0)
     @InlineData("denied", 0, 0, 0)
+    @InlineData("intake_denied", 0, 0, 0)
     @InlineData("oversized", 0, 0, 0)
     @InlineData("nonregular", 0, 0, 0)
     @InlineData("replacement", 1, 0, 0)
@@ -31,7 +33,7 @@ public class NativeDocumentStageTests {
     @InlineData("read_failure", 1, 1, 0)
     @InlineData("name_only", 0, 0, 0)
     public async func OnlyVerifiedAuthorizedFilesAreInterned(scenario string, opens int32, reads int32, records int32) Task {
-        let pdf = NativeDocumentFixture.Pdf()
+        let pdf = if scenario == "xref_stream" { NativeDocumentFixture.XrefStreamPdf() } else { NativeDocumentFixture.Pdf() }
         let path = if scenario is "metadata" or "name_only" { "/work/document.bin" } else { "/work/document.pdf" }
         let content = if scenario == "mislabeled" { Encoding.UTF8.GetBytes("%PDF-1.4\nmisleading header and %%EOF") }
                       else if scenario == "growth" {
@@ -58,12 +60,16 @@ public class NativeDocumentStageTests {
         if scenario != "unsupported" { supported.Add("application/pdf") }
         if scenario == "missing_detector" { supported.Add("application/example") }
         let extra = if scenario == "range" { ",\"lineRange\":{\"start\":1,\"end\":2}" } else { "" }
-        let attachments = JsonElement.Parse("[{\"type\":\"file\",\"path\":\"$path\",\"displayName\":\"x.pdf\",\"taggedFilesEntry\":\"* $path\"$extra}]")
-        let stage = NativeDocumentStage((_ string, _ CancellationToken) -> ValueTask.FromResult(
-            NativeDocumentAccess(files, AuthorizeVersion: (version DocumentFileVersion, _ CancellationToken) -> {
+        let frozen = if scenario == "intake_denied" { "* $path (error: access denied)" } else { "* $path" }
+        let attachments = JsonElement.Parse("[{\"type\":\"file\",\"path\":\"$path\",\"displayName\":\"x.pdf\",\"taggedFilesEntry\":\"$frozen\"$extra}]")
+        var resolutions = 0
+        let stage = NativeDocumentStage((_ string, _ CancellationToken) -> {
+            resolutions++
+            return ValueTask.FromResult(NativeDocumentAccess(files, AuthorizeVersion: (version DocumentFileVersion, _ CancellationToken) -> {
                 Assert.Equal(before, version)
                 return ValueTask.FromResult[bool?](scenario != "denied")
-            })))
+            }))
+        })
         let assets = List[StagedAttachmentAsset]()
         let prepared = await stage.PrepareAsync(attachments, supported, asset -> {
             assets.Add(asset)
@@ -73,6 +79,7 @@ public class NativeDocumentStageTests {
         Assert.Equal(reads, files.Reads)
         Assert.Equal(records, assets.Count)
         if scenario is "range" or "unsupported" { Assert.Equal(0, files.Inspections) }
+        if scenario == "intake_denied" { Assert.Equal(0, resolutions) }
         let attachment = prepared.Attachments.GetValueOrDefault()[0]
         if records == 1 {
             let asset = Assert.Single(assets)
@@ -84,11 +91,44 @@ public class NativeDocumentStageTests {
             Assert.Empty(prepared.FallbackPaths)
         } else {
             Assert.False(attachment.TryGetProperty("assetId", out _))
-            Assert.Equal(if scenario == "denied" { "* $path (error: access denied)" } else { "* $path" },
+            Assert.Equal(if scenario is "denied" or "intake_denied" { "* $path (error: access denied)" } else { "* $path" },
                 attachment.GetProperty("taggedFilesEntry").GetString())
             if scenario == "name_only" { Assert.Empty(prepared.FallbackPaths) }
             else { Assert.Equal(path, Assert.Single(prepared.FallbackPaths)) }
         }
+    }
+
+    @Theory
+    @InlineData(0, 2, 1)
+    @InlineData(1, 1, 2)
+    public async func ExpandedBudgetCountsEveryOccurrenceOfTheSameAsset(shortfall int32, delivered int32, opens int32) Task {
+        let pdf = NativeDocumentFixture.Pdf()
+        let files = NativeDocumentFixture(pdf, DocumentFileVersion("fixture", WorkspaceEntryKind.File, pdf.LongLength))
+        let size = JsonEncodedText.Encode(Convert.ToBase64String(pdf)).EncodedUtf8Bytes.Length
+        let stage = NativeDocumentStage((_ string, _ CancellationToken) -> ValueTask.FromResult(
+            NativeDocumentAccess(files, AuthorizeVersion: (_ DocumentFileVersion, _ CancellationToken) -> ValueTask.FromResult[bool?](true))),
+            maxExpandedBytes: 2L * size - shortfall)
+        let file = "{\"type\":\"file\",\"path\":\"/work/document.pdf\"}"
+        let other = "{\"type\":\"file\",\"path\":\"/work/other.pdf\"}"
+        let attachments = JsonElement.Parse("[$file,$file,$file,$other]")
+        let assets = List[StagedAttachmentAsset]()
+        let prepared = await stage.PrepareAsync(attachments, List[string]([]string{"application/pdf"}), asset -> {
+            assets.Add(asset)
+            return Task.CompletedTask
+        }, CancellationToken.None)
+        let id = Assert.Single(assets).AssetId
+        let rows = prepared.Attachments.GetValueOrDefault()
+        for i in 0 ... 3 {
+            if i < delivered { Assert.Equal(id, rows[i].GetProperty("assetId").GetString()) }
+            else {
+                Assert.False(rows[i].TryGetProperty("assetId", out _))
+                Assert.Equal("* /work/document.pdf", rows[i].GetProperty("taggedFilesEntry").GetString())
+            }
+        }
+        Assert.False(rows[3].TryGetProperty("assetId", out _))
+        Assert.Equal("* /work/other.pdf", rows[3].GetProperty("taggedFilesEntry").GetString())
+        Assert.Equal("/work/other.pdf", Assert.Single(prepared.FallbackPaths))
+        Assert.Equal(opens, files.Opens)
     }
 
     @SkippableFact
@@ -150,13 +190,31 @@ internal sealed class NativeDocumentFixture(bytes []uint8, before DocumentFileVe
     }
 
     shared {
+        internal func XrefStreamPdf() []uint8 {
+            let pdf = StringBuilder("%PDF-1.5\n")
+            let catalog = pdf.Length
+            let _ = pdf.Append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+            let pages = pdf.Length
+            let _ = pdf.Append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+            let page = pdf.Length
+            let _ = pdf.Append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\n")
+            let xref = pdf.Length
+            let _ = pdf.Append("4 0\tobj\n<< /Type /XRef /Size 5 /Root 1 0 R /W [1 2 2] /Length 25 >>\nstream\n")
+            let _ = pdf.Append("\0\0\0\u00ff\u00ff")
+            for offset in []int32{catalog, pages, page, xref} {
+                let _ = pdf.Append('\u0001').Append(char(offset >> 8)).Append(char(offset & 255)).Append("\0\0")
+            }
+            let _ = pdf.Append("\nendstream\nendobj\nstartxref\n").Append(xref.ToString(CultureInfo.InvariantCulture)).Append("\n%%EOF\n")
+            return Encoding.Latin1.GetBytes(pdf.ToString())
+        }
+
         internal func Pdf() []uint8 {
             let objects = []string{
                 "<< /Type /Catalog /Pages 2 0 R >>",
                 "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"
             }
-            let pdf = StringBuilder("%PDF-1.4\n")
+            let pdf = StringBuilder("%PDF-1.4\n%~~~\n")
             let xref = StringBuilder("xref\n0 4\n0000000000 65535 f \n")
             for i in 0 ... objects.Length {
                 let offset = pdf.Length.ToString("D10", CultureInfo.InvariantCulture)

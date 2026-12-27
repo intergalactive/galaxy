@@ -142,6 +142,15 @@ internal sealed class SessionQueueDrainer {
     internal prop SteeringConsumer Task? {
         get { lock gate { return if steeringRun?.IsCompleted == false { steeringRun } else { nil } } }
     }
+
+    internal func TryPublishSteering(consumer Task, publish Action) bool {
+        lock gate {
+            if steeringRun != consumer || consumer.IsCompleted { return false }
+            publish()
+            return true
+        }
+    }
+
     internal prop HasBackground bool {
         get { lock gate { return HasBackgroundWork() } }
     }

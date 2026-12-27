@@ -11,7 +11,9 @@ import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
+import System.IO.Pipes
 import System.Linq
+import System.Runtime.InteropServices
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
@@ -19,6 +21,28 @@ import System.Threading.Tasks
 import Xunit
 
 public class SendQueueTests {
+    @Theory
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"assetId\":\"id\"}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"displayName\":null}")
+    @InlineData("{\"type\":\"github_actions_job\",\"owner\":\"owner\",\"repo\":\"repo\",\"jobName\":\"job\",\"workflowName\":\"workflow\",\"url\":\"https://example.test\",\"conclusion\":null}")
+    public func SendRejectsRecordedFieldsAndNullKnownFields(attachment string) {
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single("\"attachments\":[$attachment]") })
+        Assert.Equal(-32602, error.Error.Code)
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"file\",\"path\":\"/name<example>\"}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/first\\nsecond\"}")
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue]\",\"state\":\"open\",\"url\":\"https://example.test\"}")
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\\r\",\"url\":\"https://example.test\"}")
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"https://example.test?a=1&b=2\"}")
+    public func SendRejectsDelimitersInUnescapedAttachmentFields(attachment string) {
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single("\"attachments\":[$attachment]") })
+        Assert.Equal(-32602, error.Error.Code)
+    }
+
     @Theory
     @InlineData("{\"sessionId\":\"queue\"}", false)
     @InlineData("{\"sessionId\":\"queue\",\"prompt\":42}", false)
@@ -45,6 +69,7 @@ public class SendQueueTests {
     @InlineData("\"source\":\"user\\n\"", "Invalid send source.")
     @InlineData("\"attachments\":[{\"type\":\"unknown\"}]", "attachments must have a supported type.")
     @InlineData("\"attachments\":[{\"type\":\"file\",\"path\":42}]", "Invalid attachment fields.")
+    @InlineData("\"attachments\":[{\"type\":\"directory\",\"path\":\"relative\"}]", "Invalid attachment fields.")
     @InlineData("\"attachments\":[{\"type\":\"file\",\"taggedFilesEntry\":\"line\",\"assetId\":\"asset\"}]", "Invalid attachment fields.")
     @InlineData("\"agentMode\":null", "agentMode must be a string.")
     @InlineData("\"sendAdmissionId\":\"fake\"", "Unknown send field 'sendAdmissionId'.")
@@ -57,7 +82,7 @@ public class SendQueueTests {
 
     @Theory
     @InlineData("file", "\"path\":\"/file\"")
-    @InlineData("directory", "\"path\":\"dir\"")
+    @InlineData("directory", "\"path\":\"/dir\"")
     @InlineData("selection", "\"filePath\":\"a\",\"displayName\":\"A\"")
     @InlineData("blob", "\"mimeType\":\"text/plain\"")
     @InlineData("github_reference", "\"number\":42,\"referenceType\":\"issue\",\"title\":\"Title\",\"state\":\"open\",\"url\":\"example\"")
@@ -75,6 +100,13 @@ public class SendQueueTests {
     public func EveryAttachmentRequiresExactlyItsMandatoryFields(kind string, requiredFields string) {
         let json = "{\"type\":\"$kind\",$requiredFields}"
         let _ = Single("\"attachments\":[$json]")
+        if kind.StartsWith("github_", StringComparison.Ordinal) || kind is "extension_context" or "session_reference" {
+            let args = JsonElement.Parse("{\"prompt\":\"\",\"attachments\":[$json]}")
+            let refused = Assert.Throws[StructuredRequestException](() -> { let _ = SendRequests.ReadBoundSingle(args, "queue", false) })
+            Assert.Equal(-32020, refused.Error.Code)
+            Assert.Equal("attachments", refused.Error.Data.GetValueOrDefault().GetProperty("field").GetString())
+            let _ = SendRequests.ReadBoundSingle(args, "queue", false, experimental: true)
+        }
         for field in JsonElement.Parse(json).EnumerateObject() {
             let incomplete = JsonNode.Parse(json)!!.AsObject()
             let _ = incomplete.Remove(field.Name)
@@ -157,7 +189,7 @@ public class SendQueueTests {
         let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
         let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
         let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
-            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}"), experimental: true))
         name = "Renamed"
         for attachments in []JsonElement{single.ParamsJson.GetProperty("attachments"),
             immediate.Options.Message.Attachments!!, immediate.Options.ParamsJson.GetProperty("attachments"),
@@ -166,20 +198,122 @@ public class SendQueueTests {
             Assert.Equal(42, attachments[0].GetProperty("extra").GetInt32())
             Assert.Equal("missing", attachments[1].GetProperty("label").GetString())
             Assert.Equal("Explicit", attachments[2].GetProperty("label").GetString())
+            let text = ReplayAttachments(attachments)
+            Assert.Contains("<session id=\"named\">Original name</session>", text)
+            Assert.DoesNotContain("Renamed", text)
         }
+    }
+
+    @Fact
+    public async func IntakeFreezesLargeFileDirectoryAndRangeUsingTheirSelectedTargets() Task {
+        using let left = TestTempDirectory("attachments-left")
+        using let right = TestTempDirectory("attachments-right")
+        let large = left.ChildPath("large.txt")
+        let selected = right.ChildPath("selected.txt")
+        File.WriteAllText(large, "never inline me")
+        SetLength(large)
+        File.WriteAllText(selected, "do not inline this either")
+        let target = RecordingExecutionTarget(LocalWorkspaceFiles.Instance)
+        let registry = SeamRegistry()
+        let hooks = ExecutionSessionHooks()
+        registry.SessionConstruction.Register(hooks)
+        registry.SessionControl.Register(hooks)
+        registry.NativeSessionExecution.Register(hooks)
+        registry.MethodInvocation.Register(hooks)
+        registry.LifecycleProvider.Register(hooks)
+        registry.ExecutionTargets.Register(RuntimeCore.CreateLocalExecutionTarget())
+        registry.ExecutionTargets.Register(target)
+        registry.Build()
+        let execution = ExecutionRouter(registry, ExecutionLaunchers())
+        let leftMember = ExecutionTargetDescriptor("container", "test-engine", "left", workdir: "/left")
+        let rightMember = ExecutionTargetDescriptor("container", "test-engine", "right", workdir: "/right")
+        let workspace = SessionWorkingDirectoryState(left.Path)
+        workspace.Workspace.SetOrThrow(TwoMemberWorkspace(large, leftMember, rightMember))
+        using let fixture = QueueFixture(filesForPath: (path string) -> workspace.FilesForPath(execution, path))
+        let fields = "\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(large) + "}," +
+            "{\"type\":\"directory\",\"path\":" + JsonSerializer.Serialize(right.Path) + "}," +
+            "{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(selected) + ",\"lineRange\":{\"start\":2,\"end\":4}}]"
+        let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
+        let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
+        let visited = []string{"stat:$large", "stat:${right.Path}", "list:${right.Path}", "stat:$selected"}
+        Assert.Equal[string](visited.Concat(visited), target.Calls)
+        let members = []ExecutionTargetDescriptor{leftMember, rightMember, rightMember}
+        Assert.Equal[ExecutionTargetDescriptor](members.Concat(members), target.Descriptors)
+        File.Delete(large)
+        File.Delete(selected)
+        let expected = "\n\n<tagged_files>\n* $large (large file: 11MB)\n* ${right.Path} (1 items)\n* $selected\n</tagged_files>"
+        let recorded = single.ParamsJson.GetProperty("attachments")
+        Assert.Equal(expected, ReplayAttachments(recorded))
+        Assert.Equal("{\"start\":2,\"end\":4}", recorded[2].GetProperty("lineRange").GetRawText())
+        Assert.Equal(expected, ReplayAttachments(Assert.Single(batch.Items).Options.Attachments!!))
+        await execution.CloseAsync()
+    }
+
+    private class TwoMemberWorkspace(leftPath string, left ExecutionTargetDescriptor, right ExecutionTargetDescriptor)
+        : IResolvedSessionWorkspace {
+        public func TargetForPath(path string) ExecutionTargetDescriptor -> if path == leftPath { left } else { right }
+    }
+
+    @Fact
+    public async func NonRegularAttachmentIsDescribedByStatWithoutOpeningIt() Task {
+        using let dir = TestTempDirectory("attachment-pipe")
+        let name = "galaxy-attachment-${Guid.NewGuid():N}"
+        let path = if OperatingSystem.IsWindows() { "\\\\.\\pipe\\$name" } else { dir.ChildPath(name) }
+        using let pipe = if OperatingSystem.IsWindows() {
+            NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous)
+        } else { nil }
+        if pipe == nil {
+            let created = if OperatingSystem.IsMacOS() { MacMkFifo(path, uint16(0x180)) } else { LinuxMkFifo(path, 0x180u) }
+            Assert.True(created == 0, "mkfifo failed: ${Marshal.GetLastPInvokeError()}")
+        }
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let connected = pipe?.WaitForConnectionAsync(deadline.Token)
+        let target = RecordingExecutionTarget(LocalWorkspaceFiles.Instance)
+        using let fixture = QueueFixture(filesForPath: (_ string) -> target)
+        let request = Single("\"attachments\":[{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(path) + "}]")
+        let admitted = await fixture.Queue.EnqueueImmediateAsync(request, ImmediateClass.Visible, deadline.Token)
+        Assert.Equal("stat:$path", Assert.Single(target.Calls))
+        Assert.Equal("\n\n<tagged_files>\n* $path (error: pipe)\n</tagged_files>",
+            ReplayAttachments(admitted.Options.ParamsJson.GetProperty("attachments")))
+        if connected != nil {
+            Assert.False(connected.IsCompleted)
+            await deadline.CancelAsync()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> connected)
+        }
+    }
+
+    private func ReplayAttachments(attachments JsonElement) string {
+        let data = JsonElement.Parse("{\"content\":\"\",\"attachments\":" + attachments.GetRawText() + "}")
+        let envelope = SessionEventEnvelope{Type: "user.message", Data: data}
+        return Assert.IsType[TextContent](Assert.Single(ConversationReducer.Replay([]SessionEventEnvelope{envelope}).ChatMessages).Content).Value
+    }
+
+    private func SetLength(path string) {
+        using let stream = File.OpenWrite(path)
+        stream.SetLength(11L * 1024 * 1024)
+    }
+
+    shared {
+        @DllImport("libc", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
+        private func LinuxMkFifo(path string, mode uint32) int32;
+
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
+        private func MacMkFifo(path string, mode uint16) int32;
     }
 
     @Fact
     public async func AdmissionMarksCurrentDurableShapesInEveryLane() Task {
         using let fixture = QueueFixture()
-        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\",\"__galaxyAttachment\":\"caller content\"}," +
+        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\",\"assetId\":\"opaque\",\"__galaxyAttachment\":\"caller content\"}," +
             "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"opaque\"}," +
             "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"," +
             "\"galaxyAttachmentShape\":{\"text\":\"caller metadata\",\"number\":1e+2},\"omittedReason\":42}]"
         let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
         let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
         let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
-            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}"), experimental: true))
         Assert.Equal(1, single.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
         Assert.Equal(1, immediate.Options.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
         let admitted = single.ParamsJson.GetProperty("attachments")
@@ -209,19 +343,10 @@ public class SendQueueTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public func AdmittedDirectoryWithNullDisplayNamePassesBothDurableValidators(withOpaqueAssetId bool) {
+    public func RecordedDirectoryWithNullDisplayNamePassesBothDurableValidators(withOpaqueAssetId bool) {
         let extra = if withOpaqueAssetId { ",\"assetId\":42" } else { "" }
-        let admitted = SendRequests.AdmitAttachments(
-            Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"displayName\":null$extra}]"), nil)
-        using let buffer = MemoryStream()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        writer.WriteString("content", admitted.Message.Prompt)
-        admitted.Message.WriteAttachmentData(writer)
-        writer.WriteEndObject()
-        writer.Flush()
-        let data = JsonElement.Parse(buffer.ToArray())
-        Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let data = JsonElement.Parse("{\"content\":\"prompt\",\"__galaxyAttachmentShapes\":1," +
+            "\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\",\"displayName\":null$extra}]}")
         let directory = data.GetProperty("attachments")[0]
         Assert.Equal(JsonValueKind.Null, directory.GetProperty("displayName").ValueKind)
         if withOpaqueAssetId { Assert.Equal(42, directory.GetProperty("assetId").GetInt32()) }
@@ -243,7 +368,7 @@ public class SendQueueTests {
 
     @Fact
     public func AdmissionPreservesOpaqueTokensWhenMarkingAndAddingLabels() {
-        let directory = "{\"type\":\"directory\", \"path\":\"dir\", \"opaque\":\"\\ud800\"}"
+        let directory = "{\"type\":\"directory\", \"path\":\"/dir\", \"opaque\":\"\\ud800\"}"
         let reference = "{\"type\":\"session_reference\",\"sessionId\":\"named\",\"opaque\":{\"text\":\"\\ud800\", \"number\":1e+2}}"
         let request = Single("\"attachments\":[$directory,$reference]")
         let admitted = SendRequests.AdmitAttachments(request, _ -> "Original name")
@@ -257,7 +382,7 @@ public class SendQueueTests {
     @Fact
     public func CallerCannotProvideReservedAttachmentMetadata() {
         let error = Assert.Throws[StructuredRequestException](() -> {
-            let _ = Single("\"__galaxyAttachmentShapes\":1,\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\"}]")
+            let _ = Single("\"__galaxyAttachmentShapes\":1,\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\"}]")
         })
         Assert.Equal(-32602, error.Error.Code)
     }
@@ -270,6 +395,17 @@ public class SendQueueTests {
         Assert.Equal(-32602, error.Error.Code)
     }
 
+    @Fact
+    public func BatchFindsExperimentalAttachmentInLaterMessageBeforeValidatingIt() {
+        let args = JsonElement.Parse("{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"first\"}," +
+            "{\"prompt\":\"second\",\"attachments\":[{\"type\":\"github_commit\",\"owner\":\"o\",\"repo\":\"r\",\"message\":\"m\",\"url\":\"u\"}]}]}")
+        let refused = Assert.Throws[StructuredRequestException](() -> { let _ = SendRequests.ReadBatch(args) })
+        Assert.Equal(-32020, refused.Error.Code)
+        Assert.Equal("messages.attachments", refused.Error.Data.GetValueOrDefault().GetProperty("field").GetString())
+        let invalid = Assert.Throws[StructuredRequestException](() -> { let _ = SendRequests.ReadBatch(args, experimental: true) })
+        Assert.Equal(-32602, invalid.Error.Code)
+    }
+
     @Theory
     @InlineData(false, "[{\"type\":\"file\",\"path\":\"a\",\"path\":\"b\"}]")
     @InlineData(true, "[{\"type\":\"file\",\"path\":\"a\"},{\"type\":\"extension_context\",\"payload\":[{\"id\":1,\"id\":2}]}]")
@@ -277,7 +413,7 @@ public class SendQueueTests {
         let error = Assert.Throws[StructuredRequestException](() -> {
             if batch {
                 let _ = SendRequests.ReadBatch(JsonElement.Parse(
-                    "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",\"attachments\":$attachments}]}"))
+                    "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",\"attachments\":$attachments}]}"), experimental: true)
             } else {
                 let _ = Single("\"attachments\":$attachments")
             }
@@ -475,11 +611,11 @@ public class SendQueueTests {
         internal let Events SessionEventCore
         internal let Queue SessionQueue
 
-        internal init(sessionName Func[string, string?]? = nil) {
+        internal init(sessionName Func[string, string?]? = nil, filesForPath Func[string, IWorkspaceFiles]? = nil) {
             let clock = TimeProvider.System
             let gate = RecursiveReadWriteLock.CreateSessionLock(clock)
             Events = SessionEventCore(RegistryKey.Issue("queue"), gate, clock, () -> true)
-            Queue = SessionQueue(Events, gate, sessionName)
+            Queue = SessionQueue(Events, gate, sessionName, filesForPath)
         }
 
         public func Dispose() { Events.Dispose() }

@@ -145,9 +145,31 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
     }
 
     private func Stat(path string) WorkspaceStat? {
+        if !OperatingSystem.IsWindows() {
+            guard let entry = UnixFilePermissions.ReadLink(path) else { return nil }
+            let kind = switch entry.Mode & 0xf000 {
+                case 0x8000: WorkspaceEntryKind.File
+                case 0x4000: WorkspaceEntryKind.Directory
+                case 0xa000: WorkspaceEntryKind.Link
+                case 0x1000: WorkspaceEntryKind.Pipe
+                case 0xc000: WorkspaceEntryKind.Socket
+                case 0x2000 or 0x6000: WorkspaceEntryKind.Device
+                default: WorkspaceEntryKind.Other
+            }
+            let time = DateTimeOffset.FromUnixTimeSeconds(entry.ModificationTime).AddTicks(entry.ModificationTimeNanoseconds / 100L)
+            return WorkspaceStat(kind, if kind == WorkspaceEntryKind.File { entry.Size } else { nil }, time)
+        }
+        // Named pipes live in the device namespace and cannot be statted as filesystem entries.
+        let windowsPath = path.Replace('/', '\\')
+        if windowsPath.StartsWith("\\\\.\\pipe\\", StringComparison.OrdinalIgnoreCase) ||
+           windowsPath.StartsWith("\\\\?\\pipe\\", StringComparison.OrdinalIgnoreCase) {
+            return WorkspaceStat(WorkspaceEntryKind.Pipe, nil, DateTimeOffset.UnixEpoch)
+        }
         if let attributes = Attributes(path) {
             let kind = if ReadLink(path) != nil { WorkspaceEntryKind.Link }
-                       else if IsDirectory(attributes) { WorkspaceEntryKind.Directory } else { WorkspaceEntryKind.File }
+                       else if IsDirectory(attributes) { WorkspaceEntryKind.Directory }
+                       else if (attributes & FileAttributes.Device) != FileAttributes.None { WorkspaceEntryKind.Device }
+                       else { WorkspaceEntryKind.File }
             let info = FileInfo(path)
             return WorkspaceStat(kind, if kind == WorkspaceEntryKind.File { info.Length } else { nil },
                 DateTimeOffset(info.LastWriteTimeUtc))

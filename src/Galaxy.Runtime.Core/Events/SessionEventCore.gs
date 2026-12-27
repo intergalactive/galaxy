@@ -346,24 +346,25 @@ internal class SessionEventCore : IDisposable {
         using let held = write
         token.ThrowIfCancellationRequested()
         let change = prepare()
-        let apply = change.Apply
-        if apply == nil { return (change.Result, Array.Empty[RecordedSessionEvent]()) }
+        if change.Apply == nil && change.TryApply == nil {
+            return (change.Result, Array.Empty[RecordedSessionEvent]())
+        }
         if change.SuppressPreview {
             lock publicationLock {
                 token.ThrowIfCancellationRequested()
                 if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
-                apply()
+                let _ = change.Commit()
             }
             return (change.Result, Array.Empty[RecordedSessionEvent]())
         }
         let builder = PendingMessagesModifiedEventBuilder()
         let (_, batch) = RecordUnderWrite(EventEmission(builder.EventType, builder.BuildRawData(), true),
-            nil, token, ref reservation, apply)
+            nil, token, ref reservation, change.Commit)
         return (change.Result, batch)
     }
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
-                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[Func[bool], bool]? = nil,
+                                  ref reservation PublicationTicket?, tryApply Func[bool]? = nil, claim Func[Func[bool], bool]? = nil,
                                   prompt PromptPublication? = nil, terminal bool = false)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
@@ -417,8 +418,8 @@ internal class SessionEventCore : IDisposable {
                 NotifyRecorded(next, records[1])
                 return (records[0], records.ToArray())
             }
+            if tryApply?.Invoke() == false { return (nil, []RecordedSessionEvent{}) }
             modifiedAt = timestamp
-            apply?.Invoke()
             let record = Record(trigger, ticket, projected)
             if terminal { sealedForShutdown = true }
             records.Add(record)

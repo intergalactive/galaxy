@@ -2553,7 +2553,8 @@ public class ProviderDispatchTests {
                 else { StreamContent(MemoryStream(fixture)) }
             return response
         })
-        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler))
+        using let fetch = EngineFetch(LaunchConfiguration(), ManualTimeProvider(), _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
             ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})

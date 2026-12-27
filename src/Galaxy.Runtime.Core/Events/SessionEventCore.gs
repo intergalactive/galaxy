@@ -45,6 +45,7 @@ internal class SessionEventCore : IDisposable {
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
+    private let lastRequestTools Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -234,6 +235,19 @@ internal class SessionEventCore : IDisposable {
 
         internal func PrepareAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] ->
             core.RedactAssistantChunks(chunks)
+
+        internal func ToolsChanged(model string, tools JsonElement) bool {
+            lock core.stateLock {
+                if tools.ValueKind != JsonValueKind.Array || tools.GetArrayLength() == 0 {
+                    return core.lastRequestTools.Remove(model)
+                }
+                if core.lastRequestTools.TryGetValue(model, out let previous) && JsonElement.DeepEquals(previous, tools) {
+                    return false
+                }
+                core.lastRequestTools[model] = tools.Clone()
+                return true
+            }
+        }
 
         internal async func PublishUsageAsync(build Func[EventEmission?]) Task {
             try {

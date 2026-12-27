@@ -86,6 +86,7 @@ internal shared class AnthropicRequest {
                 }
             }
         }
+        ApplyCacheBreakpoints(tools, system, turns, options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl)
 
         return Build(writer -> {
             writer.WriteStartObject()
@@ -95,6 +96,7 @@ internal shared class AnthropicRequest {
                 writer.WritePropertyName("system")
                 WriteBlocks(writer, system)
             }
+
             writer.WriteStartArray("messages")
             for turn in turns {
                 writer.WriteStartObject()
@@ -131,6 +133,58 @@ internal shared class AnthropicRequest {
             }
             writer.WriteEndObject()
         })
+    }
+
+    private let cacheMarker JsonElement = JsonElement.Parse("{\"type\":\"ephemeral\"}")
+
+    private func ApplyCacheBreakpoints(tools List[ToolDefinition], system List[JsonElement],
+                                       turns List[AnthropicTurn], automatic bool) {
+        var remaining = 4
+        if tools.Count != 0 {
+            let last = tools.Count - 1
+            tools[last] = tools[last] with { CacheControl = ChooseMarker(tools[last].CacheControl, automatic, ref remaining) }
+        }
+        if system.Count != 0 {
+            MarkBlock(system, 0, automatic, ref remaining)
+            if system.Count > 1 { MarkBlock(system, system.Count - 1, automatic, ref remaining) }
+        }
+        var markedLatest = false
+        for var i = turns.Count - 1; i >= 0; i-- {
+            let turn = turns[i]
+            let blocks = turn.Blocks
+            for var j = blocks.Count - 1; j >= 0; j-- {
+                let block = blocks[j]
+                let kind = ProjectionField.Text(block, "type")
+                let eligible = turn.Role != MessageRole.Assistant && kind is ("text" or "image" or "document" or "tool_result") &&
+                    ProjectionField.Flag(block, "cache_control") != false
+                let autoMark = automatic && eligible && !markedLatest
+                if autoMark { markedLatest = true }
+                MarkBlock(blocks, j, autoMark, ref remaining)
+            }
+        }
+        for var i = system.Count - 2; i > 0; i-- { MarkBlock(system, i, false, ref remaining) }
+        for var i = tools.Count - 2; i >= 0; i-- {
+            tools[i] = tools[i] with { CacheControl = ChooseMarker(tools[i].CacheControl, false, ref remaining) }
+        }
+    }
+
+    private func MarkBlock(blocks List[JsonElement], index int32, automatic bool, ref remaining int32) {
+        let block = blocks[index]
+        let previous = ProjectionField.Member(block, "cache_control")
+        let chosen = ChooseMarker(if previous.ValueKind == JsonValueKind.Undefined { nil } else { previous },
+            automatic, ref remaining)
+        if chosen?.ValueKind == JsonValueKind.Object && chosen.Value.Equals(previous) { return }
+        if chosen == nil && previous.ValueKind == JsonValueKind.Undefined { return }
+        blocks[index] = ProviderRequestJson.RewriteMembers(block, []KeyValuePair[string, string?]{
+            KeyValuePair[string, string?]("cache_control", chosen?.GetRawText())
+        })
+    }
+
+    private func ChooseMarker(previous JsonElement?, automatic bool, ref remaining int32) JsonElement? {
+        if remaining == 0 || previous?.ValueKind == JsonValueKind.False { return nil }
+        let marker = if previous?.ValueKind == JsonValueKind.Object { previous } else if automatic { cacheMarker } else { nil }
+        if marker != nil { remaining-- }
+        return marker
     }
 
     private func ArrangeTurns(candidates List[AnthropicTurn], system List[JsonElement],
@@ -278,7 +332,9 @@ internal shared class AnthropicRequest {
             let shape ToolShape = if kind == "custom" { CustomTool(name, description, nil) }
                 else { FunctionTool(name, description, if inputSchema.ValueKind == JsonValueKind.Object { inputSchema }
                     else { JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}") }, nil, nil) }
-            definitions.Add(ToolDefinition(shape, nil, nil, nil))
+            let marker = ProjectionField.Member(tool, "cache_control")
+            definitions.Add(ToolDefinition(shape, nil, nil,
+                if marker.ValueKind == JsonValueKind.Undefined { nil } else { marker }))
         }
         return definitions
     }

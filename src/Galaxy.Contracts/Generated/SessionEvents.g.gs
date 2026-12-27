@@ -5166,6 +5166,218 @@ public partial class AssistantMessageData {
     }
 }
 
+public partial class AssistantMessageDeltaData {
+    private var _v_MessageId string
+    internal var _hasMessageId bool
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(0)
+    public prop MessageId string {
+        get -> _v_MessageId
+        set {
+            _v_MessageId = value
+            _hasMessageId = true
+        }
+    }
+
+    private var _v_DeltaContent string
+    internal var _hasDeltaContent bool
+    @JsonPropertyName("deltaContent")
+    @JsonPropertyOrder(1)
+    public prop DeltaContent string {
+        get -> _v_DeltaContent
+        set {
+            _v_DeltaContent = value
+            _hasDeltaContent = true
+        }
+    }
+
+    @JsonPropertyName("parentToolCallId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ParentToolCallId string?
+
+    public init() {
+        _v_MessageId = ""
+        _hasMessageId = false
+        _v_DeltaContent = ""
+        _hasDeltaContent = false
+        ParentToolCallId = nil
+    }
+}
+
+public partial class AssistantMessageStartData {
+    private var _v_MessageId string
+    internal var _hasMessageId bool
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(0)
+    public prop MessageId string {
+        get -> _v_MessageId
+        set {
+            _v_MessageId = value
+            _hasMessageId = true
+        }
+    }
+
+    @JsonPropertyName("phase")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Phase string?
+
+    public init() {
+        _v_MessageId = ""
+        _hasMessageId = false
+        Phase = nil
+    }
+}
+
+public partial class AssistantReasoningData {
+    private var _v_ReasoningId string
+    internal var _hasReasoningId bool
+    @JsonPropertyName("reasoningId")
+    @JsonPropertyOrder(0)
+    public prop ReasoningId string {
+        get -> _v_ReasoningId
+        set {
+            _v_ReasoningId = value
+            _hasReasoningId = true
+        }
+    }
+
+    private var _v_Content string
+    internal var _hasContent bool
+    @JsonPropertyName("content")
+    @JsonPropertyOrder(1)
+    public prop Content string {
+        get -> _v_Content
+        set {
+            _v_Content = value
+            _hasContent = true
+        }
+    }
+
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TurnId string?
+
+    @JsonPropertyName("apiCallId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiCallId string?
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    public init() {
+        _v_ReasoningId = ""
+        _hasReasoningId = false
+        _v_Content = ""
+        _hasContent = false
+        TurnId = nil
+        ApiCallId = nil
+        Model = nil
+    }
+}
+
+public partial class AssistantReasoningDeltaData {
+    private var _v_ReasoningId string
+    internal var _hasReasoningId bool
+    @JsonPropertyName("reasoningId")
+    @JsonPropertyOrder(0)
+    public prop ReasoningId string {
+        get -> _v_ReasoningId
+        set {
+            _v_ReasoningId = value
+            _hasReasoningId = true
+        }
+    }
+
+    private var _v_DeltaContent string
+    internal var _hasDeltaContent bool
+    @JsonPropertyName("deltaContent")
+    @JsonPropertyOrder(1)
+    public prop DeltaContent string {
+        get -> _v_DeltaContent
+        set {
+            _v_DeltaContent = value
+            _hasDeltaContent = true
+        }
+    }
+
+    public init() {
+        _v_ReasoningId = ""
+        _hasReasoningId = false
+        _v_DeltaContent = ""
+        _hasDeltaContent = false
+    }
+}
+
+public partial class AssistantStreamingDeltaData {
+    private var _v_TotalResponseSizeBytes int64
+    internal var _hasTotalResponseSizeBytes bool
+    @JsonPropertyName("totalResponseSizeBytes")
+    @JsonPropertyOrder(0)
+    public prop TotalResponseSizeBytes int64 {
+        get -> _v_TotalResponseSizeBytes
+        set {
+            _v_TotalResponseSizeBytes = value
+            _hasTotalResponseSizeBytes = true
+        }
+    }
+
+    public init() {
+        _v_TotalResponseSizeBytes = default(int64)
+        _hasTotalResponseSizeBytes = false
+    }
+}
+
+public partial class AssistantToolCallDeltaData {
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(0)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    @JsonPropertyName("toolName")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolName string?
+
+    @JsonPropertyName("toolType")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolType string?
+
+    private var _v_InputDelta string
+    internal var _hasInputDelta bool
+    @JsonPropertyName("inputDelta")
+    @JsonPropertyOrder(3)
+    public prop InputDelta string {
+        get -> _v_InputDelta
+        set {
+            _v_InputDelta = value
+            _hasInputDelta = true
+        }
+    }
+
+    public init() {
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        ToolName = nil
+        ToolType = nil
+        _v_InputDelta = ""
+        _hasInputDelta = false
+    }
+}
+
 public partial class AssistantTurnEndData {
     private var _v_TurnId string
     internal var _hasTurnId bool
@@ -5350,6 +5562,25 @@ public partial class SessionPermissionRecoveryData {
         OwnerSessionId = nil
         OwnerAgentId = nil
         RunState = nil
+    }
+}
+
+public partial class SessionToolsUpdatedData {
+    private var _v_Model string
+    internal var _hasModel bool
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(0)
+    public prop Model string {
+        get -> _v_Model
+        set {
+            _v_Model = value
+            _hasModel = true
+        }
+    }
+
+    public init() {
+        _v_Model = ""
+        _hasModel = false
     }
 }
 
@@ -5811,6 +6042,12 @@ public sealed partial class SessionEvent {
         return switch this {
             case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
             case item is AssistantMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageData)
+            case item is AssistantMessageDeltaEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
+            case item is AssistantMessageStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageStartData)
+            case item is AssistantReasoningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantReasoningData)
+            case item is AssistantReasoningDeltaEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantReasoningDeltaData)
+            case item is AssistantStreamingDeltaEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantStreamingDeltaData)
+            case item is AssistantToolCallDeltaEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantToolCallDeltaData)
             case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
             case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
             case item is AssistantUsageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantUsageData)
@@ -5824,6 +6061,7 @@ public sealed partial class SessionEvent {
             case item is SessionRunSettledEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionRunSettledData)
             case item is SessionShutdownEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionShutdownData)
             case item is SessionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionStartData)
+            case item is SessionToolsUpdatedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionToolsUpdatedData)
             case item is SessionWarningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionWarningData)
             case item is SystemMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SystemMessageData)
             case item is ToolExecutionCompleteEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
@@ -5855,6 +6093,12 @@ public sealed partial class SessionEvent {
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
             case _ is AssistantMessageEvent: AssistantMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageData), cloned)
+            case _ is AssistantMessageDeltaEvent: AssistantMessageDeltaEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageDeltaData), cloned)
+            case _ is AssistantMessageStartEvent: AssistantMessageStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageStartData), cloned)
+            case _ is AssistantReasoningEvent: AssistantReasoningEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantReasoningData), cloned)
+            case _ is AssistantReasoningDeltaEvent: AssistantReasoningDeltaEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantReasoningDeltaData), cloned)
+            case _ is AssistantStreamingDeltaEvent: AssistantStreamingDeltaEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantStreamingDeltaData), cloned)
+            case _ is AssistantToolCallDeltaEvent: AssistantToolCallDeltaEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantToolCallDeltaData), cloned)
             case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
             case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
             case _ is AssistantUsageEvent: AssistantUsageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantUsageData), cloned)
@@ -5868,6 +6112,7 @@ public sealed partial class SessionEvent {
             case _ is SessionRunSettledEvent: SessionRunSettledEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionRunSettledData), cloned)
             case _ is SessionShutdownEvent: SessionShutdownEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionShutdownData), cloned)
             case _ is SessionStartEvent: SessionStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionStartData), cloned)
+            case _ is SessionToolsUpdatedEvent: SessionToolsUpdatedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionToolsUpdatedData), cloned)
             case _ is SessionWarningEvent: SessionWarningEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionWarningData), cloned)
             case _ is SystemMessageEvent: SystemMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SystemMessageData), cloned)
             case _ is ToolExecutionCompleteEvent: ToolExecutionCompleteEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolExecutionCompleteData), cloned)
@@ -5894,6 +6139,66 @@ public class AssistantMessageEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantMessageData, rawData JsonElement) : base(envelope, "assistant.message", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantMessageDeltaEvent : SessionEvent {
+    public let Data AssistantMessageDeltaData
+    public init(envelope SessionEventEnvelope, data AssistantMessageDeltaData) : base(envelope, "assistant.message_delta", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantMessageDeltaData, rawData JsonElement) : base(envelope, "assistant.message_delta", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantMessageStartEvent : SessionEvent {
+    public let Data AssistantMessageStartData
+    public init(envelope SessionEventEnvelope, data AssistantMessageStartData) : base(envelope, "assistant.message_start", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantMessageStartData, rawData JsonElement) : base(envelope, "assistant.message_start", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantReasoningEvent : SessionEvent {
+    public let Data AssistantReasoningData
+    public init(envelope SessionEventEnvelope, data AssistantReasoningData) : base(envelope, "assistant.reasoning", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantReasoningData, rawData JsonElement) : base(envelope, "assistant.reasoning", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantReasoningDeltaEvent : SessionEvent {
+    public let Data AssistantReasoningDeltaData
+    public init(envelope SessionEventEnvelope, data AssistantReasoningDeltaData) : base(envelope, "assistant.reasoning_delta", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantReasoningDeltaData, rawData JsonElement) : base(envelope, "assistant.reasoning_delta", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantStreamingDeltaEvent : SessionEvent {
+    public let Data AssistantStreamingDeltaData
+    public init(envelope SessionEventEnvelope, data AssistantStreamingDeltaData) : base(envelope, "assistant.streaming_delta", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantStreamingDeltaData, rawData JsonElement) : base(envelope, "assistant.streaming_delta", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantToolCallDeltaEvent : SessionEvent {
+    public let Data AssistantToolCallDeltaData
+    public init(envelope SessionEventEnvelope, data AssistantToolCallDeltaData) : base(envelope, "assistant.tool_call_delta", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantToolCallDeltaData, rawData JsonElement) : base(envelope, "assistant.tool_call_delta", rawData, true) {
         Data = data
     }
 }
@@ -6028,6 +6333,16 @@ public class SessionStartEvent : SessionEvent {
     }
 }
 
+public class SessionToolsUpdatedEvent : SessionEvent {
+    public let Data SessionToolsUpdatedData
+    public init(envelope SessionEventEnvelope, data SessionToolsUpdatedData) : base(envelope, "session.tools_updated", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionToolsUpdatedData, rawData JsonElement) : base(envelope, "session.tools_updated", rawData, true) {
+        Data = data
+    }
+}
+
 public class SessionWarningEvent : SessionEvent {
     public let Data SessionWarningData
     public init(envelope SessionEventEnvelope, data SessionWarningData) : base(envelope, "session.warning", default(JsonElement), false) {
@@ -6101,6 +6416,12 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         return switch tag {
             case "assistant.idle": AssistantIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIdleData), raw)
             case "assistant.message": AssistantMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageData), raw)
+            case "assistant.message_delta": AssistantMessageDeltaEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageDeltaData), raw)
+            case "assistant.message_start": AssistantMessageStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageStartData), raw)
+            case "assistant.reasoning": AssistantReasoningEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantReasoningData), raw)
+            case "assistant.reasoning_delta": AssistantReasoningDeltaEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantReasoningDeltaData), raw)
+            case "assistant.streaming_delta": AssistantStreamingDeltaEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantStreamingDeltaData), raw)
+            case "assistant.tool_call_delta": AssistantToolCallDeltaEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantToolCallDeltaData), raw)
             case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
             case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
             case "assistant.usage": AssistantUsageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantUsageData), raw)
@@ -6114,6 +6435,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "session.run_settled": SessionRunSettledEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionRunSettledData), raw)
             case "session.shutdown": SessionShutdownEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionShutdownData), raw)
             case "session.start": SessionStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionStartData), raw)
+            case "session.tools_updated": SessionToolsUpdatedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionToolsUpdatedData), raw)
             case "session.warning": SessionWarningEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionWarningData), raw)
             case "system.message": SystemMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SystemMessageData), raw)
             case "tool.execution_complete": ToolExecutionCompleteEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolExecutionCompleteData), raw)
@@ -6146,6 +6468,12 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AgentMetric))
 @JsonSerializable(typeof(AssistantIdleData))
 @JsonSerializable(typeof(AssistantMessageData))
+@JsonSerializable(typeof(AssistantMessageDeltaData))
+@JsonSerializable(typeof(AssistantMessageStartData))
+@JsonSerializable(typeof(AssistantReasoningData))
+@JsonSerializable(typeof(AssistantReasoningDeltaData))
+@JsonSerializable(typeof(AssistantStreamingDeltaData))
+@JsonSerializable(typeof(AssistantToolCallDeltaData))
 @JsonSerializable(typeof(AssistantToolRequest))
 @JsonSerializable(typeof(AssistantToolRequestMetadata))
 @JsonSerializable(typeof(AssistantTurnEndData))
@@ -6220,6 +6548,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SessionShutdownCodeChanges))
 @JsonSerializable(typeof(SessionShutdownData))
 @JsonSerializable(typeof(SessionStartData))
+@JsonSerializable(typeof(SessionToolsUpdatedData))
 @JsonSerializable(typeof(SessionWarningData))
 @JsonSerializable(typeof(SessionWarningType))
 @JsonSerializable(typeof(SystemMessageData))

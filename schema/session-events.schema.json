@@ -127,6 +127,19 @@
         "interrupted": {"type": "boolean"}
       }
     },
+    "assistant.reasoning": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Completes a reasoning block.",
+      "required": ["reasoningId", "content"],
+      "properties": {
+        "reasoningId": {"type": "string"},
+        "content": {"type": "string"},
+        "turnId": {"type": "string"},
+        "apiCallId": {"type": "string"},
+        "model": {"type": "string"}
+      }
+    },
     "tool.execution_start": {
       "stability": "stable",
       "type": "object",
@@ -226,6 +239,121 @@
     }
   },
   "definitions": {
+    "AssistantMessageStartRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Opens a streamed assistant message.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.message_start"},
+        "data": {
+          "type": "object",
+          "required": ["messageId"],
+          "properties": {
+            "messageId": {"type": "string"},
+            "phase": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "AssistantMessageDeltaRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Appends text to a streamed message.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.message_delta"},
+        "data": {
+          "type": "object",
+          "required": ["messageId", "deltaContent"],
+          "properties": {
+            "messageId": {"type": "string"},
+            "deltaContent": {"type": "string"},
+            "parentToolCallId": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "AssistantReasoningDeltaRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Appends text to a streamed reasoning block.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.reasoning_delta"},
+        "data": {
+          "type": "object",
+          "required": ["reasoningId", "deltaContent"],
+          "properties": {
+            "reasoningId": {"type": "string"},
+            "deltaContent": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "AssistantToolCallDeltaRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Carries a raw tool-input fragment.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.tool_call_delta"},
+        "data": {
+          "type": "object",
+          "required": ["toolCallId", "inputDelta"],
+          "properties": {
+            "toolCallId": {"type": "string"},
+            "toolName": {"type": "string"},
+            "toolType": {"type": "string", "enum": ["function", "custom"]},
+            "inputDelta": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "AssistantStreamingDeltaRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Reports cumulative model output bytes in the run.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.streaming_delta"},
+        "data": {
+          "type": "object",
+          "required": ["totalResponseSizeBytes"],
+          "properties": {
+            "totalResponseSizeBytes": {"type": "integer"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "SessionToolsUpdatedRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Signals that the model's resolved tool set should be read again.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "session.tools_updated"},
+        "data": {
+          "type": "object",
+          "required": ["model"],
+          "properties": {
+            "model": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
     "AssistantUsageData": {
       "description": "Usage for one model call whose response body began. Counts are omitted when the provider does not report them.",
       "type": "object",
@@ -319,7 +447,13 @@
         { "$ref": "#/definitions/SessionWarningRecord" },
         { "$ref": "#/definitions/SessionInfoRecord" },
         { "$ref": "#/definitions/PendingMessagesModifiedRecord" },
-        { "$ref": "#/definitions/AssistantUsageRecord" }
+        { "$ref": "#/definitions/AssistantUsageRecord" },
+        { "$ref": "#/definitions/AssistantMessageStartRecord" },
+        { "$ref": "#/definitions/AssistantMessageDeltaRecord" },
+        { "$ref": "#/definitions/AssistantReasoningDeltaRecord" },
+        { "$ref": "#/definitions/AssistantToolCallDeltaRecord" },
+        { "$ref": "#/definitions/AssistantStreamingDeltaRecord" },
+        { "$ref": "#/definitions/SessionToolsUpdatedRecord" }
       ]
     },
     "MessageResponsesReasoning": {

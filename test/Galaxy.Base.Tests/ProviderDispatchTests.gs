@@ -620,6 +620,7 @@ public class ProviderDispatchTests {
     @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]}},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
     @InlineData("{\"tool_choice\":{\"type\":\"allowed_tools\",\"mode\":\"required\",\"tools\":[{\"type\":\"function\",\"name\":\"read\"}]},\"tools\":[{\"function\":{\"name\":\"read\"}},{\"function\":{\"name\":\"write\"}}]}", "write")
     @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"type\":\"tool_search\",\"execution\":\"client\"}]}", nil)
+    @InlineData("{\"tool_choice\":{\"type\":\"web_search\",\"name\":\"web_search\"},\"tools\":[{\"type\":\"function\",\"name\":\"write\"}]}", nil)
     @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true}]}", nil)
     @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"read\"}},\"tools\":[{\"function\":{\"name\":\"read\"},\"defer_loading\":true},{\"function\":{\"name\":\"write\"}}]}", nil)
     public async func UnavailableForcedToolFailsBeforeOmission(json string, allowedName string?) Task {
@@ -3247,7 +3248,7 @@ public class ProviderDispatchTests {
             }
 
             if invalid {
-                Assert.IsType[AttemptOutcome.ContinuationAdded](result.Outcome)
+                Assert.Empty(Assert.IsType[AttemptOutcome.ToolCallsReady](result.Outcome).CallIds)
                 Assert.Empty(final.RunnableTools)
                 return Task.FromResult(result)
             }
@@ -3334,13 +3335,15 @@ public class ProviderDispatchTests {
         let order = List[string]()
         let answers = List[RecordedSessionEvent]()
         using let listener = events.Listen(record -> {
+            if record.Type == "assistant.message_delta" { order.Add("published_delta") }
             if record.Type is ("assistant.usage" or "assistant.message") ||
                (mode == "cancelled" && record.Type == "model.call_failure") {
                 answers.Add(record)
                 order.Add(record.Type)
             }
         })
-        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false),
+        let work = TurnRunWork(ScriptedModelClient.Config() with { Streaming = mode == "cancelled" }, client,
+            ContinuationState(RetryBudgetRemaining: false),
             OnChunk: (chunk StreamingChunk) -> {
                 if !string.IsNullOrEmpty(chunk.Content) {
                     order.Add("delta")
@@ -3374,7 +3377,8 @@ public class ProviderDispatchTests {
         Assert.Empty(diagnostics)
         if mode == "body-500" { Assert.Equal[string]([]string{"assistant.usage"}, order) }
         else if mode == "cancelled" {
-            Assert.Equal("delta", order[0])
+            Assert.Equal("published_delta", order[0])
+            Assert.Equal("delta", order[1])
             Assert.Equal("assistant.usage", order[order.Count - 2])
             Assert.Equal("model.call_failure", order[order.Count - 1])
             let failure = Assert.Single(answers.Where(record -> record.Type == "model.call_failure"))
@@ -3414,6 +3418,94 @@ public class ProviderDispatchTests {
         if !failed {
             Assert.Equal(data.GetProperty("apiCallId").GetString(), answers[1].Snapshot().Data.GetProperty("apiCallId").GetString())
         }
+    }
+
+    @Theory
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func AttemptPublishesOrderedAssistantChunksAndResolvesToolsBeforeDispatch(streaming bool,
+                                                                                           allowParallel bool) Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"one\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n" +
+            "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"thought\",\"signature\":\"sig\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":1}\n\n" +
+            "event: content_block_start\ndata: {\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"tw\"}}\n\n" +
+            "event: content_block_delta\ndata: {\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"o\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":2}\n\n" +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":8}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"question\"}," +
+            "{\"role\":\"assistant\",\"content\":\"earlier\",\"galaxyInterruptedSeparator\":\"private marker\"}]," +
+            "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\"}}}]}")
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let order = List[string]()
+        let stages = List[string]()
+        let hooks = ModelRequestHooks(ObserveStage: stages.Add, Observe: step -> {
+            if step == ModelRequestStep.Dispatch { order.Add("dispatch") }
+        })
+        let model = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> request, hooks: hooks)
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("attempt-output"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        let seen = List[RecordedSessionEvent]()
+        using let listener = events.Listen(record -> {
+            order.Add(record.Type)
+            seen.Add(record)
+        })
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { Streaming = streaming, AllowMultipleToolCalls = allowParallel }
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, model, ContinuationState()), run)
+        Assert.IsType[RunResult.Completed](result)
+        Assert.Equal[string]([]string{"0a", "0b", "0c", "1", "2", "3", "4", "5", "6", "7", "7a", "8"}, stages)
+        let updated = order.IndexOf("session.tools_updated")
+        Assert.True(updated >= 0 && updated < order.IndexOf("dispatch"))
+        let usage = order.IndexOf("assistant.usage")
+        Assert.True(usage >= 0 && usage < order.IndexOf("assistant.message"))
+        let wire = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.DoesNotContain("galaxyInterruptedSeparator", wire.GetRawText())
+        let hasChoice = wire.TryGetProperty("tool_choice", out let choice)
+        if allowParallel {
+            Assert.False(hasChoice && choice.TryGetProperty("disable_parallel_tool_use", out _))
+        } else {
+            Assert.True(hasChoice)
+            Assert.True(choice.GetProperty("disable_parallel_tool_use").GetBoolean())
+        }
+        let final = seen.Where(item -> item.Type == "assistant.message").Select(item -> item.Snapshot().Data).ToArray()
+        Assert.Equal(2, final.Length)
+        for i in 0 ... final.Length {
+            Assert.Equal(i, final[i].GetProperty("chunkIndex").GetInt32())
+            Assert.Equal(2, final[i].GetProperty("chunkCount").GetInt32())
+            Assert.Equal(final[0].GetProperty("apiCallId").GetString(), final[i].GetProperty("apiCallId").GetString())
+            Assert.Equal("0", final[i].GetProperty("turnId").GetString())
+        }
+        Assert.False(final[0].TryGetProperty("outputTokens", out _))
+        Assert.Equal(8L, final[1].GetProperty("outputTokens").GetInt64())
+        let thought = Assert.Single(seen.Where(item -> item.Type == "assistant.reasoning"))
+        Assert.True(thought.Ephemeral)
+        if !streaming {
+            Assert.DoesNotContain(seen, item -> item.Type is ("assistant.message_start" or "assistant.message_delta" or
+                "assistant.reasoning_delta" or "assistant.tool_call_delta" or "assistant.streaming_delta"))
+            return
+        }
+        let starts = seen.Where(item -> item.Type == "assistant.message_start").ToArray()
+        Assert.Equal(2, starts.Length)
+        for i in 0 ... starts.Length {
+            let id = starts[i].Snapshot().Data.GetProperty("messageId").GetString()
+            Assert.Equal(id, final[i].GetProperty("messageId").GetString())
+            let deltas = seen.Where(item -> item.Type == "assistant.message_delta").Select(item -> item.Snapshot().Data)
+                .Where(data -> data.GetProperty("messageId").GetString() == id)
+            Assert.Equal(final[i].GetProperty("content").GetString(),
+                string.Concat(deltas.Select(data -> data.GetProperty("deltaContent").GetString())))
+        }
+        let reasoningDelta = Assert.Single(seen.Where(item -> item.Type == "assistant.reasoning_delta")).Snapshot().Data
+        Assert.Equal(reasoningDelta.GetProperty("reasoningId").GetString(), thought.Snapshot().Data.GetProperty("reasoningId").GetString())
+        Assert.True(order.LastIndexOf("assistant.streaming_delta") < usage)
+        Assert.True(order.LastIndexOf("assistant.message_delta") < usage)
     }
 
     @Fact

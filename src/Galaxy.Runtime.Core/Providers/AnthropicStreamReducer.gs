@@ -115,9 +115,21 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
         let index = data.GetProperty("index").GetInt32()
         if index <= lastBlockIndex { throw JsonException("Anthropic content blocks must start in ascending index order.") }
         let block = AnthropicStreamBlock(data.GetProperty("content_block"))
+        let boundary = blocks.Count > 0 &&
+            AnthropicResponse.StartsReasoningChunk(blocks[blocks.Count - 1].Kind, block.Kind)
         lastBlockIndex = index
         indexed.Add(index, block)
         blocks.Add(block)
+        if !boundary { return StartBlockContent(block) }
+        let started = chunks.StartMessage(chunkBoundary: true)
+        let output = StartBlockContent(block)
+        let split = List[StreamingChunk](started.Count + output.Count)
+        for item in started { split.Add(item) }
+        for item in output { split.Add(item) }
+        return split.AsReadOnly()
+    }
+
+    private func StartBlockContent(block AnthropicStreamBlock) IReadOnlyList[StreamingChunk] {
         switch block.Kind {
             case "text": {
                 let initial = AnthropicResponse.Property(block.Raw, "text")
@@ -249,7 +261,9 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
         if text == "" { return chunks.Build(tokenEvent) }
         let separator = if let previous = previousProgress { previous != progress } else { false }
         previousProgress = progress
-        return chunks.Build(tokenEvent, content: if separator { "\n\n" + text } else { text })
+        return chunks.Build(tokenEvent, content: if separator { "\n\n" + text } else { text }) with {
+            DisplayReasoning = progress, SyntheticSeparator = separator
+        }
     }
 
     private func MergeUsage(update JsonElement?, initial bool) {

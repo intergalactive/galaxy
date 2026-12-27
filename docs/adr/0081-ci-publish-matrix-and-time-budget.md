@@ -402,6 +402,33 @@ maxima back above 85%. Keep the other three RIDs at 45 minutes. Use the
 same ceiling for the job and its advisory cutoffs. Revisit after measuring
 the upper tail with bounded test-project concurrency.
 
+## Update (2026-12-27): Extend bounded test-project overlap to native runners
+
+Supersede the Linux ARM64-only scheduling rule. Run up to two MSBuild
+test projects on native runners with at least four effective logical CPUs;
+otherwise use one worker. Unix uses `nproc` or macOS `sysctl`; on Linux,
+including Alpine, any visible cgroup v2 `cpu.max` or v1 CFS quota below
+four CPUs keeps tests serial even if the affinity mask is larger. Windows
+uses .NET's process-visible logical CPU count.
+
+Keep the `--no-build` solution invocation, tier checks, per-project TRX,
+hang sequences, and failure propagation. The lifecycle event NativeAOT
+probe uses a unique build tree for the JIT build and the NativeAOT publish,
+including referenced projects. Product publishing still follows testing.
+The Windows TCP admission and PID-reuse tests retain their assertions
+after [#596](https://github.com/intergalactive/galaxy/pull/596) and
+[#600](https://github.com/intergalactive/galaxy/pull/600).
+
+In the [initial Windows x64 full PR run][windows-two-workers], testing took
+17:02 versus 21:30 on a slow serial success. It was 45 seconds slower than
+a same-base serial PR on a runner that built 4:06 faster. Both PR jobs
+reported 5,408 cases in ten readable TRX files and verified both publish
+forms. This is evidence of overlap, not a controlled estimate of average
+savings. Keep the ceilings above while collecting more matched samples;
+restore serial scheduling on an affected platform if contention or
+flakiness offsets the benefit.
+
+[windows-two-workers]: https://github.com/intergalactive/galaxy/actions/runs/52125887064/job/161181341019
 [win-x64-timeout-594]: https://github.com/intergalactive/galaxy/actions/runs/52110311666/job/161134531353
 [arm64-serial]: https://github.com/intergalactive/galaxy/actions/runs/52087445004/job/161058267431
 [arm64-serial-advisory]: https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281768

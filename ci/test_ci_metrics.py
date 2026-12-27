@@ -124,18 +124,51 @@ class ProductTimingTests(unittest.TestCase):
         self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")])
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
-    def test_unix_worker_count_uses_available_cpus(self):
+    def test_unix_workers_fall_back_when_cpu_count_is_small_or_unknown(self):
         self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")], rid="linux-arm64",
-                            cases=((0, 3, 1), (0, 4, 2), (7, 4, 2), (0, None, 1)))
-        self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")], rid="osx-arm64",
-                            cases=((0, None, 2),), sysctl_cores="4")
+                            cases=((0, 3, 1), (0, None, 1)))
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_worker_count_respects_cgroup_v1_and_v2_limits(self):
+        scenarios = (
+            ("unlimited", "0::/\n", {"cpu.max": "max 100000"}, 8, 2),
+            ("nested-v2", "0::/parent/leaf\n",
+             {"parent/cpu.max": "399999 100000", "parent/leaf/cpu.max": "max 100000"}, 8, 1),
+            ("private-v2", "0::/\n", {"cpu.max": "400000 100000"}, 8, 2),
+            ("v1", "4:cpu,cpuacct:/container\n", {"cpu,cpuacct/container/cpu.cfs_quota_us": "200000",
+             "cpu,cpuacct/container/cpu.cfs_period_us": "100000"}, 8, 1),
+            ("private-v1", "4:cpu:/docker/container\n", {"cpu/cpu.cfs_quota_us": "200000",
+             "cpu/cpu.cfs_period_us": "100000"}, 8, 1),
+            ("affinity", "0::/\n", {"cpu.max": "800000 100000"}, 3, 1),
+            ("macos", "", {}, None, 2),
+        )
+        for name, membership, files, cores, workers in scenarios:
+            with self.subTest(name=name):
+                work = self.directory / name
+                work.mkdir()
+                (work / "membership").write_text(membership)
+                for relative, value in files.items():
+                    path = work / "cgroup" / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(value + "\n")
+                for probe, body in (("nproc", f"echo {cores}" if cores else "exit 1"),
+                                    ("sysctl", "echo 4")):
+                    script = work / probe
+                    script.write_text(f"#!/bin/sh\n{body}\n")
+                    script.chmod(0o755)
+                result = subprocess.check_output(
+                    ["bash", "-euc", 'source "$1"; test_worker_count "$2" "$3"', "test",
+                     ROOT / "ci/test-worker-count.sh", work / "cgroup", work / "membership"],
+                    env={**os.environ, "PATH": f"{work}{os.pathsep}{os.environ['PATH']}"},
+                    text=True, timeout=10)
+                self.assertEqual(str(workers), result.strip())
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("pwsh"), "PowerShell Unix fixture unavailable")
     def test_windows_product_script_preserves_success_and_failure_status(self):
         self.script_outcome(["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")],
                             rid="win-x64", cases=((0, 3, 1), (0, 4, 2), (7, 4, 2)))
 
-    def script_outcome(self, command, rid="linux-x64", cases=((0, 4, 2), (7, 4, 2)), sysctl_cores=""):
+    def script_outcome(self, command, rid="linux-x64", cases=((0, 4, None), (7, 4, None))):
         for return_code, cores, workers in cases:
             with self.subTest(return_code=return_code, cores=cores):
                 work = self.directory / f"{rid}-{return_code}-{cores}"
@@ -171,7 +204,7 @@ esac
                 env = {**os.environ, "TARGET_RID": rid, "RUN_PUBLISH": "false",
                        "RUNNER_MODE": "native", "RUN_CONNECTION_TOKEN_PROBE": "false",
                        "EXPECTED_SHA": "0" * 40, "CI_METRICS": "1", "FAKE_TEST_RC": str(return_code),
-                       "FAKE_CORES": "" if cores is None else str(cores), "FAKE_SYSCTL_CORES": sysctl_cores,
+                       "FAKE_CORES": "" if cores is None else str(cores), "FAKE_SYSCTL_CORES": "",
                        "DOTNET_PROCESSOR_COUNT": "" if cores is None else str(cores),
                        "PATH": f"{work}{os.pathsep}{os.environ['PATH']}"}
                 result = subprocess.run(command, cwd=work, env=env, text=True, capture_output=True, timeout=30)
@@ -182,7 +215,11 @@ esac
                     self.assertEqual(return_code, result.returncode, result.stderr)
                 self.assertIn("ci-phase: test ", result.stdout)
                 args = (work / "test-args").read_text().splitlines()
-                self.assertEqual([f"-m:{workers}"], [arg for arg in args if arg.startswith("-m:")])
+                worker_arg = [arg for arg in args if arg.startswith("-m:")]
+                if workers is None:
+                    self.assertIn(worker_arg, (["-m:1"], ["-m:2"]))
+                else:
+                    self.assertEqual([f"-m:{workers}"], worker_arg)
                 self.assertIn("--no-build", args)
                 self.assertEqual("10m", args[args.index("--blame-hang-timeout") + 1])
                 report = read_phases(work / "artifacts/ci-metrics/phases.jsonl",

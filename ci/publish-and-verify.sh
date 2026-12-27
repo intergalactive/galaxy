@@ -97,11 +97,9 @@ if [ "$RUNNER_MODE" = "native" ]; then
   dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
 
   phase test
-  test_workers=1
-  if cores="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null)" \
-      && [[ "$cores" =~ ^[0-9]+$ ]] && [ "$cores" -ge 4 ]; then
-    test_workers=2
-  fi
+  # shellcheck source=ci/test-worker-count.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/test-worker-count.sh"
+  test_workers="$(test_worker_count /sys/fs/cgroup /proc/self/cgroup)"
   echo "==> Running dotnet test Galaxy.slnx (Release; ${test_workers} MSBuild test worker(s))"
   test_filter=()
   case "${CI_CLEAN_BUILD_TIER:-full}" in

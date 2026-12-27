@@ -32,10 +32,11 @@ and native musl RID must match exactly before any build runs.
 
 Native product runners with at least four logical CPUs use two MSBuild
 workers for `dotnet test --no-build`; smaller runners or an unavailable
-CPU count use one. The Unix helper uses `nproc`, falling back to macOS
-`sysctl`; PowerShell uses .NET's process-visible CPU count. Test projects
-retain separate result directories, and product publishing still waits for
-the test run to finish. Test selection and evidence requirements are unchanged.
+CPU count use one. The Unix helper uses `nproc`, caps it by visible Linux
+cgroup CPU quotas (including in Alpine), and falls back to macOS `sysctl`.
+PowerShell uses .NET's process-visible CPU count. Test projects retain
+separate result directories, and product publishing waits for the test run
+to finish. Test selection and evidence requirements are unchanged.
 
 ## Cross-Build-Only Policy
 

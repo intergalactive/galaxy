@@ -4,8 +4,10 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Agent
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -1437,6 +1439,44 @@ public class ConversationProjectionTests {
         Assert.Equal(0, repair.Synthetic)
         Assert.Equal(0, repair.Dropped)
         Assert.Equal[CanonicalMessage]([]CanonicalMessage{real, result}, repair.Messages)
+    }
+
+    @Fact
+    public async func ContinuationNudgeFollowsKeptTextInLiveAndReplayedRequests() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"Explain the result.\"}")
+        let _ = await Emit(core, key, "assistant.message",
+            "{\"messageId\":\"reply\",\"content\":\"The kept text\",\"finishReason\":\"length\"}")
+        let nudge = ContinuationNudge.ThinkingExhausted("interaction")
+        let _ = await core.EmitAsync(key.Id, nudge, CancellationToken.None)
+        let live = core.ReadConversation()
+        let replayed = ReplayLiveLog(core)
+        Assert.Equal[uint8](Bytes(live), Bytes(replayed))
+        Assert.Single(live.OriginalUserMessages)
+        Assert.DoesNotContain(core.ReadPublicHistory(), event -> event.Type == "session.context_message")
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens",
+            "continuation-nudge.request.golden.json")
+        let request = "{\"messages\":" + Encoding.UTF8.GetString(ModelBytes(live)) + "}"
+        RequestGolden.MatchesFile(path, Encoding.UTF8.GetBytes(request), RequestComparisonMode.Raw)
+    }
+
+    @Fact
+    public func ExhaustedReasoningReplacementRemovesOnlyTheTriggeringCall() {
+        let nudge = ContinuationNudge.ReplaceExhaustedReasoning()
+        let events = []SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"earlier\",\"content\":\"Earlier reply\",\"apiCallId\":\"previous\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"a\",\"content\":\"\",\"reasoningText\":\"think\",\"apiCallId\":\"exhausted\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"b\",\"content\":\"\",\"reasoningText\":\"more\",\"apiCallId\":\"exhausted\"}"),
+            SessionEventEnvelope{Type: nudge.Type, Data: nudge.Data}
+        }
+        let result = ConversationReducer.Replay(events)
+        Assert.Equal(2, result.ChatMessages.Count)
+        Assert.Equal("Earlier reply", Assert.IsType[TextContent](result.ChatMessages[0].Content).Value)
+        let prompt = result.ChatMessages[1]
+        Assert.Equal(MessageRole.User, prompt.Role)
+        Assert.Equal(nudge.Data.GetProperty("content").GetString(), Assert.IsType[TextContent](prompt.Content).Value)
     }
 
     @Fact

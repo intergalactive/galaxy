@@ -106,7 +106,7 @@ public class RepositoryTests {
     }
 
     @Fact
-    public func SolutionProductAssembliesRespectAsyncDiscipline() {
+    public func SolutionProductAssembliesRespectAsyncDisciplineAndNullableComparisonRules() {
         let allowlistPath = Path.Combine(root, "test", "Galaxy.Architecture.Tests", "async-blocking-allowlist.txt")
         Assert.True(File.Exists(allowlistPath), "Missing blocking allowlist: $allowlistPath")
         let rawText = File.ReadAllText(allowlistPath)
@@ -156,7 +156,11 @@ public class RepositoryTests {
             let violations = AsyncSuppressions.Apply(
                 AsyncDiscipline.CheckDiagnostics(assemblies.ToArray(), allowlist),
                 File.ReadAllLines(suppressionPath))
-            Assert.True(violations.Length == 0, string.Join("\n", violations))
+            let findings = List[string](violations)
+            for assembly in assemblies {
+                findings.AddRange(NullableCompareGuard.Check(assembly))
+            }
+            Assert.True(findings.Count == 0, string.Join("\n", findings))
         } finally {
             for assembly in assemblies {
                 assembly.Dispose()

@@ -94,17 +94,21 @@ internal data class ImmediateEntry(Order int64, MessageId string, Options Valida
     Submission SendSubmission? = nil, Waiter SendDrainWait? = nil)
 internal data class PendingQueueSnapshot(Items []FifoWork, Immediate []ImmediateEntry, LastOrder int64)
 internal data class SendAdmissionFence(RegistryGeneration uint64, MessageAdmissionGeneration int64)
+internal data class FifoPosition(Fence SendAdmissionFence, Ready TaskCompletionSource)
 internal data class FullQueueClear(Generation int64, ThroughOrder int64)
 internal data class SendQueueStatus(Reserved bool, Compacting bool, QueuedOrPaused bool)
 internal enum QueueWake { Admission, Resume, IdleCheck, ResumeFifo }
 
 // The session event writer guards both lanes and their publication order.
 internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock,
-                                   sessionName Func[string, string?]? = nil) {
+                                   sessionName Func[string, string?]? = nil,
+                                   filesForPath Func[string, IWorkspaceFiles]? = nil) {
     private data class Removal(Count int32, LastOrder int64, NeedsIdleCheck bool = false)
     private let fifo LinkedList[FifoWork] = LinkedList[FifoWork]()
     private let immediate LinkedList[ImmediateEntry] = LinkedList[ImmediateEntry]()
     private let pauses HashSet[QueuePause] = HashSet[QueuePause]()
+    private let admissionGate object = Object()
+    private let preparing LinkedList[FifoPosition] = LinkedList[FifoPosition]()
     private var lastOrder int64
     private var runningOrder int64?
     private var runningGeneration int64
@@ -123,27 +127,60 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal func CaptureAdmissionFence(registryGeneration uint64) SendAdmissionFence ->
         SendAdmissionFence(registryGeneration, LastFullClear.Generation)
 
-    internal func PrepareSend(request ValidatedSend) ValidatedSend -> SendRequests.AdmitAttachments(request, sessionName)
+    internal func ReserveFifoPosition(registryGeneration uint64 = 0UL) LinkedListNode[FifoPosition] {
+        lock admissionGate {
+            return preparing.AddLast(FifoPosition(CaptureAdmissionFence(registryGeneration),
+                TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)))
+        }
+    }
+
+    private func EarlierPreparation(current LinkedListNode[FifoPosition]) TaskCompletionSource? {
+        lock admissionGate {
+            var node = preparing.First
+            while node != nil && node != current {
+                if node.Value.Fence.MessageAdmissionGeneration == current.Value.Fence.MessageAdmissionGeneration {
+                    return node.Value.Ready
+                }
+                node = node.Next
+            }
+            return nil
+        }
+    }
+
+    internal func FinishPreparation(position LinkedListNode[FifoPosition]) {
+        lock admissionGate { preparing.Remove(position) }
+        position.Value.Ready.SetResult()
+    }
+
+    private func CheckAdmissionFence(fence SendAdmissionFence) {
+        if fence.MessageAdmissionGeneration != fullClear.Generation { throw SessionSendAdmission.QueueCleared() }
+    }
+
+    internal func PrepareSendAsync(request ValidatedSend, token CancellationToken) Task[ValidatedSend] ->
+        SendRequests.PrepareAttachmentsAsync(request, sessionName, filesForPath, token)
 
     internal var BeforeSteeringCommitForTest Action? = nil
 
-    internal func AdmitSendAsync(fence SendAdmissionFence, isCurrent Func[uint64, bool],
-                                 plan Func[SendQueueStatus, SendPlan], messageId string, visible bool,
+    internal func AdmitSendAsync(position LinkedListNode[FifoPosition], isCurrent Func[uint64, bool],
+                                 plan Func[SendQueueStatus, SendPlan], publishSteering Func[Task, Action, bool],
+                                 messageId string, visible bool,
                                  submission SendSubmission?, waiter SendDrainWait?, token CancellationToken) Task[SendDecision] ->
         events.ChangePendingMessagesAsync[SendDecision](() -> {
-            if !isCurrent(fence.RegistryGeneration) || fence.MessageAdmissionGeneration != fullClear.Generation {
-                throw SessionSendAdmission.QueueCleared()
-            }
+            let fence = position.Value.Fence
+            if !isCurrent(fence.RegistryGeneration) { throw SessionSendAdmission.QueueCleared() }
+            CheckAdmissionFence(fence)
             let planned = plan(SendQueueStatus(runningOrder != nil, pauses.Contains(QueuePause.ManualCompaction),
                 fifo.Count != 0 || pauses.Count != 0))
             let route = planned.Route
-            if let earlier = planned.Preparation {
-                return PendingMessageChange[SendDecision](SendDecision(route, preparation: earlier))
-            }
             let request = planned.Request
+            let consumer = planned.SteeringConsumer
+            if consumer == nil {
+                if let earlier = EarlierPreparation(position) {
+                    return PendingMessageChange[SendDecision](SendDecision(route, 0L, earlier))
+                }
+            }
             let order = NextOrder()
             let decision = SendDecision(route, order)
-            let consumer = planned.SteeringConsumer
             let steering = if consumer != nil {
                 ImmediateEntry(order, messageId, request,
                     if visible { ImmediateClass.Visible } else { ImmediateClass.Hidden },
@@ -154,39 +191,48 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let delivery = if route == SendRoute.Start { FifoDelivery.Idle } else { FifoDelivery.Queued }
             let item = FifoItem.Message(order, messageId, request.ParamsJson, request.Message.DisplayText, visible, delivery, nil)
             let work = FifoWork(item, request.Options, submission, waiter, background)
-            return PendingMessageChange[SendDecision](decision, () -> {
-                if steering != nil && consumer != nil {
+            return PendingMessageChange[SendDecision](decision, SuppressPreview: background, TryApply: () -> {
+                if consumer != nil {
                     BeforeSteeringCommitForTest?.Invoke()
-                    // The run can finish while the event writer stages the queue change.
-                    if !consumer.IsCompleted {
-                        AppendImmediate(steering)
+                    if publishSteering(consumer, () -> AppendImmediate(steering!!)) {
                         decision.Route = SendRoute.Steering
-                        return
+                        return true
                     }
+                    // A lost steering claim can use FIFO only if its predecessor has published.
+                    decision.RetryAfter = EarlierPreparation(position)
+                    if decision.RetryAfter != nil { return false }
                 }
                 AppendFifo(work, request.Options.Prepend)
-            }, SuppressPreview: background)
+                return true
+            })
         }, token)
 
-    internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
+    internal async func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
                                       messageId string? = nil, visible bool = true, delivery FifoDelivery? = nil,
                                       lifecycleTurnId string? = nil) Task[FifoItem.Message] {
-        let admitted = SendRequests.AdmitAttachments(request, sessionName)
-        return AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
-            admitted.ParamsJson, admitted.Message.DisplayText, visible, delivery, lifecycleTurnId),
-            request.Options.Prepend, token, request.Options)
+        let position = ReserveFifoPosition()
+        try {
+            let admitted = await PrepareSendAsync(request, token).ConfigureAwait(false)
+            return await AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
+                admitted.ParamsJson, admitted.Message.DisplayText, visible, delivery, lifecycleTurnId),
+                request.Options.Prepend, token, request.Options, position).ConfigureAwait(false)
+        } finally { FinishPreparation(position) }
     }
 
-    internal func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
+    internal async func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
                                       Task[FifoItem.Messages] {
-        let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
-        for item in request.Messages {
-            items.Add(QueuedBatchMessage(SessionId.Mint(), SendRequests.AdmitAttachments(item, sessionName)))
-        }
-        let messages = items.MoveToImmutable()
-        let options = request.Options
-        return AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
-            options.Prepend, token)
+        let position = ReserveFifoPosition()
+        try {
+            let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
+            for item in request.Messages {
+                let message = await SendRequests.PrepareAttachmentsAsync(item, sessionName, filesForPath, token).ConfigureAwait(false)
+                items.Add(QueuedBatchMessage(SessionId.Mint(), message))
+            }
+            let messages = items.MoveToImmutable()
+            let options = request.Options
+            return await AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
+                options.Prepend, token, position: position).ConfigureAwait(false)
+        } finally { FinishPreparation(position) }
     }
 
     internal func EnqueueResumePendingAsync(lifecycleTurnId string? = nil, prepend bool = false,
@@ -194,8 +240,13 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         AppendFifoAsync[FifoItem.ResumePending](order -> FifoItem.ResumePending(order, lifecycleTurnId), prepend, token)
 
     private async func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
-                                                  options SendTurnOptions? = nil) Task[T] {
+                                                  options SendTurnOptions? = nil,
+                                                  position LinkedListNode[FifoPosition]? = nil) Task[T] {
+        if position != nil {
+            while let earlier = EarlierPreparation(position) { await earlier.Task.WaitAsync(token).ConfigureAwait(false) }
+        }
         let item = await events.ChangePendingMessagesAsync[T](() -> {
+            if position != nil { CheckAdmissionFence(position.Value.Fence) }
             let item = create(NextOrder())
             let work = FifoWork(item, options)
             return PendingMessageChange[T](item, () -> AppendFifo(work, prepend))
@@ -212,18 +263,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         lastOrder = work.Item.Order
     }
 
-    internal func EnqueueImmediateAsync(request ValidatedSend, entryClass ImmediateClass,
+    internal async func EnqueueImmediateAsync(request ValidatedSend, entryClass ImmediateClass,
                                         token CancellationToken = default(CancellationToken),
                                         delivery ImmediateDelivery? = ImmediateDelivery.Steering,
                                         waitForNextTurn bool = false, sendNow bool = false,
                                         sendAdmissionId string? = nil, messageId string? = nil) Task[ImmediateEntry] {
-        let admitted = SendRequests.AdmitAttachments(request, sessionName)
-        return events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
+        let admitted = await PrepareSendAsync(request, token).ConfigureAwait(false)
+        return await events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
             let entry = ImmediateEntry(NextOrder(), messageId ?? SessionId.Mint(), admitted, entryClass,
                 delivery, request.Options.Mode == SendMode.Interrupt, waitForNextTurn, request.Options.Traceparent,
                 request.Options.Tracestate, sendNow, sendAdmissionId)
             return PendingMessageChange[ImmediateEntry](entry, () -> AppendImmediate(entry))
-        }, token)
+        }, token).ConfigureAwait(false)
     }
 
     private func AppendImmediate(entry ImmediateEntry) {

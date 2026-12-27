@@ -18,24 +18,28 @@ internal data class ProviderFailure(Class string, Message string, Status int32? 
 internal shared class ProviderErrors {
     private let urlPattern Regex = Regex("https?://[^\\s<>\"']+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
         RegexOptions.NonBacktracking)
+    private let identifier Regex = Regex("\\A[A-Za-z0-9_.-]+\\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let parameterPath Regex = Regex("\\A[A-Za-z_][A-Za-z0-9_-]*(?:\\[[0-9]+\\])*(?:\\.[A-Za-z_][A-Za-z0-9_-]*(?:\\[[0-9]+\\])*)*\\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
 
     internal func Classify(error WireError, provider ProviderKind, baseUrl string, wireModel string?,
                            clock TimeProvider, sanitize Func[string, string]? = nil) ProviderFailure {
         let publish = sanitize ?? ((text string) -> ProviderErrorSanitizer().Redact(text, RedactionFilter(TimeProvider.System)))
-        let failure = ClassifySignal(error, provider, baseUrl, wireModel, clock, publish)
+        let headers = if let raw = error.Headers { ResponseMetadata(raw) } else { nil }
+        let retryAfter = headers?.Get("retry-after")
+        let hasRetryHint = retryAfter != nil || headers?.Get("retry-after-ms") != nil
+        let failure = ClassifySignal(error, provider, baseUrl, wireModel, hasRetryHint, publish)
         return failure with {
-            Fields = ProviderErrorFields(PublishField(error.Code ?? error.DetailsCode, publish), PublishField(error.Type, publish),
-                PublishField(error.Param, publish)),
+            Fields = ProviderErrorFields(PublishField(error.Code ?? error.DetailsCode, identifier, publish),
+                PublishField(error.Type, identifier, publish), PublishField(error.Param, parameterPath, publish)),
+            RetryAfterSeconds = RetryDelay.ReadRetryAfterSeconds(retryAfter, clock),
             ContextLimit = IsContextLimit(error)
         }
     }
 
     private func ClassifySignal(error WireError, provider ProviderKind, baseUrl string, wireModel string?,
-                                clock TimeProvider, publish Func[string, string]) ProviderFailure {
+                                hasRetryHint bool, publish Func[string, string]) ProviderFailure {
         let status = error.Status
-        let headers = if let raw = error.Headers { ResponseMetadata(raw) } else { nil }
-        let retryAfter = headers?.Get("retry-after")
-        let hasRetryHint = retryAfter != nil || headers?.Get("retry-after-ms") != nil
         let signal = Signal(error, provider)
         let diagnostic = signal ?? "other"
         let code = signal ?? error.Code ?? error.Type
@@ -78,8 +82,7 @@ internal shared class ProviderErrors {
 
         if status == 429 || (status == 529 && signal == "overloaded_error") ||
             (status == 503 && signal == "server_is_overloaded") {
-            let seconds = RetryDelay.ReadRetryAfterSeconds(retryAfter, clock)
-            return ProviderFailure("rate_limit", message, status, code, diagnostic, RetryAfterSeconds: seconds)
+            return ProviderFailure("rate_limit", message, status, code, diagnostic)
         }
         if status == 404 {
             return ProviderFailure(if string.IsNullOrWhiteSpace(wireModel) { "not_found" } else { "model_not_found" },
@@ -149,14 +152,13 @@ internal shared class ProviderErrors {
     private func IsContentPolicy(code string?) bool ->
         code is ("content_filter" or "content_policy_violation" or "cyber_policy" or "invalid_prompt")
 
-    private func PublishField(value string?, publish Func[string, string]) string? ->
-        if value == nil || value.Length > 256 || value.AsSpan().IndexOfAny("?#\"{}\\`=&%".AsSpan()) >= 0 {
-            nil
-        } else { publish(value) }
+    private func PublishField(value string?, pattern Regex, publish Func[string, string]) string? ->
+        if value != nil && value.Length <= 128 && pattern.IsMatch(value) { publish(value) } else { nil }
 
     private func IsContextLimit(error WireError) bool ->
         error.Code == "context_length_exceeded" || error.Type == "context_length_exceeded" ||
-            IsContextLimitText(error.StructuredMessage ?? error.TopLevelMessage ?? error.EmbeddedMessage)
+            IsContextLimitText(error.RawStructuredMessage) || IsContextLimitText(error.RawTopLevelMessage) ||
+            IsContextLimitText(error.EmbeddedMessage)
 
     private func IsContextLimitText(message string?) bool ->
         message != nil && (message.Contains("input length and `max_tokens` exceed context limit", StringComparison.OrdinalIgnoreCase) ||

@@ -1971,14 +1971,18 @@ public class ProviderDispatchTests {
     @InlineData(429, "subscription_sharing_usage_limit_exceeded", "quota")
     @InlineData(429, "subscription_sharing_user_not_eligible", "authentication")
     @InlineData(429, nil, "rate_limit")
+    @InlineData(429, "content_policy_violation", "rate_limit")
     @InlineData(400, "context_length_exceeded", "context_limit")
+    @InlineData(400, nil, "context_limit")
     @InlineData(400, "invalid_parameter", "query")
     public async func TerminalProviderRowsUseFirstMatch(status int32, code string?, expected string?) Task {
         let clock = ManualTimeProvider()
+        let detail = if status == 400 && code == nil { "Prompt is too long [private details]" } else { "Provider details" }
         let handler = CaptureHandler(script: (_ int32) -> {
             let response = HttpResponseMessage(HttpStatusCode(status))
             response.Content = StringContent("{\"error\":{\"code\":" + JsonSerializer.Serialize(code) +
-                ",\"type\":\"invalid_request_error\",\"param\":\"messages[0]\",\"message\":\"Provider details\"}}")
+                ",\"type\":\"invalid_request_error\",\"param\":\"messages[0].content[1]\",\"message\":" +
+                JsonSerializer.Serialize(detail) + "}}")
             let _ = response.Headers.TryAddWithoutValidation("request-id", "req-59")
             let _ = response.Headers.TryAddWithoutValidation("retry-after", "7")
             let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "false")
@@ -2018,7 +2022,9 @@ public class ProviderDispatchTests {
             Assert.Null(result.Outcome.ErrorCode)
             Assert.Null(result.Outcome.RetryAfterSeconds)
         }
-        if code == "cyber_policy" {
+        if status == 400 && code == nil {
+            Assert.Equal("Provider error: 400 status code (no body)", message)
+        } else if code == "cyber_policy" {
             Assert.Equal("rewind_conversation", data.GetProperty("remediation").GetString())
             Assert.EndsWith("Provider details", message)
         } else if code == "subscription_sharing_usage_limit_exceeded" {
@@ -2034,8 +2040,25 @@ public class ProviderDispatchTests {
             Assert.Equal(400, data.GetProperty("statusCode").GetInt32())
             Assert.Equal("invalid_parameter", data.GetProperty("providerErrorCode").GetString())
             Assert.Equal("invalid_request_error", data.GetProperty("providerErrorType").GetString())
-            Assert.Equal("messages[0]", data.GetProperty("providerErrorParam").GetString())
+            Assert.Equal("messages[0].content[1]", data.GetProperty("providerErrorParam").GetString())
         }
+    }
+
+    @Theory
+    @InlineData("first\nsecond", 1)
+    @InlineData("Authorization:opaque", 1)
+    @InlineData("a", 129)
+    @InlineData("café", 1)
+    public func TerminalProviderMetadataOmitsNonIdentifiers(fragment string, count int32) {
+        let value = JsonSerializer.Serialize(string.Concat(Enumerable.Repeat(fragment, count)))
+        let wire = WireError(400, nil, "{\"error\":{\"code\":" + value + ",\"type\":" + value + ",\"param\":" + value + "}}")
+        let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid", nil, TimeProvider.System,
+            _ -> throw InvalidOperationException("Invalid metadata reached the redactor."))
+        let input = TerminalErrorInput(failure.Message, Status: failure.Status, Fields: failure.Fields)
+        let data = TerminalErrorPlanner.Plan(input).Event(input, "fixture-message")!!.BuildRawData()
+        Assert.False(data.TryGetProperty("providerErrorCode", out _))
+        Assert.False(data.TryGetProperty("providerErrorType", out _))
+        Assert.False(data.TryGetProperty("providerErrorParam", out _))
     }
 
     @Theory

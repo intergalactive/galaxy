@@ -709,6 +709,39 @@ public class QueueDrainerTests {
     }
 
     @Fact
+    public async func ExpiringRateLimitAfterRemovingLastItemDoesNotPublishIdleAgain() Task {
+        let clock = ObservedClock()
+        await using let fixture = Fixture(pauseClock: clock)
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let last = await fixture.Queue.EnqueueResumePendingAsync()
+        var runs = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, _ CancellationToken) -> {
+            runs++
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted(outcome:
+                RunOutcome(ErrorCode: RunOutcome.RateLimitedCode, RetryAfterSeconds: 7)))
+        }))
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        let duration = await clock.Armed.Task.WaitAsync(timeout)
+        Assert.Equal(1, await fixture.Queue.RemoveAsync(last.Order))
+        let records = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.True(fixture.Queue.IsPaused)
+
+        clock.Advance(duration)
+        // The queue worker stays active; the other owned task is the timer that wakes it.
+        Assert.True(SpinWait.SpinUntil(() -> fixture.Tasks.ActiveTaskCount == 1, timeout))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        await fixture.Events.DrainAsync().WaitAsync(timeout)
+        records.AddRange(TakeEvents(feed))
+        Assert.False(fixture.Queue.IsPaused)
+        Assert.Equal(1, runs)
+        Assert.Single(records, item -> item.Type == "assistant.idle")
+        Assert.Single(records, item -> item.Type == "session.run_settled")
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
     public async func FlushesDetachedEventsBeforeForegroundIdle() Task {
         var flushed = false
         await using let fixture = Fixture(flushDetached: (_ CancellationToken) -> {

@@ -101,6 +101,7 @@ internal sealed class SessionQueueDrainer {
     private var admittedOrder int64
     private var ignoreAdmissionsThrough int64
     private var resumePending bool
+    private var fifoResumePending bool
     private var survivorRestartPending bool
     private var idleCheckPending bool
     private var backgroundReleased bool
@@ -243,6 +244,7 @@ internal sealed class SessionQueueDrainer {
         else {
             admittedOrder = Math.Max(admittedOrder, order)
             if kind == QueueWake.Resume { resumePending = true }
+            if kind == QueueWake.ResumeFifo { fifoResumePending = true }
         }
     }
 
@@ -266,7 +268,7 @@ internal sealed class SessionQueueDrainer {
             if idleOnly && !idleOwed { return false }
             let carriedOrder = if idleOnly { 0L } else { admittedOrder }
             work = NewScheduled(completion, idleOnly, Math.Max(order, carriedOrder),
-                carriedOrder != 0L || (!idleOnly && survivorRestartPending))
+                kind == QueueWake.ResumeFifo || carriedOrder != 0L || (!idleOnly && survivorRestartPending))
             if !Reserve(work, inline) { return false }
         }
         if inline {
@@ -361,6 +363,7 @@ internal sealed class SessionQueueDrainer {
                                earlierFailure Exception?) {
         var failure = earlierFailure
         var resume bool
+        var resumeFifo bool
         var replaySurvivors = false
         var idleCheck bool
         var order = 0L
@@ -381,6 +384,7 @@ internal sealed class SessionQueueDrainer {
             }
             if result.RestartSurvivors { survivorRestartPending = true }
             resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
+            resumeFifo = fifoResumePending
             idleCheck = idleOwed && (idleCheckPending ||
                 (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
             if restoreOrder { RememberWake(QueueWake.Admission, work.AdmissionOrder) }
@@ -398,24 +402,27 @@ internal sealed class SessionQueueDrainer {
                     } else if admittedOrder != 0L && !restoreOrder {
                         if result.PauseBlocked {
                             // The release wake may not have arrived yet, even if the pause is gone.
-                            if resume { order = admittedOrder }
+                            if resume || resumeFifo { order = admittedOrder }
                         } else if result.Recheck || clearedThrough != nil { order = admittedOrder }
                         else { admittedOrder = 0L }
                     }
                 } catch (error Exception) { failure = CombineFailures(failure, error) }
             }
             resumePending = false
+            fifoResumePending = false
             idleCheckPending = false
             backgroundReleased = false
             if order != 0L || (resume && result.Declined) {
                 if order != 0L || idleOwed { let _ = Reserve(NewScheduled(nil, false, order, true)) }
                 resume = false
+                if order != 0L { resumeFifo = false }
             }
         }
         // Release observers only need completion; send receipts also read the outcome.
         let _ = work.Reservation.TrySetResult(failure)
         if failure != nil { reportFault(failure) }
         if resume { Wake(QueueWake.Resume, 0L) }
+        else if resumeFifo { Wake(QueueWake.ResumeFifo, 0L) }
         if replaySurvivors { WakeSurvivors() }
         if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
         if failure == nil { let _ = work.Completion?.TrySetResult(ran) }

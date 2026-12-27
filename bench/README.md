@@ -144,13 +144,14 @@ request. `request_build.allocated_bytes` measures managed allocation on the
 same thread. `request_build.cold_start` includes fresh process launch,
 fixture setup, the first build and exit. PR reports include all three.
 
-The `--image-stage true` flag stages a 256 KiB in-memory attachment fixture
-through the runtime's content-addressed encoder. `image_stage` measures
-hashing, base64 encoding and asset payload construction; workspace I/O and
-provider traffic are outside the sample. `image_stage.allocated_bytes`
-counts managed bytes on the measuring thread, and `image_stage.cold_start`
-includes fresh process launch, fixture construction, the first staging and
-exit. This does not measure image validation or resizing.
+The `--image-stage true` flag stages a one-pixel PNG through the runtime's
+attachment preparation with an authorized in-memory workspace seam and an
+in-memory asset sink. `image_stage` measures stat, stream reading, encoding
+and construction of the recorded attachment; disk I/O and provider traffic
+are outside the sample. `image_stage.allocated_bytes` counts managed bytes
+on the measuring thread, and `image_stage.cold_start` includes fresh
+process launch, fixture construction, the first staging and exit. This
+does not measure image validation or resizing.
 
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 

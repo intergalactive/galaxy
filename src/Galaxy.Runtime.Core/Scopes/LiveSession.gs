@@ -111,11 +111,6 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
         let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
         return execution.Bind(ExecutionPlacement.Workspace, target).Files()
     }
-
-    internal func LocalFilesForPath(execution ExecutionRouter, path string) IWorkspaceFiles? {
-        let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
-        return if target == nil || target.Kind == "local" { execution.Bind(ExecutionPlacement.Workspace, target).Files() } else { nil }
-    }
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
@@ -260,9 +255,7 @@ internal sealed class LiveSession : IDisposable {
             () -> Mode.Current, engine.Clock)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags,
-                userMessages: UserMessagePreparation(engine.Clock,
-                    localFiles: (path string) -> WorkingDirectory.LocalFilesForPath(engine.Execution, path))), queue, drainer, admission)
+                SessionPromptInputs(this, options, engine.Knobs.ReadExact).Capture, flags: session.FeatureFlags), queue, drainer, admission)
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

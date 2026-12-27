@@ -32,7 +32,7 @@ internal sealed class UserMessagePreamble {
 
 internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessagePreparationHooks? = nil,
     producers ImmutableArray[Func[UserMessagePreamble, Task]] = default(ImmutableArray[Func[UserMessagePreamble, Task]]),
-    localFiles Func[string, IWorkspaceFiles?]? = nil) {
+    authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil) {
     private var previousCwd string?
     private var previousModel string?
 
@@ -66,15 +66,16 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
         for i in 0 ... items.Length {
             let item = items[i]
             let primary = i == items.Length - 1
-            let staged = if let files = localFiles, let attachments = item.Options.Attachments {
-                await AttachmentImageStage.PrepareAsync(attachments, files, token).ConfigureAwait(false)
+            let staged = if let files = authorizedImageFiles, let attachments = item.Options.Attachments {
+                await AttachmentImageStage.PrepareAsync(attachments, files,
+                    (asset StagedAttachmentImage) -> writer.EnsureImageAssetAsync(asset, work.AgentId), token).ConfigureAwait(false)
             } else { nil }
             let options = if staged == nil { item.Options } else { item.Options with { Attachments = staged.Attachments } }
             let route = NativeDocumentRouting.Plan(options.Attachments, userModel)
             let reminders = preamble.Reminders with {
-                Image = if userModel?.Vision == true && AttachmentImageStage.HasImage(options.Attachments) {
+                Image = if userModel?.Vision == true && staged?.HasImage == true {
                     "The images the user referred to accompany this message, in the order the user named them."
-                } else { preamble.Reminders.Image },
+                } else { nil },
                 NativeDocument = if route.Supported.Count != 0 {
                     "Read any attached documents directly before answering. Do not call tools merely to read an attached document; its contents are already available in this message."
                 } else { preamble.Reminders.NativeDocument }
@@ -93,11 +94,6 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
                 .WithClientTurnId(clientTurnId).WithInteractionId(identity.InteractionId).WithTurnId(turn)
                 .WithAgentMode(work.AgentMode).WithDelivery(delivery)
                 .WithSupportedNativeDocumentMimeTypes(route.Supported).WithNativeDocumentPathFallbackPaths(route.FallbackPaths)
-            if staged != nil {
-                for asset in staged.Assets {
-                    await writer.EnsureImageAssetAsync(asset, work.AgentId).ConfigureAwait(false)
-                }
-            }
             let recorded = await writer.EmitAsync(EventEmission(builder.EventType, Payload(builder, options),
                 AgentId: work.AgentId)).ConfigureAwait(false)
             if recorded == nil { throw EventEmissionException("User message could not be recorded.") }

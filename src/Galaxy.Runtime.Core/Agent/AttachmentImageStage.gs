@@ -11,10 +11,18 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class StagedAttachmentImage(AssetId string, MimeType string, ByteLength int32, Payload JsonElement)
-internal data class StagedAttachmentFiles(Attachments JsonElement, Assets List[StagedAttachmentImage])
+internal data class StagedAttachmentFiles(Attachments JsonElement, HasImage bool)
 
 internal shared class AttachmentImageStage {
     private const ImageLimit int32 = 3 * 1024 * 1024
+    private const MessageReadLimit int32 = 2 * (ImageLimit + 1)
+    private const PathLimit int32 = 16
+
+    private sealed class ReadBudget {
+        internal var Remaining int32 = MessageReadLimit
+    }
+
+    private data class ImageReference(AssetId string?, MimeType string, ByteLength int32, OmittedReason string? = nil)
 
     internal func MimeForPath(path string) string? {
         let extension = Path.GetExtension(path).ToLowerInvariant()
@@ -27,82 +35,91 @@ internal shared class AttachmentImageStage {
         }
     }
 
-    internal func HasImage(attachments JsonElement?) bool {
-        if let items = attachments {
-            for attachment in items.EnumerateArray() {
-                if ProjectionField.Text(attachment, "mimeType")?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true {
-                    return true
-                }
-                if ProjectionField.Text(attachment, "type") == "file" &&
-                   MimeForPath(ProjectionField.Text(attachment, "path") ?? "") != nil { return true }
-            }
-        }
-        return false
-    }
-
-    internal async func PrepareAsync(attachments JsonElement, localFiles Func[string, IWorkspaceFiles?],
+    // The resolver must authorize attachment reads on the resolved member before returning its execution seam.
+    internal async func PrepareAsync(attachments JsonElement, authorizedFiles Func[string, IWorkspaceFiles?],
+                                    record Func[StagedAttachmentImage, Task],
                                     token CancellationToken) Task[StagedAttachmentFiles] {
-        let staged = Dictionary[int32, StagedAttachmentImage]()
-        for i in 0 ... attachments.GetArrayLength() {
-            let item = attachments[i]
-            if ProjectionField.Text(item, "type") != "file" || ProjectionField.Text(item, "assetId") != nil { continue }
-            let path = ProjectionField.Text(item, "path") ?? ""
-            let mime = MimeForPath(path)
-            if mime == nil { continue }
-            if let line = ProjectionField.Text(item, "taggedFilesEntry") {
-                if line != "* " + path { continue }
-            }
-            token.ThrowIfCancellationRequested()
-            if let image = await ReadAsync(localFiles, path, mime, token).ConfigureAwait(false) {
-                staged.Add(i, image)
-            }
-        }
-        let assets = List[StagedAttachmentImage](staged.Count)
-        if staged.Count == 0 { return StagedAttachmentFiles(attachments, assets) }
+        let paths = Dictionary[string, ImageReference?](StringComparer.Ordinal)
+        let budget = ReadBudget()
         let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        var hasImage = false
+        var changed = false
         writer.WriteStartArray()
-        for i in 0 ... attachments.GetArrayLength() {
-            let item = attachments[i]
-            if staged.TryGetValue(i, out let image) {
-                writer.WriteStartObject()
-                for field in item.EnumerateObject() {
-                    if field.Name is "taggedFilesEntry" or "mimeType" or "byteLength" or "omittedReason" { continue }
-                    field.WriteTo(writer)
+        for item in attachments.EnumerateArray() {
+            let path = ProjectionField.Text(item, "path") ?? ""
+            let line = ProjectionField.Text(item, "taggedFilesEntry")
+            let prefix = "* " + path
+            let mime = if ProjectionField.Text(item, "type") == "file" && ProjectionField.Text(item, "assetId") == nil &&
+                (line == nil || line == prefix || AttachmentIntake.HasLargeFileLine(line, prefix)) { MimeForPath(path) } else { nil }
+            if mime != nil {
+                if !paths.TryGetValue(path, out var reference) && paths.Count < PathLimit {
+                    token.ThrowIfCancellationRequested()
+                    reference = await StageFileAsync(authorizedFiles, record, budget, path, mime, token).ConfigureAwait(false)
+                    paths.Add(path, reference)
                 }
-                writer.WriteString("assetId", image.AssetId)
-                writer.WriteString("mimeType", image.MimeType)
-                writer.WriteNumber("byteLength", image.ByteLength)
-                writer.WriteEndObject()
-                assets.Add(image)
-            } else { item.WriteTo(writer) }
+                if reference != nil {
+                    changed = true
+                    hasImage = hasImage || reference.AssetId != nil
+                    WriteReference(writer, item, reference)
+                    continue
+                }
+            }
+            item.WriteTo(writer)
         }
+        if !changed { return StagedAttachmentFiles(attachments, false) }
         writer.WriteEndArray()
         writer.Flush()
-        return StagedAttachmentFiles(JsonElement.Parse(buffer.WrittenSpan), assets)
+        return StagedAttachmentFiles(JsonElement.Parse(buffer.WrittenSpan,
+            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}), hasImage)
     }
 
-    private async func ReadAsync(localFiles Func[string, IWorkspaceFiles?], path string, mime string,
-                                 token CancellationToken) Task[StagedAttachmentImage?] {
+    private func WriteReference(writer Utf8JsonWriter, item JsonElement, reference ImageReference) {
+        writer.WriteStartObject()
+        for field in item.EnumerateObject() {
+            if (field.Name is "mimeType" or "byteLength" or "omittedReason") ||
+                (field.Name == "taggedFilesEntry" && reference.AssetId != nil) { continue }
+            field.WriteTo(writer)
+        }
+        if let id = reference.AssetId {
+            writer.WriteString("assetId", id)
+            writer.WriteNumber("byteLength", reference.ByteLength)
+        }
+        if let reason = reference.OmittedReason { writer.WriteString("omittedReason", reason) }
+        writer.WriteString("mimeType", reference.MimeType)
+        writer.WriteEndObject()
+    }
+
+    private async func StageFileAsync(authorizedFiles Func[string, IWorkspaceFiles?],
+        record Func[StagedAttachmentImage, Task], budget ReadBudget, path string, mime string,
+        token CancellationToken) Task[ImageReference?] {
+        var image StagedAttachmentImage
         try {
-            guard let files = localFiles(path) else { return nil }
+            guard let files = authorizedFiles(path) else { return nil }
             let stat = await files.StatAsync(path, token).ConfigureAwait(false)
             if stat == nil || stat.Kind != WorkspaceEntryKind.File { return nil }
             guard let size = stat.Length else { return nil }
-            if size <= 0 || size > ImageLimit { return nil }
+            if size <= 0 { return nil }
+            if size > ImageLimit { return ImageReference(nil, mime, 0, "too_large") }
             let length = int32(size)
+            if length + 1 > budget.Remaining { return ImageReference(nil, mime, 0, "staging_budget") }
+            budget.Remaining -= length + 1
             using let stream = await files.OpenReadAsync(path, token).ConfigureAwait(false)
             // Read at most the stat size plus one byte so a changed file cannot exceed the bound.
             let bytes = [length + 1]uint8
             let read = await stream.ReadAtLeastAsync(bytes.AsMemory(), bytes.Length, false, token).ConfigureAwait(false)
-            return if read == length { Encode(bytes.AsSpan(0, length), mime) } else { nil }
+            if read > ImageLimit { return ImageReference(nil, mime, 0, "too_large") }
+            if read != length { return nil }
+            image = Encode(bytes.AsSpan(0, length), mime)
         } catch (IOException) { return nil }
           catch (UnauthorizedAccessException) { return nil }
           catch (ArgumentException) { return nil }
           catch (NotSupportedException) { return nil }
+        await record(image).ConfigureAwait(false)
+        return ImageReference(image.AssetId, image.MimeType, image.ByteLength)
     }
 
-    internal func Encode(bytes ReadOnlySpan[uint8], mime string) StagedAttachmentImage {
+    private func Encode(bytes ReadOnlySpan[uint8], mime string) StagedAttachmentImage {
         let id = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes))
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)

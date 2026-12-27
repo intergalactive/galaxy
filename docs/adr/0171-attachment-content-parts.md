@@ -6,13 +6,18 @@
 ## Decision
 
 - Keep admission metadata-only ([ADR-0158](0158-metadata-only-attachment-intake.md)).
-  At user-message preparation, stage files with PNG, JPEG, WebP or GIF
-  suffixes using the resolved workspace member's local execution target.
-  Read only regular files, bound the stream read to the image byte cap, and
-  retain the frozen tagged-file line when staging is unavailable. A
-  successful read records a content-addressed binary asset before the user
-  message, and the attachment references that asset instead of a frozen line.
-  The suffix selects staging and MIME; it does not validate the image bytes.
+  Live sessions keep image paths as frozen tagged-file lines: the resolved
+  workspace member's attachment and read policy is not yet wired into
+  preparation. OS readability alone is not authorization. Only an explicit
+  authorized workspace file resolver can enable staging; it must authorize
+  the path for the resolved member before returning the execution seam.
+- For authorized PNG, JPEG, WebP and GIF paths, stage regular files up to
+  3 MiB. Per message, try at most 16 distinct paths and spend at most two
+  maximum-sized reads, including one lookahead byte per maximum-sized
+  read. Reuse repeated paths and record each asset before staging the next.
+  Unavailable and skipped images keep the frozen path; size and read-budget
+  omissions are recorded as metadata. A recorded image replaces the frozen
+  line with an asset reference, so replay never opens the file.
 - Projection remains filesystem-free. It uses the recorded assets and
   native-document negotiation, and takes attachment parts in their original
   order. Inline text shares a per-message 4 MiB UTF-8 budget after XML
@@ -27,12 +32,15 @@
   as vision support. A missing declaration stays unknown in model metadata;
   for the current request it gets the same containment as an explicit
   negative: replace each user image part with S18-013 and do not add an
-  image reminder. Reminders occupy their existing ordered template slots.
+  image reminder. Declared vision gets the image reminder only if an
+  authorized image was staged. Reminders occupy their existing ordered
+  template slots.
 - Measure image asset staging time, managed allocations, and cold process
   time. PR comparisons are advisory. Nightly comparisons enforce the same
   +10% p50 and +15% p95 limits when a matching pinned baseline is available.
 
 ## Later
 
-Image validation and resizing, blob intake, and sandbox-based filtering
-are outside this decision.
+The suffix selects staging and MIME, not the format of the bytes. P08
+stage 6 owns image validation and resizing. Blob intake and sandbox-based
+attachment filtering are also outside this decision.

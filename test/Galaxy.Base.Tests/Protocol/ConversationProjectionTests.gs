@@ -20,8 +20,8 @@ import Xunit
 
 public class ConversationProjectionTests {
     @Theory
-    @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"data\":\"YQ==\"}",
-        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached image\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,YQ==\"}}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached image\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC\"}}]")
     @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"omittedReason\":\"unsupported_format\",\"displayName\":\"photo\"}",
         "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"photo\\n[image/png omitted: the model reads PNG, JPEG, WebP and GIF images only]\"}]")
     @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/tiff\",\"data\":\"YQ==\"}",

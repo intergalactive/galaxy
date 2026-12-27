@@ -143,16 +143,18 @@ public class TurnLoopDriverTests {
     @InlineData(false)
     @InlineData(nil)
     public async func LocalImageUsesWorkspaceBytesAndVisionGatesRequest(vision bool?) Task {
+        let png = TinyPng()
+        let url = "data:image/png;base64," + Convert.ToBase64String(png)
         let provider = ProviderPlanning.Bind("openai", nil, nil, _ -> {})
         let primary = "/main"
         let path = "/other/diagram.PNG"
         let remote = "/remote/reference.png"
         let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
-            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 1L, DateTimeOffset.UnixEpoch)),
-            read: (_ string) -> MemoryStream([]uint8{97}))
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, png.LongLength, DateTimeOffset.UnixEpoch)),
+            read: (_ string) -> MemoryStream(png, false))
         using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture(primary) with {
             UserModel = UserMessageModel(ProviderPlanning.Route(provider), ImmutableArray[string].Empty, vision)
-        }, localFiles: (selected string) -> if selected == path { files } else { nil })
+        }, authorizedImageFiles: (selected string) -> if selected == path { files } else { nil })
         let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
         let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
             "{\"type\":\"file\",\"path\":\"$path\"},{\"type\":\"file\",\"path\":\"$remote\"}]}"), "turns", false)
@@ -175,7 +177,7 @@ public class TurnLoopDriverTests {
                 Assert.Equal("Image file at path $path", content[1].GetProperty("text").GetString())
                 Assert.Equal(3, content.GetArrayLength())
                 if vision == true {
-                    Assert.Equal("data:image/png;base64,YQ==", content[2].GetProperty("image_url").GetProperty("url").GetString())
+                    Assert.Equal(url, content[2].GetProperty("image_url").GetProperty("url").GetString())
                 } else {
                     Assert.Equal("text", content[2].GetProperty("type").GetString())
                     Assert.Equal("<an image attachment was omitted from this request because image input is unavailable for the current model>",
@@ -193,9 +195,87 @@ public class TurnLoopDriverTests {
         Assert.False(attachment.TryGetProperty("taggedFilesEntry", out _))
         let replayed = ConversationReducer.Replay(rows.Select(row -> row.Snapshot()))
         let replayedParts = Assert.IsType[PartsContent](Assert.Single(replayed.ChatMessages).Content).Value
-        Assert.Equal("data:image/png;base64,YQ==", Assert.IsType[ImagePart](replayedParts[2]).Url)
+        Assert.Equal(url, Assert.IsType[ImagePart](replayedParts[2]).Url)
         Assert.Equal([]string{"stat:$path", "stat:$remote", "stat:$path", "read:$path"}, files.Calls.ToArray())
     }
+
+    @Theory
+    @InlineData("no_policy")
+    @InlineData("denied")
+    @InlineData("missing")
+    @InlineData("too_large")
+    public async func UnstagedImagesKeepOnlyTheFrozenPathAndNoReminder(reason string) Task {
+        let route = ProviderPlanning.Route(ProviderPlanning.Bind("openai", nil, nil, _ -> {}))
+        let path = "/work/photo.png"
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            if reason == "missing" { ValueTask.FromResult[WorkspaceStat?](nil) } else {
+                ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 12L * 1024 * 1024, DateTimeOffset.UnixEpoch))
+            }, read: (_ string) -> { throw InvalidOperationException("An unstaged file must not be opened.") })
+        let resolver Func[string, IWorkspaceFiles?]? = if reason == "no_policy" { nil } else {
+            (selected string) -> if selected == path && reason != "denied" { files } else { nil }
+        }
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
+            UserModel = UserMessageModel(route, ImmutableArray[string].Empty, true)
+        }, authorizedImageFiles: resolver)
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"$path\"}]}"), "turns", false)
+        let queued = await queue.EnqueueMessageAsync(request)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(queued) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        let rows = rig.Events.Read(nil, 100).Where(row -> row.Type is "session.binary_asset" or "user.message").ToArray()
+        let row = Assert.Single(rows)
+        Assert.Equal("user.message", row.Type)
+        let attachment = row.Snapshot().Data.GetProperty("attachments")[0]
+        let frozen = attachment.GetProperty("taggedFilesEntry").GetString()!!
+        Assert.Equal(reason == "too_large", attachment.TryGetProperty("omittedReason", out let omission))
+        if reason == "too_large" { Assert.Equal(reason, omission.GetString()) }
+        Assert.Equal(if reason == "too_large" { 2 } else { 1 }, files.Calls.Count)
+        Assert.All(files.Calls, call -> Assert.Equal("stat:$path", call))
+        let prepared = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), Assert.Single(model.Calls).Conversation,
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "test", true))
+        let user = Assert.Single(prepared.GetProperty("messages").EnumerateArray().Where(
+            message -> message.GetProperty("role").GetString() == "user"))
+        let text = user.GetProperty("content").GetString()!!
+        Assert.DoesNotContain("The images the user referred to", text, StringComparison.Ordinal)
+        Assert.EndsWith("<tagged_files>\n$frozen\n</tagged_files>", text)
+        let replayed = ConversationReducer.Replay(rows.Select(eventRow -> eventRow.Snapshot()))
+        Assert.Equal(text, Assert.IsType[TextContent](Assert.Single(replayed.ChatMessages).Content).Value)
+    }
+
+    @Fact
+    public async func ImageStageKeepsDeepMixedAttachmentsAndReusesPathsWithinTheReadBudget() Task {
+        let png = TinyPng()
+        let deep = "{\"type\":\"extension_context\",\"payload\":" + String('[', 80) + "1" + String(']', 80) + "}"
+        let photo = "{\"type\":\"file\",\"path\":\"photo.png\"}"
+        let attachments = JsonElement.Parse("[$photo,$deep,$photo,{\"type\":\"file\",\"path\":\"large.png\"}," +
+            "{\"type\":\"file\",\"path\":\"later.png\"}]", JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        let calls = List[string]()
+        let files = RecordingExecutionTarget(stat: (path string, _ CancellationToken) -> {
+            calls.Add("stat:$path")
+            let size = if path == "photo.png" { png.LongLength } else { 3L * 1024 * 1024 }
+            return ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, size, DateTimeOffset.UnixEpoch))
+        }, read: (path string) -> {
+            calls.Add("read:$path")
+            return if path == "photo.png" { MemoryStream(png, false) } else { Stream.Null }
+        })
+        let staged = await AttachmentImageStage.PrepareAsync(attachments, (_ string) -> files, asset -> {
+            calls.Add("record")
+            Assert.Equal(Convert.ToBase64String(png), asset.Payload.GetProperty("data").GetString())
+            return Task.CompletedTask
+        }, CancellationToken.None)
+        Assert.True(staged.HasImage)
+        Assert.Equal(attachments[1].GetRawText(), staged.Attachments[1].GetRawText())
+        Assert.Equal(staged.Attachments[0].GetProperty("assetId").GetString(), staged.Attachments[2].GetProperty("assetId").GetString())
+        Assert.Equal("staging_budget", staged.Attachments[4].GetProperty("omittedReason").GetString())
+        Assert.Equal([]string{"stat:photo.png", "read:photo.png", "record", "stat:large.png", "read:large.png", "stat:later.png"},
+            calls.ToArray())
+    }
+
+    private func TinyPng() []uint8 -> Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC")
 
     @Fact
     public async func BatchControlsAreResolvedBeforeCaptureAndDoNotLeakToNextItem() Task {
@@ -1249,11 +1329,11 @@ public class TurnLoopDriverTests {
         internal let Driver TurnLoopDriver
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
-                      stamp Func[EventEmission, JsonElement]? = nil, localFiles Func[string, IWorkspaceFiles?]? = nil) {
+                      stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp)
             Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs,
-                userMessages: UserMessagePreparation(Clock, localFiles: localFiles))
+                userMessages: UserMessagePreparation(Clock, authorizedImageFiles: authorizedImageFiles))
         }
 
         public func Dispose() {

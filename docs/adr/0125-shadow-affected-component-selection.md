@@ -75,3 +75,23 @@ publish RIDs and leave Wire selection unchanged. The
 [runbook](../verify/ci-component-shadow.md#managed-prompt-rid-pilot)
 describes the resulting artifacts. No settings, runner allocation, or
 required evidence change. The validation threshold above still applies.
+
+## Update (2026-12-27): Broad RID shadow and directory promotion
+
+Record `shadow-broad` alongside the exact-file candidate. For owned
+product inputs outside the full-risk paths and platform guards, it
+proposes the default PR RIDs plus requested RIDs and records the affected
+component closure. CI and tooling paths have explicit full-coverage
+owners. No job consumes the broad candidate.
+
+A product directory joins `ci/rid-change-map.json`'s enforced `reduced`
+list only after **10 distinct qualifying full PRs with zero missed
+failures on omitted RIDs** for that directory under one broad policy
+digest. A qualifying observation comes from a gap-free, full seven-RID
+first attempt where the candidate would omit a RID the deployed policy
+would have run without `ci:full`. A promotion requires a separate
+reviewed PR citing collector output and the directory's policy digest.
+Do not pool digests, count retries, or promote from missing evidence.
+This threshold applies to directory-level RID promotion only, not suite
+or publish-form narrowing. Main-push and nightly full matrices and
+automatic P0 reporting remain the backstop.

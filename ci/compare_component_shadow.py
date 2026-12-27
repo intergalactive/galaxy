@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZipFile
 from checkpoint_p02 import RIDS
 from ci_history import BAD, COHORT_STEP, PRODUCT_JOB, PUBLISH_STEPS, REPO, api, cohort_metadata, load_reports, report_key
 from ci_metrics import EXECUTABLES, phase_sequence
-from component_shadow import SHA, expected_reports
+from component_shadow import BROAD_CANDIDATE, SHA, expected_reports, product_directory
 from report_scheduled_failure import ANSI, LOG_PREFIX, gh, normalize_timeouts
 
 
@@ -54,7 +54,9 @@ def valid_selection(plan):
     return (plan["version"] == 1 and plan["event"] == "pull_request"
             and type(plan["pr"]) is int and plan["pr"] > 0
             and all(isinstance(plan.get(name), str) and SHA.fullmatch(plan[name])
-                    for name in ("head", "base", "checkout", "merge_base"))
+                    for name in ("head", "base", "checkout"))
+            and ((isinstance(plan.get("merge_base"), str) and SHA.fullmatch(plan["merge_base"]))
+                 or ("merge_base" not in plan and "candidates" not in plan and plan["reason"] == "stale-graph"))
             and isinstance(plan.get("policy"), str) and re.fullmatch(r"[a-f0-9]{64}", plan["policy"])
             and all(unique_strings(plan[key]) for key in ("suites", "catalog_suites", "reports"))
             and set(plan["suites"]) <= set(plan["catalog_suites"])
@@ -110,7 +112,7 @@ def publish_failure(rid, job, report, candidate, read_log_phase):
     return None
 
 
-def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
+def compare_selection(run, attempt, plan, jobs, reports, read_log_phase=None):
     if not valid_selection(plan):
         if plan.get("reason") in UNUSABLE_POLICIES:
             raise ValueError(f"{plan['reason']}: missing usable plan identity or catalog")
@@ -147,9 +149,11 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 and (job["conclusion"] != "cancelled" or any(
                     step.get("started_at") and step["conclusion"] != "skipped" for step in job["steps"]))}
     gaps, missed, suite_hits = [], set(), Counter()
-    missed_details = set()
+    missed_details, missed_rids = set(), set()
     if plan["reason"] in UNUSABLE_POLICIES:
         gaps.append(f"shadow policy: {plan['reason']}")
+    if plan.get("merge_base") is None:
+        gaps.append("legacy stale graph plan did not record merge base")
     conclusion = run["conclusion"]
     if conclusion == "cancelled":
         gaps.append("attempt cancelled")
@@ -177,6 +181,7 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
         omitted_rid = rid not in chosen_rids
         if confirmed and omitted_rid:
             missed.add(f"{rid}: {confirmed}")
+            missed_rids.add(rid)
         for prefix, step in REPORT_STEPS.items():
             if steps.get(step) == "success":
                 seen_reports.add(f"{prefix}-{rid}")
@@ -204,6 +209,7 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
                 detail = f"{rid}/{name}: {suite['failed']} failed"
                 if omitted_rid:
                     missed.add(f"{rid}: {confirmed or 'suite failure'}")
+                    missed_rids.add(rid)
                     missed_details.add(detail)
                 elif name not in chosen_suites:
                     missed.add(detail)
@@ -249,7 +255,7 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
         "publish": sorted(f"{rid}/{form}" for rid, form in baseline_forms - desired_forms),
         "wire": (existing is None or existing["wire"]) and "junit-conformance-wire" in seen_reports and not plan["wire"],
     }
-    return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "merge_base": plan["merge_base"],
+    return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "merge_base": plan.get("merge_base"),
             "conclusion": conclusion,
             "policy": plan["policy"], "reason": plan["reason"],
             "counterfactual_full_label": under_override,
@@ -260,7 +266,42 @@ def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
             "candidate_suites": plan["suites"], "observed_suite_hits": dict(suite_hits),
             "expected_reports": plan["reports"], "observed_reports": sorted(seen_reports),
             "omissions": omissions, "missed": sorted(missed), "missed_details": sorted(missed_details),
+            "missed_rids": sorted(missed_rids),
             "gaps": sorted(set(gaps))}
+
+
+def compare(run, attempt, plan, jobs, reports, read_log_phase=None):
+    phases = {}
+
+    def log_phase(job, rid, forms):
+        key = rid, tuple(forms)
+        if key not in phases:
+            phases[key] = read_log_phase(job, rid, forms)
+        return phases[key]
+
+    read = log_phase if read_log_phase is not None else None
+    row = compare_selection(run, attempt, plan, jobs, reports, read)
+    if "product_directories" in plan:
+        directories = plan["product_directories"]
+        if not unique_strings(directories) or any(
+                product_directory(directory + "/file") != directory for directory in directories):
+            raise ValueError("invalid product directories")
+        row["product_directories"] = directories
+    if BROAD_CANDIDATE in plan.get("candidates", {}):
+        broad = plan["candidates"][BROAD_CANDIDATE]
+        fields = SELECTION_FIELDS | {"policy"}
+        if not isinstance(broad, dict) or not fields <= broad.keys() or broad.keys() - fields - {"without_full_label"}:
+            raise ValueError("invalid broad shadow selection")
+        selection = {key: value for key, value in plan.items() if key != "without_full_label"}
+        selection.update(broad)
+        if row["counterfactual_full_label"] != ("without_full_label" in broad):
+            raise ValueError("inconsistent broad shadow override")
+        sample = compare_selection(run, attempt, selection, jobs, reports, read)
+        row["candidates"] = {BROAD_CANDIDATE: {key: sample[key] for key in (
+            "policy", "reason", "candidate_rids", "candidate_suites", "omissions",
+            "missed", "missed_rids", "missed_details", "gaps",
+        )}}
+    return row
 
 
 def summarize(plans, rows):
@@ -273,7 +314,26 @@ def summarize(plans, rows):
 
     cohorts = defaultdict(lambda: {**totals(), "hits": Counter(), "selected": Counter(),
                                    "by_candidate": defaultdict(totals)})
+    candidates = defaultdict(lambda: defaultdict(lambda: {**totals(), "per_directory": defaultdict(totals)}))
+
+    def rid_counts(counter, selection, row):
+        misses = len(selection["missed_rids"])
+        if row["attempt"] != 1:
+            counter["retry_missed"] += misses
+        else:
+            counter["missed"] += misses
+            if (row["full_matrix"] and row["conclusion"] in {"success", "failure"}
+                    and not selection["gaps"] and selection["omissions"]["rids"]):
+                counter["qualifying"].add(row["pr"])
+
     for plan, row in zip(plans, rows):
+        for name, selection in {"existing": row, **row.get("candidates", {})}.items():
+            if selection["reason"] in UNUSABLE_POLICIES:
+                continue
+            counts = candidates[name][selection["policy"]]
+            rid_counts(counts, selection, row)
+            for directory in row.get("product_directories", []):
+                rid_counts(counts["per_directory"][directory], selection, row)
         cohort = cohorts[row["policy"]]
         if row["reason"] in UNUSABLE_POLICIES:
             continue
@@ -295,6 +355,12 @@ def summarize(plans, rows):
     return {
         "missed_failures": sum(cohort["missed"] for cohort in cohorts.values()),
         "retry_missed_failures": sum(cohort["retry_missed"] for cohort in cohorts.values()),
+        "rid_candidates": {
+            name: {digest: {**rollout(counts), "per_directory": {
+                directory: rollout(values) for directory, values in sorted(counts["per_directory"].items())
+            }} for digest, counts in sorted(policies.items())}
+            for name, policies in sorted(candidates.items())
+        },
         "per_policy": {
             digest: {**rollout(cohort),
                      "by_candidate": {name: rollout(candidate) for name, candidate in

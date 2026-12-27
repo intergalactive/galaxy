@@ -269,9 +269,11 @@ public class VerificationTests {
         let mappings = File.ReadAllText(FileName("strings.map.json"))
         let missing = Assert.Throws[InvalidDataException](() -> CheckMap("{}"))
         Assert.Contains("Unmapped", missing.Message, StringComparison.Ordinal)
-        let absent = Assert.Throws[InvalidDataException](() -> CheckMap(mappings.Replace("PreviewFollowsBlankLine", "NoSuchTest")))
+        let absent = Assert.Throws[InvalidDataException](() -> CheckMap(mappings.Replace(
+            "LargeOutputMessageKeepsExactEnvelopeAndInspectionContract", "NoSuchTest")))
         Assert.Contains("missing test", absent.Message, StringComparison.Ordinal)
-        let wrong = Assert.Throws[InvalidDataException](() -> CheckMap(mappings.Replace("PreviewFollowsBlankLine", "InterruptionAliasesShareResource")))
+        let wrong = Assert.Throws[InvalidDataException](() -> CheckMap(mappings.Replace(
+            "LargeOutputMessageKeepsExactEnvelopeAndInspectionContract", "OrdinaryNudgesUseExactCatalogText")))
         Assert.Contains("does not load S18-027", wrong.Message, StringComparison.Ordinal)
         let invalidSlice = Assert.Throws[InvalidDataException](() -> CheckMap(mappings.Replace("\"P02.27\"", "\"TCP\"")))
         Assert.Contains("expected an emitting slice ID", invalidSlice.Message, StringComparison.Ordinal)

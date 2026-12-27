@@ -149,6 +149,31 @@ public partial class AssistantTurnStartData {
     }
 }
 
+public partial class AssistantUsageData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasModel {
+            return "Missing required field '" + path + "." + "model" + "'."
+        }
+        if Model == nil {
+            return "Missing required field '" + path + "." + "model" + "'."
+        }
+        if let nested0 = Timings {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "timings", visited) { return err }
+        }
+        return nil
+    }
+}
+
+public partial class AssistantUsageTimings {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
 public partial class LegacyMessageAttachmentDirectoryData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1893,6 +1918,30 @@ public partial class AssistantToolRequestMetadataBuilder {
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolRequestMetadata)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantToolRequestMetadata)
+    }
+}
+
+public partial class AssistantUsageTimingsBuilder {
+    private let data AssistantUsageTimings = AssistantUsageTimings()
+
+    public init() { }
+
+    public func WithPrefillMs(value float64?) AssistantUsageTimingsBuilder {
+        data.PrefillMs = value
+        return this
+    }
+
+    public func WithDecodeMs(value float64?) AssistantUsageTimingsBuilder {
+        data.DecodeMs = value
+        return this
+    }
+
+    public func Build() AssistantUsageTimings {
+        if let missing = data.ValidateRequiredAssigned("AssistantUsageTimings", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantUsageTimings)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantUsageTimings)
     }
 }
 
@@ -5464,6 +5513,199 @@ public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantTurnStartData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.turn_start", raw, "envelope")
         return AssistantTurnStartEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantUsageEventBuilder : SessionEventBuilder {
+    private var hasModel bool = false
+    private let data AssistantUsageData = AssistantUsageData()
+
+    public init() : base("assistant.usage", true) { }
+
+    public init($model string) : base("assistant.usage", true) {
+        let _ = WithModel($model)
+    }
+
+    public func WithModel(value string) AssistantUsageEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Model = value
+        hasModel = true
+        return this
+    }
+
+    public func WithProvider(value string?) AssistantUsageEventBuilder {
+        data.Provider = value
+        return this
+    }
+
+    public func WithModelDisplayName(value string?) AssistantUsageEventBuilder {
+        data.ModelDisplayName = value
+        return this
+    }
+
+    public func WithProviderOrigin(value string?) AssistantUsageEventBuilder {
+        data.ProviderOrigin = value
+        return this
+    }
+
+    public func WithModelProvider(value string?) AssistantUsageEventBuilder {
+        data.ModelProvider = value
+        return this
+    }
+
+    public func WithProviderType(value string?) AssistantUsageEventBuilder {
+        data.ProviderType = value
+        return this
+    }
+
+    public func WithMaxPromptTokens(value int64?) AssistantUsageEventBuilder {
+        data.MaxPromptTokens = value
+        return this
+    }
+
+    public func WithMaxOutputTokens(value int64?) AssistantUsageEventBuilder {
+        data.MaxOutputTokens = value
+        return this
+    }
+
+    public func WithInputTokens(value int64?) AssistantUsageEventBuilder {
+        data.InputTokens = value
+        return this
+    }
+
+    public func WithOutputTokens(value int64?) AssistantUsageEventBuilder {
+        data.OutputTokens = value
+        return this
+    }
+
+    public func WithCacheReadTokens(value int64?) AssistantUsageEventBuilder {
+        data.CacheReadTokens = value
+        return this
+    }
+
+    public func WithCacheWriteTokens(value int64?) AssistantUsageEventBuilder {
+        data.CacheWriteTokens = value
+        return this
+    }
+
+    public func WithReasoningTokens(value int64?) AssistantUsageEventBuilder {
+        data.ReasoningTokens = value
+        return this
+    }
+
+    public func WithDuration(value float64?) AssistantUsageEventBuilder {
+        data.Duration = value
+        return this
+    }
+
+    public func WithTimeToFirstTokenMs(value float64?) AssistantUsageEventBuilder {
+        data.TimeToFirstTokenMs = value
+        return this
+    }
+
+    public func WithOutputTtftMs(value float64?) AssistantUsageEventBuilder {
+        data.OutputTtftMs = value
+        return this
+    }
+
+    public func WithInterTokenLatencyMs(value float64?) AssistantUsageEventBuilder {
+        data.InterTokenLatencyMs = value
+        return this
+    }
+
+    public func WithTimings(value AssistantUsageTimings?) AssistantUsageEventBuilder {
+        data.Timings = value
+        return this
+    }
+
+    public func WithTimings(builder AssistantUsageTimingsBuilder?) AssistantUsageEventBuilder {
+        return WithTimings(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func WithInitiator(value string?) AssistantUsageEventBuilder {
+        data.Initiator = value
+        return this
+    }
+
+    public func WithPhase(value string?) AssistantUsageEventBuilder {
+        data.Phase = value
+        return this
+    }
+
+    public func WithReasoningEffort(value string?) AssistantUsageEventBuilder {
+        data.ReasoningEffort = value
+        return this
+    }
+
+    public func WithEffort(value string?) AssistantUsageEventBuilder {
+        data.Effort = value
+        return this
+    }
+
+    public func WithInteractionType(value string?) AssistantUsageEventBuilder {
+        data.InteractionType = value
+        return this
+    }
+
+    public func WithSeedSent(value bool?) AssistantUsageEventBuilder {
+        data.SeedSent = value
+        return this
+    }
+
+    public func WithApiCallId(value string?) AssistantUsageEventBuilder {
+        data.ApiCallId = value
+        return this
+    }
+
+    public func WithProviderCallId(value string?) AssistantUsageEventBuilder {
+        data.ProviderCallId = value
+        return this
+    }
+
+    public func WithApiEndpoint(value string?) AssistantUsageEventBuilder {
+        data.ApiEndpoint = value
+        return this
+    }
+
+    public func WithFinishReason(value string?) AssistantUsageEventBuilder {
+        data.FinishReason = value
+        return this
+    }
+
+    public func BuildData() AssistantUsageData {
+        if !hasModel {
+            throw InvalidOperationException("Missing required field '" + "model" + "' on event '" + "assistant.usage" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.usage" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantUsageData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.usage", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.usage" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantUsageData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantUsageData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantUsageEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.usage" {
+            throw ArgumentException("Expected envelope type '" + "assistant.usage" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.usage" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantUsageData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.usage", raw, "envelope")
+        return AssistantUsageEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

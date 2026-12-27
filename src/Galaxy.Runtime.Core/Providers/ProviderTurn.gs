@@ -13,7 +13,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class ProviderAttemptMetadata(CallId string, CorrelationId string, RequestId string,
-                                           ApiEndpoint string, Transport string)
+                                           ApiEndpoint string, Transport string, InteractionType string,
+                                           ReasoningEffort string?, Effort string?, SeedSent bool)
 
 internal enum ProviderAttemptMode { Generation, MessagesCacheKeepAlive }
 
@@ -49,7 +50,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                    estimator ModelTokenEstimator, replay bool, historyOptions HistoryPreparationOptions,
                                    anthropicBudget int32?,
                                    rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool],
-                                   redaction RedactionFilter? = nil) : IDisposable {
+                                   redaction RedactionFilter? = nil, modelDisplayName string? = nil,
+                                   maxPromptTokens int64? = nil) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
@@ -58,6 +60,11 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let HistoryOptions HistoryPreparationOptions = historyOptions
     internal let Redaction RedactionFilter? = redaction
     internal prop Origin ProviderOrigin -> provider.Configuration.Origin
+    internal prop ProviderName string -> provider.Configuration.ProviderName ?? provider.Key.Id
+    internal prop ModelProvider string -> provider.Configuration.ModelProvider
+    internal prop ProviderType string -> provider.Configuration.Type
+    internal let ModelDisplayName string? = modelDisplayName
+    internal let MaxPromptTokens int64? = maxPromptTokens
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
@@ -109,7 +116,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  verbosity string? = nil, hostedWebSearch bool = false,
                                  allowInlineSystem bool = true, logicalCallId string? = nil,
                                  observe Action[ModelRequestStep]? = nil, interceptDispatch bool = false,
-                                 turnOptions TurnLoopConfig? = nil) ProviderAttempt {
+                                 turnOptions TurnLoopConfig? = nil, interactionType string = "conversation-agent") ProviderAttempt {
         if replay && !interceptDispatch { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
@@ -130,7 +137,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let target = endpoint.Resolve(provider.ResolveBaseUrl())
         let headers = if replay { Array.Empty[FetchHeader]() } else {
             provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
-                defaults, wireHeaders.ToArray(), requestId, messages)
+                defaults, wireHeaders.ToArray(), requestId, messages, interactionType)
         }
         observe?.Invoke(ModelRequestStep.Convert)
         let wire = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
@@ -138,7 +145,14 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
             throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
         }
-        let metadata = ProviderAttemptMetadata(logicalCallId ?? callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
+        let sentEffort = if messages { ProjectionField.Text(ProjectionField.Member(wire, "output_config"), "effort") }
+            else { ProjectionField.Text(wire, "reasoning_effort") ??
+                ProjectionField.Text(ProjectionField.Member(wire, "reasoning"), "effort") }
+        let resolvedEffort = reasoning?.Effort ?? Policy.Reasoning.AgentDefault
+        let seed = ProjectionField.Member(wire, "seed")
+        let metadata = ProviderAttemptMetadata(logicalCallId ?? callId,
+            Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http", interactionType,
+            resolvedEffort?.ToString().ToLowerInvariant(), sentEffort, seed.ValueKind == JsonValueKind.Number)
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)

@@ -55,8 +55,9 @@ internal data class AnthropicThinkingRequest(Type string? = nil, Effort string? 
             }
             if effort == CatalogEffort.None { return AnthropicThinkingRequest("disabled") }
             if disabled {
+                guard let selected = effort else { return AnthropicThinkingRequest("disabled") }
                 return AnthropicThinkingRequest("disabled",
-                    if effort is (CatalogEffort.XHigh or CatalogEffort.Max) { "high" } else { WireEffort(effort) })
+                    if selected == CatalogEffort.XHigh || selected == CatalogEffort.Max { "high" } else { WireEffort(selected) })
             }
             if adaptive is (AdaptiveThinking.Optional or AdaptiveThinking.Required) &&
                 ((adaptive == AdaptiveThinking.Required && requested) || (budget == nil && mode != false)) {

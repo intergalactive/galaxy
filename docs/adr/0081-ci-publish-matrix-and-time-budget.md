@@ -447,9 +447,9 @@ The first `main` run after the overlap landed failed on Windows x64. A
 recorded-session event-order test hit its 15-second real-time drain bound;
 the whole test took 36.84 seconds ([main failure][win-x64-overlap-main]).
 On the same merged base, a PR run on the same leg failed two
-provider-variable cases in 22.79 and 38.39 seconds. Runtime startup
-returned zero where the tests expected a failure; the logs do not record a
-timeout ([PR failure][win-x64-overlap-pr]). Two other PR runs on that base
+provider-variable cases in 22.79 and 38.39 seconds. Each expected a
+successful runtime startup with a nonzero server ID and observed zero; the
+logs do not record a timeout ([PR failure][win-x64-overlap-pr]). Two other PR runs on that base
 passed with two workers, so overlap is not an established cause. Neither
 test has failed on serial Windows runs, and a red `main` outweighs the
 saving. Restore serial scheduling until Windows contention is understood.

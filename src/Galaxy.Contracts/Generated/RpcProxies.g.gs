@@ -51,6 +51,16 @@ public class ServerRpcProxy {
         return ContractWire.RequestAsync(transport, "session.create", payload, RpcJsonContext.Default.SessionCreateResult, token)
     }
 
+    public func SessionDestroyAsync(parameters SessionDestroyParams, token CancellationToken) Task[SessionDestroyResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionDestroyParams)
+        return ContractWire.RequestAsync(transport, "session.destroy", payload, RpcJsonContext.Default.SessionDestroyResult, token)
+    }
+
+    public func SessionDetachAsync(parameters SessionDetachParams, token CancellationToken) Task[SessionDetachResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionDetachParams)
+        return ContractWire.RequestAsync(transport, "session.detach", payload, RpcJsonContext.Default.SessionDetachResult, token)
+    }
+
     /// Runtime access: noExtension: true.
     public func SessionResumeAsync(parameters SessionResumeParams, token CancellationToken) Task[SessionResumeResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionResumeParams)

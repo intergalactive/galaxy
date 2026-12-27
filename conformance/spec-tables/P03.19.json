@@ -1,0 +1,17 @@
+{
+  "testCoverage": {
+    "02-U030": [
+      "sessions-003",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.DetachAndDestroyOfUnattachedSessionReturnDifferentResults",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LastOwnerCloseDeliversShutdownBeforeUnroutingAndPreservesFiles"
+    ],
+    "03-U009@P03": ["sessions-003"],
+    "04a-U021": [
+      "sessions-003",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LastOwnerCloseDeliversShutdownBeforeUnroutingAndPreservesFiles"
+    ],
+    "04a-U022": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.DoubleDisposeSharesTheLadderAndCannotTouchASameIdSuccessor"
+    ]
+  }
+}

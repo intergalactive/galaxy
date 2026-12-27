@@ -154,6 +154,15 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
     internal func CancelConnectionAsync(connectionId uint32, reason string) Task[int32] ->
         CancelMatching(entry -> entry.Responder?.ConnectionId == connectionId, reason)
 
+    internal func RejectDetachedToolsAsync(connectionId uint32) Task[int32] {
+        let removed = List[Entry]()
+        lock gate {
+            RemoveMatchingLocked(kinds[ExternalToolPendingRequest.Kind.Name],
+                entry -> entry.Responder?.ConnectionId == connectionId, removed)
+        }
+        return CompleteCancelled(removed, "Session attachment closed")
+    }
+
     // The caller supplies descendant identities; the store does not own the session tree.
     internal func CancelDescendantAsync(ownerSessionId string, reason string) Task[int32] ->
         CancelMatching(entry -> entry.OwnerSessionId == ownerSessionId, reason)

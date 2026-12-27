@@ -62,6 +62,18 @@ public class AnthropicRequestTests {
         Assert.False(wire.TryGetProperty("output_config", out _))
     }
 
+    @Fact
+    public func DisabledThinkingDoesNotSendAnUnsetEffortAfterCappingAnExplicitEffort() {
+        let input = JsonElement.Parse("{\"thinking\":{\"type\":\"disabled\"}}")
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let explicitEffort = AnthropicRequest.Convert(input, ProviderWireOptions(42.0, nil, caps, CatalogEffort.Max))
+        Assert.Equal("high", explicitEffort.GetProperty("output_config").GetProperty("effort").GetString())
+
+        let omittedEffort = AnthropicRequest.Convert(input, ProviderWireOptions(42.0, nil, caps))
+        Assert.Equal("disabled", omittedEffort.GetProperty("thinking").GetProperty("type").GetString())
+        Assert.False(omittedEffort.TryGetProperty("output_config", out _))
+    }
+
     @Theory
     @InlineData("fixture", nil, nil, nil, 8192)
     @InlineData("claude-haiku-4-5", nil, 1024, nil, 8192)

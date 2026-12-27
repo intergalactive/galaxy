@@ -183,6 +183,7 @@ public shared class SessionEventPersistence {
         "session.compaction_start",
         "session.compaction_summarized",
         "session.completion_check_started",
+        "session.context_message",
         "session.custom_agents_updated",
         "session.custom_notification",
         "session.error",

@@ -133,6 +133,7 @@ internal class ConversationReducer {
                             message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
                         } else { message }) }
                 case "user.message": User(state, data, rejectRenderedAttachments)
+                case "session.context_message": ContextMessage(state, data)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start": {
                     let correlation = ReplayToolScope.Read(data)
@@ -154,6 +155,31 @@ internal class ConversationReducer {
                      "github.watch_started" or "github.checks_reported" or "github.review_reported" or "github.watch_ended": state
                 default: state
             }
+        }
+
+        private func ContextMessage(state ConversationProjection, data JsonElement) ConversationProjection {
+            guard let role = ProjectionField.Text(data, "role") else { return state }
+            if role != MessageRole.User && role != MessageRole.Assistant { return state }
+            guard let text = ProjectionField.Text(data, "content") else { return state }
+            guard let source = ProjectionField.Text(data, "source") else { return state }
+            var chat = state.ChatMessages
+            if ProjectionField.Flag(data, "replacesLastAssistant") == true && chat.Count > 0 {
+                let last = chat[chat.Count - 1]
+                if last.Role == MessageRole.Assistant && (last.ToolCalls?.Count ?? 0) == 0 {
+                    var start = chat.Count - 1
+                    let call = last.ApiCallId
+                    if !string.IsNullOrEmpty(call) {
+                        while start > 0 {
+                            let previous = chat[start - 1]
+                            if previous.Role != MessageRole.Assistant || previous.ApiCallId != call ||
+                                (previous.ToolCalls?.Count ?? 0) != 0 { break }
+                            start--
+                        }
+                    }
+                    chat = chat.RemoveRange(start, chat.Count - start)
+                }
+            }
+            return state with { ChatMessages = chat.Add(CanonicalMessage(role, TextContent(text), Source: MessageSource(source))) }
         }
 
         private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {

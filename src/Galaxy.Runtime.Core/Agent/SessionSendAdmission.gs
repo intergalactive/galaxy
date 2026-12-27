@@ -28,22 +28,18 @@ internal sealed class SendDrainWait {
 
 internal enum SendRoute { Deferred, Background, Steering, Queued, Start }
 internal data class SendPlan(Route SendRoute, Request ValidatedSend, SteeringConsumer Task? = nil)
-internal sealed class SendDecision(route SendRoute, order int64) {
+internal sealed class SendDecision(route SendRoute, order int64, retryAfter TaskCompletionSource? = nil) {
     internal var Route SendRoute = route
     internal let Order int64 = order
+    internal var RetryAfter TaskCompletionSource? = retryAfter
 }
 
 internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, drainer SessionQueueDrainer,
     isCurrent Func[bool], mode Func[SessionMode], clock TimeProvider) {
-    private data class SendPosition(Generation int64, Ready TaskCompletionSource)
-    private let gate object = Object()
-    private let preparing LinkedList[SendPosition] = LinkedList[SendPosition]()
-
     internal async func SendAsync(args JsonElement, token CancellationToken = default(CancellationToken),
                                  options SendAdmissionOptions? = nil) Task[string] {
-        let fence = queue.CaptureAdmissionFence(key.Generation)
         let context = options ?? SendAdmissionOptions()
-        let position = ReserveFifoPosition(fence.MessageAdmissionGeneration)
+        let position = queue.ReserveFifoPosition(key.Generation)
         var waiter SendDrainWait? = nil
         var messageId = ""
         var decision SendDecision
@@ -55,18 +51,18 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
             } else { nil }
             waiter = if request.Options.Wait { SendDrainWait() } else { nil }
             let prepared = await queue.PrepareSendAsync(request, token).ConfigureAwait(false)
-            // Preparation can run concurrently, but publication (including a steering fallback) is ordered.
-            while let earlier = EarlierPreparation(position) {
+            while true {
+                decision = await queue.AdmitSendAsync(position, generation -> generation == key.Generation && isCurrent(),
+                    status -> Plan(prepared, context, status), messageId, context.Visible, submission, waiter, token)
+                    .ConfigureAwait(false)
+                guard let earlier = decision.RetryAfter else { break }
                 await earlier.Task.WaitAsync(token).ConfigureAwait(false)
             }
-            decision = await queue.AdmitSendAsync(fence, generation -> generation == key.Generation && isCurrent(),
-                status -> Plan(prepared, context, status), messageId, context.Visible, submission, waiter, token)
-                .ConfigureAwait(false)
         } catch (ObjectDisposedException) {
             if !isCurrent() { throw QueueCleared() }
             rethrow
         } finally {
-            FinishPreparation(position)
+            queue.FinishPreparation(position)
         }
         if decision.Route == SendRoute.Background { drainer.WakeAfterBackground(decision.Order) }
         else if decision.Route == SendRoute.Start && waiter != nil { drainer.StartSendInline(decision.Order) }
@@ -89,29 +85,6 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
             if let consumer = drainer.SteeringConsumer { return SendPlan(SendRoute.Queued, request, SteeringConsumer: consumer) }
         }
         return SendPlan(route, request)
-    }
-
-    private func ReserveFifoPosition(generation int64) LinkedListNode[SendPosition] {
-        lock gate {
-            return preparing.AddLast(SendPosition(generation,
-                TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)))
-        }
-    }
-
-    private func EarlierPreparation(current LinkedListNode[SendPosition]) TaskCompletionSource? {
-        lock gate {
-            var node = preparing.First
-            while node != nil && node != current {
-                if node.Value.Generation == current.Value.Generation { return node.Value.Ready }
-                node = node.Next
-            }
-            return nil
-        }
-    }
-
-    private func FinishPreparation(preparation LinkedListNode[SendPosition]) {
-        lock gate { preparing.Remove(preparation) }
-        preparation.Value.Ready.SetResult()
     }
 
     shared {

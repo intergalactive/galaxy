@@ -350,19 +350,19 @@ internal class SessionEventCore : IDisposable {
             lock publicationLock {
                 token.ThrowIfCancellationRequested()
                 if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
-                apply()
+                if change.CanApply?.Invoke() != false { apply() }
             }
             return (change.Result, Array.Empty[RecordedSessionEvent]())
         }
         let builder = PendingMessagesModifiedEventBuilder()
         let (_, batch) = RecordUnderWrite(EventEmission(builder.EventType, builder.BuildRawData(), true),
-            nil, token, ref reservation, apply)
+            nil, token, ref reservation, apply, canApply: change.CanApply)
         return (change.Result, batch)
     }
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
                                   ref reservation PublicationTicket?, apply Action? = nil, claim Func[Func[bool], bool]? = nil,
-                                  prompt PromptPublication? = nil, terminal bool = false)
+                                  prompt PromptPublication? = nil, terminal bool = false, canApply Func[bool]? = nil)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
@@ -395,6 +395,7 @@ internal class SessionEventCore : IDisposable {
             if ordinal > int64.MaxValue - count { throw OverflowException("Session event sequence exhausted.") }
             let projected = Project(ReadConversation(), trigger)
             let afterReceipt = if next != nil && recordReceipt { Project(projected, next) } else { projected }
+            if canApply?.Invoke() == false { return (nil, []RecordedSessionEvent{}) }
             let ticket = sequencer.Reserve()
             reservation = ticket
             let timestamp = clock.GetUtcNow()

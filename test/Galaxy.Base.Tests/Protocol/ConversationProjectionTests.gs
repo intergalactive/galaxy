@@ -1641,6 +1641,21 @@ public class ConversationProjectionTests {
             Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
     }
 
+    @Fact
+    public func HistoricalGithubSuffixReplacesBlankOutOfRangeNumbers() {
+        let tagged = "<tagged_files>\n* /old\n</tagged_files>"
+        let references = "<github_references>\n# - Title [issue] [open] (https://example.test)\n</github_references>"
+        let snippets = "<github_snippets>\nteam/repo:file@main#L-L12 (https://example.test)\n</github_snippets>"
+        let oldPrompt = "model\n\n\n\n$tagged\n\n$references\n\n$snippets"
+        let data = "{\"content\":\"display\",\"transformedContent\":" + JsonSerializer.Serialize(oldPrompt) +
+            ",\"attachments\":[{\"type\":\"file\",\"path\":\"/old\",\"taggedFilesEntry\":\"* /old\"}," +
+            "{\"type\":\"github_reference\",\"number\":2147483648,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"https://example.test\"}," +
+            "{\"type\":\"github_snippet\",\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"file\",\"ref\":\"main\",\"startLine\":2147483648,\"endLine\":12,\"url\":\"https://example.test\"}]}"
+        let state = Apply(ConversationProjection.Empty, "user.message", data)
+        Assert.Equal(oldPrompt.Replace("# - Title", "#2147483648 - Title").Replace("#L-L12", "#L2147483648-L12"),
+            Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
+    }
+
     @Theory
     @InlineData("\\n")
     @InlineData("\\r\\n")

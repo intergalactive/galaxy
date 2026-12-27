@@ -57,6 +57,13 @@ public class SendAdmissionTests {
             Admission.SendAsync(JsonElement.Parse("{\"sessionId\":\"send\",\"prompt\":\"" + prompt + "\"" + fields + "}"),
                 token, options)
 
+        internal async func SendBatch(fields string) Task[string] {
+            let request = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"send\",\"messages\":[{\"prompt\":\"first\"," +
+                fields + "}]}"))
+            let admitted = await Queue.EnqueueMessagesAsync(request)
+            return Assert.Single(admitted.Items).MessageId
+        }
+
         public async func DisposeAsync() ValueTask {
             await tasks.DisposeAsync()
             Events.Dispose()
@@ -503,9 +510,11 @@ public class SendAdmissionTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func OrdinarySendWaitsForEarlierAttachmentStatUnlessTheQueueWasCleared(clear bool) Task {
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func OrdinarySendWaitsForEarlierAttachmentStatUnlessTheQueueWasCleared(batch bool, clear bool) Task {
         let entered = Gate()
         let stat = TaskCompletionSource[WorkspaceStat?](TaskCreationOptions.RunContinuationsAsynchronously)
         let files = RecordingExecutionTarget(stat: (_ string, token CancellationToken) -> {
@@ -513,7 +522,8 @@ public class SendAdmissionTests {
             return ValueTask[WorkspaceStat?](stat.Task.WaitAsync(token))
         })
         await using let fixture = Fixture(files: files)
-        let first = fixture.Send("first", ",\"attachments\":[{\"type\":\"file\",\"path\":\"/attachment\"}]")
+        let fields = "\"attachments\":[{\"type\":\"file\",\"path\":\"/attachment\"}]"
+        let first = if batch { fixture.SendBatch(fields) } else { fixture.Send("first", "," + fields) }
         var second Task[string]
         try {
             await entered.Task.WaitAsync(timeout)
@@ -532,8 +542,66 @@ public class SendAdmissionTests {
             ids = []string{await second.WaitAsync(timeout)}
         } else { ids = await Task.WhenAll(first, second).WaitAsync(timeout) }
         let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
-        Assert.Equal(ids, snapshot.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).MessageId).ToArray())
+        Assert.Equal(ids, snapshot.Items.Select(work -> switch work.Item {
+            case messages is FifoItem.Messages: Assert.Single(messages.Items).MessageId
+            default: Assert.IsType[FifoItem.Message](work.Item).MessageId
+        }).ToArray())
         Assert.Equal("stat:/attachment", Assert.Single(files.Calls))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SteeringBypassesAnEarlierStatButItsFifoFallbackDoesNot(loseConsumer bool) Task {
+        let entered = Gate()
+        let stat = TaskCompletionSource[WorkspaceStat?](TaskCreationOptions.RunContinuationsAsynchronously)
+        let files = RecordingExecutionTarget(stat: (_ string, token CancellationToken) -> {
+            entered.SetResult()
+            return ValueTask[WorkspaceStat?](stat.Task.WaitAsync(token))
+        })
+        await using let fixture = Fixture(files: files)
+        let running = TaskCompletionSource[DrainStep](TaskCreationOptions.RunContinuationsAsynchronously)
+        let committing = Gate()
+        let seen = List[string]()
+        fixture.Drainer.Driver.SetOrThrow(Driver((work FifoWork, _ CancellationToken) -> {
+            let item = Assert.IsType[FifoItem.Message](work.Item)
+            seen.Add(item.DisplayText)
+            return if item.DisplayText == "initial" { running.Task } else { Task.FromResult[DrainStep](DrainStep.TurnCompleted()) }
+        }))
+        var queued Task[string]
+        var sending Task[string]
+        try {
+            let _ = await fixture.Send("initial").WaitAsync(timeout)
+            Assert.True(SpinWait.SpinUntil(() -> fixture.Drainer.SteeringConsumer != nil, timeout))
+            queued = fixture.Send("queued", ",\"attachments\":[{\"type\":\"file\",\"path\":\"/attachment\"}]")
+            await entered.Task.WaitAsync(timeout)
+            if loseConsumer {
+                fixture.Queue.BeforeSteeringCommitForTest = () -> {
+                    let _ = running.TrySetResult(DrainStep.TurnCompleted())
+                    let _ = committing.TrySetResult()
+                }
+            }
+            sending = fixture.Send("steer", ",\"mode\":\"immediate\"")
+            if loseConsumer {
+                await committing.Task.WaitAsync(timeout)
+                Assert.False(sending.IsCompleted)
+                let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
+                Assert.Empty(snapshot.Items)
+                Assert.Empty(snapshot.Immediate)
+            } else {
+                let id = await sending.WaitAsync(timeout)
+                Assert.False(queued.IsCompleted)
+                let entries = await fixture.Queue.TakeReadyImmediateAsync().WaitAsync(timeout)
+                Assert.Equal(id, Assert.Single(entries).MessageId)
+            }
+        } finally {
+            stat.SetResult(WorkspaceStat(WorkspaceEntryKind.File, 0L, DateTimeOffset.UnixEpoch))
+            let _ = running.TrySetResult(DrainStep.TurnCompleted())
+        }
+        let _ = await Task.WhenAll(queued, sending).WaitAsync(timeout)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        let expected = if loseConsumer { []string{"initial", "queued", "steer"} } else { []string{"initial", "queued"} }
+        Assert.Equal(expected, seen.ToArray())
     }
 
     @Fact

@@ -784,7 +784,15 @@
     },
     "SendAttachmentFileData": {
       "type": "object",
-      "not": {"required": ["taggedFilesEntry", "assetId"]},
+      "not": {
+        "anyOf": [
+          {"required": ["taggedFilesEntry"]},
+          {"required": ["assetId"]},
+          {"required": ["mimeType"]},
+          {"required": ["omittedReason"]},
+          {"required": ["byteLength"]}
+        ]
+      },
       "required": ["type", "path"],
       "additionalProperties": true,
       "properties": {
@@ -800,23 +808,18 @@
             "start": {"type": "integer", "minimum": 1},
             "end": {"type": "integer", "minimum": 1}
           }
-        },
-        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."},
-        "assetId": {"type": "string"},
-        "mimeType": {"type": "string"},
-        "omittedReason": {"type": "string"},
-        "byteLength": {"type": "integer"}
+        }
       }
     },
     "SendAttachmentDirectoryData": {
       "type": "object",
+      "not": {"required": ["taggedFilesEntry"]},
       "required": ["type", "path"],
       "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "directory"},
         "path": {"type": "string"},
-        "displayName": {"type": "string"},
-        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time."}
+        "displayName": {"type": "string"}
       }
     },
     "SendAttachmentSelectionData": {
@@ -1006,6 +1009,7 @@
     },
     "SendAttachmentBlobData": {
       "type": "object",
+      "not": {"anyOf": [{"required": ["omittedReason"]}, {"required": ["byteLength"]}]},
       "required": ["type", "mimeType"],
       "additionalProperties": true,
       "properties": {
@@ -1013,9 +1017,7 @@
         "displayName": {"type": "string"},
         "data": {"type": "string", "contentEncoding": "base64"},
         "assetId": {"type": "string"},
-        "mimeType": {"type": "string"},
-        "omittedReason": {"type": "string"},
-        "byteLength": {"type": "integer"}
+        "mimeType": {"type": "string"}
       }
     },
     "SendAttachmentExtensionContextData": {

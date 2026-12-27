@@ -250,13 +250,6 @@ internal shared class SendRequests {
     private func ValidateSendAttachmentFields(item JsonElement, kind string) {
         for field in item.EnumerateObject() {
             let name = field.Name
-            let runtimeOwned = switch kind {
-                case "file": name is "taggedFilesEntry" or "assetId" or "mimeType" or "byteLength" or "omittedReason"
-                case "directory": name == "taggedFilesEntry"
-                case "blob": name is "byteLength" or "omittedReason"
-                default: false
-            }
-            if runtimeOwned { throw Invalid("Invalid attachment fields.") }
             if field.Value.ValueKind != JsonValueKind.Null { continue }
             let optionalNonNullable = switch kind {
                 case "file": name is "displayName" or "lineRange"

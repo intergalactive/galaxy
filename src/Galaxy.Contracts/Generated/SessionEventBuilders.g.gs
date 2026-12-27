@@ -3422,16 +3422,6 @@ public partial class SendAttachmentBlobDataBuilder {
         return this
     }
 
-    public func WithOmittedReason(value string?) SendAttachmentBlobDataBuilder {
-        data.OmittedReason = value
-        return this
-    }
-
-    public func WithByteLength(value int64?) SendAttachmentBlobDataBuilder {
-        data.ByteLength = value
-        return this
-    }
-
     public func Build() SendAttachmentBlobData {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "SendAttachmentBlobData" + "'.")
@@ -3475,11 +3465,6 @@ public partial class SendAttachmentDirectoryDataBuilder {
 
     public func WithDisplayName(value string?) SendAttachmentDirectoryDataBuilder {
         data.DisplayName = value
-        return this
-    }
-
-    public func WithTaggedFilesEntry(value string?) SendAttachmentDirectoryDataBuilder {
-        data.TaggedFilesEntry = value
         return this
     }
 
@@ -3616,31 +3601,6 @@ public partial class SendAttachmentFileDataBuilder {
 
     public func WithLineRange(builder SendAttachmentFileDataLineRangeBuilder?) SendAttachmentFileDataBuilder {
         return WithLineRange(if builder == nil { nil } else { builder.Build() })
-    }
-
-    public func WithTaggedFilesEntry(value string?) SendAttachmentFileDataBuilder {
-        data.TaggedFilesEntry = value
-        return this
-    }
-
-    public func WithAssetId(value string?) SendAttachmentFileDataBuilder {
-        data.AssetId = value
-        return this
-    }
-
-    public func WithMimeType(value string?) SendAttachmentFileDataBuilder {
-        data.MimeType = value
-        return this
-    }
-
-    public func WithOmittedReason(value string?) SendAttachmentFileDataBuilder {
-        data.OmittedReason = value
-        return this
-    }
-
-    public func WithByteLength(value int64?) SendAttachmentFileDataBuilder {
-        data.ByteLength = value
-        return this
     }
 
     public func Build() SendAttachmentFileData {

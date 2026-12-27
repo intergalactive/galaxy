@@ -2252,10 +2252,10 @@ public class SendAttachmentConverter : JsonConverter[SendAttachment] {
         let tag = kind.GetString()!!
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
-            case "blob": SendAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentBlobData))
-            case "directory": SendAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentDirectoryData))
+            case "blob": if raw.TryGetProperty("omittedReason", out _) || raw.TryGetProperty("byteLength", out _) { throw JsonException("Reserved attachment member.") } else { SendAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentBlobData)) }
+            case "directory": if raw.TryGetProperty("taggedFilesEntry", out _) { throw JsonException("Reserved attachment member.") } else { SendAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentDirectoryData)) }
             case "extension_context": SendAttachmentExtensionContext(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentExtensionContextData))
-            case "file": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { SendAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentFileData)) }
+            case "file": if raw.TryGetProperty("taggedFilesEntry", out _) || raw.TryGetProperty("assetId", out _) || raw.TryGetProperty("mimeType", out _) || raw.TryGetProperty("omittedReason", out _) || raw.TryGetProperty("byteLength", out _) { throw JsonException("Reserved attachment member.") } else { SendAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentFileData)) }
             case "github_actions_job": SendAttachmentGithubActionsJob(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubActionsJobData))
             case "github_commit": SendAttachmentGithubCommit(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubCommitData))
             case "github_file": SendAttachmentGithubFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubFileData))
@@ -2273,10 +2273,10 @@ public class SendAttachmentConverter : JsonConverter[SendAttachment] {
     }
     public override func Write(writer Utf8JsonWriter, value SendAttachment, options JsonSerializerOptions) {
         switch value {
-            case item is SendAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.SendAttachmentBlobData, "type") }
-            case item is SendAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.SendAttachmentDirectoryData, "type") }
+            case item is SendAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.SendAttachmentBlobData, "type", reservedMembers: []string{"omittedReason", "byteLength"}) }
+            case item is SendAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.SendAttachmentDirectoryData, "type", reservedMembers: []string{"taggedFilesEntry"}) }
             case item is SendAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.SendAttachmentExtensionContextData, "type") }
-            case item is SendAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.SendAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is SendAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.SendAttachmentFileData, "type", reservedMembers: []string{"taggedFilesEntry", "assetId", "mimeType", "omittedReason", "byteLength"}) }
             case item is SendAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubActionsJobData, "type") }
             case item is SendAttachmentGithubCommit { ContractWire.WriteFlatUnion(writer, "github_commit", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubCommitData, "type") }
             case item is SendAttachmentGithubFile { ContractWire.WriteFlatUnion(writer, "github_file", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubFileData, "type") }
@@ -2365,31 +2365,6 @@ public partial class SendAttachmentFileData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop LineRange SendAttachmentFileDataLineRange?
 
-    @JsonPropertyName("taggedFilesEntry")
-    @JsonPropertyOrder(4)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop TaggedFilesEntry string?
-
-    @JsonPropertyName("assetId")
-    @JsonPropertyOrder(5)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop AssetId string?
-
-    @JsonPropertyName("mimeType")
-    @JsonPropertyOrder(6)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop MimeType string?
-
-    @JsonPropertyName("omittedReason")
-    @JsonPropertyOrder(7)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop OmittedReason string?
-
-    @JsonPropertyName("byteLength")
-    @JsonPropertyOrder(8)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop ByteLength int64?
-
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
 
@@ -2400,11 +2375,6 @@ public partial class SendAttachmentFileData {
         _hasPath = false
         DisplayName = nil
         LineRange = nil
-        TaggedFilesEntry = nil
-        AssetId = nil
-        MimeType = nil
-        OmittedReason = nil
-        ByteLength = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
@@ -2439,11 +2409,6 @@ public partial class SendAttachmentDirectoryData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop DisplayName string?
 
-    @JsonPropertyName("taggedFilesEntry")
-    @JsonPropertyOrder(3)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop TaggedFilesEntry string?
-
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
 
@@ -2453,7 +2418,6 @@ public partial class SendAttachmentDirectoryData {
         _v_Path = ""
         _hasPath = false
         DisplayName = nil
-        TaggedFilesEntry = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
@@ -3571,16 +3535,6 @@ public partial class SendAttachmentBlobData {
         }
     }
 
-    @JsonPropertyName("omittedReason")
-    @JsonPropertyOrder(5)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop OmittedReason string?
-
-    @JsonPropertyName("byteLength")
-    @JsonPropertyOrder(6)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop ByteLength int64?
-
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
 
@@ -3592,8 +3546,6 @@ public partial class SendAttachmentBlobData {
         AssetId = nil
         _v_MimeType = ""
         _hasMimeType = false
-        OmittedReason = nil
-        ByteLength = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }

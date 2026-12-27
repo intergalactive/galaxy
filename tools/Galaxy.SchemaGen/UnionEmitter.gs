@@ -377,9 +377,13 @@ internal partial class WireEmitter {
                 let forbidden = if closedTypeUnion {
                     ForbiddenRequiredMembers(ResolveSchema(references, cases[tag], caseAnchor))
                 } else { nil }
+                let reserved = if closedTypeUnion { ReservedExtensionMembers(ResolveSchema(references, cases[tag], caseAnchor)) } else { nil }
                 if forbidden != nil {
                     let present = string.Join(" && ", forbidden.Select(member -> "raw.TryGetProperty(${Quote(member)}, out _)"))
                     source.Line("            case ${Quote(tag)}: if $present { throw JsonException(\"Mutually exclusive members.\") } else { $variant($data) }")
+                } else if reserved != nil {
+                    let present = string.Join(" || ", reserved.Select(member -> "raw.TryGetProperty(${Quote(member)}, out _)"))
+                    source.Line("            case ${Quote(tag)}: if $present { throw JsonException(\"Reserved attachment member.\") } else { $variant($data) }")
                 } else {
                     source.Line("            case ${Quote(tag)}: $variant($prefix$data$extras$fields$suffix)")
                 }
@@ -459,7 +463,10 @@ internal partial class WireEmitter {
             for tag, variant in variants {
                 let field = if closedTypeUnion { ", \"type\"" } else { "" }
                 let forbidden = if closedTypeUnion { ForbiddenRequiredMembers(ResolveSchema(references, cases[tag], caseAnchor)) } else { nil }
-                let exclusion = if forbidden == nil { "" } else { ", []string{${string.Join(", ", forbidden.Select(Quote))}}" }
+                let reserved = if closedTypeUnion { ReservedExtensionMembers(ResolveSchema(references, cases[tag], caseAnchor)) } else { nil }
+                let exclusion = if forbidden != nil { ", []string{${string.Join(", ", forbidden.Select(Quote))}}" }
+                    else if reserved != nil { ", reservedMembers: []string{${string.Join(", ", reserved.Select(Quote))}}" }
+                    else { "" }
                 source.Line("            case item is $variant { ContractWire.WriteFlatUnion(writer, ${Quote(tag)}, item.Data, $context.Default.${payloads[tag]}$field$exclusion) }")
             }
             if !closedTypeUnion { source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }") }

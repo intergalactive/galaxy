@@ -36,6 +36,7 @@ internal class ConversationAttachments {
             let fallbackLines = List[string]()
             let historicalPaths = List[(string, bool, bool)]()
             let historicalReferences = List[string]()
+            let historicalSnippets = List[string]()
             let hasFrozenLine = attachments.Any(attachment ->
                 (Field(attachment, "type") is "file" or "directory") && Field(attachment, "taggedFilesEntry") != "")
             let parts = ImmutableList.CreateBuilder[ContentPart]()
@@ -73,11 +74,16 @@ internal class ConversationAttachments {
                         lines[1].Add(GithubReference(attachment, false))
                         historicalReferences.Add(GithubReference(attachment, true))
                     }
+                    case "github_snippet" {
+                        lines[10].Add(GithubSnippet(attachment, false))
+                        historicalSnippets.Add(GithubSnippet(attachment, true))
+                    }
                     default { AddGithub(lines, attachment) }
                 }
             }
             lines[0].AddRange(fallbackLines)
             let blocks = List[string]()
+            let historicalGithub = List[string]()
             var historicalSessions string? = nil
             for i in 0 ... Tags.Length {
                 if lines[i].Count == 0 { continue }
@@ -86,9 +92,20 @@ internal class ConversationAttachments {
                 if tag == "session_references" {
                     historicalSessions = "<$tag>\n$body\n$HistoricalSessionGuard\n</$tag>"
                     let guardLine = InterfaceStrings.Format(StringKeys.S18_009)
-                    blocks.Add("<$tag>\n$body\n$guardLine\n</$tag>")
+                    let block = "<$tag>\n$body\n$guardLine\n</$tag>"
+                    blocks.Add(block)
+                    historicalGithub.Add(block)
                 } else {
-                    blocks.Add(if tag == "" { body } else { "<$tag>\n$body\n</$tag>" })
+                    let block = if tag == "" { body } else { "<$tag>\n$body\n</$tag>" }
+                    blocks.Add(block)
+                    let oldLines = switch tag {
+                        case "github_references": historicalReferences
+                        case "github_snippets": historicalSnippets
+                        default: nil
+                    }
+                    historicalGithub.Add(if oldLines == nil { block } else {
+                        "<$tag>\n${string.Join("\n", oldLines)}\n</$tag>"
+                    })
                 }
             }
             let rendered = string.Join("\n\n", blocks)
@@ -97,21 +114,15 @@ internal class ConversationAttachments {
                 // Older prompts omitted unfrozen paths when any attachment had a frozen line.
                 let historicalTagged = HistoricalTaggedFiles(historicalPaths)
                 let suffixes = List[string]([]string{rendered, tagged, historicalTagged})
-                let previousReferences = if historicalReferences.Count == 0 { nil } else {
-                    "<github_references>\n${string.Join("\n", historicalReferences)}\n</github_references>"
-                }
-                if previousReferences != nil {
-                    let currentReferences = blocks[1]
-                    blocks[1] = previousReferences
-                    suffixes.Add(string.Join("\n\n", blocks))
-                    blocks[1] = currentReferences
-                }
+                let hasHistoricalGithub = historicalReferences.Count > 0 || historicalSnippets.Count > 0
+                if hasHistoricalGithub { suffixes.Add(string.Join("\n\n", historicalGithub)) }
                 blocks[0] = historicalTagged
                 if historicalSessions != nil { blocks[blocks.Count - 1] = historicalSessions }
                 suffixes.Add(string.Join("\n\n", blocks))
-                if previousReferences != nil {
-                    blocks[1] = previousReferences
-                    suffixes.Add(string.Join("\n\n", blocks))
+                if hasHistoricalGithub {
+                    historicalGithub[0] = historicalTagged
+                    if historicalSessions != nil { historicalGithub[historicalGithub.Count - 1] = historicalSessions }
+                    suffixes.Add(string.Join("\n\n", historicalGithub))
                 }
                 UnrenderedPrompt(prompt, suffixes, rejectRenderedAttachments)
             } else { prompt }
@@ -165,8 +176,11 @@ internal class ConversationAttachments {
             let kind = if historical { Escaped(attachment, "referenceType") } else { Field(attachment, "referenceType") }
             let state = if historical { Escaped(attachment, "state") } else { Field(attachment, "state") }
             let url = if historical { Escaped(attachment, "url") } else { Field(attachment, "url") }
-            return "#${Number(attachment, "number")} - ${Escaped(attachment, "title")} [$kind] [$state] ($url)"
+            return "#${Number(attachment, "number", historical)} - ${Escaped(attachment, "title")} [$kind] [$state] ($url)"
         }
+
+        private func GithubSnippet(attachment JsonElement, historical bool) string ->
+            "${FileRef(attachment)}#L${Number(attachment, "startLine", historical)}-L${Number(attachment, "endLine", historical)} (${Escaped(attachment, "url")})"
 
         private func AddGithub(lines List[List[string]], attachment JsonElement) {
             let repo = Repo(attachment)
@@ -201,9 +215,6 @@ internal class ConversationAttachments {
                 }
                 case "github_url" { lines[8].Add(url) }
                 case "github_file" { lines[9].Add("${FileRef(attachment)} ($url)") }
-                case "github_snippet" {
-                    lines[10].Add("${FileRef(attachment)}#L${Number(attachment, "startLine")}-L${Number(attachment, "endLine")} ($url)")
-                }
             }
         }
 
@@ -295,7 +306,8 @@ internal class ConversationAttachments {
             return strings
         }
 
-        private func Number(value JsonElement, name string) string {
+        private func Number(value JsonElement, name string, historical bool) string {
+            if historical { return ProjectionField.Int(value, name)?.ToString(CultureInfo.InvariantCulture) ?? "" }
             let member = ProjectionField.Member(value, name)
             return if member.ValueKind == JsonValueKind.Number && member.TryGetInt64(out let number) {
                 number.ToString(CultureInfo.InvariantCulture)

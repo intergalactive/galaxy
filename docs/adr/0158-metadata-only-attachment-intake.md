@@ -16,8 +16,10 @@ Before publishing queued work, resolve each absolute attachment path through
 the session's workspace and use the selected target's stat. List direct
 children only when a directory attachment resolves to a directory. A
 non-regular entry contributes an error with its kind, not a stream.
-Reserve the send's FIFO position before starting preparation, and do not
-hold the queue writer while the attachment is being inspected.
+Reserve a FIFO position for single and batch sends before preparing
+attachments. Do not hold the queue writer during preparation. Live
+steering bypasses the FIFO position; if the consumer ends before commit,
+falling back to FIFO must honor the reservation.
 
 For files above the cap, report size in 1,048,576-byte units using invariant
 formatting. Other regular files get the path-only form, including when a

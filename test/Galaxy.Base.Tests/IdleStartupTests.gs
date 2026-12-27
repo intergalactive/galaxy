@@ -12,6 +12,7 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import Xunit
+import Xunit.Sdk
 
 public class IdleStartupTests {
     @Fact
@@ -67,7 +68,7 @@ public class IdleStartupTests {
             } else if OperatingSystem.IsMacOS() {
                 await CheckMacAsync(process.Id, token)
             } else if OperatingSystem.IsWindows() {
-                await CheckWindowsAsync(process.Id, token)
+                await CheckWindowsAsync(process, token)
             } else { Assert.Fail("No idle startup probe for this operating system.") }
             scans?.AssertNoDirectoryAccess()
 
@@ -117,6 +118,23 @@ public class IdleStartupTests {
         using let fixture = CreateLinuxFixture("idle-start", alias,
             []string{checkout, inside, Path.Combine(alias, "temp"), outside})
         Assert.Equal(outside, Directory.GetParent(fixture.Path)!!.FullName)
+    }
+
+    @Theory
+    @InlineData("99", false)
+    @InlineData("100", true)
+    @InlineData("101", true)
+    @InlineData("null", true)
+    public func WindowsChildProbeDiscardsOnlyOlderParentPidMatches(childCreationTicks string, rejected bool) {
+        let rows = JsonElement.Parse(
+            "[{\"ProcessId\":42,\"Name\":\"dotnet.exe\",\"CreationTicks\":100}," +
+            "{\"ProcessId\":43,\"Name\":\"unexpected.exe\",\"CreationTicks\":" + childCreationTicks + "}]")
+        if rejected {
+            let error = Assert.Throws[TrueException](() -> AssertNoUnexpectedWindowsChildren(rows, 42))
+            Assert.Contains("unexpected.exe", error.Message, StringComparison.Ordinal)
+        } else {
+            AssertNoUnexpectedWindowsChildren(rows, 42)
+        }
     }
 
     private func CreateFixture(prefix string) TestTempDirectory {
@@ -175,22 +193,38 @@ public class IdleStartupTests {
         Assert.DoesNotContain(pid.ToString(CultureInfo.InvariantCulture), Lines(parents))
     }
 
-    private async func CheckWindowsAsync(pid int32, token CancellationToken) Task {
+    private async func CheckWindowsAsync(process Process, token CancellationToken) Task {
         let endpointTable = await InspectAsync("netstat.exe", []string{"-ano"}, token)
+        let pid = process.Id
         let owner = pid.ToString(CultureInfo.InvariantCulture)
         Assert.False(string.IsNullOrWhiteSpace(endpointTable))
         for line in Lines(endpointTable) {
             let fields = line.Split(default([]char), StringSplitOptions.RemoveEmptyEntries)
             if fields[0] is "TCP" or "UDP" { Assert.NotEqual(owner, fields[fields.Length - 1]) }
         }
-        let children = await InspectAsync("powershell.exe", []string{"-NoProfile", "-NonInteractive", "-Command",
-            "$" + "ErrorActionPreference = 'Stop'; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process " +
-            "-Filter 'ParentProcessId = " + owner + "' | Select-Object Name, CommandLine)"}, token)
-        // Windows can create a console host on behalf of the runtime.
-        for child in JsonElement.Parse(children).EnumerateArray() {
+        // Use the same CIM snapshot and timestamp precision for the runtime and its candidate children.
+        let dollar = "$"
+        let rows = await InspectAsync("powershell.exe", []string{"-NoProfile", "-NonInteractive", "-Command",
+            "${dollar}ErrorActionPreference = 'Stop'; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process " +
+            "-Filter 'ProcessId = $owner OR ParentProcessId = $owner' | Select-Object ProcessId, Name, CommandLine, " +
+            "@{Name='CreationTicks'; Expression={ if (${dollar}_.CreationDate) { ${dollar}_.CreationDate.ToUniversalTime().Ticks } }})"},
+            token)
+        Assert.False(process.HasExited, "Runtime exited during the Windows idle probe.")
+        AssertNoUnexpectedWindowsChildren(JsonElement.Parse(rows), pid)
+    }
+
+    private func AssertNoUnexpectedWindowsChildren(rows JsonElement, pid int32) {
+        let parent = Assert.Single(rows.EnumerateArray(), row -> row.GetProperty("ProcessId").GetInt32() == pid)
+        let parentCreated = parent.GetProperty("CreationTicks").GetInt64()
+        for child in rows.EnumerateArray() {
+            if child.GetProperty("ProcessId").GetInt32() == pid { continue }
+            let created = child.GetProperty("CreationTicks")
+            // ParentProcessId can refer to a former owner of this PID. Ties or missing times cannot rule out a child.
+            if created.ValueKind == JsonValueKind.Number && created.GetInt64() < parentCreated { continue }
+            // Windows can create a console host on behalf of the runtime.
             let name = child.GetProperty("Name").GetString()
             Assert.True(string.Equals(name, "conhost.exe", StringComparison.OrdinalIgnoreCase),
-                "Unexpected child processes: $children")
+                "Unexpected child process: $child")
         }
     }
 

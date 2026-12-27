@@ -863,25 +863,31 @@ public class ProviderDispatchTests {
     @InlineData("duplicate")
     @InlineData("changed-input")
     @InlineData("dropped-call")
+    @InlineData("remapped-call")
     public async func ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending(kind string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
-        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let id = if kind == "remapped-call" { "old id" } else { "call_read" }
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"$id\",\"content\":\"ok\"}"
         let suffix = switch kind {
             case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
             case "duplicate": ",$result,$result"
-            case "changed-input" or "dropped-call": ",$result"
+            case "changed-input" or "dropped-call" or "remapped-call": ",$result"
             default: ""
         }
-        let stale = kind is ("changed-input" or "dropped-call")
+        let stale = kind is ("changed-input" or "dropped-call" or "remapped-call")
         let thinking = "{\"type\":\"thinking\",\"thinking\":\"read first\",\"signature\":\"sig\"}"
-        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{\"path\":\"old\"}}"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"read\",\"input\":{\"path\":\"old\"}}"
         let ordered = if stale { ",\"orderedBlocks\":[$thinking,$tool]" } else { "" }
-        let args = if stale { "{\\\"path\\\":\\\"new\\\"}" } else { "{}" }
+        let args = switch kind {
+            case "remapped-call": "{\\\"path\\\":\\\"old\\\"}"
+            case "changed-input": "{\\\"path\\\":\\\"new\\\"}"
+            default: "{}"
+        }
         let calls = if kind == "dropped-call" { "" } else {
-            ",\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"$args\"}}]"
+            ",\"tool_calls\":[{\"type\":\"function\",\"id\":\"$id\",\"function\":{\"name\":\"read\",\"arguments\":\"$args\"}}]"
         }
         let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
             "{\"role\":\"user\",\"content\":\"read\"},{\"role\":\"assistant\",\"content\":null," +
@@ -900,6 +906,48 @@ public class ProviderDispatchTests {
         }
         Assert.Equal(expected, outcome.Message)
         Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ManualThinkingChecksConversationResultsBeforeRepair(completed bool) Task {
+        let clock = ManualTimeProvider()
+        let session = RegistryKey.Issue("signed-history")
+        using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let thinking = "{\"type\":\"thinking\",\"thinking\":\"read first\",\"signature\":\"sig\"}"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let durable = JsonElement.Parse("{\"messageId\":\"a\",\"content\":\"\",\"reasoningBlocks\":{" +
+            "\"provider\":\"anthropic-messages\",\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]}," +
+            "\"toolRequests\":[{\"toolCallId\":\"call_read\",\"name\":\"read\",\"arguments\":{}}]}")
+        let token = CancellationToken.None
+        let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", durable), token)
+        if completed {
+            let result = JsonElement.Parse("{\"toolCallId\":\"call_read\",\"success\":true,\"result\":{\"content\":\"ok\"}}")
+            let _ = await core.EmitAsync(session.Id, EventEmission("tool.execution_complete", result), token)
+        }
+        using let writer = core.AdmitRun()!!
+        using let run = writer.BeginConversation()
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let request = JsonElement.Parse("{\"max_tokens\":2048,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if !completed {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareHistory(request, run) })
+            Assert.Contains("every signed tool call needs one matching tool result", error.Message)
+            Assert.Equal(0, handler.Attempts)
+            return
+        }
+        using let response = await turn.PrepareAttempt(turn.PrepareHistory(request, run)).OpenAsync(token)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        let messages = sent.GetProperty("messages")
+        Assert.Equal("[$thinking,$tool]", messages[0].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", messages[1].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
     }
 
     @Fact

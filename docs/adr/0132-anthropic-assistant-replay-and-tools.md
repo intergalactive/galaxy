@@ -19,7 +19,8 @@ the projected message.
   and values do. For matching only, skip thinking and server blocks. Empty
   canonical text, including an empty text part, is absent. Lost boundaries,
   changed interleaving, or dropped or remapped client calls invalidate the
-  entire match.
+  entire match. Remapping a canonical call and result does not change the
+  recorded ID in the envelope.
 - On a mismatch, retain only the valid leading run of thinking blocks from
   the ordered sequence, or from `blocks` when there is no ordered sequence.
   Then write canonical text with trailing whitespace removed and canonical
@@ -39,7 +40,7 @@ the projected message.
   repair has already left trailing plain assistant text after its results,
   fail with a non-retryable configuration error before sending. Do not
   disable manual thinking to make the request sendable.
-- Validate explicit manual-thinking history before general tool-pair repair
+- Validate supplied and conversation-backed manual-thinking history before general tool-pair repair
   so it cannot move a signed tool result across user text, insert a missing
   result or discard a duplicate. Reject a required signed tool turn if its
   ordered blocks no longer match, even if the result IDs still match.

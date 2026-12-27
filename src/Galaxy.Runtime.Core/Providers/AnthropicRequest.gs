@@ -22,14 +22,30 @@ internal shared class AnthropicRequest {
         "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
 
-    internal func ValidateHistory(request JsonElement, options ProviderWireOptions) {
+    internal func PrepareHistoryValidation(request JsonElement, options ProviderWireOptions)
+        Action[IReadOnlyList[CanonicalMessage]]? {
         let maximum = AnthropicThinkingRequest.MaxTokens(request, options.MaxOutputTokens)
-        if AnthropicThinkingRequest.Resolve(request, options, maximum).Type != "enabled" { return }
+        if AnthropicThinkingRequest.Resolve(request, options, maximum).Type != "enabled" { return nil }
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
-            let turns = ConvertTurns(messages, options.ToolResultDocumentTypes)
-            if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
+            ValidateUnrepairedHistory(messages, options.ToolResultDocumentTypes)
+            return nil
         }
+        return history -> {
+            let unrepaired = Build(writer -> {
+                writer.WriteStartArray()
+                for message in history {
+                    if !message.Synthetic { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+                }
+                writer.WriteEndArray()
+            })
+            ValidateUnrepairedHistory(unrepaired, options.ToolResultDocumentTypes)
+        }
+    }
+
+    private func ValidateUnrepairedHistory(messages JsonElement, documents IReadOnlySet[string]?) {
+        let turns = ConvertTurns(messages, documents)
+        if !LastAssistantToolUseLacksThinking(turns) { ValidateSignedToolResults(turns, beforeRepair: true) }
     }
 
     internal func ThinkingBetas(request JsonElement, options ProviderWireOptions) IReadOnlyList[string] {

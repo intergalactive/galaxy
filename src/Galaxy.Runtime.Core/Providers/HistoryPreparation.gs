@@ -12,13 +12,15 @@ import System.Text.Json
 internal data class HistoryPreparationOptions(Wire string, ProviderType string, WireModel string, Vision bool,
                                               CustomTools bool = false,
                                               IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard,
-                                              SourceProviderType Func[string, string?]? = nil)
+                                              SourceProviderType Func[string, string?]? = nil,
+                                              ValidateUnrepaired Action[IReadOnlyList[CanonicalMessage]]? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
 
     internal func WriteMessages(writer Utf8JsonWriter, history ImmutableList[CanonicalMessage],
                                 options HistoryPreparationOptions) {
+        options.ValidateUnrepaired?.Invoke(history)
         writer.WriteStartArray()
         for message in Prepare(history, options) { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
         writer.WriteEndArray()

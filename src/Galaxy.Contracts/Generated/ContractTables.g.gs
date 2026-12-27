@@ -15,11 +15,17 @@ public shared class ContractRouterTable {
     public func LookupOutgoing(method string) ContractRoute? -> entries.TryGetValue((method, false), out let route) ? route : nil
     private func Create() Dictionary[(string, bool), ContractRoute] {
         let result = Dictionary[(string, bool), ContractRoute]()
+        result.Add(("featureFlags.listMetadata", true), ContractRoute("server", "featureFlags.listMetadata", 1, "internal", ContractAccess(false, false, false)))
+        result.Add(("featureFlags.resolve", true), ContractRoute("server", "featureFlags.resolve", 1, "internal", ContractAccess(false, false, false)))
+        result.Add(("featureFlags.resolveStartupGates", true), ContractRoute("server", "featureFlags.resolveStartupGates", 1, "internal", ContractAccess(false, false, false)))
         result.Add(("models.list", true), ContractRoute("server", "models.list", 1, "public", ContractAccess(false, false, false)))
         result.Add(("ping", true), ContractRoute("server", "ping", 1, "public", ContractAccess(false, false, false)))
         result.Add(("runtime.getSchema", true), ContractRoute("server", "runtime.getSchema", 1, "public", ContractAccess(false, false, false)))
         result.Add(("runtime.shutdown", true), ContractRoute("server", "runtime.shutdown", 1, "public", ContractAccess(false, true, false)))
         result.Add(("secrets.addFilterValues", true), ContractRoute("server", "secrets.addFilterValues", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.featureFlags.configure", true), ContractRoute("session", "featureFlags.configure", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.featureFlags.read", true), ContractRoute("session", "featureFlags.read", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.featureFlags.update", true), ContractRoute("session", "featureFlags.update", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.model.getCurrent", true), ContractRoute("session", "model.getCurrent", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.model.list", true), ContractRoute("session", "model.list", 1, "public", ContractAccess(false, false, false)))
         return result
@@ -38,6 +44,9 @@ public shared class ContractMetadataTable {
     private func Create() Dictionary[(string, bool), ContractMetadata] {
         let result = Dictionary[(string, bool), ContractMetadata]()
         result.Add(("connect", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("featureFlags.listMetadata", true), ContractMetadata("experimental", "featureFlags", "internal", ContractAccess(false, false, false), "router"))
+        result.Add(("featureFlags.resolve", true), ContractMetadata("experimental", "featureFlags", "internal", ContractAccess(false, false, false), "router"))
+        result.Add(("featureFlags.resolveStartupGates", true), ContractMetadata("experimental", "featureFlags", "internal", ContractAccess(false, false, false), "router"))
         result.Add(("host.event", false), ContractMetadata("experimental", "host", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("models.list", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("ping", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
@@ -46,6 +55,9 @@ public shared class ContractMetadataTable {
         result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.create", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
         result.Add(("session.event", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("session.featureFlags.configure", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.featureFlags.read", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.featureFlags.update", true), ContractMetadata("experimental", "session.featureFlags", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.lifecycle", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
@@ -67,7 +79,7 @@ public shared class ContractExperimentalFieldsTable {
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
-        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "edit", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "includedBuiltinAgents", "infiniteSessions", "interactiveShellInput", "largeOutput", "logInteractiveShells", "mcpOAuthTokenStorage", "memory", "models", "providers.aws", "providers.azure", "providers.hasBearerTokenProvider", "providers.maxConcurrentRequests", "providers.messageThreads", "providers.modelCapabilities", "providers.modelId", "providers.modelProvider", "providers.providerName", "providers.serverKind", "providers.slotAffinity", "providers.transport", "providers.vertex", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "requestedTools", "secretEnvVarNames", "sessionCapabilities", "shellInitProfile", "shellProcessFlags", "shellToolProcessFlags", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
+        result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "edit", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "featureFlags", "includedBuiltinAgents", "infiniteSessions", "interactiveShellInput", "isExperimentalMode", "largeOutput", "logInteractiveShells", "mcpOAuthTokenStorage", "memory", "models", "providers.aws", "providers.azure", "providers.hasBearerTokenProvider", "providers.maxConcurrentRequests", "providers.messageThreads", "providers.modelCapabilities", "providers.modelId", "providers.modelProvider", "providers.providerName", "providers.serverKind", "providers.slotAffinity", "providers.transport", "providers.vertex", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "requestedTools", "secretEnvVarNames", "sessionCapabilities", "shellInitProfile", "shellProcessFlags", "shellToolProcessFlags", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
         result.Add(("session.resume", true), Array.AsReadOnly([]string{"models"}))
         return result
     }

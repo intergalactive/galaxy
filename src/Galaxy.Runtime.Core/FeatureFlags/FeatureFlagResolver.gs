@@ -17,40 +17,17 @@ internal sealed class ProviderGates {
 }
 
 internal sealed class FeatureFlagSnapshot {
-    private let values ImmutableDictionary[string, bool]
+    internal let Values ImmutableDictionary[string, bool]
+    internal let Revision int64
 
-    internal init(values ImmutableDictionary[string, bool]) {
-        this.values = values
+    internal init(values ImmutableDictionary[string, bool], revision int64 = 0) {
+        Values = values
+        Revision = revision
     }
 
     internal func IsEnabled(nameOrAlias string) bool {
         let flag = FeatureFlagCatalog.Find(nameOrAlias)
-        return flag != nil && values.TryGetValue(flag.Name, out let enabled) && enabled
-    }
-
-    internal prop Values ImmutableDictionary[string, bool] -> values
-}
-
-internal sealed class SessionFeatureFlags {
-    private let gate object = Object()
-    private var values ImmutableDictionary[string, bool]
-
-    internal init(values ImmutableDictionary[string, bool]) {
-        this.values = values
-    }
-
-    internal func Snapshot() FeatureFlagSnapshot {
-        lock gate {
-            return FeatureFlagSnapshot(values)
-        }
-    }
-
-    internal func ApplyOverrides(overrides IReadOnlyDictionary[string, bool]) {
-        let patch = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)
-        FeatureFlagResolver.Apply(patch, overrides, false)
-        lock gate {
-            values = values.SetItems(patch)
-        }
+        return flag != nil && Values.TryGetValue(flag.Name, out let enabled) && enabled
     }
 }
 
@@ -111,19 +88,29 @@ internal shared class FeatureFlagResolver {
     internal func ResolveSession(gates ProviderGates, isExperimentalMode bool,
                                  hostBase IReadOnlyDictionary[string, bool]?,
                                  settings IReadOnlyDictionary[string, bool]?,
-                                 overrides IReadOnlyDictionary[string, bool]?, thinkingDisplayUpdates bool? = nil) SessionFeatureFlags {
+                                 overrides IReadOnlyDictionary[string, bool]?) SessionFeatureFlags {
         let values = if hostBase == nil { Defaults(isExperimentalMode) }
                      else { ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal) }
         Apply(values, hostBase, false)
-        if let display = thinkingDisplayUpdates {
-            values[EnvironmentKnobRegistry.ThinkingDisplayUpdatesName] = display
-        }
         Apply(values, settings, false)
-        Apply(values, overrides, false)
         values[GitHub] = gates.GitHubCopilot
         values[Claude] = gates.ClaudeAgent
-        return SessionFeatureFlags(values.ToImmutable())
+        return SessionFeatureFlags(values.ToImmutable(), overrides)
     }
+
+    internal func ReadOverrides(args JsonElement, field string) IReadOnlyDictionary[string, bool]? {
+        if args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(field, out let raw) { return nil }
+        if raw.ValueKind != JsonValueKind.Object { throw InvalidMap(field) }
+        let values = Dictionary[string, bool](StringComparer.Ordinal)
+        for entry in raw.EnumerateObject() {
+            if !IsBoolean(entry.Value) { throw InvalidMap(field) }
+            values[entry.Name] = entry.Value.GetBoolean()
+        }
+        return values
+    }
+
+    private func InvalidMap(field string) StructuredRequestException ->
+        StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, "$field must be an object with boolean values.", nil))
 
     private func Defaults(experimental bool) ImmutableDictionary[string, bool].Builder {
         let values = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)

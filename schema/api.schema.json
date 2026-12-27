@@ -81,6 +81,8 @@
           "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"], "x-stability": "experimental" },
           "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
           "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
+          "isExperimentalMode": { "type": "boolean", "x-stability": "experimental" },
+          "featureFlags": { "$ref": "#/definitions/FeatureFlagMap", "x-stability": "experimental" },
           "provider": { "type": "object", "x-raw-json": true },
           "providers": { "type": "array", "items": { "$ref": "#/definitions/NamedProvider" } },
           "models": { "type": "array", "items": { "$ref": "#/definitions/ProviderModel" }, "x-stability": "experimental" },
@@ -259,6 +261,56 @@
         }
       }
     },
+    "featureFlags": {
+      "listMetadata": {
+        "rpcMethod": "featureFlags.listMetadata",
+        "description": "List the built-in feature flag catalog.",
+        "stability": "experimental",
+        "visibility": "internal",
+        "feature": "featureFlags",
+        "params": { "type": "object" },
+        "result": {
+          "type": "object",
+          "required": ["flags"],
+          "properties": {
+            "flags": { "type": "array", "items": { "$ref": "#/definitions/FeatureFlagMetadata" } }
+          }
+        }
+      },
+      "resolve": {
+        "rpcMethod": "featureFlags.resolve",
+        "description": "Resolve a flag map against the runtime settings without changing a session.",
+        "stability": "experimental",
+        "visibility": "internal",
+        "feature": "featureFlags",
+        "params": {
+          "type": "object",
+          "properties": {
+            "isExperimentalMode": { "type": "boolean" },
+            "base": { "$ref": "#/definitions/FeatureFlagMap" },
+            "overrides": { "$ref": "#/definitions/FeatureFlagMap" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["flags"],
+          "properties": { "flags": { "$ref": "#/definitions/FeatureFlagMap" } }
+        }
+      },
+      "resolveStartupGates": {
+        "rpcMethod": "featureFlags.resolveStartupGates",
+        "description": "Return the immutable runtime-scope provider gates.",
+        "stability": "experimental",
+        "visibility": "internal",
+        "feature": "featureFlags",
+        "params": { "type": "object" },
+        "result": {
+          "type": "object",
+          "required": ["flags"],
+          "properties": { "flags": { "$ref": "#/definitions/FeatureFlagMap" } }
+        }
+      }
+    },
     "runtime": {
       "getSchema": {
         "rpcMethod": "runtime.getSchema",
@@ -300,6 +352,53 @@
     }
   },
   "session": {
+    "featureFlags": {
+      "configure": {
+        "rpcMethod": "session.featureFlags.configure",
+        "description": "Replace the session flag service and its explicit overrides; omit overrides to restore the baseline.",
+        "stability": "experimental",
+        "feature": "session.featureFlags",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "type": "string" },
+            "overrides": { "$ref": "#/definitions/FeatureFlagMap" }
+          }
+        },
+        "result": { "$ref": "#/definitions/FeatureFlagState" }
+      },
+      "update": {
+        "rpcMethod": "session.featureFlags.update",
+        "description": "Patch the explicit overrides and advance the revision.",
+        "stability": "experimental",
+        "feature": "session.featureFlags",
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "overrides"],
+          "properties": {
+            "sessionId": { "type": "string" },
+            "overrides": { "$ref": "#/definitions/FeatureFlagMap" }
+          }
+        },
+        "result": { "$ref": "#/definitions/FeatureFlagState" }
+      },
+      "read": {
+        "rpcMethod": "session.featureFlags.read",
+        "description": "Read the current flags and revision. An equal revision waits for a change or cancellation.",
+        "stability": "experimental",
+        "feature": "session.featureFlags",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "type": "string" },
+            "revision": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "result": { "$ref": "#/definitions/FeatureFlagState" }
+      }
+    },
     "model": {
       "list": {
         "rpcMethod": "session.model.list",
@@ -559,6 +658,29 @@
     }
   },
   "definitions": {
+    "FeatureFlagMap": {
+      "type": "object",
+      "x-raw-json": true,
+      "additionalProperties": { "type": "boolean" }
+    },
+    "FeatureFlagState": {
+      "type": "object",
+      "required": ["flags", "revision"],
+      "properties": {
+        "flags": { "$ref": "#/definitions/FeatureFlagMap" },
+        "revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "FeatureFlagMetadata": {
+      "type": "object",
+      "required": ["name", "aliases", "availability"],
+      "properties": {
+        "name": { "type": "string" },
+        "aliases": { "type": "array", "items": { "type": "string" } },
+        "availability": { "type": "string", "enum": ["off", "on", "experimental"] },
+        "experimental_description": { "type": "string" }
+      }
+    },
     "SessionLifecycleEvent": {
       "type": "object",
       "required": ["type", "sessionId"],

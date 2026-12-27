@@ -16,8 +16,9 @@ internal data class ConversationSelection(Model string?, ProviderId string?, Rea
 internal data class SystemContextSlot(Role string, Name string?)
 internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
+internal data class AssistantToolPhase(ApiCallId string, Scope ReplayToolScope)
 internal data class ConversationTurnOutput(TurnId string?, Occurrence object, HasText bool = false, MessageCount int32 = 0,
-                                          InteractionId string? = nil) {
+                                          InteractionId string? = nil, ToolPhases ImmutableDictionary[AssistantToolPhase, object]? = nil) {
     internal prop Scope ReplayToolScope -> ReplayToolScope(TurnId, InteractionId)
 }
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
@@ -226,10 +227,24 @@ internal class ConversationReducer {
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.PendingToolCalls
             var hasFailure = false
+            let occurrence = if turn != nil && !correlation.ConflictsWith(turn.Scope) { turn.Occurrence } else { nil }
+            var phases = turn?.ToolPhases
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
-                let phase = if requests.Count > 1 { Object() } else { nil }
-                let occurrence = if turn != nil && !correlation.ConflictsWith(turn.Scope) { turn.Occurrence } else { nil }
+                var phase = if requests.Count > 1 { Object() } else { nil }
+                let apiCall = ProjectionField.Text(data, "apiCallId")
+                let chunkIndex = ProjectionField.Int(data, "chunkIndex") ?? -1
+                let chunkCount = ProjectionField.Int(data, "chunkCount") ?? 0
+                if requests.Count != 0 && occurrence != nil && !string.IsNullOrEmpty(apiCall) &&
+                    chunkCount > 1 && chunkIndex >= 0 && chunkIndex < chunkCount {
+                    let key = AssistantToolPhase(apiCall, correlation)
+                    let known = phases ?? ImmutableDictionary[AssistantToolPhase, object].Empty
+                    if known.TryGetValue(key, out let existing) { phase = existing }
+                    else {
+                        phase = phase ?? Object()
+                        phases = known.Add(key, phase)
+                    }
+                }
                 for request in requests {
                     let id = ProjectionField.Text(request, "toolCallId")
                     if string.IsNullOrEmpty(id) {
@@ -270,8 +285,8 @@ internal class ConversationReducer {
                 ReasoningWireField: ProjectionField.Text(data, "reasoningWireField"), Citations: ProjectionField.Get(data, "citations"),
                 OutputTokens: ProjectionField.Int(data, "outputTokens"),
                 GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
-            let nextTurn = if turn == nil || correlation.ConflictsWith(turn.Scope) { turn } else {
-                turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
+            let nextTurn = if turn == nil || occurrence == nil { turn } else {
+                turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1, ToolPhases = phases }
             }
             let chat = state.ChatMessages.Add(message)
             return state with {

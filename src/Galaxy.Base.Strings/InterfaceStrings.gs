@@ -79,6 +79,9 @@ public shared class StringKeys {
     public prop S18_019 string -> "S18-019"
     public prop S18_020 string -> "S18-020"
     public prop S18_021 string -> "S18-021"
+    public prop S18_024 string -> "S18-024"
+    public prop S18_025 string -> "S18-025"
+    public prop S18_027 string -> "S18-027"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
     public prop S18_057 string -> "S18-057"
@@ -89,6 +92,8 @@ public shared class StringKeys {
 }
 
 public shared class InterfaceStrings {
+    private const continueFromHere string = "Please continue from where you left off."
+
     private let entries []StringEntry = []StringEntry{
         StringEntry(StringKeys.S01_001, "Runtime listening on port <port>", "", []SlotBinding{SlotBinding("port", "port")}),
         StringEntry("S01-002", "unsupported argument '<argument>'", "", []SlotBinding{SlotBinding("argument", "argument")}),
@@ -369,8 +374,14 @@ public shared class InterfaceStrings {
             "Do not repeat the identical call, because it would be cut off again. " +
             "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
+        StringEntry(StringKeys.S18_024, continueFromHere),
+        StringEntry(StringKeys.S18_025, "{contract}",
+            "Your previous response used up its output-token budget while reasoning, before you could reply or call a tool. " +
+            "That reasoning was dropped from the conversation because of its length. " +
+            "You must reason briefly this time. " +
+            "Then act on that reasoning by making the next tool call or writing the answer. " + continueFromHere),
         StringEntry(StringKeys.S18_057, "The model returned no content because the response was blocked by content filtering."),
-        StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
+        StringEntry(StringKeys.S18_027, "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
             "Preview (first <n> chars):\n<preview>",
             "Use <grep tool name> (search), head/tail (beginning or end), view with view_range (selected sections), " +
             "or jq (JSON) to inspect only parts of the saved <kind>", []SlotBinding{

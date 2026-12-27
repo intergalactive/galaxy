@@ -235,6 +235,21 @@
         "originatingMessageId": { "type": "string" },
         "outcome": { "type": "string", "enum": ["completed", "aborted", "failed", "halted", "interrupted", "closed"] }
       }
+    },
+    "session.context_message": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "Durable receipt for model-facing context added to the working conversation.",
+      "required": ["kind", "role", "content", "source"],
+      "properties": {
+        "kind": { "type": "string", "description": "An open set of context kinds, including continuationNudge." },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string" },
+        "source": { "type": "string" },
+        "toolCallId": { "type": "string" },
+        "interactionId": { "type": "string" },
+        "replacesLastAssistant": { "type": "boolean" }
+      }
     }
   },
   "definitions": {

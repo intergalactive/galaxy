@@ -6,9 +6,10 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Linq
 
-internal data class PendingToolCall(Call ToolCall, TurnId string?, IssuedAt int64, InteractionId string?, Phase object?, TurnOccurrence object?)
+internal data class PendingToolCall(Call ToolCall, TurnId string?, IssuedAt int64, InteractionId string?, Phase object?,
+                                    TurnOccurrence object?, UserBoundary int64)
 internal data class PendingToolCompletion(Result CanonicalMessage, TurnId string?, Success bool, ArrivedAt int64,
-                                          Candidates ImmutableHashSet[ToolCall], CrossesTurns bool)
+                                          Candidates ImmutableHashSet[ToolCall], CrossesTurns bool, UserBoundary int64)
 internal data class PendingToolGroup(Calls ImmutableList[PendingToolCall], Completions ImmutableList[PendingToolCompletion],
                                      Published ImmutableList[CanonicalMessage]) {
     internal prop FullyAnswered bool -> Calls.Count == Published.Count
@@ -28,8 +29,8 @@ internal data class PendingToolMatches(Groups ImmutableDictionary[int64, Pending
     }
 
     internal func Issue(call ToolCall, turnId string?, interactionId string? = nil, phase object? = nil,
-                        turnOccurrence object? = nil) PendingToolMatches ->
-        Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount, interactionId, phase, turnOccurrence)),
+                        turnOccurrence object? = nil, userBoundary int64 = 0) PendingToolMatches ->
+        Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount, interactionId, phase, turnOccurrence, userBoundary)),
             ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty)) with { IssuedCount = IssuedCount + 1 }
 
     internal func GroupIdsInTurn(turnId string?) ImmutableHashSet[int64] ->
@@ -76,12 +77,12 @@ internal class ToolCompletionMatching {
         internal func CanReceiveCompletion(call ToolCall) bool -> !call.ExecutionSuppressed
 
         internal func Issue(index ImmutableDictionary[ToolPairKey, PendingToolMatches], call ToolCall,
-                            turnId string?, interactionId string?, phase object?, turnOccurrence object?)
+                            turnId string?, interactionId string?, phase object?, turnOccurrence object?, userBoundary int64)
                             ImmutableDictionary[ToolPairKey, PendingToolMatches] {
             let key = ToolPairKey(call.Id, call.Caller?.CallerId)
             if !CanReceiveCompletion(call) { return Suppress(index, key, ReplayToolScope(turnId, interactionId)) }
             let pending = index.GetValueOrDefault(key) ?? PendingToolMatches.Empty
-            return index.SetItem(key, pending.Issue(call, turnId, interactionId, phase, turnOccurrence))
+            return index.SetItem(key, pending.Issue(call, turnId, interactionId, phase, turnOccurrence, userBoundary))
         }
 
         internal func Suppress(index ImmutableDictionary[ToolPairKey, PendingToolMatches], key ToolPairKey,
@@ -94,7 +95,7 @@ internal class ToolCompletionMatching {
 
         internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
                                history ImmutableList[CanonicalMessage], interactionId string? = nil,
-                               strict bool = false) (PendingToolMatches, ImmutableList[CanonicalMessage], int32, int64) {
+                               strict bool = false, userBoundary int64 = 0) (PendingToolMatches, ImmutableList[CanonicalMessage], int32, int64) {
             let affected = List[PendingToolGroup]()
             var visited = 0
             var hasExact = false
@@ -139,7 +140,7 @@ internal class ToolCompletionMatching {
             let candidates = eligible.Select(call -> call.Call).ToImmutableHashSet[ToolCall](ReferenceEqualityComparer.Instance)
             let firstTurn = eligible[0].TurnId
             completions.Add(PendingToolCompletion(message, turnId, success, batch.CompletionCount, candidates,
-                eligible.Any(call -> call.TurnId != firstTurn)))
+                eligible.Any(call -> call.TurnId != firstTurn), userBoundary))
             let previous = HashSet[CanonicalMessage](affected.SelectMany(group -> group.Published), ReferenceEqualityComparer.Instance)
             var scans int64 = 0
             let (remaining, chat) = Resolve(calls, completions.ToArray(),
@@ -203,6 +204,10 @@ internal class ToolCompletionMatching {
 
         private func Eligible(call PendingToolCall, result PendingToolCompletion) bool -> result.Candidates.Contains(call.Call)
 
+        // The result may be published again after reassignment; use its arrival boundary, not its current location.
+        private func BindResult(call PendingToolCall, result PendingToolCompletion) CanonicalMessage ->
+            result.Result with { PairedCall = call.Call, CrossedUserBoundary = result.UserBoundary != call.UserBoundary }
+
         private func UniformFifo(calls []PendingToolCall, completions []PendingToolCompletion, ref scans int64) bool {
             let first = completions[0]
             if first.TurnId != nil { return false }
@@ -221,7 +226,7 @@ internal class ToolCompletionMatching {
                                     otherUnanswered bool, ref scans int64) (ImmutableList[PendingToolGroup], ImmutableList[CanonicalMessage]) {
             let count = Math.Min(calls.Length, completions.Length)
             let published = ImmutableList.CreateBuilder[CanonicalMessage]()
-            for i in 0 ... count { published.Add(completions[i].Result with { PairedCall = calls[i].Call }) }
+            for i in 0 ... count { published.Add(BindResult(calls[i], completions[i])) }
             scans += count
             let messages = published.ToImmutable()
             let chat = history.AddRange(messages)
@@ -298,7 +303,7 @@ internal class ToolCompletionMatching {
             for i in 0 ... calls.Length {
                 if assigned[i] == 0 { continue }
                 let j = assigned[i] - 1
-                let result = completions[j].Result with { PairedCall = calls[i].Call }
+                let result = BindResult(calls[i], completions[j])
                 chat = chat.Add(result)
                 if exact[i] { finalized[j] = true } else { published.Add(i, result) }
             }

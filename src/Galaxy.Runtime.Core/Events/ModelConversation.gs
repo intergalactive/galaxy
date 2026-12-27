@@ -166,7 +166,7 @@ internal class ModelConversation {
             return ToolPairRepair(if unchanged { history } else { repaired.ToImmutable() }, synthetic, moved, dropped)
         }
 
-        private func HasContent(content MessageContent?) bool -> switch content {
+        internal func HasContent(content MessageContent?) bool -> switch content {
             case nil: false
             case NullContent: false
             case text is TextContent: text.Value != ""

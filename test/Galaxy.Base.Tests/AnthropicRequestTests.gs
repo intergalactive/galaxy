@@ -356,25 +356,38 @@ public class AnthropicRequestTests {
 
     @Theory
     @InlineData("match")
-    @InlineData("stale-text")
+    @InlineData("reordered-keys")
+    @InlineData("trailing-whitespace")
+    @InlineData("lost-text-boundary")
     @InlineData("stale-input")
+    @InlineData("reordered-array")
     @InlineData("reordered")
     @InlineData("foreign")
     public func AssistantReplayRequiresMatchingOrderedContent(mode string) {
         let signed = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
         let redacted = "{ \"type\":\"redacted_thinking\", \"data\":\"\\u0062\" }"
         let text = "{\"type\":\"text\",\"text\":\"reply  \",\"citations\":[]}"
-        let call = "{ \"type\":\"tool_use\", \"id\":\"call_read\", \"name\":\"read\", \"input\":{ \"x\":1 } }"
+        let call = "{ \"type\":\"tool_use\", \"id\":\"call_read\", \"name\":\"read\", \"input\":{ \"x\":1, \"items\":[1,2] } }"
         let server = "{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\",\"input\":{}}"
         let ordered = if mode == "reordered" { "$signed,$call,$text,$redacted,$server" }
                       else { "$signed,$text,$redacted,$call,$server" }
         let provider = if mode == "foreign" { "openai-responses" } else { "anthropic-messages" }
-        let content = if mode == "stale-text" { "edited  " } else { "reply  " }
-        let input = if mode == "stale-input" { "2" } else { "1" }
-        let message = "{\"role\":\"assistant\",\"content\": \"$content\",\"reasoning_opaque\":\"foreign-secret\"," +
+        let content = switch mode {
+            case "trailing-whitespace": "\"reply \""
+            case "lost-text-boundary": "[{\"type\":\"text\",\"text\":\"re\"},{\"type\":\"text\",\"text\":\"ply  \"}]"
+            default: "\"reply  \""
+        }
+        let input = switch mode {
+            case "reordered-keys": "{\"items\":[1,2],\"x\":1}"
+            case "stale-input": "{\"x\":2,\"items\":[1,2]}"
+            case "reordered-array": "{\"x\":1,\"items\":[2,1]}"
+            default: "{\"x\":1,\"items\":[1,2]}"
+        }
+        let arguments = JsonSerializer.Serialize(input)
+        let message = "{\"role\":\"assistant\",\"content\":$content,\"reasoning_opaque\":\"foreign-secret\"," +
             "\"reasoningBlocks\":{\"provider\":\"$provider\",\"blocks\":[$signed,$redacted],\"orderedBlocks\":[$ordered]}," +
             "\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_read\",\"function\":{\"name\":\"read\"," +
-            "\"arguments\":\"{\\\"x\\\":$input}\"}}]}"
+            "\"arguments\":$arguments}}]}"
         let empty = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}]," +
             "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
             "\"thinking\":\"unsigned\"},$signed]}}"
@@ -382,13 +395,15 @@ public class AnthropicRequestTests {
         let bytes = ProviderRequestJson.Serialize(body, stream: true, modelVisible: true, messagesWire: true)
         Assert.DoesNotContain("foreign-secret", Encoding.UTF8.GetString(bytes))
         let wire = Assert.Single(JsonElement.Parse(bytes).GetProperty("messages").EnumerateArray()).GetProperty("content")
-        if mode == "match" {
+        if mode is ("match" or "reordered-keys") {
             Assert.Equal("[$ordered]", wire.GetRawText())
         } else {
-            let trimmed = content.TrimEnd()
+            let trimmed = if mode == "lost-text-boundary" {
+                "{\"type\":\"text\",\"text\":\"re\"},{\"type\":\"text\",\"text\":\"ply\"}"
+            } else { "{\"type\":\"text\",\"text\":\"reply\"}" }
             let leading = if mode == "foreign" { "" } else { "$signed," }
-            Assert.Equal("[$leading{\"type\":\"text\",\"text\":\"$trimmed\"},{\"type\":\"tool_use\",\"id\":\"call_read\"," +
-                "\"name\":\"read\",\"input\":{\"x\":$input}}]", wire.GetRawText())
+            Assert.Equal("[$leading$trimmed,{\"type\":\"tool_use\",\"id\":\"call_read\"," +
+                "\"name\":\"read\",\"input\":$input}]", wire.GetRawText())
         }
     }
 
@@ -421,6 +436,7 @@ public class AnthropicRequestTests {
     @Theory
     @InlineData("null")
     @InlineData("\"\"")
+    @InlineData("[{\"type\":\"text\",\"text\":\"\"}]")
     public func ToolOnlyReplayPreservesHostedBlocksWithEmptyOrNullText(content string) {
         let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\", \"signature\":\"s\\/\" }"
         let server = "{ \"type\":\"server_tool_use\", \"id\":\"srv_1\", \"name\":\"web_search\", \"input\":{} }"

@@ -18,7 +18,7 @@ public sealed class ModelReplayWireRequest {
     public let Body ReadOnlyMemory[uint8]
 
     internal init(attempt ProviderAttempt) {
-        Target = attempt.Url
+        Target = Uri(attempt.Url.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped))
         Method = attempt.Method
         Body = attempt.WireBody
     }

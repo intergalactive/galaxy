@@ -531,6 +531,25 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public async func ReplayHookOmitsQueryCredentialsWithoutChangingPreparedEndpoint() Task {
+        using let directory = TestTempDirectory()
+        let clock = ManualTimeProvider()
+        let spy = ReplayRequestSpy()
+        using let fetch = EngineFetch(ReplayLaunch(directory), clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."), replayFactory: spy)
+        let key = Key("anthropic")
+        let query = "?key=fixture%2Ftoken&stream=on"
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"),
+            BaseUrl: "https://provider.invalid:8443/example%2Fpath" + query})
+        using let turn = ReplayAnthropicTurn(fetch, registry, key)
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Where should I run the example?\"}]}")
+        let attempt = turn.PrepareAttempt(body, interceptDispatch: true)
+        using let response = await turn.ReplayProxy!!.DispatchAsync(turn, attempt, ModelContext(), CancellationToken.None)
+        Assert.Equal("https://provider.invalid:8443/example%2Fpath/v1/messages", spy.Request!!.WireRequest.Target.OriginalString)
+        Assert.Equal(query, attempt.Url.Query)
+    }
+
+    @Fact
     public async func ReplayRetainsToolIdsAcrossInteractionsUntilTheSessionCloses() Task {
         using let directory = TestTempDirectory()
         let path = directory.ChildPath("tool-reply.galaxy-replay.yaml")

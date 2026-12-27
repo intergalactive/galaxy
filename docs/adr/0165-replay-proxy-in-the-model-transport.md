@@ -7,8 +7,9 @@
 
 With `--replay` in replay mode, the model dispatch step intercepts the canonical
 request, its converted wire target, method, and body (but no headers), and the
-call context. The runtime shares one matcher for the loaded recording. The
-renderer uses the live match mappings, with shell names selected by the same
+call context. The hook sees only the target's scheme, host, port, and path;
+the live endpoint is unchanged. The runtime shares one matcher for the loaded
+recording. The renderer uses the live match mappings, with shell names selected by the same
 platform rule as the live tool plan. It retains generated tool-call IDs across
 interactions in the same live agent and recorded conversation, clears them when
 the session closes, and creates no state for replies without tool calls. Its

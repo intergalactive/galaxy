@@ -236,7 +236,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                          context TurnAttemptContext, observation ModelUsageObservation,
                                          token CancellationToken) Task[ModelAttemptResult] {
         let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction,
-            attempt.ProjectedTools)
+            attempt.ProjectedTools, context.PreparedPrompt?.BuiltinToolNames)
         observation.Anthropic = reducer
         let chunks = AnthropicChunks(response, reducer)
         await ReadChunksAsync(chunks, observation, token).ConfigureAwait(false)

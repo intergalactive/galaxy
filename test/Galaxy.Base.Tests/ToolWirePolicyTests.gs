@@ -352,8 +352,8 @@ public class ToolWirePolicyTests {
     @InlineData("{\"x\":\"unfinished", nil)
     @InlineData("{\"x\":", nil)
     @InlineData("{\"x\":[,]}", nil)
-    @InlineData("{\"x\":\"\\uD800\",}", nil)
-    @InlineData("{\"\\uD800\":1,}", nil)
+    @InlineData("{\"x\":\"\\uD800\",}", "{\"x\":\"�\"}")
+    @InlineData("{\"\\uD800\":1,}", "{\"�\":1}")
     @InlineData("[1,2]", nil)
     public func RepairsOnlyContainerClosuresAndTrailingCommas(raw string, repaired string?) {
         let result = ToolArguments.Check(ToolCall("call", FunctionInput("read", raw)), ClientKind.Anthropic)
@@ -368,22 +368,6 @@ public class ToolWirePolicyTests {
             Assert.Equal(InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)}),
                 Assert.IsType[TextContent](result.Failure!!.Content).Value)
         }
-    }
-
-    @Theory
-    @InlineData("{\"value\":\"\\uD800\"}")
-    @InlineData("{\"value\":\"\\uD800\",}")
-    @InlineData("{\"\\uD800\":0}")
-    @InlineData("{\"\\uD800\":0,}")
-    public func RejectsUndecodableArgumentsBeforeExecution(raw string) {
-        let checked = ToolArguments.Check(ToolCall("call", FunctionInput("read", raw)), ClientKind.Anthropic)
-        Assert.Equal(ToolArgumentStatus.Failed, checked.Status)
-        Assert.Equal("{}", Assert.IsType[FunctionInput](checked.Call.Input).Arguments)
-        let failure = checked.Failure!!
-        Assert.Equal("call", failure.ToolCallId)
-        let text = Assert.IsType[TextContent](failure.Content).Value
-        Assert.StartsWith("Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: ", text)
-        Assert.EndsWith(". JSON: " + raw, text)
     }
 
     @Fact

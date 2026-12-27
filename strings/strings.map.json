@@ -582,13 +582,73 @@
     "testMethod": "CompactionPromptOpeningAndRecognizerMatchCatalogText"
   },
   "S08-001": {
-    "sliceId": "P01.14",
-    "testAssembly": "Galaxy.Runtime.Replay.Tests",
-    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
-    "testMethod": "UnknownToolCatalogTextsAndRecognizerNormalizeEqual"
+    "sliceId": "P03.83",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolDispatchTests",
+    "testMethod": "UnknownToolListsCallableNamesFromAllThreeInventories"
+  },
+  "S08-002": {
+    "sliceId": "P05.61",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-003": {
+    "sliceId": "P06.39",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-004": {
+    "sliceId": "P03.86",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-005": {
+    "sliceId": "P07.24",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-006": {
+    "sliceId": "P03.85",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-007": {
+    "sliceId": "P03.85",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-008": {
+    "sliceId": "P03.88",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-009": {
+    "sliceId": "P03.89",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-010": {
+    "sliceId": "P03.89",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-011": {
+    "sliceId": "P03.89",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
   },
   "S08-012": {
-    "sliceId": "P01.14",
+    "sliceId": "P03.89",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
@@ -616,6 +676,18 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "XmlWrappersAreNotSlots"
+  },
+  "S08-109": {
+    "sliceId": "P07.113",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-110": {
+    "sliceId": "P07.116",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "DeferredToolPipelineRowsFormatExactly"
   },
   "S08-164": {
     "sliceId": "P01.14",

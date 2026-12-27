@@ -37,7 +37,7 @@ the record, ignoring the extension. The matcher uses raw `input` for custom
 calls without JSON compaction.
 
 The relocated-image policy in this paragraph is superseded by
-[ADR-0153](0153-relocated-image-origins.md).
+[ADR-0156](0156-relocated-image-origins.md).
 Fold adjacent user messages only in the match view so the original recording
 is still available for reply rendering. Omit an absent standalone image
 message only when the recording explicitly marks the user message

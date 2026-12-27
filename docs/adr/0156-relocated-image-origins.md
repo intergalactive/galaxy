@@ -1,4 +1,4 @@
-# ADR-0153: Source positions for relocated replay images
+# ADR-0156: Source positions for relocated replay images
 
 - **Status:** Accepted
 - **Date:** 2026-12-26

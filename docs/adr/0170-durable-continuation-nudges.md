@@ -16,12 +16,13 @@ Record the rendered prompt as a durable, internal `session.context_message`.
 Keep `kind` open for readers and append the recorded content in event order.
 A receipt does not count as an original user prompt. A replacement receipt
 applies to the immediately preceding assistant message; contiguous assistant
-chunks with that same API call ID belong to the same response. Without a
-call ID, remove only the immediately preceding message. Do not remove tool
-calls in this reasoning-only recovery path.
+chunks with that same non-empty API call ID belong to the same response.
+With a missing or empty call ID, remove only the immediately preceding
+message. Do not remove tool calls in this reasoning-only recovery path.
 
 S18-025 specifies a prose contract, not a verbatim paragraph. The catalog
-owns one exact rendering for both new receipts and any exact-text matching.
+owns one exact rendering for both new receipts and any exact-text matching
+while [the canonical wording remains open](https://github.com/intergalactive/galaxy/issues/611).
 The paragraph uses the literal S18-024 as its final sentence. The S18-027
 builder lives beside the model-facing tool-result projection, outside system
 prompt assembly and tool planning. It uses the catalog template and accepts

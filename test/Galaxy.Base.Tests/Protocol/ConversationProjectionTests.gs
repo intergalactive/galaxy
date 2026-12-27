@@ -1480,6 +1480,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func ExhaustedReasoningReplacementTreatsEmptyCallIdAsAbsent() {
+        let nudge = ContinuationNudge.ReplaceExhaustedReasoning()
+        let events = []SessionEventEnvelope{
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"first\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"earlier\",\"turnId\":\"first\",\"content\":\"Earlier reply\",\"apiCallId\":\"\"}"),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"first\"}"),
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"second\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"exhausted\",\"turnId\":\"second\",\"content\":\"\",\"reasoningText\":\"think\",\"apiCallId\":\"\"}"),
+            SessionEventEnvelope{Type: nudge.Type, Data: nudge.Data}
+        }
+        let result = ConversationReducer.Replay(events)
+        Assert.Equal(2, result.ChatMessages.Count)
+        Assert.Equal("Earlier reply", Assert.IsType[TextContent](result.ChatMessages[0].Content).Value)
+        Assert.Equal(MessageRole.User, result.ChatMessages[1].Role)
+    }
+
+    @Fact
     public async func RunRetainedMessagesSurviveTheNextRunButNotDurableReplay() Task {
         let key = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()

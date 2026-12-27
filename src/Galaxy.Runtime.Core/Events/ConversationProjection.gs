@@ -167,7 +167,8 @@ internal class ConversationReducer {
                 let last = chat[chat.Count - 1]
                 if last.Role == MessageRole.Assistant && (last.ToolCalls?.Count ?? 0) == 0 {
                     var start = chat.Count - 1
-                    if let call = last.ApiCallId {
+                    let call = last.ApiCallId
+                    if !string.IsNullOrEmpty(call) {
                         while start > 0 {
                             let previous = chat[start - 1]
                             if previous.Role != MessageRole.Assistant || previous.ApiCallId != call ||

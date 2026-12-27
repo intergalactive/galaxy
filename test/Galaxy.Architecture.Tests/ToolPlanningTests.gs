@@ -74,9 +74,18 @@ public class ToolPlanningTests {
         let owner = target.DeclaringType
         if localTypes.Contains(owner) { return true }
         if owner == "Galaxy.Base.Strings.InterfaceStrings" { return target.MethodName == "Format" }
+        if owner == "Galaxy.Base.Strings.StringSlot" { return target.MethodName == ".ctor" }
         if owner == "System.Type" { return target.MethodName == "GetTypeFromHandle" }
         if owner == "System.Convert" {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
+        }
+        if caller == "Galaxy.Runtime.Tools.SessionToolInvoker" {
+            if owner == "System.Threading.Tasks.Task" { return target.MethodName is "FromResult" or "FromCanceled" }
+            if owner == "System.Threading.CancellationToken" { return target.MethodName == "get_IsCancellationRequested" }
+        }
+        if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" {
+            if owner == "System.ValueTuple`2" { return target.MethodName == ".ctor" }
+            if owner == "System.Text.Json.JsonDocumentOptions" { return target.MethodName == "set_MaxDepth" }
         }
         if owner == "System.Func`2" {
             if caller == "Galaxy.Base.Tools.BuiltinToolPlan" { return target.MethodName == ".ctor" }

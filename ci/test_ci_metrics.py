@@ -123,14 +123,19 @@ class ProductTimingTests(unittest.TestCase):
     def test_unix_product_script_preserves_success_and_failure_status(self):
         self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")])
 
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_arm64_workers_keep_failure_evidence_with_a_bounded_host(self):
+        self.script_outcome(["bash", str(ROOT / "ci/publish-and-verify.sh")], rid="linux-arm64",
+                            cases=((0, 2, 1), (0, 4, 2), (7, 4, 2)))
+
     @unittest.skipUnless(os.name != "nt" and shutil.which("pwsh"), "PowerShell Unix fixture unavailable")
     def test_windows_product_script_preserves_success_and_failure_status(self):
         self.script_outcome(["pwsh", "-NoProfile", "-File", str(ROOT / "ci/publish-and-verify.ps1")])
 
-    def script_outcome(self, command):
-        for return_code in (0, 7):
-            with self.subTest(return_code=return_code):
-                work = self.directory / str(return_code)
+    def script_outcome(self, command, rid="linux-x64", cases=((0, 4, 1), (7, 4, 1))):
+        for return_code, cores, workers in cases:
+            with self.subTest(return_code=return_code, cores=cores):
+                work = self.directory / f"{return_code}-{cores}"
                 work.mkdir()
                 (work / "test" / "Fake").mkdir(parents=True)
                 (work / "version.props").write_text(
@@ -138,11 +143,15 @@ class ProductTimingTests(unittest.TestCase):
                 git = work / "git"
                 git.write_text("#!/usr/bin/env bash\nprintf '%040d\\n' 0\n")
                 git.chmod(0o755)
+                nproc = work / "nproc"
+                nproc.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$FAKE_CORES\"\n")
+                nproc.chmod(0o755)
                 dotnet = work / "dotnet"
                 dotnet.write_text("""#!/usr/bin/env bash
 case "$1" in
   msbuild) echo 1.0.0 ;;
   test)
+    printf '%s\\n' "$@" > test-args
     mkdir -p test/Fake/TestResults
     echo '<TestRun/>' > test/Fake/TestResults/report.trx
     exit "$FAKE_TEST_RC"
@@ -150,9 +159,10 @@ case "$1" in
 esac
 """)
                 dotnet.chmod(0o755)
-                env = {**os.environ, "TARGET_RID": "linux-x64", "RUN_PUBLISH": "false",
+                env = {**os.environ, "TARGET_RID": rid, "RUN_PUBLISH": "false",
                        "RUNNER_MODE": "native", "RUN_CONNECTION_TOKEN_PROBE": "false",
                        "EXPECTED_SHA": "0" * 40, "CI_METRICS": "1", "FAKE_TEST_RC": str(return_code),
+                       "FAKE_CORES": str(cores),
                        "PATH": f"{work}{os.pathsep}{os.environ['PATH']}"}
                 result = subprocess.run(command, cwd=work, env=env, text=True, capture_output=True, timeout=30)
                 if return_code and command[0] == "pwsh":
@@ -160,12 +170,15 @@ esac
                 else:
                     self.assertEqual(return_code, result.returncode, result.stderr)
                 self.assertIn("ci-phase: test ", result.stdout)
+                if command[0] == "bash":
+                    args = (work / "test-args").read_text().splitlines()
+                    self.assertEqual([f"-m:{workers}"], [arg for arg in args if arg.startswith("-m:")])
                 report = read_phases(work / "artifacts/ci-metrics/phases.jsonl",
-                                     phase_sequence("linux-x64", True, (), False))
+                                     phase_sequence(rid, True, (), False))
                 self.assertEqual(not return_code, report["complete"])
                 self.assertEqual("test" if return_code else None, report["failed_phase"])
                 self.assertIsNotNone(next(p["seconds"] for p in report["phases"] if p["name"] == "test"))
-                self.assertEqual(1, len(list((work / "artifacts/trx/linux-x64").glob("*.trx"))))
+                self.assertEqual(1, len(list((work / f"artifacts/trx/{rid}").glob("*.trx"))))
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
     def test_workflow_summary_uses_headroom_and_publishes_partial_report(self):

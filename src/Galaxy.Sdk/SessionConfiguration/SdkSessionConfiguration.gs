@@ -6,12 +6,15 @@ import System
 import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Nodes
+import System.Threading
+import System.Threading.Tasks
 
 internal sealed class SdkSessionConfiguration {
     private let supplied JsonElement
     private let effective JsonElement
     internal let RequestedId string?
     internal let OnEvent Action[SessionEvent]?
+    internal let OnUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]?
 
     internal init(config SessionConfig, defaults GalaxyClientOptions? = nil) {
         if config == nil { throw ArgumentNullException(nameof(config)) }
@@ -50,6 +53,7 @@ internal sealed class SdkSessionConfiguration {
             if !client.Experimental { RequireStable() }
         }
         OnEvent = config.OnEvent
+        OnUserInputRequest = config.OnUserInputRequest
     }
 
     private func RequireStable() {

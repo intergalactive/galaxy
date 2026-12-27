@@ -46,6 +46,12 @@ internal class SegmentedSystemContent(Blocks IReadOnlyList[SystemBlock]) : Messa
 internal data class SystemBlock(Raw JsonElement) {
     shared {
         internal func FromJson(block JsonElement) SystemBlock -> SystemBlock(block.Clone())
+
+        internal func Create(content string, isStatic bool) SystemBlock {
+            let text = JsonEncodedText.Encode(content)
+            let flag = if isStatic { "true" } else { "false" }
+            return SystemBlock(JsonElement.Parse("{\"content\":\"$text\",\"isStatic\":$flag}"))
+        }
     }
 
     internal prop Content string ->

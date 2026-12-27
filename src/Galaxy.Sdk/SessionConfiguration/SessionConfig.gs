@@ -4,6 +4,8 @@ import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 
 public sealed class SessionConfig {
     internal prop WireSessionId OptionalSessionCreateParamsSessionId { get; private set; }
@@ -25,6 +27,7 @@ public sealed class SessionConfig {
         set { SubAgentStreamingOverride = value }
     }
     public prop OnEvent Action[SessionEvent]?
+    internal prop OnUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]?
     public prop Provider ProviderConfig?
     public prop Providers IReadOnlyList[NamedProvider]?
     public prop Models IReadOnlyList[ProviderModel]?

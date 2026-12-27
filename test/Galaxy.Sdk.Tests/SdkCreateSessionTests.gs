@@ -162,14 +162,14 @@ public class SdkCreateSessionTests {
         let queue = SdkSessionInitialization()
         let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         using let cancellation = CancellationTokenSource()
-        let first = queue.RunAsync("abcdef01-1111-4111-8111-111111111111", CancellationToken.None, () -> release.Task)
+        let first = queue.RunAsync("abcdef01-1111-4111-8111-111111111111", CancellationToken.None, _ -> release.Task)
         try {
-            let middle = queue.RunAsync[bool]("abcdef0", cancellation.Token, () -> throw InvalidOperationException("cancelled link ran"))
-            let last = queue.RunAsync("abcdef02-2222-4222-8222-222222222222", CancellationToken.None, () -> Task.FromResult(true))
+            let middle = queue.RunAsync[bool]("abcdef0", cancellation.Token, _ -> throw InvalidOperationException("cancelled link ran"))
+            let last = queue.RunAsync("abcdef02-2222-4222-8222-222222222222", CancellationToken.None, _ -> Task.FromResult(true))
             cancellation.Cancel()
             let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> middle.WaitAsync(timeout))
             Assert.False(last.IsCompleted)
-            Assert.True(await queue.RunAsync("unrelated", CancellationToken.None, () -> Task.FromResult(true)).WaitAsync(timeout))
+            Assert.True(await queue.RunAsync("unrelated", CancellationToken.None, _ -> Task.FromResult(true)).WaitAsync(timeout))
             release.SetResult(true)
             Assert.True(await first.WaitAsync(timeout))
             Assert.True(await last.WaitAsync(timeout))
@@ -189,20 +189,21 @@ public class SdkCreateSessionTests {
         let seen = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
         let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let callbackGate = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer,
-            dispatch: async (_, _, _) -> {
-                entered.SetResult(true)
-                let _ = await callbackGate.Task
-                let error = await Assert.ThrowsAsync[GalaxyError](() -> client!!.CreateSessionAsync(Config(target)))
-                let _ = seen.TrySetResult(error.Message)
-                return JsonElement.Parse("true")
-            })
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        let first = Config(firstId)
+        first.OnUserInputRequest = async (_, _) -> {
+            entered.SetResult(true)
+            let _ = await callbackGate.Task
+            let error = await Assert.ThrowsAsync[GalaxyError](() -> client!!.CreateSessionAsync(Config(target)))
+            let _ = seen.TrySetResult(error.Message)
+            return JsonElement.Parse("true")
+        }
         client = sdk
         try {
-            let create = sdk.CreateSessionAsync(Config(firstId))
+            let create = sdk.CreateSessionAsync(first)
             await HandshakeAsync(peer)
             let request = await ReadAsync(peer, "session.create")
-            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"fixture.callback\",\"params\":{\"sessionId\":\"$firstId\"}}")
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"userInput.request\",\"params\":{\"sessionId\":\"$firstId\",\"question\":\"Continue?\"}}")
             let _ = await entered.Task.WaitAsync(timeout)
             let middle = indirect ? sdk.CreateSessionAsync(Config(prefix)) : nil
             callbackGate.SetResult(true)
@@ -221,6 +222,213 @@ public class SdkCreateSessionTests {
             let _ = callbackGate.TrySetResult(true)
             await sdk.ForceStopAsync()
         }
+    }
+
+    @Fact
+    public async func InvalidCallbackTargetsReturnExactCatalogErrors() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        try {
+            let create = sdk.CreateSessionAsync(Config("known"))
+            await HandshakeAsync(peer)
+            await ReplyAsync(peer, await ReadAsync(peer, "session.create"), "{\"sessionId\":\"known\"}")
+            let _ = await create.WaitAsync(timeout)
+
+            await InputCallbackAsync(peer, "one", "not-registered")
+            let unknown = await CallbackErrorAsync(peer, "one", -32603)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_017, []StringSlot{StringSlot("id", "not-registered")}), unknown)
+            Assert.Equal("Session not found: not-registered", unknown)
+
+            await InputCallbackAsync(peer, "two", "known")
+            let missing = await CallbackErrorAsync(peer, "two", -32603)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_018), missing)
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func HungCallbackCancelsWithoutWaitingForHandlerOrSubscriber() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let cancelled = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let subscribed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseSubscriber = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let late = TaskCompletionSource[JsonElement]()
+        let config = Config("known")
+        config.OnEvent = _ -> {
+            subscribed.SetResult(true)
+            let _ = releaseSubscriber.Task.GetAwaiter().GetResult()
+        }
+        config.OnUserInputRequest = (args, token) -> {
+            if args?.GetProperty("requestId").GetString() == "parallel" {
+                return Task.FromResult(JsonElement.Parse("{\"answer\":\"second\",\"wasFreeform\":true}"))
+            }
+            let _ = token.Register(() -> { let _ = cancelled.TrySetResult(true) })
+            entered.SetResult(true)
+            return late.Task
+        }
+        try {
+            let create = sdk.CreateSessionAsync(config)
+            await HandshakeAsync(peer)
+            await ReplyAsync(peer, await ReadAsync(peer, "session.create"), "{\"sessionId\":\"known\"}")
+            let _ = await create.WaitAsync(timeout)
+            await StartEventAsync(peer, "known")
+            let _ = await subscribed.Task.WaitAsync(timeout)
+
+            await InputCallbackAsync(peer, "hung", "known")
+            let _ = await entered.Task.WaitAsync(timeout)
+            await InputCallbackAsync(peer, "parallel", "known")
+            let parallel = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("parallel", parallel.GetProperty("id").GetString())
+            Assert.Equal("second", parallel.GetProperty("result").GetProperty("answer").GetString())
+
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"hung\"}}")
+            Assert.Equal("Request cancelled", await CallbackErrorAsync(peer, "hung", -32800))
+            let _ = await cancelled.Task.WaitAsync(timeout)
+            Assert.False(late.Task.IsCompleted)
+            late.SetResult(JsonElement.Parse("{\"answer\":\"late\",\"wasFreeform\":true}"))
+            let ping = sdk.CallAsync("ping")
+            await ReplyAsync(peer, await ReadAsync(peer, "ping"), "true")
+            Assert.True((await ping.WaitAsync(timeout)).GetBoolean())
+        } finally {
+            let _ = releaseSubscriber.TrySetResult(true)
+            let _ = late.TrySetResult(JsonElement.Parse("null"))
+            await sdk.ForceStopAsync()
+        }
+    }
+
+    @Fact
+    public async func RawResumeAndDeleteShareManagedCreationOrdering() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        try {
+            let create = sdk.CreateSessionAsync(Config("one"))
+            await HandshakeAsync(peer)
+            let creation = await ReadAsync(peer, "session.create")
+            let parameters = JsonElement.Parse("{\"sessionId\":\"one\"}")
+            let resume = sdk.CallAsync("session.resume", parameters)
+            let delete = sdk.CallAsync("session.delete", parameters)
+            let independent = sdk.CallAsync("session.delete", JsonElement.Parse("{\"sessionId\":\"two\"}"))
+            let other = await ReadAsync(peer, "session.delete")
+            Assert.Equal("two", other.GetProperty("params").GetProperty("sessionId").GetString())
+            await ReplyAsync(peer, other, "{\"success\":true}")
+            let _ = await independent.WaitAsync(timeout)
+
+            await ReplyAsync(peer, creation, "{\"sessionId\":\"one\"}")
+            let resuming = await ReadAsync(peer, "session.resume")
+            await ReplyAsync(peer, resuming, "{\"sessionId\":\"one\"}")
+            let deleting = await ReadAsync(peer, "session.delete")
+            Assert.Equal("one", deleting.GetProperty("params").GetProperty("sessionId").GetString())
+            await ReplyAsync(peer, deleting, "{\"success\":true}")
+            await Task.WhenAll(create, resume, delete).WaitAsync(timeout)
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func GracefulStopInterruptsQueuedLifecycleCallWithoutSendingIt() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        try {
+            let start = sdk.StartAsync()
+            await HandshakeAsync(peer)
+            await start.WaitAsync(timeout)
+
+            let parameters = JsonElement.Parse("{\"sessionId\":\"one\"}")
+            let resume = sdk.CallAsync("session.resume", parameters)
+            let admitted = await ReadAsync(peer, "session.resume")
+            let delete = sdk.CallAsync("session.delete", parameters)
+            let stop = sdk.StopAsync()
+            let shutdown = await ReadAsync(peer, "runtime.shutdown")
+
+            await ReplyAsync(peer, admitted, "{\"sessionId\":\"one\"}")
+            let _ = await resume.WaitAsync(timeout)
+            let interrupted = await Assert.ThrowsAsync[GalaxyStartupException](() -> delete.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_009), interrupted.Message)
+            await ReplyAsync(peer, shutdown, "{}")
+            Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(timeout))
+            peer.Exit(0)
+            Assert.Empty(await stop.WaitAsync(timeout))
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func GracefulStopRejectsLifecycleRequestQueuedBehindBlockedWriter() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(Options(data), TimeProvider.System, spawn: () -> peer)
+        try {
+            let start = sdk.StartAsync()
+            await HandshakeAsync(peer)
+            await start.WaitAsync(timeout)
+
+            // Leave the ping unread so its frame exceeds the pipe's backpressure limit.
+            let message = String('x', 256 * 1024)
+            let ping = sdk.CallAsync("ping", JsonElement.Parse("{\"message\":\"$message\"}"))
+            let delete = sdk.CallAsync("session.delete", JsonElement.Parse("{\"sessionId\":\"one\"}"))
+            let stop = sdk.StopAsync()
+
+            await ReplyAsync(peer, await ReadAsync(peer, "ping"), "true")
+            let shutdown = await ReadAsync(peer, "runtime.shutdown")
+            Assert.True((await ping.WaitAsync(timeout)).GetBoolean())
+            let interrupted = await Assert.ThrowsAsync[GalaxyStartupException](() -> delete.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_009), interrupted.Message)
+            await ReplyAsync(peer, shutdown, "{}")
+            Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(timeout))
+            peer.Exit(0)
+            Assert.Empty(await stop.WaitAsync(timeout))
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func TimedOutLifecycleCallCancelsButKeepsSessionSlotUntilReply() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = ManualTimeProvider()
+        let sdk = GalaxyClient(Options(data), clock, spawn: () -> peer)
+        try {
+            let start = sdk.StartAsync()
+            await HandshakeAsync(peer)
+            await start.WaitAsync(timeout)
+
+            let parameters = JsonElement.Parse("{\"sessionId\":\"one\"}")
+            let resume = sdk.CallAsync("session.resume", parameters)
+            let admitted = await ReadAsync(peer, "session.resume")
+            clock.Advance(TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds))
+
+            let expired = await Assert.ThrowsAsync[TimeoutException](() -> resume.WaitAsync(timeout))
+            Assert.Equal(RpcErrors.SendAndWaitTimeout().Message, expired.Message)
+            let delete = sdk.CallAsync("session.delete", parameters)
+            let cancel = await ReadAsync(peer, "$/cancelRequest")
+            Assert.Equal(admitted.GetProperty("id").GetInt64(), cancel.GetProperty("params").GetProperty("id").GetInt64())
+
+            let independent = sdk.CallAsync("session.delete", JsonElement.Parse("{\"sessionId\":\"two\"}"))
+            let other = await ReadAsync(peer, "session.delete")
+            Assert.Equal("two", other.GetProperty("params").GetProperty("sessionId").GetString())
+            await ReplyAsync(peer, other, "{}")
+            let _ = await independent.WaitAsync(timeout)
+
+            await peer.ErrorAsync(admitted.GetProperty("id").GetInt32(), -32800, "{}")
+            let next = await ReadAsync(peer, "session.delete")
+            Assert.Equal("one", next.GetProperty("params").GetProperty("sessionId").GetString())
+            await ReplyAsync(peer, next, "{\"success\":true}")
+            Assert.True((await delete.WaitAsync(timeout)).GetProperty("success").GetBoolean())
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    private func InputCallbackAsync(peer LifecyclePeer, id string, session string) Task ->
+        peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"userInput.request\"," +
+            "\"params\":{\"sessionId\":\"$session\",\"question\":\"Continue?\",\"requestId\":\"$id\"}}")
+
+    private async func CallbackErrorAsync(peer LifecyclePeer, id string, code int32) Task[string] {
+        let reply = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+        Assert.Equal(id, reply.GetProperty("id").GetString())
+        let error = reply.GetProperty("error")
+        Assert.Equal(code, error.GetProperty("code").GetInt32())
+        return error.GetProperty("message").GetString()!!
     }
 
     private func Options(data SdkPrivateDirectory) GalaxyClientOptions ->

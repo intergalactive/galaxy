@@ -15,8 +15,10 @@ import System.Numerics
 import System.Security.Cryptography
 import System.Text.Json
 
-internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement,
-                                          Variables JsonElement)
+internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
+                                          Variables JsonElement, Blocks SegmentedSystemContent? = nil) {
+    internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
+}
 
 internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil)
 
@@ -33,6 +35,15 @@ internal sealed class PromptPublication(cache PreparedPromptCache, capture Promp
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         for field in data.EnumerateObject() { fields[field.Name] = field.Value }
         fields["content"] = EventEmissionFields.StringValue(prompt.SystemMessage)
+        if let blocks = prompt.Blocks {
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartArray()
+            for block in blocks.Blocks { block.Raw.WriteTo(writer) }
+            writer.WriteEndArray()
+            writer.Flush()
+            fields["contentBlocks"] = JsonElement.Parse(buffer.WrittenSpan)
+        }
         // Only this typed publisher may exempt the fixed, runtime-authored role from redaction.
         fields["role"] = EventEmissionFields.StringValue("system")
         return EventEmissionFields.Payload(fields)
@@ -53,8 +64,18 @@ internal sealed class PreparedPromptCache {
             let assembler = SafeAssembler(inputs.GetProperty("assembler"), redaction)
             let prompt = SystemPromptAssembler.Assemble(SystemPromptInput.Parse(assembler))
             let safe = redaction?.RedactText(prompt.SystemMessage, true) ?? prompt.SystemMessage
-            let next = PreparedPromptContext(fingerprint, safe, JsonElement.Parse("[]"),
-                inputs.GetProperty("variables").Clone())
+            // Only the assembled limitations section can set the boundary, not appended host text.
+            var blocks = if prompt.Segments.Any(segment -> segment.Segment == "environment_limitations") {
+                SystemPromptLayout.TwoBlocks(safe)
+            } else { nil }
+            var content = safe
+            if blocks != nil {
+                let flattened = blocks.Flatten()
+                content = redaction?.RedactText(flattened, true) ?? flattened
+                if content != flattened { blocks = nil }
+            }
+            let next = PreparedPromptContext(fingerprint, content, nil,
+                inputs.GetProperty("variables").Clone(), blocks)
             prepared = next
             return next
         }

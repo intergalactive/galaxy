@@ -30,21 +30,17 @@ internal class SdkInboundCall {
         this.report = report
     }
 
-    internal func Start(dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?, parameters JsonElement?,
+    internal func Start(resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?]?, parameters JsonElement?,
                         tryClaimStart Func[SdkInboundCall, bool], schedule Action[Func[Task]]?, timing SdkDispatchTiming?) {
-        let scopedDispatch = WithContext(dispatch)
-        if let scheduler = schedule { scheduler.Invoke(() -> InvokeAsync(scopedDispatch, parameters, tryClaimStart, timing)) }
-        else { worker = Task.Run(() -> InvokeAsync(scopedDispatch, parameters, tryClaimStart, timing)) }
+        if let scheduler = schedule { scheduler.Invoke(() -> InvokeAsync(resolve, parameters, tryClaimStart, timing)) }
+        else { worker = Task.Run(() -> InvokeAsync(resolve, parameters, tryClaimStart, timing)) }
     }
 
-    private func WithContext(dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?)
-                             Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? {
-        guard let context = Context else { return dispatch }
-        if dispatch == nil { return nil }
-        return (method, parameters, token) -> {
-            using let callbackScope = context.Enter()
-            return dispatch.Invoke(method, parameters, token)
-        }
+    private func InvokeApplication(handler Func[CancellationToken, Task[JsonElement]],
+                                   tryClaimStart Func[SdkInboundCall, bool]) Task[JsonElement]? {
+        using let callbackScope = Context?.Enter()
+        if !tryClaimStart.Invoke(this) { return nil }
+        return handler.Invoke(source.Token)
     }
 
     internal func Abandon() {
@@ -69,16 +65,17 @@ internal class SdkInboundCall {
     }
 
     private async func InvokeAsync(
-        dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?, parameters JsonElement?,
+        resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?]?, parameters JsonElement?,
         tryClaimStart Func[SdkInboundCall, bool], timing SdkDispatchTiming?
     ) Task {
         var observingLateHandler = false
         var startedAt int64? = nil
         try {
-            if !tryClaimStart.Invoke(this) { return }
+            if abandoned.Task.IsCompleted { return }
             if timing != nil { startedAt = SdkDispatchTiming.Start() }
-            application = dispatch?.Invoke(Method, parameters, source.Token)
-            if let handled = application {
+            if let handler = resolve?.Invoke(Method, parameters) {
+                application = InvokeApplication(handler, tryClaimStart)
+                guard let handled = application else { return }
                 if !await HandlerWonAsync(handled, abandoned.Task).ConfigureAwait(false) {
                     observingLateHandler = true
                     handled.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
@@ -93,6 +90,8 @@ internal class SdkInboundCall {
                 Publish(SdkCallbackReply(Id, nil, SdkCallbackError(-32601,
                     InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", Method)}))))
             }
+        } catch (error SdkCallbackRoutingError) {
+            Publish(SdkCallbackReply(Id, nil, SdkCallbackError(-32603, error.Message)))
         } catch (Exception) {
             // Self-cancellation is a handler failure; only the connection can abandon the call.
             Publish(SdkCallbackReply.Failure(Id, Method))

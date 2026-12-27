@@ -74,7 +74,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             }
             observe?.Invoke(ModelRequestStep.PrepareHistory)
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
-                context.PreparedPrompt?.SystemMessage)
+                context.PreparedPrompt)
             let attempt = turn.PrepareAttempt(canonicalRequest, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
                 logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil,
                 turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),

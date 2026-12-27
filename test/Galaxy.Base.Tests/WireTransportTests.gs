@@ -272,6 +272,14 @@ public class WireTransportTests {
     }
 
     @Theory
+    @InlineData(0.0, 4800)
+    @InlineData(1.0, 7200)
+    public func ApiFallbackJitterUsesBothEndpoints(sample float64, expectedMilliseconds int32) {
+        let delay = RetryDelay.ApiBackoff(nil, nil, 6.0, ManualTimeProvider(), TimeSpan.FromSeconds(180), sample)
+        Assert.Equal(int64(expectedMilliseconds), delay.Value.Ticks / TimeSpan.TicksPerMillisecond)
+    }
+
+    @Theory
     @InlineData(0, 0.0, 800)
     @InlineData(0, 1.0, 1200)
     @InlineData(2, 0.5, 4000)

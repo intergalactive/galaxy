@@ -101,11 +101,15 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         PrepareHistory(request, conversation, nil)
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
-                                 reasoning ProviderReasoningOptions?, prompt PreparedPromptContext? = nil) JsonElement {
+                                 reasoning ProviderReasoningOptions?, prompt PreparedPromptContext? = nil,
+                                 omitHistoricalBinaries bool = false, onBinaryRemoval Action[int32]? = nil) JsonElement {
         let validation = if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.PrepareHistoryValidation(request, WireOptions(reasoning, true, true, nil))
         } else { nil }
-        let options = if validation == nil { HistoryOptions } else { HistoryOptions with { ValidateToolHistory = validation } }
+        let options = if validation == nil && !omitHistoricalBinaries { HistoryOptions } else {
+            HistoryOptions with { ValidateToolHistory = validation, OmitHistoricalBinaries = omitHistoricalBinaries,
+                OnBinaryRemoval = onBinaryRemoval }
+        }
         return HistoryPreparation.PrepareRequest(request, conversation, options, prompt?.ModelContent,
             SystemMessages, prompt?.Tools ?? default(JsonElement))
     }

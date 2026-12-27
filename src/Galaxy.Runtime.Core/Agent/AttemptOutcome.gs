@@ -38,7 +38,7 @@ internal sealed class AttemptOutcome {
                             processorRetryReason string?, credentialRefreshed bool, requestChangedByProcessor bool,
                             binariesRemoved bool, lastRequestId string?, message string, wire WireError? = nil,
                             rejectedInlineIndices ([]int32)? = nil, providerFailure ProviderFailure? = nil,
-                            responseStatus int32? = nil) : AttemptOutcome(resultClass) {
+                            responseStatus int32? = nil, recognizedUploadTimeout bool = false) : AttemptOutcome(resultClass) {
         internal let Payload JsonElement = payload
         internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
         internal let ProcessorRetryReason string? = processorRetryReason
@@ -51,6 +51,7 @@ internal sealed class AttemptOutcome {
         internal let RejectedInlineIndices ([]int32)? = rejectedInlineIndices
         internal let ProviderFailure ProviderFailure? = providerFailure
         internal let ResponseStatus int32? = responseStatus
+        internal func ExemptsFinalRetryShrink(status int32?) bool -> status == 429 || recognizedUploadTimeout || BinariesRemoved
     }
 
     internal class NonApiRetry(resultClass string?, delaySeconds float64, reason string, lastErrorMessage string)
@@ -74,7 +75,9 @@ internal sealed class FailedRun {
 
     private init(lastAttempt AttemptOutcome) { LastAttempt = lastAttempt }
 
-    internal class AbortedRun(abort AttemptOutcome.UserAbort) : FailedRun(abort) {}
+    internal class AbortedRun(abort AttemptOutcome.UserAbort, totalWait TimeSpan = default(TimeSpan)) : FailedRun(abort) {
+        internal let TotalWait TimeSpan = totalWait
+    }
     internal class RawApiFailure(error AttemptOutcome.ApiError) : FailedRun(error) {}
     internal class InternalRunError(error AttemptOutcome.NonRetryableError) : FailedRun(error) {}
 

@@ -24,6 +24,7 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        Origin ModelCallOrigin? = nil, UserInitiated bool = true,
                                        UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil,
                                        StreamProgress RunStreamProgress? = nil, Streaming AttemptStreaming? = nil,
+                                       OmitHistoricalBinaries bool = false, ReportHistoricalBinaryRemoval bool = false,
                                        ReplayEnvironment ModelReplayEnvironment? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
@@ -89,8 +90,19 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             }
             PreRequestPipeline.Run(hooks?.ObserveStage)
             observe?.Invoke(ModelRequestStep.PrepareHistory)
+            var removed = 0
+            let reportRemoval Action[int32]? = if context.ReportHistoricalBinaryRemoval { count -> { removed = count } } else { nil }
             let canonicalRequest = turn.PrepareHistory(request(context), context.Conversation, context.Reasoning,
-                context.PreparedPrompt)
+                context.PreparedPrompt, context.OmitHistoricalBinaries, reportRemoval)
+            if removed != 0 && context.UsageWriter is SessionEventCore.RunWriter writer {
+                httpToken.ThrowIfCancellationRequested()
+                let data = Dictionary[string, JsonElement](StringComparer.Ordinal)
+                data.Add("turnId", EventEmissionFields.StringValue(context.TurnId))
+                data.Add("count", JsonElement.Parse(removed.ToString(CultureInfo.InvariantCulture)))
+                let publication = writer.EmitAsync(EventEmission("session.binary_removed",
+                    EventEmissionFields.Payload(data), true, context.Origin?.AgentId))
+                await publication.ConfigureAwait(false)
+            }
             let attempt = turn.PrepareAttempt(canonicalRequest, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
                 logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
                 turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
@@ -305,7 +317,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         let requestId = SafeRequestId(error.RequestId ?? attempt.Metadata.RequestId)
         return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload, nil, nil, false, false, false,
             if requestId == nil { nil } else { sanitize(requestId) }, failure.Message, wire: error, rejectedInlineIndices: placement,
-            providerFailure: failure, responseStatus: response.Status),
+            providerFailure: failure, responseStatus: response.Status,
+            recognizedUploadTimeout: turn.Kind == ProviderKind.GitHubCopilot && response.Status == 408 &&
+                (error.Code == "user_request_timeout" || error.DetailsCode == "user_request_timeout")),
             context.Continuation)
     }
 

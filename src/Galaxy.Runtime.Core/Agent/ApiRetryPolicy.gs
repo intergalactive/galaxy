@@ -4,14 +4,19 @@ import Galaxy.Base.Network
 import Galaxy.Runtime.Core.Events
 import System
 
-internal data struct TurnRetryPlan(Delay TimeSpan, Reason string)
+internal data struct TurnRetryPlan(Delay TimeSpan, Reason string, ShrinkHistoricalBinaries bool = false)
 
 internal shared class ApiRetryPolicy {
     internal func Plan(config TurnLoopConfig, budget TurnRetryBudget, api AttemptOutcome.ApiError, clock TimeProvider) TurnRetryPlan? {
         // A status carried in an otherwise successful response stream informs classification, not HTTP retry scheduling.
-        let status = api.ResponseStatus ?? api.Wire?.Status ?? ProjectionField.Int(api.Payload, "status")
-        if status == 402 || (api.ProviderFailure?.NeverRetry == true &&
-            (api.ResultClass != "bad_request" || api.RejectedInlineIndices == nil)) { return nil }
+        let responseStatus = api.ResponseStatus ?? api.Wire?.Status ?? ProjectionField.Int(api.Payload, "status")
+        let status = if responseStatus >= 100 && !(responseStatus >= 200 && responseStatus < 300) { responseStatus } else { nil }
+        let error = ProjectionField.Member(api.Payload, "error")
+        let code = api.ProviderFailure?.Code ?? api.Wire?.Code ?? api.Wire?.DetailsCode ?? api.Wire?.Type ??
+            ProjectionField.Text(api.Payload, "code") ?? ProjectionField.Text(error, "code") ?? ProjectionField.Text(error, "type")
+        if status == 402 || code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") ||
+            (status == nil && code is ("cyber_policy" or "content_policy_violation" or "invalid_prompt" or "content_filter")) ||
+            (api.ProviderFailure?.NeverRetry == true && api.ProviderFailure.Class != "bad_request") { return nil }
         let headers = if let raw = api.Wire?.Headers { ResponseMetadata(raw) } else { nil }
         let retryAfter = headers?.Get("retry-after")
         let retryAfterMs = headers?.Get("retry-after-ms")
@@ -39,7 +44,10 @@ internal shared class ApiRetryPolicy {
             } else { 0.5 * Math.Pow(2, budget.Retries) }
             let delay = RetryDelay.ApiBackoff(retryAfterMs, retryAfter, fallback, clock,
                 TimeSpan.FromSeconds(policy.MaxRetryAfterSeconds), Random.Shared.NextDouble())
-            return if delay != nil { TurnRetryPlan(delay.Value, reason) } else { nil }
+            return if delay != nil {
+                TurnRetryPlan(delay.Value, reason, config.MaxRetries > 0U && budget.Retries == config.MaxRetries - 1U &&
+                    !api.ExemptsFinalRetryShrink(status))
+            } else { nil }
         }
         return if status == 401 && budget.Retries < Math.Min(config.MaxRetries, 2U) &&
             policy.MaxRetryAfterSeconds >= 1.0 { TurnRetryPlan(TimeSpan.FromSeconds(1), reason) } else { nil }

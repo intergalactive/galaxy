@@ -35,10 +35,11 @@ separate responsibility for wire diagnostics and output-limit truncation
   keep their original input and a string-schema patch override gets bare text.
 - Keep provider output-limit handling ahead of offered schema checks. Reuse
   the parsed object for the schema check, preserving genuine wire diagnostics.
-  If the projected schema rejects the object as sent, also check the shared
-  normalized form. Projected wire schemas do not identify their source, so
-  keep field coercions out of the admitted payload; the invoker applies
-  them only after selecting a built-in route.
+  Only if the prepared prompt identifies the offered tool as a built-in may
+  the provider try the shared normalized form. An unresolved flattened range
+  for built-in `view` goes through to its field validator. For external
+  tools and tools of unknown origin, the provider checks the object it
+  hands off without built-in field coercions.
 
 ## Open wording and ordering
 
@@ -55,3 +56,6 @@ exponent notation when expansion would append more than 1,024 zeroes, using
 the same bound as provider JSON. The spec does not define a bound for numeric
 IDs. Shape checks here do not replace
 backend-specific constraints, runtime admission, or mode exceptions.
+Workflow concurrency values within the declared integer type can exceed the
+effective 4,096 cap; the workflow engine owns clamping. A schedule `wakeup`
+without a delay ends the self-paced loop. Require a reason only when rearming.

@@ -28,7 +28,8 @@ internal class ToolArguments {
         internal func AnthropicInputFailure(raw string, error string = "Expected a JSON object") string ->
             InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
 
-        internal func CheckOffered(checked CheckedToolCall, offeredTools JsonElement) CheckedToolCall {
+        internal func CheckOffered(checked CheckedToolCall, offeredTools JsonElement,
+                                   builtinToolNames IReadOnlySet[string]?) CheckedToolCall {
             if checked.Failure != nil || checked.Call.Input is not FunctionInput input ||
                 checked.Arguments.ValueKind != JsonValueKind.Object ||
                 offeredTools.ValueKind != JsonValueKind.Array { return checked }
@@ -42,10 +43,14 @@ internal class ToolArguments {
                     let options = EvaluationOptions{OutputFormat: OutputFormat.List}
                     let result = schema.Evaluate(checked.Arguments, options)
                     if result.IsValid { return checked }
-                    // Projected wire schemas do not identify their source. Try the runtime
-                    // leniencies without changing the admitted payload for external handlers.
-                    let normalized = ToolArgumentJson.Normalize(input.Name, checked.Arguments)
-                    if !normalized.Equals(checked.Arguments) && schema.Evaluate(normalized, options).IsValid { return checked }
+                    if builtinToolNames?.Contains(input.Name) == true {
+                        let normalized = ToolArgumentJson.Normalize(input.Name, checked.Arguments)
+                        if !normalized.Equals(checked.Arguments) && schema.Evaluate(normalized, options).IsValid {
+                            return checked
+                        }
+                        // An unresolved flattened range belongs to the built-in's field validator.
+                        if input.Name == "view" && ToolArgumentJson.HasFlattenedViewRange(normalized) { return checked }
+                    }
                     if let findings = result.Details {
                         for finding in findings {
                             if finding.IsValid || finding.Errors == nil { continue }

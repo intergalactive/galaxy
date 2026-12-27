@@ -17,14 +17,18 @@ import Xunit
 
 public class PreparedPromptContextTests {
     @Fact
-    public func CacheHitDoesNotBuildTheToolSurfaceAgain() {
+    public func CacheHitRetainsBuiltinProvenanceFromTheComposedSurface() {
         let cache = PreparedPromptCache()
         let document = JsonElement.Parse(
             "{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"},\"variables\":{}}")
+        let tools = ImmutableArray.Create(
+            SessionTool("bash", SessionToolSource.Builtin, JsonElement.Parse("{\"name\":\"bash\"}")),
+            SessionTool("view", SessionToolSource.Custom, JsonElement.Parse("{\"name\":\"view\"}"), OverridesBuiltin: true))
         let first = cache.Prepare(PromptCapture(document, BuildTools: () ->
-            SessionToolSurface(ImmutableArray[SessionTool].Empty, ImmutableArray[string].Empty)))
+            SessionToolSurface(tools, ImmutableArray[string].Empty)))
         let second = cache.Prepare(PromptCapture(document, BuildTools: () -> throw InvalidOperationException("Cache miss")))
         Assert.Same(first, second)
+        Assert.Equal("bash", Assert.Single(second.BuiltinToolNames!!))
     }
 
     @Theory

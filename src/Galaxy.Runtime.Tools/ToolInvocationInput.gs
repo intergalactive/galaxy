@@ -4,6 +4,7 @@ import Galaxy.Base.Strings
 import Galaxy.Shared
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.Text.Json
 
 internal shared class ToolInvocationInput {
@@ -78,9 +79,7 @@ internal shared class ToolInvocationInput {
             case "search_code_subagent": Check(args, "query", "string", true) ?? Check(args, "details", "string") ??
                 Check(args, "thoroughness", "string")
             case "execution_subagent": Check(args, "query", "string", true) ?? Check(args, "description", "string", true)
-            case "manage_schedule": Check(args, "action", "string", true) ?? Check(args, "interval", "string") ??
-                Check(args, "cron", "string") ?? Check(args, "prompt", "string") ?? Check(args, "id", "integer") ??
-                Check(args, "delaySeconds", "number") ?? Check(args, "reason", "string")
+            case "manage_schedule": ValidateSchedule(args)
             case "list_canvas_capabilities": Check(args, "canvasId", "string", true) ?? Check(args, "extensionId", "string")
             case "open_canvas": Check(args, "canvasId", "string", true) ?? Check(args, "instanceId", "string", true) ??
                 Check(args, "extensionId", "string") ?? CheckNullableObject(args, "input")
@@ -165,8 +164,42 @@ internal shared class ToolInvocationInput {
             CheckNullableObject(args, "args") ?? Check(args, "limits", "object") { return error }
         if Has(args, "resumeFromRunId") && Has(args, "args") { return "\"args\": Not allowed when resuming" }
         let limits = Field(args, "limits")
-        return Check(limits, "maxConcurrentSubagents", "integer") ?? Check(limits, "maxTotalSubagents", "number") ??
-            Check(limits, "timeoutSeconds", "number")
+        if let error = CheckCountLimit(limits, "maxConcurrentSubagents", 2147483647L, "2147483647") ??
+            CheckCountLimit(limits, "maxTotalSubagents", 4294967295L, "4294967295") { return error }
+        let timeout = Field(limits, "timeoutSeconds")
+        let path = "limits.timeoutSeconds"
+        if let error = Match(timeout, path, "number", false) { return error }
+        if timeout.ValueKind != JsonValueKind.Undefined &&
+            (!timeout.TryGetDouble(out let seconds) || !(seconds > 0 && seconds <= 2147483.647)) {
+            return "\"$path\": Expected a number greater than 0 and at most 2147483.647"
+        }
+        return nil
+    }
+
+    private func CheckCountLimit(limits JsonElement, field string, maximum int64, bound string) string? {
+        let value = Field(limits, field)
+        if value.ValueKind == JsonValueKind.Undefined { return nil }
+        let path = "limits.$field"
+        if value.ValueKind != JsonValueKind.Number { return Expected(path, "integer", Kind(value)) }
+        let normalized = JsonWholeNumbers.Normalize(value.GetRawText())
+        if !int64.TryParse(normalized, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let count) ||
+            count < 1L || count > maximum { return "\"$path\": Expected an integer from 1 to $bound" }
+        return nil
+    }
+
+    private func ValidateSchedule(args JsonElement) string? {
+        if let error = Check(args, "action", "string", true) ?? Check(args, "interval", "string") ??
+            Check(args, "cron", "string") ?? Check(args, "prompt", "string") ?? Check(args, "id", "integer") ??
+            Check(args, "delaySeconds", "number") ?? Check(args, "reason", "string") { return error }
+        return switch Text(args, "action") {
+            case "list": nil
+            case "create": Check(args, "prompt", "string", true) ??
+                ExactlyOne(args, []string{"interval", "cron"}, "interval")
+            case "stop": Check(args, "id", "integer", true)
+            case "wakeup": Check(args, "id", "integer", true) ??
+                Check(args, "reason", "string", Has(args, "delaySeconds"))
+            default: "\"action\": Expected list, create, stop, or wakeup"
+        }
     }
 
     private func ExactlyOne(args JsonElement, keys []string, path string) string? {

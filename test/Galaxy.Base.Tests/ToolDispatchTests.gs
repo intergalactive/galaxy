@@ -147,6 +147,16 @@ public class ToolDispatchTests {
     @InlineData("run_dynamic_workflow", "{}", "name")
     @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"resumeFromRunId\":\"y\"}", "name")
     @InlineData("run_dynamic_workflow", "{\"resumeFromRunId\":\"x\",\"args\":{}}", "args")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"limits\":{\"maxTotalSubagents\":1.5}}", "limits.maxTotalSubagents")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"limits\":{\"maxTotalSubagents\":4294967296}}", "limits.maxTotalSubagents")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"limits\":{\"maxConcurrentSubagents\":0}}", "limits.maxConcurrentSubagents")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"limits\":{\"timeoutSeconds\":-1}}", "limits.timeoutSeconds")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"limits\":{\"timeoutSeconds\":2147483.648}}", "limits.timeoutSeconds")
+    @InlineData("manage_schedule", "{\"action\":\"stop\"}", "id")
+    @InlineData("manage_schedule", "{\"action\":\"create\"}", "prompt")
+    @InlineData("manage_schedule", "{\"action\":\"create\",\"prompt\":\"hello\"}", "interval")
+    @InlineData("manage_schedule", "{\"action\":\"create\",\"prompt\":\"hello\",\"interval\":\"5m\",\"cron\":\"0 9 * * *\"}", "interval")
+    @InlineData("manage_schedule", "{\"action\":\"wakeup\",\"id\":1,\"delaySeconds\":60}", "reason")
     public async func RejectsInvalidNativeAlternativesBeforePermission(name string, raw string, path string) Task {
         let backend = DispatchFixture()
         let result = await SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(Call(name, raw), Offered(name),
@@ -160,6 +170,10 @@ public class ToolDispatchTests {
     @InlineData("write_agent", "{\"message\":\"hello\",\"agent_ids\":[\"x\",\"y\"]}")
     @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"args\":null}")
     @InlineData("run_dynamic_workflow", "{\"resumeFromRunId\":\"x\"}")
+    @InlineData("run_dynamic_workflow", "{\"name\":\"x\",\"limits\":{\"maxConcurrentSubagents\":4097,\"maxTotalSubagents\":4294967295.0,\"timeoutSeconds\":2147483.647}}")
+    @InlineData("manage_schedule", "{\"action\":\"create\",\"prompt\":\"hello\",\"cron\":\"0 9 * * *\"}")
+    @InlineData("manage_schedule", "{\"action\":\"stop\",\"id\":1}")
+    @InlineData("manage_schedule", "{\"action\":\"wakeup\",\"id\":1}")
     public async func AcceptsSupportedNativeAlternatives(name string, raw string) Task {
         let backend = DispatchFixture()
         let pending = SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(Call(name, raw), Offered(name),

@@ -72,6 +72,13 @@ internal shared class ToolArgumentJson {
         return JsonElement.Parse(buffer.WrittenSpan, options)
     }
 
+    internal func HasFlattenedViewRange(args JsonElement) bool {
+        for member in args.EnumerateObject() {
+            if member.Name.StartsWith("view_range[", StringComparison.Ordinal) { return true }
+        }
+        return false
+    }
+
     private func Field(args JsonElement, name string) JsonElement ->
         if args.TryGetProperty(name, out let value) { value } else { default(JsonElement) }
 

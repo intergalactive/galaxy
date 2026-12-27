@@ -305,11 +305,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     if !cancellation.MainToken.IsCancellationRequested {
                         budget = next.Value
                         if let indices = api?.RejectedInlineIndices { current = current with { HoistedInlineIndices = indices } }
-                        let reporting = EmitRetryAsync(work, current, writer, plan.Reason)
+                        let reporting = EmitRetryAsync(work, current, writer, plan.Reason, api?.SizeRecovery?.Notice)
                         await reporting.ConfigureAwait(false)
                         current = current with { UserInitiated = current.UserInitiated && !attempt.OutputObserved,
                             OmitHistoricalBinaries = current.OmitHistoricalBinaries || plan.ShrinkHistoricalBinaries,
-                            ReportHistoricalBinaryRemoval = plan.ShrinkHistoricalBinaries }
+                            ReportHistoricalBinaryRemoval = plan.ShrinkHistoricalBinaries,
+                            SizeRecovery = api?.SizeRecovery?.State ?? current.SizeRecovery,
+                            ReportSizeBinaryRemoval = api?.SizeRecovery?.RemovedBinaries ?? 0 }
                         continue
                     }
                 }
@@ -375,15 +377,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func EmitRetryAsync(work TurnRunWork, context TurnAttemptContext, writer SessionEventCore.RunWriter,
-                                     reason string) Task {
+                                     reason string, recoveryNotice string?) Task {
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         fields.Add("turnId", EventEmissionFields.StringValue(context.TurnId))
         fields.Add("reason", EventEmissionFields.StringValue(reason))
         if let model = context.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
         let emission = writer.EmitAsync(EventEmission("assistant.turn_retry", EventEmissionFields.Payload(fields), true, work.AgentId))
         await emission.ConfigureAwait(false)
-        if work.AgentId == nil && reason is ("api_error" or "transient_auth_error" or "streaming_error") {
-            let message = InterfaceStrings.Format(if reason == "streaming_error" { StringKeys.S05_008 } else { StringKeys.S05_009 })
+        if work.AgentId == nil && (recoveryNotice != nil || reason is ("api_error" or "transient_auth_error" or "streaming_error")) {
+            let message = recoveryNotice ??
+                InterfaceStrings.Format(if reason == "streaming_error" { StringKeys.S05_008 } else { StringKeys.S05_009 })
             let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.ModelRetry), message)
             let reporting = writer.EmitAsync(EventEmission(notice.EventType, notice.BuildRawData(), true))
             await reporting.ConfigureAwait(false)
@@ -509,6 +512,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {
         if outcome.ResultClass == "offline" { return nil }
+        if (outcome as AttemptOutcome.ApiError)?.SizeRecovery?.Notice != nil { return nil }
         if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched { return nil }
         let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")

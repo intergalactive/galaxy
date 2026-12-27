@@ -3,14 +3,14 @@
 `galaxy-bench` measures both the real runtime through the .NET stdio SDK and
 the JIT echo fixture. Pull requests that already run the
 [product matrix](../.github/workflows/ci.yml) publish advisory
-`startup-probe-<rid>` startup, diff and request-build reports from its existing Release outputs. There is no
+`startup-probe-<rid>` startup, diff, request-build and size-recovery reports from its existing Release outputs. There is no
 separate PR benchmark matrix. Probes run after required uploads, have a
 90-second process deadline, and skip when the product job is near its deadline.
 Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
 reports and validated `startup-baseline/<rid>.json` snapshots for all seven
 native [targets](../ci/runners.md).
 The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
-pinned Linux and Windows x64 hosts and enforces startup, diff and request-build tolerances
+pinned Linux and Windows x64 hosts and enforces startup, diff, request-build and size-recovery tolerances
 when a matching baseline exists. Hosted Apple Silicon results are advisory.
 
 ## Run and compare
@@ -22,12 +22,12 @@ dotnet build Galaxy.slnx -c Release
 bench=bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll
 runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime # add .exe on Windows
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
-  run bench/echo.json report.json --runtime "$runtime" --diff true --request-build true --n 30 --commit "$(git rev-parse HEAD)"
+  run bench/echo.json report.json --runtime "$runtime" --diff true --request-build true --size-recovery true --n 30 --commit "$(git rev-parse HEAD)"
 dotnet "$bench" compare-startup report.json bench/baselines bench/tolerances.json --mode report
 
 # Lightweight PR-style measurement (no echo fixture)
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
-  startup "$runtime" startup.json --diff true --request-build true --n 3 --commit "$(git rev-parse HEAD)"
+  startup "$runtime" startup.json --diff true --request-build true --size-recovery true --n 3 --commit "$(git rev-parse HEAD)"
 
 # Standalone fixture comparison (unchanged, never gates)
 dotnet "$bench" run bench/echo.json baseline.json --commit "$(git rev-parse HEAD)"
@@ -143,6 +143,15 @@ tools, options, headers, conversion and serialization, without sending the
 request. `request_build.allocated_bytes` measures managed allocation on the
 same thread. `request_build.cold_start` includes fresh process launch,
 fixture setup, the first build and exit. PR reports include all three.
+
+The `--size-recovery true` flag builds an oversized Messages request, finds
+a fitting copy by omitting historical images, then rebuilds it for retry
+without sending it. The fixture uses a 192 KiB cap to keep sampling cheap;
+it measures the actual serialized bodies. `oversized_request_recovery` is
+elapsed time, `.allocated_bytes` counts same-thread managed allocations, and
+`.cold_start` measures fresh process launch through first recovery and exit.
+PR reports include all three. The pinned workflow records all three in its
+baseline artifact and enforces them against a reviewed pinned baseline.
 
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 

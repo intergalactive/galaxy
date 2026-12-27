@@ -2478,6 +2478,155 @@ public class ProviderDispatchTests {
         "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
 
     @Fact
+    public func SizeLimitFollowsProviderAndWireWithoutGuessingForCustomHosts() {
+        let direct = Uri("https://api.anthropic.com/v1/messages")
+        let proxy = Uri("https://proxy.invalid/v1/messages")
+        Assert.Equal(128_000_000, ProviderSizeLimits.PreSendBytes(ProviderKind.Anthropic, ClientKind.Anthropic, direct))
+        Assert.Equal(20_000_000, ProviderSizeLimits.PreSendBytes(ProviderKind.AnthropicBedrock, ClientKind.Anthropic, proxy))
+        Assert.Equal(5_242_880, ProviderSizeLimits.PreSendBytes(ProviderKind.GitHubCopilot, ClientKind.Chat, proxy))
+        Assert.Null(ProviderSizeLimits.PreSendBytes(ProviderKind.OpenRouter, ClientKind.Anthropic, proxy))
+        Assert.Null(ProviderSizeLimits.PreSendBytes(ProviderKind.Anthropic, ClientKind.Anthropic, proxy))
+    }
+
+    @Fact
+    public async func SizeGuardRetriesAfterOneSecondWithExactImageNotice() Task {
+        let clock = PlacementRetryClock()
+        let body = SizeRecoveryInput("QUJDREVGRw==", nil, "Q1VSUg==")
+        let fixture = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        let handler = CaptureHandler(responseContent: () -> StreamContent(MemoryStream(fixture)))
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let hooks = ModelRequestHooks(ResizeImage: (image ImagePart) -> {
+            if image.Url.EndsWith("QUJDREVGRw==", StringComparison.Ordinal) { ImagePart("data:image/png;base64,QQ==", nil) }
+            else { nil }
+        }, MeasureRequestBytes: (attempt ProviderAttempt) -> attempt.CanonicalBody.GetRawText().Contains("QUJDREVGRw==", StringComparison.Ordinal) ?
+            129_000_000 : 127_000_000)
+        let client = ProviderModelClient((_ TurnAttemptContext) -> Turn(fetch, registry, key, fixtureAgent),
+            (_ TurnAttemptContext) -> body, hooks: hooks, clock: clock)
+        using let events = SessionEventCore(RegistryKey.Issue("size-presend"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = 0U }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(TimeSpan.FromSeconds(1), delay)
+        clock.Advance(TimeSpan.FromMilliseconds(999))
+        Assert.Equal(0, handler.Attempts)
+        Assert.False(pending.IsCompleted)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let sent = Assert.Single(handler.Requests).Body
+        Assert.Contains("base64,QQ==", sent)
+        Assert.Contains("base64,Q1VSUg==", sent)
+        Assert.DoesNotContain("QUJDREVGRw==", sent)
+        Assert.Contains("QUJDREVGRw==", body.GetRawText())
+        let retry = List[string]()
+        let notices = List[string?]()
+        while subscription.TryRead(out let item) {
+            let data = item.Snapshot().Data
+            if item.Type == "assistant.turn_retry" { retry.Add(data.GetProperty("reason").GetString()!!) }
+            if item.Type == "session.info" && ProjectionField.Text(data, "infoType") == "model_retry" {
+                notices.Add(ProjectionField.Text(data, "message"))
+            }
+            Assert.NotEqual("model.call_failure", item.Type)
+        }
+        Assert.Equal("request_too_large", Assert.Single(retry))
+        let notice = Assert.Single(notices)
+        Assert.Equal("The request was 129 MB, over the 128 MB limit; an oversized image was scaled down so it fits.",
+            notice)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_089, []StringSlot{
+            StringSlot("size", "129"), StringSlot("limit", "128"),
+            StringSlot("action", InterfaceStrings.Format(StringKeys.S06_089, 3))
+        }), notice)
+    }
+
+    @Fact
+    public async func PayloadTooLargeRetriesAtThirtyThenTwentyMegabytes() Task {
+        let clock = PlacementRetryClock()
+        let fixture = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        let handler = CaptureHandler(script: (attempt int32) -> {
+            let response = HttpResponseMessage(if attempt < 3 { HttpStatusCode(413) } else { HttpStatusCode.OK })
+            response.Content = if attempt < 3 { StringContent("{\"error\":{\"message\":\"fixture\"}}") }
+                else { StreamContent(MemoryStream(fixture)) }
+            return response
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let body = SizeRecoveryInput("SElTVDE=", "SElTVDI=", "Q1VSUg==")
+        let hooks = ModelRequestHooks(MeasureRequestBytes: (attempt ProviderAttempt) -> AccountSize(attempt.CanonicalBody.GetRawText()))
+        let client = ProviderModelClient((_ TurnAttemptContext) -> Turn(fetch, registry, key, fixtureAgent),
+            (_ TurnAttemptContext) -> body, hooks: hooks, clock: clock)
+        using let events = SessionEventCore(RegistryKey.Issue("size-reactive"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = 1U }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        for i in 0 ... 2 {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            Assert.Equal(i + 1, handler.Attempts)
+            clock.Advance(delay)
+        }
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(3, handler.Attempts)
+        Assert.True(AccountSize(handler.Requests[0].Body) > 30_000_000)
+        Assert.InRange(AccountSize(handler.Requests[1].Body), 20_000_001, 30_000_000)
+        Assert.InRange(AccountSize(handler.Requests[2].Body), 1, 20_000_000)
+        Assert.All(handler.Requests, (sent Captured) -> Assert.Contains("Q1VSUg==", sent.Body))
+        Assert.Contains("SElTVDE=", body.GetRawText())
+        Assert.Contains("SElTVDI=", body.GetRawText())
+    }
+
+    @Fact
+    public async func OversizedTextOnlyChatIsSentUnchanged() Task {
+        let clock = ManualTimeProvider()
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"send unchanged\"}]}")
+        let handler = CaptureHandler(status: HttpStatusCode(413))
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{ApiKey: "fixture"})
+        let measured = List[int32]()
+        let hooks = ModelRequestHooks(MeasureRequestBytes: (attempt ProviderAttempt) -> {
+            measured.Add(attempt.BodyLength)
+            return 6_000_000
+        }, RequestLimitBytes: ProviderSizeLimits.CopilotChatBytes)
+        let client = ProviderModelClient((_ TurnAttemptContext) -> Turn(fetch, registry, key, fixtureAgent),
+            (_ TurnAttemptContext) -> body, hooks: hooks, clock: clock)
+        let result = await client.AttemptAsync(ModelContext(), (_ StreamingChunk) -> ValueTask.CompletedTask, CancellationToken.None)
+        let api = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
+        Assert.Equal(413, api.ResponseStatus)
+        Assert.Null(api.ProcessorRetryAfterSeconds)
+        let sent = Assert.Single(handler.Requests)
+        Assert.Equal(body.GetProperty("messages").GetRawText(), JsonElement.Parse(sent.Body).GetProperty("messages").GetRawText())
+        Assert.All(measured, size -> Assert.Equal(sent.BodyBytes.Length, size))
+        Assert.NotEmpty(measured)
+    }
+
+    private func AccountSize(body string) int32 {
+        var size = 0
+        for marker in []string{"SElTVDE=", "SElTVDI=", "Q1VSUg=="} {
+            if body.Contains(marker, StringComparison.Ordinal) { size += 12_000_000 }
+        }
+        return size
+    }
+
+    private func SizeRecoveryInput(first string, second string?, current string) JsonElement {
+        let suffix = if second == nil { "" } else {
+            ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$second\"}}"
+        }
+        return JsonElement.Parse("{\"messages\":[" +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"old\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$first\"}}$suffix]}," +
+            "{\"role\":\"assistant\",\"content\":\"answer\"}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$current\"}}]}]}")
+    }
+
+    @Fact
     public async func ConfiguredApiStatusRetriesAndShrinksOnlyTheLastOutgoingRequest() Task {
         let clock = PlacementRetryClock()
         let handler = CaptureHandler(script: (_ int32) -> {

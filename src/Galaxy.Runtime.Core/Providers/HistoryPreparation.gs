@@ -15,7 +15,9 @@ internal data class HistoryPreparationOptions(Wire string, ProviderType string, 
                                               IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard,
                                               SourceProviderType Func[string, string?]? = nil,
                                               ValidateToolHistory Action[IReadOnlyList[CanonicalMessage]]? = nil,
-                                              OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil)
+                                              OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil,
+                                              SizeShape RequestHistoryShape? = nil, ResizeImage Func[ImagePart, ImagePart?]? = nil,
+                                              InspectRemovableBinaries Action[int32]? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
@@ -24,39 +26,17 @@ internal shared class HistoryPreparation {
                                 options HistoryPreparationOptions) {
         let validate = options.ValidateToolHistory
         validate?.Invoke(history)
-        let outgoing = if options.OmitHistoricalBinaries { WithoutHistoricalBinaries(history, options.OnBinaryRemoval) } else { history }
+        let outgoing = if options.OmitHistoricalBinaries || options.SizeShape != nil || options.InspectRemovableBinaries != nil {
+            let shape = options.SizeShape ?? RequestHistoryShape()
+            let effective = if options.OmitHistoricalBinaries { shape with { OmitBinaryCount = int32.MaxValue } } else { shape }
+            RequestHistoryShaping.Apply(history, effective, options.ResizeImage, options.OnBinaryRemoval,
+                options.InspectRemovableBinaries)
+        } else { history }
         let prepared = Prepare(outgoing, options)
         if validate != nil && prepared.Any(message -> message.Synthetic) { validate(prepared) }
         writer.WriteStartArray()
         for message in prepared { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
         writer.WriteEndArray()
-    }
-
-    private func WithoutHistoricalBinaries(history ImmutableList[CanonicalMessage], report Action[int32]?)
-        ImmutableList[CanonicalMessage] {
-        var boundary = history.Count - 1
-        while boundary >= 0 && history[boundary].Role != MessageRole.User { boundary-- }
-        while boundary > 0 && history[boundary - 1].Role == MessageRole.User { boundary-- }
-        if boundary <= 0 { return history }
-        let outgoing = ImmutableList.CreateBuilder[CanonicalMessage]()
-        var removed = 0
-        for i in 0 ... history.Count {
-            let message = history[i]
-            if i < boundary && message.Durability != MessageDurability.RequestOnly && message.ReasoningBlocks?.IsSignatureBound != true &&
-                message.ServerTools == nil && message.Content is PartsContent parts {
-                let kept = parts.Value.Where(part -> part is not (ImagePart or FilePart)).ToArray()
-                let count = parts.Value.Count - kept.Length
-                if count != 0 {
-                    removed += count
-                    if kept.Length == 0 && message.Role == MessageRole.User { continue }
-                    outgoing.Add(message with { Content = if kept.Length == 0 { TextContent("") } else { PartsContent(kept) } })
-                    continue
-                }
-            }
-            outgoing.Add(message)
-        }
-        if removed != 0 { report?.Invoke(removed) }
-        return if removed == 0 { history } else { outgoing.ToImmutable() }
     }
 
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,

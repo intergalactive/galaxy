@@ -17,6 +17,26 @@ public class HistoryPreparationTests {
     private const Interrupted string = "The execution of this tool, or a previous tool was interrupted."
     private const ImageOmitted string = "<an image attachment was omitted from this request because image input is unavailable for the current model>"
 
+    @Fact
+    public func RequestShapePreservesSignedReplayCurrentInputsAndDurableHistory() {
+        let binary = PartsContent([]ContentPart{ImagePart("data:image/png;base64,QQ==", nil)})
+        let signed = ReasoningEnvelope(ReasoningFamily.AnthropicMessages,
+            []JsonElement{JsonElement.Parse("{\"type\":\"thinking\",\"signature\":\"required\"}")})
+        let history = ImmutableList.Create[CanonicalMessage](
+            CanonicalMessage(MessageRole.User, TextContent("earlier question")),
+            CanonicalMessage(MessageRole.Assistant, binary, ReasoningText: "bound", ReasoningBlocks: signed),
+            CanonicalMessage(MessageRole.Assistant, TextContent("prior answer"), ReasoningText: "removable"),
+            CanonicalMessage(MessageRole.User, binary),
+            CanonicalMessage(MessageRole.User, TextContent("current input"), Durability: MessageDurability.RequestOnly))
+        let shaped = RequestHistoryShaping.Apply(history, RequestHistoryShape(OmitBinaryCount: 1, StripReasoning: true), nil, nil, nil)
+        Assert.Same(history[1], shaped[1])
+        Assert.Same(signed, shaped[1].ReasoningBlocks)
+        Assert.Null(shaped[2].ReasoningText)
+        Assert.Same(history[3], shaped[3])
+        Assert.Same(history[4], shaped[4])
+        Assert.Equal("removable", history[2].ReasoningText)
+    }
+
     @Theory
     @InlineData("anthropic", "blocks", "first|tail")
     @InlineData("responses", "blocks", "first|tail")

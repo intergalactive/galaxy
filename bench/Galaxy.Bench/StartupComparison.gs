@@ -10,6 +10,7 @@ internal shared class StartupComparison {
     private const First string = "startup.time_to_first_response"
     private let DiffMetrics []string = []string{DiffWorkload.Id, DiffWorkload.AllocatedId, DiffWorkload.ColdId}
     private let RequestMetrics []string = []string{RequestBuildWorkload.Id, RequestBuildWorkload.AllocatedId, RequestBuildWorkload.ColdId}
+    private let SizeMetrics []string = []string{SizeRecoveryWorkload.Id, SizeRecoveryWorkload.AllocatedId, SizeRecoveryWorkload.ColdId}
 
     internal func Record(reportPath string, baselineDir string, output TextWriter) {
         let json = File.ReadAllText(reportPath)
@@ -20,6 +21,7 @@ internal shared class StartupComparison {
         let _ = ReadStats(root, First)
         let _ = ReadHotPath(root, DiffMetrics)
         let _ = ReadHotPath(root, RequestMetrics)
+        let _ = ReadHotPath(root, SizeMetrics)
         let _ = Directory.CreateDirectory(baselineDir)
         let path = Path.Combine(baselineDir, "$rid.json")
         File.WriteAllText(path, json)
@@ -34,12 +36,14 @@ internal shared class StartupComparison {
         let first = ReadStats(candidate, First)
         let diff = ReadHotPath(candidate, DiffMetrics)
         let request = ReadHotPath(candidate, RequestMetrics)
+        let size = ReadHotPath(candidate, SizeMetrics)
         output.WriteLine("## SDK stdio startup ($rid)")
         output.WriteLine()
         output.WriteLine("- `$Cold`: p50 ${Ms(cold.P50)}, p95 ${Ms(cold.P95)}")
         output.WriteLine("- `$First`: p50 ${Ms(first.P50)}, p95 ${Ms(first.P95)} (report only)")
         PrintHotPath(DiffMetrics, diff, output)
         PrintHotPath(RequestMetrics, request, output)
+        PrintHotPath(SizeMetrics, size, output)
         output.WriteLine()
 
         var path = Path.Combine(baselineDir, "$rid.json")
@@ -68,11 +72,15 @@ internal shared class StartupComparison {
         let _ = ReadStats(previous, First)
         let previousDiff = ReadHotPath(previous, DiffMetrics)
         let previousRequest = ReadHotPath(previous, RequestMetrics)
+        let previousSize = ReadHotPath(previous, SizeMetrics)
         if enforce && previousDiff != nil && diff == nil {
             throw InvalidDataException("Candidate report is missing the measured diff benchmark.")
         }
         if enforce && previousRequest != nil && request == nil {
             throw InvalidDataException("Candidate report is missing the measured request_build benchmark.")
+        }
+        if enforce && previousSize != nil && size == nil {
+            throw InvalidDataException("Candidate report is missing the measured oversized_request_recovery benchmark.")
         }
         for field in []string{"form", "warmup"} {
             if previous.GetProperty(field).GetRawText() != candidate.GetProperty(field).GetRawText() {
@@ -108,6 +116,7 @@ internal shared class StartupComparison {
         var regressed = CheckMetric(Cold, "ms", reference, cold, limits, tail, output)
         regressed = CheckHotPath(DiffMetrics, previousDiff, diff, setup, os, rid, tail, notConfigured, output) || regressed
         regressed = CheckHotPath(RequestMetrics, previousRequest, request, setup, os, rid, tail, notConfigured, output) || regressed
+        regressed = CheckHotPath(SizeMetrics, previousSize, size, setup, os, rid, tail, notConfigured, output) || regressed
         output.WriteLine()
         if regressed {
             output.WriteLine(enforce ? "REGRESSION (enforced)." : "REGRESSION (report only).")
@@ -180,7 +189,9 @@ internal shared class StartupComparison {
     }
 
     internal func HotPathUnit(metric string) string ->
-        if metric is (DiffWorkload.AllocatedId or RequestBuildWorkload.AllocatedId) { "bytes" } else { "ms" }
+        if metric is (DiffWorkload.AllocatedId or RequestBuildWorkload.AllocatedId or SizeRecoveryWorkload.AllocatedId) {
+            "bytes"
+        } else { "ms" }
 
     private func ReadStats(root JsonElement, metric string, group string = "metrics", unit string = "ms") SamplePercentiles {
         let value = root.GetProperty(group).GetProperty(metric)

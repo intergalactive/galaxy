@@ -14,13 +14,14 @@ public class HotPathSuite : IDisposable {
             RedactionId, SharedPrefixId,
             "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
             "resume_hydrate", "resume_orphan_scan", DiffWorkload.Id, "image_stage",
-            "oversized_request_recovery", "hook_start_retained_projection", "post_tool_use_result_ownership"
+            SizeRecoveryWorkload.Id, "hook_start_retained_projection", "post_tool_use_result_ownership"
         }
     }
 
     private let cases Dictionary[string, Action] = Dictionary[string, Action](StringComparer.Ordinal)
     private var measureDiffDetails bool
     private var requestBuild RequestBuildWorkload?
+    private var sizeRecovery SizeRecoveryWorkload?
 
     public func Register(id string, benchmark Action) {
         if !HotPathSuite.Allowed.Contains(id) {
@@ -66,7 +67,16 @@ public class HotPathSuite : IDisposable {
         requestBuild = workload
     }
 
-    public func Dispose() { requestBuild?.Dispose() }
+    internal func RegisterSizeRecovery() {
+        let workload = SizeRecoveryWorkload()
+        Register(SizeRecoveryWorkload.Id, workload.Run)
+        sizeRecovery = workload
+    }
+
+    public func Dispose() {
+        requestBuild?.Dispose()
+        sizeRecovery?.Dispose()
+    }
 
     private func RegisterSharedPrefix() {
         let filter = RedactionFilter(TimeProvider.System)
@@ -99,6 +109,7 @@ public class HotPathSuite : IDisposable {
             let samples = [options.N]float64
             let allocationId = if measureDiffDetails && item.Key == DiffWorkload.Id { DiffWorkload.AllocatedId }
                 else if requestBuild != nil && item.Key == RequestBuildWorkload.Id { RequestBuildWorkload.AllocatedId }
+                else if sizeRecovery != nil && item.Key == SizeRecoveryWorkload.Id { SizeRecoveryWorkload.AllocatedId }
                 else { nil }
             let allocated = allocationId != nil ? [options.N]float64 : nil
             for i in 0 ... options.N {
@@ -120,6 +131,9 @@ public class HotPathSuite : IDisposable {
         }
         if requestBuild != nil {
             results.Add(RequestBuildWorkload.ColdId, DiffWorkload.MeasureCold(options, RequestBuildWorkload.WorkerCommand))
+        }
+        if sizeRecovery != nil {
+            results.Add(SizeRecoveryWorkload.ColdId, DiffWorkload.MeasureCold(options, SizeRecoveryWorkload.WorkerCommand))
         }
         return results
     }

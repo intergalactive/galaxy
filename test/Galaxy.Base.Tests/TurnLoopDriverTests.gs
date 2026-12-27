@@ -53,8 +53,7 @@ public class TurnLoopDriverTests {
         Assert.Same(first, second)
         Assert.EndsWith("model first\n\nmodel second", first.SystemMessage)
         Assert.DoesNotContain("host content", first.SystemMessage)
-        Assert.Empty(first.Tools.EnumerateArray())
-        Assert.Equal(Encoding.UTF8.GetBytes(first.Tools.GetRawText()), Encoding.UTF8.GetBytes(second.Tools.GetRawText()))
+        Assert.Null(first.Tools)
         let prompts = route.Events.Read(nil, 100).Where(record -> record.Type == "system.message").ToArray()
         Assert.Equal(2, prompts.Length)
         let left = prompts[0].Snapshot()
@@ -140,7 +139,7 @@ public class TurnLoopDriverTests {
                 return emission.Data
             })
         using let cancellation = SessionTurnCancellation()
-        let driver = TurnLoopDriver(events, cancellation, clock, (_, _) -> {
+        let driver = TurnLoopDriver(events, cancellation, clock, (_, _, _) -> {
             captured = true
             return inputs
         })

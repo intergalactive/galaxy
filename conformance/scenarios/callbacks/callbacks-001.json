@@ -1,0 +1,67 @@
+{
+  "id": "callbacks-001",
+  "title": "Callback routing checks method, scope, session id, session and handler in order",
+  "tier": "wire",
+  "covers": ["16 §11.1", "16a-U038", "16b-U037@P03", "SX-006", "S16-017", "S16-018"],
+  "client": {
+    "fixture": "stdio",
+    "experimental": true,
+    "onInstallationConfirmation": {
+      "return": { "confirmationId": "c", "reviewFingerprint": "sha256:131b90f87832178dee011516128fdfc4c64241f4aee743e96571049dc57b8f91", "decision": "decline" }
+    }
+  },
+  "steps": [
+    { "op": "client.new" },
+    { "id": "with-handler", "op": "client.createSession", "async": true, "args": {
+      "as": "with-handler", "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", "availableTools": [],
+      "onUserInputRequest": { "return": { "answer": "yes", "wasFreeform": false } }
+    } },
+    { "op": "peer.read", "expect": { "result": { "id": 1, "method": "connect" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"protocolVersion\":1}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": 2, "method": "session.create", "params": { "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1" } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"during-create\",\"method\":\"userInput.request\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1\",\"question\":\"Continue?\"}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "during-create", "result": { "answer": "yes", "wasFreeform": false } } } },
+    { "op": "observe", "args": { "expect": [
+      { "kind": "callback", "name": "onUserInputRequest", "args": { "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", "question": "Continue?" } }
+    ] } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1\",\"sessionConfiguration\":{}}}" } },
+    { "op": "await", "args": { "step": "with-handler" }, "expect": { "result": { "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1" } } },
+    { "id": "without-handler", "op": "client.createSession", "async": true, "args": {
+      "as": "without-handler", "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", "availableTools": []
+    } },
+    { "op": "peer.read", "expect": { "result": { "id": 3, "method": "session.create", "params": { "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2" } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2\",\"sessionConfiguration\":{}}}" } },
+    { "op": "await", "args": { "step": "without-handler" }, "expect": { "result": { "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"unknown-method\",\"method\":\"unknown.callback\",\"params\":{\"sessionId\":13}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "unknown-method", "error": {
+      "$exact": true, "code": -32601, "message": "Unhandled method unknown.callback"
+    } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"missing-id\",\"method\":\"userInput.request\",\"params\":{\"question\":\"Continue?\"}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "missing-id", "error": {
+      "$exact": true, "code": -32603, "message": "Missing sessionId in userInput.request request"
+    } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"null-id\",\"method\":\"userInput.request\",\"params\":{\"sessionId\":null,\"question\":\"Continue?\"}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "null-id", "error": {
+      "$exact": true, "code": -32603, "message": "Missing sessionId in userInput.request request"
+    } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"numeric-id\",\"method\":\"userInput.request\",\"params\":{\"sessionId\":13,\"question\":\"Continue?\"}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "numeric-id", "error": {
+      "$exact": true, "code": -32603, "message": "Missing sessionId in userInput.request request"
+    } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"unknown-session\",\"method\":\"userInput.request\",\"params\":{\"sessionId\":\"unknown\",\"question\":\"Continue?\"}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "unknown-session", "error": {
+      "$exact": true, "code": -32603, "message": "Session not found: unknown"
+    } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"no-handler\",\"method\":\"userInput.request\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2\",\"question\":\"Continue?\"}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "no-handler", "error": {
+      "$exact": true, "code": -32603, "message": "User input requested but no handler registered"
+    } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"global\",\"method\":\"installations.confirm\",\"params\":{\"confirmationId\":\"c\",\"operationId\":\"op\",\"expiresAt\":\"2099-01-01T00:00:00Z\",\"reviewFingerprint\":\"sha256:131b90f87832178dee011516128fdfc4c64241f4aee743e96571049dc57b8f91\",\"review\":{\"kind\":\"skill\",\"name\":\"example\",\"scope\":\"user\",\"source\":\"https://example.com/example.git\",\"files\":[],\"warnings\":[]}}}" } },
+    { "op": "peer.read", "expect": { "result": { "id": "global", "result": {
+      "confirmationId": "c", "reviewFingerprint": "sha256:131b90f87832178dee011516128fdfc4c64241f4aee743e96571049dc57b8f91", "decision": "decline"
+    } } } },
+    { "op": "observe", "args": { "expect": [
+      { "kind": "callback", "name": "onInstallationConfirmation", "args": { "confirmationId": "c" } }
+    ] } }
+  ]
+}

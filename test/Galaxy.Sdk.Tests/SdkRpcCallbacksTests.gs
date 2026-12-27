@@ -36,11 +36,11 @@ public class SdkRpcCallbacksTests {
     @Fact
     public async func SharedRpcEchoVectorsKeepWireIds() Task {
         using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
-            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] =
+            (_, _) -> _ -> Task.FromResult(JsonElement.Parse("true"))
         for vector in vectors.RootElement.GetProperty("rpcEcho").EnumerateArray() {
             let _ = FramingSelector.TryParse(vector.GetProperty("framing").GetString(), out let framing)
-            let peer = RequestPeer(framing, dispatch: dispatch)
+            let peer = RequestPeer(framing, resolveCallback: resolve)
             try {
                 await peer.SendRawAsync(framing, vector.GetProperty("body").GetString()!!)
                 let reply = await peer.ReadAsync()
@@ -52,9 +52,9 @@ public class SdkRpcCallbacksTests {
 
     @Fact
     public async func OversizedCallbackIdIsNotDispatchedOrEchoed() Task {
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
-            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch)
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] =
+            (_, _) -> _ -> Task.FromResult(JsonElement.Parse("true"))
+        let peer = RequestPeer(FramingKind.ContentLength, resolveCallback: resolve)
         try {
             await peer.ReplyAsync("\"" + String('x', Limits.MaxRawRequestIdBytes) + "\"", "\"method\":\"model.resolve\"")
             let error = await peer.ReadAsync()
@@ -67,11 +67,11 @@ public class SdkRpcCallbacksTests {
 
     @Fact
     public async func LastDuplicateMethodAndParamsAreUsedForCallbacks() Task {
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, parameters, _) -> {
-            if method == "model.resolve" { return Task.FromResult(parameters!!.GetProperty("value")) }
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (method, parameters) -> {
+            if method == "model.resolve" { return _ -> Task.FromResult(parameters!!.GetProperty("value")) }
             return nil
         }
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch)
+        let peer = RequestPeer(FramingKind.ContentLength, resolve)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
@@ -92,11 +92,11 @@ public class SdkRpcCallbacksTests {
     public async func SharedRpcClassificationVectorsLeavePendingResponseAlone(framing FramingKind) Task {
         using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
         var dispatched = 0
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (_, _, _) -> {
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (_, _) -> _ -> {
             let _ = Interlocked.Increment(ref dispatched)
             return Task.FromResult(JsonElement.Parse("true"))
         }
-        let peer = RequestPeer(framing, dispatch)
+        let peer = RequestPeer(framing, resolve)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
@@ -210,12 +210,12 @@ public class SdkRpcCallbacksTests {
     public async func RemovalBeforeTheWorkerClaimsStartSkipsDispatch(closeConnection bool) Task {
         let scheduled = TaskCompletionSource[Func[Task]](TaskCreationOptions.RunContinuationsAsynchronously)
         let invoked = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (_, _, _) -> {
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (_, _) -> _ -> {
             let _ = invoked.TrySetResult(true)
             return Task.FromResult(JsonElement.Parse("true"))
         }
         let schedule Action[Func[Task]] = worker -> { let _ = scheduled.TrySetResult(worker) }
-        let peer = RequestPeer(FramingKind.Ndjson, dispatch: dispatch, scheduleCallback: schedule)
+        let peer = RequestPeer(FramingKind.Ndjson, resolveCallback: resolve, scheduleCallback: schedule)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
@@ -246,19 +246,53 @@ public class SdkRpcCallbacksTests {
         } finally { await peer.FinishAsync() }
     }
 
+    @Fact
+    public async func CancellationDuringRoutingSkipsHandlerInvocation() Task {
+        using let finishRouting = ManualResetEventSlim(false)
+        let routing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let scheduled = TaskCompletionSource[Func[Task]](TaskCreationOptions.RunContinuationsAsynchronously)
+        var invoked = false
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (_, _) -> {
+            routing.SetResult(true)
+            if !finishRouting.Wait(TimeSpan.FromSeconds(15)) { throw TimeoutException() }
+            return _ -> {
+                invoked = true
+                return Task.FromResult(JsonElement.Parse("true"))
+            }
+        }
+        let peer = RequestPeer(FramingKind.Ndjson, resolveCallback: resolve,
+            scheduleCallback: worker -> { scheduled.SetResult(worker) })
+        try {
+            await peer.ReplyAsync("7", "\"method\":\"model.resolve\"")
+            let worker = await scheduled.Task.WaitAsync(peer.Deadline)
+            let run = Task.Run(worker)
+            try {
+                await routing.Task.WaitAsync(peer.Deadline)
+                await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":7}}")
+                let reply = await peer.ReadAsync()
+                Assert.Equal(7, reply.GetProperty("id").GetInt32())
+                Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
+            } finally {
+                finishRouting.Set()
+                await run.WaitAsync(peer.Deadline)
+            }
+            Assert.False(invoked)
+        } finally { await peer.FinishAsync() }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
     public async func CallbackResultFailureIsLocalButCallbackPipeFailureIsTerminal(overCap bool) Task {
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, _, _) ->
-            Task.FromResult(JsonElement.Parse(method.Length > 256 ? "\"" + String('x', 256) + "\"" : "true"))
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (method, _) ->
+            _ -> Task.FromResult(JsonElement.Parse(method.Length > 256 ? "\"" + String('x', 256) + "\"" : "true"))
         let serializer Func[SdkCancellationId.SdkCallbackReply, []uint8] = reply -> {
             if !overCap && reply.Id.ValueKind == JsonValueKind.String {
                 throw NotSupportedException("Injected callback serializer failure")
             }
             return JsonSerializer.SerializeToUtf8Bytes(reply, SdkJsonContext.Outgoing.SdkCallbackReply)
         }
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch, callbackSerializer: serializer,
+        let peer = RequestPeer(FramingKind.ContentLength, resolveCallback: resolve, callbackSerializer: serializer,
             maxOutboundBodyBytes: overCap ? 256 : Limits.MaxContentLengthBodyBytes)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
@@ -294,7 +328,7 @@ public class SdkRpcCallbacksTests {
         let application = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (_, _, token) -> {
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (_, _) -> token -> {
             let _ = token.Register(() -> { let _ = cancelled.TrySetResult(true) })
             let _ = started.TrySetResult(true)
             return application.Task
@@ -305,7 +339,7 @@ public class SdkRpcCallbacksTests {
             if row == 2 { throw JsonException("Injected decoder failure") }
             return JsonSerializer.Deserialize(bytes.Span, SdkJsonContext.Incoming.JsonElement)
         }
-        let peer = RequestPeer(FramingKind.Ndjson, dispatch: dispatch, decoder: decoder)
+        let peer = RequestPeer(FramingKind.Ndjson, resolveCallback: resolve, decoder: decoder)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
@@ -344,14 +378,16 @@ public class SdkRpcCallbacksTests {
         let started = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         using let release = ManualResetEventSlim(false)
-        let handler Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, _, token) -> {
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (method, _) -> {
             if method != "model.resolve" { return nil }
-            using let registration = token.Register(() -> { let _ = cancelled.TrySetResult(true) })
-            let _ = started.TrySetResult(true)
-            if !release.Wait(TimeSpan.FromSeconds(15)) { throw TimeoutException() }
-            return Task.FromResult(JsonElement.Parse("true"))
+            return token -> {
+                using let registration = token.Register(() -> { let _ = cancelled.TrySetResult(true) })
+                let _ = started.TrySetResult(true)
+                if !release.Wait(TimeSpan.FromSeconds(15)) { throw TimeoutException() }
+                return Task.FromResult(JsonElement.Parse("true"))
+            }
         }
-        let peer = RequestPeer(framing, handler)
+        let peer = RequestPeer(framing, resolve)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let request = await peer.ReadAsync()
@@ -385,12 +421,12 @@ public class SdkRpcCallbacksTests {
     @InlineData(FramingKind.ContentLength)
     @InlineData(FramingKind.Ndjson)
     public async func HandlerSelfCancellationIsAnOrdinaryFailureAndSuccessPreservesRawResult(framing FramingKind) Task {
-        let handler Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, parameters, _) -> {
-            if method == "model.resolve" { return Task.FromCanceled[JsonElement](CancellationToken(true)) }
-            if method == "workflow.resolve" { return Task.FromResult(parameters!!.GetProperty("value")) }
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (method, parameters) -> {
+            if method == "model.resolve" { return _ -> Task.FromCanceled[JsonElement](CancellationToken(true)) }
+            if method == "workflow.resolve" { return _ -> Task.FromResult(parameters!!.GetProperty("value")) }
             return nil
         }
-        let peer = RequestPeer(framing, handler)
+        let peer = RequestPeer(framing, resolve)
         try {
             await peer.ReplyAsync("3", "\"method\":\"model.resolve\"")
             let failure = await peer.ReadAsync()
@@ -412,12 +448,12 @@ public class SdkRpcCallbacksTests {
         let application = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let handler Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (_, _, token) -> {
+        let resolve Func[string, JsonElement?, Func[CancellationToken, Task[JsonElement]]?] = (_, _) -> token -> {
             let _ = token.Register(() -> { let _ = cancelled.TrySetResult(true) })
             let _ = started.TrySetResult(true)
             return application.Task
         }
-        let peer = RequestPeer(framing, handler)
+        let peer = RequestPeer(framing, resolve)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let _ = await peer.ReadAsync()

@@ -191,6 +191,7 @@
         "handler": { "$ref": "#/$defs/behavior" },
         "onPermissionRequest": { "$ref": "#/$defs/permissionBehavior" },
         "onUserInputRequest": { "$ref": "#/$defs/behavior" },
+        "onInstallationConfirmation": { "$ref": "#/$defs/behavior" },
         "onElicitationRequest": { "$ref": "#/$defs/behavior" },
         "onExitPlanModeRequest": { "$ref": "#/$defs/behavior" },
         "onShellAuthenticationRequest": { "$ref": "#/$defs/behavior" },

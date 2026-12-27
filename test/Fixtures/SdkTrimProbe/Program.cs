@@ -301,8 +301,8 @@ static async Task ProbeEngineAsync()
     var fromSdk = new Pipe(pipeOptions);
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var engine = new SdkRpcRequests(new SdkJsonTransport(toSdk.Reader, fromSdk.Writer, framing),
-        dispatch: (method, parameters, _) => method == "model.resolve" && parameters is { } args
-            ? Task.FromResult(args.GetProperty("value"))
+        resolveCallback: (method, parameters) => method == "model.resolve" && parameters is { } args
+            ? _ => Task.FromResult(args.GetProperty("value"))
             : null);
     var peer = new SdkJsonTransport(fromSdk.Reader, toSdk.Writer, framing);
     var run = engine.RunAsync();

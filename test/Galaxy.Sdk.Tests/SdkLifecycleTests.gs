@@ -110,9 +110,9 @@ public class SdkLifecycleTests {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path, Experimental: true,
-            ApplicationName: "editor", ApplicationVersion: "", IntegrationVersion: "1.2"},
-            ManualTimeProvider(), spawn: () -> peer, dispatch: (method, _, _) ->
-                method == "test.callback" ? Task.FromResult(JsonElement.Parse("true")) : nil)
+            ApplicationName: "editor", ApplicationVersion: "", IntegrationVersion: "1.2",
+            OnInstallationConfirmation: (_, _) -> Task.FromResult(JsonElement.Parse("{\"decision\":\"confirm\"}"))},
+            ManualTimeProvider(), spawn: () -> peer)
         let start = client.StartAsync()
         let request = (await peer.ReadAsync())!!
         Assert.Equal("connect", request.GetProperty("method").GetString())
@@ -122,10 +122,10 @@ public class SdkLifecycleTests {
         Assert.True(parameters.GetProperty("experimental").GetBoolean())
         Assert.False(parameters.TryGetProperty("token", out let _))
         Assert.False(parameters.TryGetProperty("encodings", out let encoding))
-        await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"test.callback\"}")
+        await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"installations.confirm\",\"params\":{}}")
         let response = (await peer.ReadAsync())!!
         Assert.Equal("callback", response.GetProperty("id").GetString())
-        Assert.True(response.GetProperty("result").GetBoolean())
+        Assert.Equal("confirm", response.GetProperty("result").GetProperty("decision").GetString())
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1,\"features\":[\"test\"],\"contractDigest\":\"other\",\"runtimeConfiguration\":{\"dataDirectory\":\"reported\"}}")
         await start
         Assert.Equal("reported", client.RuntimeConfiguration!!.DataDirectory)

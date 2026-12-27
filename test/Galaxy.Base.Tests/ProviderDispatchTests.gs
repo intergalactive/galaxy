@@ -12,6 +12,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
@@ -33,6 +34,83 @@ import Xunit
 
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
+
+    @Fact
+    public async func WireSystemPrefixStaysStableAndRefreshesOnPromptInputChange() Task {
+        let clock = ManualTimeProvider()
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let cancellation = SessionTurnCancellation()
+        let session = RegistryKey.Issue("prefix-stability")
+        using let events = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        var version = "1.0"
+        let driver = TurnLoopDriver(events, cancellation, clock, (_, _, _) -> PromptCapture(JsonElement.Parse(
+            "{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"," +
+            "\"version\":\"$version\",\"modelId\":\"fixture\"},\"variables\":{}}")))
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent), context -> {
+            let turn = context.TurnId
+            return JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture-user-text-$turn\"}]}")
+        }, FixtureStreamReader())
+        using let run = cancellation.BeginRun()
+        let finish Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]] = (_, result) -> {
+            Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+            let count = handler.Requests.Count
+            Assert.InRange(count, 1, 3)
+            if count == 2 { version = "1.1" }
+            clock.Advance(TimeSpan.FromMinutes(1))
+            if count < 3 { return Task.FromResult(result with { Outcome = AttemptOutcome.ContinuationAdded(nil) }) }
+            return Task.FromResult(result)
+        }
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(), FinishAttempt: finish)
+        Assert.IsType[RunResult.Completed](await driver.RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(20)))
+        Assert.Equal(3, handler.Attempts)
+        let wires = handler.Requests.Select(item -> JsonElement.Parse(item.BodyBytes)).ToArray()
+        Assert.NotEqual(wires[0].GetProperty("messages").GetRawText(), wires[1].GetProperty("messages").GetRawText())
+        let systems = wires.Select(wire -> wire.GetProperty("system")).ToArray()
+        for system in systems {
+            Assert.Equal(2, system.GetArrayLength())
+            Assert.DoesNotContain("fixture-user-text-", system.GetRawText())
+        }
+        Assert.Equal(systems[0].GetRawText(), systems[1].GetRawText())
+        Assert.Equal(systems[0][0].GetRawText(), systems[2][0].GetRawText())
+        let stable = systems[0][0].GetProperty("text").GetString()!!
+        let before = systems[0][1].GetProperty("text").GetString()!!
+        let after = systems[2][1].GetProperty("text").GetString()!!
+        Assert.EndsWith("<environment_limitations></environment_limitations>", stable)
+        Assert.StartsWith("<version_information>Version number: 1.0</version_information>", before)
+        Assert.Equal(before.Replace("Version number: 1.0", "Version number: 1.1", StringComparison.Ordinal), after)
+        let published = Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "system.message")).Snapshot().Data
+        let blocks = published.GetProperty("contentBlocks")
+        Assert.Equal(2, blocks.GetArrayLength())
+        Assert.Equal(stable, blocks[0].GetProperty("content").GetString())
+        Assert.True(blocks[0].GetProperty("isStatic").GetBoolean())
+        Assert.Equal(before, blocks[1].GetProperty("content").GetString())
+        Assert.False(blocks[1].GetProperty("isStatic").GetBoolean())
+    }
+
+    @Fact
+    public func ExplicitEmptyToolSnapshotClearsCallerTools() {
+        using let fetch = FixtureFetch(CaptureHandler())
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        let body = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[],\"tools\":[{\"name\":\"caller\"}]}")
+        let pending = PreparedPromptCache().Prepare(PromptCapture(JsonElement.Parse(
+            "{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\",\"version\":\"1.0\"},\"variables\":{}}")))
+        let composed = pending with { Tools = JsonElement.Parse("[{\"name\":\"composed\"}]") }
+        let cleared = composed with { Tools = JsonElement.Parse("[]") }
+        let initial = JsonElement.Parse(turn.SerializeRequest(turn.PrepareHistory(body, nil, nil, pending)))
+        Assert.Equal("caller", Assert.Single(initial.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+        let previous = JsonElement.Parse(turn.SerializeRequest(turn.PrepareHistory(body, nil, nil, composed)))
+        Assert.Equal("composed", Assert.Single(previous.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+        let next = turn.PrepareHistory(body, nil, nil, cleared)
+        Assert.Empty(next.GetProperty("tools").EnumerateArray())
+        Assert.False(JsonElement.Parse(turn.SerializeRequest(next)).TryGetProperty("tools", out _))
+    }
 
     @Fact
     public async func ExplicitRunModelBindsBothInferenceAndPreparedPrompt() Task {
@@ -68,7 +146,8 @@ public class ProviderDispatchTests {
         Assert.Contains("name=\"Run offering\" id=\"override/run\"", content)
         Assert.EndsWith("run prompt ******", content)
         Assert.DoesNotContain("default prompt", content)
-        Assert.Equal(content, wire.GetProperty("system")[0].GetProperty("text").GetString())
+        Assert.Equal(content, string.Join("\n\n", wire.GetProperty("system").EnumerateArray()
+            .Select(block -> block.GetProperty("text").GetString()!!)))
         Assert.DoesNotContain("fixture-private-fragment", sent.Body)
     }
 
@@ -105,7 +184,8 @@ public class ProviderDispatchTests {
         let prompt = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "system.message"))
             .Snapshot().Data.GetProperty("content").GetString()!!
         Assert.EndsWith("dispatch prompt ******", prompt)
-        Assert.Contains(wire.GetProperty("system").EnumerateArray(), block -> block.GetProperty("text").GetString() == prompt)
+        Assert.Equal(prompt, string.Join("\n\n", wire.GetProperty("system").EnumerateArray()
+            .Select(block -> block.GetProperty("text").GetString()!!)))
         Assert.DoesNotContain("dispatch-fixture-secret", wire.GetRawText())
         Assert.Equal("updates", wire.GetProperty("thinking").GetProperty("display").GetString())
     }
@@ -4002,6 +4082,7 @@ public class ProviderDispatchTests {
             buildClient: _ -> HttpMessageInvoker(handler))
 
     private sealed class RecordingConverter(convert Func[JsonElement, JsonElement]? = nil) : IProviderConverter {
+        public prop SystemMessages SystemMessageKind -> SystemMessageKind.Unspecified
         internal let RequestOptions List[ProviderWireOptions] = List[ProviderWireOptions]()
         internal var LastRequest JsonElement
 

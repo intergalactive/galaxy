@@ -56,6 +56,15 @@ internal class RequestDispatch {
         }
     }
 
+    internal async func DrainEventGatesAsync(token CancellationToken) Task {
+        for attachment in eventGates {
+            let session = attachment.Session
+            await session.Route!!.Events.DrainAsync().WaitAsync(token).ConfigureAwait(false)
+            await session.EventDelivery.DrainForCreateAsync().WaitAsync(token).ConfigureAwait(false)
+            if session.EventDelivery.HasFailed { throw InvalidOperationException("Session event delivery failed before the create reply.") }
+        }
+    }
+
     internal func DiscardEventGates() {
         AbandonedEventGateCleanup = DiscardEventGatesAsync()
     }
@@ -101,7 +110,7 @@ internal class RequestDispatch {
                                 publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, ConnectedClient?, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
-        var enqueued bool
+        var accepted bool
         let handshake = HandshakeReply
         if error == nil && handshake != nil {
             lock connection.HandshakeReplyGate {
@@ -110,28 +119,48 @@ internal class RequestDispatch {
                     router.Features
                 } else { router.StableFeatures })
                 let response = JsonSerializer.SerializeToElement(handshake.Result, RpcJsonContext.Default.ConnectResult)
-                enqueued = publish(WriteResponse(request, response, nil), notifications, handshake.Client)
+                accepted = publish(WriteResponse(request, response, nil), notifications, handshake.Client)
             }
         } else {
-            let body = WriteResponse(request, result, error)
-            if eventGates.Count == 0 {
-                enqueued = publish(body, error == nil ? notifications : nil, nil)
-            } else {
-                if !Object.ReferenceEquals(eventGates[0].Connection, connection) {
-                    throw InvalidOperationException("Only a request's connection can open its event gate.")
-                }
-                lock connection.Engine.SessionGate {
-                    // Closing releases ownership before the writer necessarily stops accepting replies.
-                    enqueued = (error != nil || connection.IsOpen()) &&
-                        publish(body, error == nil ? notifications : nil, nil)
-                    if enqueued && error == nil {
-                        let _ = eventGates.RemoveAll(attachment -> attachment.CommitClaimLocked(this))
-                    }
-                }
-            }
+            accepted = TryPublishResponse(connection, request, result, error, publish)
         }
         await DiscardEventGatesAsync().ConfigureAwait(false)
-        if enqueued && error == nil { await RunPostWorkAsync(connection.Engine, token).ConfigureAwait(false) }
+        if accepted { await RunPostWorkAsync(connection.Engine, token).ConfigureAwait(false) }
+    }
+
+    private func TryPublishResponse(connection ConnectionScope, request JsonRpcMessage, result JsonElement,
+                                    error RequestErrorEnvelope?,
+                                    publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, ConnectedClient?, bool]) bool {
+        if error != nil || eventGates.Count == 0 {
+            let enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, nil)
+            return enqueued && error == nil
+        }
+        if !Object.ReferenceEquals(eventGates[0].Connection, connection) {
+            throw InvalidOperationException("Only a request's connection can open its event gate.")
+        }
+        let engine = connection.Engine
+        lock engine.SessionGate {
+            // A closing connection may still have a writer that accepts frames.
+            if !connection.IsOpen() { return false }
+            for attachment in eventGates {
+                if attachment.Session.EventDelivery.HasFailed || !attachment.IsAttached ||
+                    !engine.IsSessionLiveLocked(attachment.Session) {
+                    let failure = InvalidOperationException("Session event delivery failed before the create reply.")
+                    let method = request.Body.GetProperty("method").GetString()!!
+                    let rejected = RequestErrorFinalization.FromException(method, failure).Error
+                    let _ = publish(WriteResponse(request, default(JsonElement), rejected), nil, nil)
+                    return false
+                }
+            }
+            for attachment in eventGates { attachment.AppendClaimLocked(this, notifications) }
+            if !publish(WriteResponse(request, result, nil), notifications, nil) { return false }
+            let _ = eventGates.RemoveAll(attachment -> {
+                if !attachment.CommitClaimLocked(this) { return false }
+                engine.CommitCreateLifecycleLocked(attachment.Session, connection)
+                return true
+            })
+            return true
+        }
     }
 
     private async func RunPostWorkAsync(engine EngineScope, token CancellationToken) Task {
@@ -332,6 +361,7 @@ internal class RequestPipeline {
                 if beforeReply != nil {
                     await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
                 }
+                await dispatch.DrainEventGatesAsync(token).ConfigureAwait(false)
             } catch (rejection RequestRejectedException) {
                 error = rejection.Error
                 hooks.OnRejected?.Invoke(RequestRejection(rejection.Stage, rejection.Error.Code))

@@ -1136,6 +1136,34 @@ public class RequestPipelineTests {
         Assert.True(outcome.ExplicitExit)
     }
 
+    @Fact
+    public async func ScriptedCreatesAlwaysReplyBeforeAnnouncingTheirSession() Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        using let connection = engine.OpenConnection(authenticated: true)
+        await using let transport = DuplexTestHost(connection, installWriter: true)
+        let schema = ApiSchemaValidator(JsonElement.Parse("{" +
+            "\"server\":{\"session\":{\"event\":{\"notification\":true,\"params\":{\"type\":\"object\"}}," +
+            "\"lifecycle\":{\"notification\":true,\"params\":{\"type\":\"object\"}}}}," +
+            "\"clientGlobal\":{\"session\":{\"create\":{\"rpcMethod\":\"session.create\"," +
+            "\"params\":{\"type\":\"object\"},\"result\":{\"type\":\"object\"}}}}}"))
+        let steps = List[string]()
+        for i in 0 ... 100 {
+            let name = "scripted-create-$i"
+            steps.Add("{\"send\":{\"method\":\"session.create\",\"as\":\"$name\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]}}}")
+            steps.Add("{\"expectResponse\":{\"to\":\"$name\",\"result\":{\"sessionId\":\"$name\"}}}")
+            steps.Add("{\"expect\":{\"method\":\"session.lifecycle\",\"params\":{\"sessionId\":\"$name\",\"type\":\"session.created\"}}}")
+            steps.Add("{\"expect\":{\"method\":\"session.event\",\"params\":{\"sessionId\":\"$name\",\"event\":{\"type\":\"session.start\"}}}}")
+            steps.Add("{\"expect\":{\"method\":\"session.lifecycle\",\"params\":{\"sessionId\":\"$name\",\"type\":\"session.updated\"}}}")
+        }
+        steps.Add("{\"exit\":{\"code\":0}}")
+        let peer = PeerEngine(schema, transport, nil, engine.Clock, waitForEof: false)
+        using let timeout = CancellationTokenSource(HangLimit)
+        let outcome = await peer.RunAsync(JsonElement.Parse("[" + string.Join(",", steps) + "]"), timeout.Token)
+        Assert.Equal(0, outcome.ExitCode)
+        Assert.True(outcome.ExplicitExit)
+        Assert.False(transport.TryReadQueuedFrame(out _))
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -2380,11 +2408,13 @@ public class RequestPipelineTests {
         private let writer OutboundFrameWriter
         private var closed bool
 
-        internal init(connection ConnectionScope) {
+        internal init(connection ConnectionScope, installWriter bool = false) {
             this.connection = connection
             toRuntime = InProcessFrameSink(frame -> { Assert.True(inbound.Writer.TryWrite(frame)) })
             let toPeer = InProcessFrameSink(frame -> { Assert.True(outbound.Writer.TryWrite(frame)) })
-            writer = OutboundFrameWriter(tasks, IdentityEncoder(), toPeer, error -> { let _ = outbound.Writer.TryComplete(error) })
+            let onFatal Action[Exception] = error -> { let _ = outbound.Writer.TryComplete(error) }
+            writer = if installWriter { connection.StartWriter(IdentityEncoder(), toPeer, onFatal) }
+                else { OutboundFrameWriter(tasks, IdentityEncoder(), toPeer, onFatal) }
         }
 
         internal async func StartRawAsync(body string, token CancellationToken) Task[OwnedTaskHandle] {

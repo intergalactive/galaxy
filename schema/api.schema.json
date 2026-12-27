@@ -357,6 +357,15 @@
     }
   },
   "clientGlobal": {
+    "session.lifecycle": {
+      "rpcMethod": "session.lifecycle",
+      "description": "A session-list change sent to authenticated connections, including non-subscribers.",
+      "stability": "stable",
+      "feature": "core",
+      "notification": true,
+      "handling": "engine",
+      "params": { "$ref": "#/definitions/SessionLifecycleEvent" }
+    },
     "host.event": {
       "rpcMethod": "host.event",
       "description": "A host event addressed to the connections in its scope. Log records are in-process only.",
@@ -550,6 +559,26 @@
     }
   },
   "definitions": {
+    "SessionLifecycleEvent": {
+      "type": "object",
+      "required": ["type", "sessionId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["session.created", "session.deleted", "session.updated"] },
+        "sessionId": { "type": "string" },
+        "metadata": { "$ref": "#/definitions/SessionLifecycleEventMetadata" }
+      }
+    },
+    "SessionLifecycleEventMetadata": {
+      "type": "object",
+      "required": ["startTime", "modifiedTime"],
+      "additionalProperties": false,
+      "properties": {
+        "startTime": { "type": "string", "format": "date-time" },
+        "modifiedTime": { "type": "string", "format": "date-time" },
+        "summary": { "type": "string" }
+      }
+    },
     "SessionProviderOptions": {
       "description": "Optional explicit provider configuration for a session.",
       "type": "object",

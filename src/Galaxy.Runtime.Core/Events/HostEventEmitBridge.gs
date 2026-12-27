@@ -11,7 +11,7 @@ import System.Threading.Tasks
 
 internal shared class HostEventEmitBridge {
     internal func EmitAsync(core SessionEventCore, raw ReadOnlyMemory[uint8],
-                            token CancellationToken, fromExtension bool = false) Task[RecordedSessionEvent] {
+                            token CancellationToken, fromExtension bool = false) Task[RecordedSessionEvent?] {
         let (sessionId, emission) = Parse(raw, fromExtension)
         return core.EmitFromBridgeAsync(sessionId, emission, token)
     }
@@ -92,7 +92,7 @@ internal shared class HostEventEmitBridge {
     }
 
     internal func EmitAsync(core SessionEventCore, value JsonElement,
-                            token CancellationToken, fromExtension bool = false) Task[RecordedSessionEvent] {
+                            token CancellationToken, fromExtension bool = false) Task[RecordedSessionEvent?] {
         if value.ValueKind == JsonValueKind.Undefined { throw EventEmissionException("Expected an event object.") }
         return EmitAsync(core, ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(value.GetRawText())), token, fromExtension)
     }

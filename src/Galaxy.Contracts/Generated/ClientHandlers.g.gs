@@ -49,6 +49,10 @@ public interface ILlmInferenceHandler {
 public interface INetworkHandler {
 }
 
+public interface IGlobalSessionHandler {
+    func LifecycleAsync(parameters SessionLifecycleParams, token CancellationToken) Task;
+}
+
 public shared class ClientRpcHandlers {
     @Experimental("GALAXY0001")
     public func RegisterCanvas(transport IContractRpcTransport, sessionId string, handler ICanvasHandler) {
@@ -111,6 +115,10 @@ public shared class ClientRpcHandlers {
 
     @Experimental("GALAXY0001")
     public func RegisterNetwork(transport IContractRpcTransport, handler INetworkHandler) {
+    }
+
+    public func RegisterGlobalSession(transport IContractRpcTransport, handler IGlobalSessionHandler) {
+        transport.Register("session.lifecycle", nil, (raw, token) -> ContractWire.CompleteAsync(handler.LifecycleAsync(ContractWire.Read(raw, RpcJsonContext.Default.SessionLifecycleParams), token)))
     }
 
 }

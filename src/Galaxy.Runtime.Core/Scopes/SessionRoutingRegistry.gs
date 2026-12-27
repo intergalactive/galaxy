@@ -56,7 +56,8 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
     }
 
     internal func Reserve(session SessionScope, startedAt DateTimeOffset, metadata SessionRouteMetadata,
-                          cwd string?, creatingClientName string?, options JsonElement = default(JsonElement)) LiveSession {
+                          cwd string?, creatingClientName string?, options JsonElement = default(JsonElement),
+                          streaming bool = true) LiveSession {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let write = mapLock.TryAcquireWrite("register session")!!
@@ -65,7 +66,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             let pin = Lifecycle.PinSession(session.PublicId)
             try {
                 let entry = LiveSession(key, session, pin, startedAt, metadata.Snapshot(), publisher, cwd,
-                    creatingClientName, options)
+                    creatingClientName, options, streaming)
                 routes.Add(key.Id, entry)
                 publicByNative.Add(session.NativeId, key.Id)
                 return entry

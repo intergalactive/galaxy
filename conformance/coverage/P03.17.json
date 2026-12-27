@@ -1,0 +1,13 @@
+{
+  "02-U033": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.AuthenticatedUnsubscribedConnectionsReceiveOneLifecycleUpdatePerDurableEvent"
+  ],
+  "02-U049": [
+    "xunit:Galaxy.Architecture.Tests.RequestPipelineTests.ScriptedCreatesAlwaysReplyBeforeAnnouncingTheirSession",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConcurrentCreatesFlushOnlyTheirOwnEvents"
+  ],
+  "03-U079": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConcurrentCreatesFlushOnlyTheirOwnEvents",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateOnlyEmitsStreamingTypesWhenEnabled"
+  ]
+}

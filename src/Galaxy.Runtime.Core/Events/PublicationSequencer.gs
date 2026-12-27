@@ -19,6 +19,7 @@ internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope Ses
     internal prop Id string -> envelope.Id
     internal prop ParentId string? -> envelope.ParentId
     internal prop Type string -> envelope.Type
+    internal prop Timestamp string -> envelope.Timestamp
     internal prop AgentId string? -> envelope.AgentId
     internal prop Ephemeral bool -> envelope.Ephemeral == true
     internal prop DeliveryPayloadBytes int64 {

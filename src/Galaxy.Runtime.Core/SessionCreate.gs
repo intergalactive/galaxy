@@ -62,6 +62,7 @@ internal sealed class SessionCreatePlan(
     internal let ExternalTools JsonElement = external
     internal let EmitStart bool = emitStart
     internal let Dispatch RequestDispatch? = dispatch
+    internal let Streaming bool = EventEmissionFields.BooleanOption(options, "streaming", false)
     internal let Model string? = if options.TryGetProperty("provider", out _) {
         SessionCreate.Text(options, "model")
     } else { SessionCreate.OptionText(options, "model") }

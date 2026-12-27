@@ -139,13 +139,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let flagSnapshot = flags?.Snapshot()
         var number = runWork.Config.FirstTurn
         var state = runWork.Continuation
-        let batch = runWork.Input?.Item as FifoItem.Messages
-        let message = runWork.Input?.Item as FifoItem.Message
-        let work = runWork with {
-            InteractionId = (if runWork.Input == nil { runWork.InteractionId } else { nil }) ?? Guid.NewGuid().ToString("D"),
-            ContinuationRun = runWork.ContinuationRun || batch?.IsContinuation == true,
-            OriginatingMessageId = runWork.OriginatingMessageId ?? batch?.Primary?.MessageId ?? message?.MessageId
-        }
+        let work = ConfigureRun(runWork)
         let identity = UserMessageRunIdentity(work.InteractionId!!, Guid.NewGuid().ToString("D"))
         let origin = ModelCallOrigin(events.SessionId, work.AgentId, identity.InteractionId, identity.AgentTaskId)
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
@@ -188,13 +182,30 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
     }
 
+    private func ConfigureRun(work TurnRunWork) TurnRunWork {
+        let batch = work.Input?.Item as FifoItem.Messages
+        let message = work.Input?.Item as FifoItem.Message
+        let options = work.Input?.TurnOptions
+        return work with {
+            InteractionId = Guid.NewGuid().ToString("D"),
+            AgentMode = (batch?.TurnAgentMode ?? options?.AgentMode)?.ToString().ToLowerInvariant() ?? work.AgentMode,
+            Effort = (batch?.TurnReasoningEffort ?? options?.ReasoningEffort)?.ToString().ToLowerInvariant() ?? work.Effort,
+            ContinuationRun = work.ContinuationRun || batch?.IsContinuation == true,
+            OriginatingMessageId = work.OriginatingMessageId ?? batch?.Primary?.MessageId ?? message?.MessageId
+        }
+    }
+
     private async func PrepareRunAsync(work TurnRunWork, identity UserMessageRunIdentity, flagSnapshot FeatureFlagSnapshot?,
                                       writer SessionEventCore.RunWriter) Task[PreparedRun] {
         let captured = promptInputs?.Invoke(work, flagSnapshot, nil)
         if work.Input != nil && captured == nil { throw InvalidOperationException("Queued work requires prompt inputs.") }
-        if work.ContinuationRun && preparation.ShouldSkip(captured?.UserModel?.Route.ClientKind,
-            events.ReadConversation().ChatMessages) {
-            return PreparedRun(nil, nil, Skip: true)
+        if work.ContinuationRun {
+            if let route = captured?.UserModel?.Route {
+                if route.ClientKind == ClientKind.Anthropic &&
+                    AnthropicRequest.EndsWithFinalReply(events.ReadConversation().ChatMessages, route) {
+                    return PreparedRun(nil, nil, Skip: true)
+                }
+            }
         }
         let cwd = if captured != nil {
             EventEmissionFields.Text(ProjectionField.Member(captured.Document, "assembler"), "currentWorkingDirectory")

@@ -171,6 +171,24 @@ internal shared class AnthropicRequest {
         return false
     }
 
+    internal func EndsWithFinalReply(history IReadOnlyList[CanonicalMessage], route ProviderRoute) bool {
+        let messages = Build(writer -> {
+            writer.WriteStartArray()
+            for message in history { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+            writer.WriteEndArray()
+        })
+        let turns = ConvertTurns(messages, route.ToolResultDocumentTypes)
+        var index = turns.Count
+        while index > 0 {
+            index--
+            let turn = turns[index]
+            // A trailing instruction is hoisted rather than sent after an assistant.
+            if turn.Role == MessageRole.System { continue }
+            return turn.Role == MessageRole.Assistant && (turn.ToolPairs?.Count ?? 0) == 0
+        }
+        return false
+    }
+
     internal func HasInlineSystem(wire JsonElement) bool -> InlineSystemIndices(wire).Length != 0
 
     internal func InlineSystemIndices(wire JsonElement) []int32 {

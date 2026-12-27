@@ -5,6 +5,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Base.Tests.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -90,32 +91,98 @@ public class TurnLoopDriverTests {
 
     @Theory
     @InlineData(true, true, true)
-    @InlineData(true, false, false)
+    @InlineData(true, true, false)
+    @InlineData(true, false, true)
     @InlineData(false, true, false)
-    @InlineData(false, false, false)
-    public func NativeDocumentRequiresWireAndCatalogMimeSupport(wire bool, catalog bool, expected bool) {
+    @InlineData(false, false, true)
+    public async func AdmittedPdfWithNoTrustedMimeFallsBackToPath(wire bool, catalog bool, batch bool) Task {
         let provider = ProviderPlanning.Bind(if wire { "anthropic" } else { "openai" }, nil, nil, _ -> {})
         let media = if catalog { ImmutableArray.Create("APPLICATION/PDF") } else { ImmutableArray.Create("image/png") }
-        let attachments = JsonElement.Parse("[{\"type\":\"file\",\"path\":\"/work/document.pdf\",\"assetId\":\"document\",\"mimeType\":\"application/pdf\"}]")
-        let plan = NativeDocumentRouting.Plan(attachments, UserMessageModel(ProviderPlanning.Route(provider), media))
-        let builder = Galaxy.Contracts.UserMessageEventBuilder("prompt")
-            .WithSupportedNativeDocumentMimeTypes(plan.Supported).WithNativeDocumentPathFallbackPaths(plan.FallbackPaths)
-        let payload = Dictionary[string, JsonElement]()
-        payload.Add("attachments", attachments)
-        for field in builder.BuildRawData().EnumerateObject() { payload[field.Name] = field.Value }
-        let assets = Dictionary[string, JsonElement]()
-        assets.Add("document", JsonElement.Parse("{\"mimeType\":\"application/pdf\",\"data\":\"cGRm\"}"))
-        let projected = ConversationAttachments.Compose(assets, EventEmissionFields.Payload(payload), "prompt", true)
-        if expected {
-            Assert.Equal("application/pdf", Assert.Single(plan.Supported))
-            Assert.Empty(plan.FallbackPaths)
-            let parts = Assert.IsType[PartsContent](projected)
-            Assert.Equal("data:application/pdf;base64,cGRm", Assert.Single(parts.Value.OfType[FilePart]()).FileData)
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
+            UserModel = UserMessageModel(ProviderPlanning.Route(provider), media)
+        })
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 1024L, DateTimeOffset.UnixEpoch)))
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
+        let send = "\"prompt\":\"inspect this\",\"attachments\":[{\"type\":\"file\",\"path\":\"/work/document.pdf\"}]"
+        let id = if batch {
+            let request = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"messages\":[{$send}]}"))
+            (await queue.EnqueueMessagesAsync(request)).Primary!!.MessageId
         } else {
-            Assert.Empty(plan.Supported)
-            Assert.Equal("/work/document.pdf", Assert.Single(plan.FallbackPaths))
-            Assert.Contains("* /work/document.pdf", Assert.IsType[TextContent](projected).Value)
+            let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{$send}"), "turns", false)
+            (await queue.EnqueueMessageAsync(request)).MessageId
         }
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = Assert.Single((await queue.SnapshotAsync()).Items) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.Single(model.Calls)
+        let recorded = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message")).Snapshot().Data
+        Assert.Equal(id, recorded.GetProperty("messageId").GetString())
+        Assert.Equal("/work/document.pdf", Assert.Single(recorded.GetProperty("nativeDocumentPathFallbackPaths").EnumerateArray()).GetString())
+        let supported = recorded.GetProperty("supportedNativeDocumentMimeTypes")
+        if wire && catalog {
+            Assert.Equal("application/pdf", Assert.Single(supported.EnumerateArray()).GetString())
+        } else { Assert.Equal(0, supported.GetArrayLength()) }
+        let attachment = recorded.GetProperty("attachments")[0]
+        Assert.Equal("* /work/document.pdf", attachment.GetProperty("taggedFilesEntry").GetString())
+        Assert.False(attachment.TryGetProperty("assetId", out _))
+        let projected = Assert.Single(rig.Events.ReadConversation().ChatMessages)
+        Assert.EndsWith("<tagged_files>\n* /work/document.pdf\n</tagged_files>", Assert.IsType[TextContent](projected.Content).Value)
+        Assert.Equal("stat:/work/document.pdf", Assert.Single(files.Calls))
+    }
+
+    @Fact
+    public async func BatchControlsAreResolvedBeforeCaptureAndDoNotLeakToNextItem() Task {
+        let capturedModes = List[string?]()
+        using let rig = Rig(promptInputs: (work, _, _) -> {
+            capturedModes.Add(work.AgentMode)
+            return PreparationCapture("/work")
+        })
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
+        let empty = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"mode\":null,\"reasoningEffort\":\"low\",\"messages\":[]}"))
+        let next = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"agentMode\":\"plan\",\"messages\":[{\"prompt\":\"next\"}]}"))
+        let _ = await queue.EnqueueMessagesAsync(empty)
+        let _ = await queue.EnqueueMessagesAsync(next)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        for item in (await queue.SnapshotAsync()).Items {
+            Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = item }))
+        }
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.Equal(2, drained.Runs.Length)
+        Assert.Equal("continuation", model.Calls[0].Phase)
+        Assert.Equal(CatalogEffort.Low, model.Calls[0].Reasoning?.Effort)
+        Assert.Null(model.Calls[1].Reasoning)
+        Assert.Equal([]string?{nil, "plan"}, capturedModes.ToArray())
+        let user = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message")).Snapshot().Data
+        Assert.Equal("plan", user.GetProperty("agentMode").GetString())
+    }
+
+    @Fact
+    public async func AnthropicContinuationSkipsFinalReplyFollowedByReasoningBoundary() Task {
+        let provider = ProviderPlanning.Bind("anthropic", nil, nil, _ -> {})
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
+            UserModel = UserMessageModel(ProviderPlanning.Route(provider), ImmutableArray[string].Empty)
+        })
+        let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
+            JsonElement.Parse("{\"messageId\":\"reply\",\"content\":\"final reply\"}")), CancellationToken.None)
+        let _ = await rig.Events.EmitAsync("turns", EventEmission("session.info",
+            JsonElement.Parse("{\"infoType\":\"tip\",\"message\":\"not visible\",\"responsesReasoning\":" +
+                "{\"model\":\"m\",\"initialEffort\":\"low\",\"effort\":\"medium\"}}")), CancellationToken.None)
+        let history = rig.Events.ReadConversation().ChatMessages
+        Assert.Equal(MessageRole.Assistant, history[0].Role)
+        Assert.Equal(MessageRole.ResponsesReasoningBoundary, history[1].Role)
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
+        let request = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"turns\",\"messages\":[]}"))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{})
+        let batch = await queue.EnqueueMessagesAsync(request)
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(batch) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.Empty(model.Calls)
+        Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type is "user.message" or "system.message")
     }
 
     @Fact
@@ -183,12 +250,19 @@ public class TurnLoopDriverTests {
         Assert.NotEqual(left.Timestamp, right.Timestamp)
         Assert.Equal(Encoding.UTF8.GetBytes(left.Data.GetProperty("content").GetString()!!),
             Encoding.UTF8.GetBytes(right.Data.GetProperty("content").GetString()!!))
-        Assert.Equal("first", left.Data.GetProperty("interactionId").GetString())
-        Assert.Equal("second", right.Data.GetProperty("interactionId").GetString())
+        let firstId = left.Data.GetProperty("interactionId").GetString()
+        let secondId = right.Data.GetProperty("interactionId").GetString()
+        Assert.True(Guid.TryParseExact(firstId, "D", out let firstGuid))
+        Assert.True(Guid.TryParseExact(secondId, "D", out let secondGuid))
+        Assert.Equal(4, firstGuid.Version)
+        Assert.Equal(4, secondGuid.Version)
+        Assert.NotEqual(firstId, secondId)
+        Assert.Equal(firstId, model.Calls[0].Origin!!.InteractionId)
+        Assert.Equal(secondId, model.Calls[1].Origin!!.InteractionId)
         let projection = route.Events.ReadConversation()
         Assert.Empty(projection.ChatMessages)
         let projected = Assert.Single(projection.SystemContextMessages).Value
-        Assert.Equal("second", projected.InteractionId)
+        Assert.Equal(secondId, projected.InteractionId)
         Assert.Equal("test", projected.Metadata.GetValueOrDefault().GetProperty("variables").GetProperty("gitCommitTrailer")
             .GetProperty("clientName").GetString())
 

@@ -34,12 +34,6 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
     private var previousCwd string?
     private var previousModel string?
 
-    internal func ShouldSkip(wire string?, history IReadOnlyList[CanonicalMessage]) bool {
-        if wire != ClientKind.Anthropic || history.Count == 0 { return false }
-        let last = history[history.Count - 1]
-        return last.Role == MessageRole.Assistant && (last.ToolCalls?.Count ?? 0) == 0
-    }
-
     internal async func EmitUsersAsync(work TurnRunWork, identity UserMessageRunIdentity, cwd string?, model string?,
                                      documents UserMessageModel?, writer SessionEventCore.RunWriter) Task {
         if work.ContinuationRun { return }
@@ -64,7 +58,6 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
         }
 
         let clientTurnId = batch?.TurnClientTurnId ?? work.Input?.TurnOptions?.ClientTurnId
-        let mode = work.AgentMode ?? (batch?.TurnAgentMode ?? work.Input?.TurnOptions?.AgentMode)?.ToString().ToLowerInvariant()
         let delivery = if message?.Delivery == FifoDelivery.Idle { "idle" } else { "queued" }
         let turn = work.Config.FirstTurn.ToString(CultureInfo.InvariantCulture)
         for i in 0 ... items.Length {
@@ -83,7 +76,7 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
             let builder = UserMessageEventBuilder(item.Options.DisplayText)
                 .WithMessageId(item.MessageId).WithTransformedContent(transformed).WithSource(item.Options.Source)
                 .WithClientTurnId(clientTurnId).WithInteractionId(identity.InteractionId).WithTurnId(turn)
-                .WithAgentMode(mode).WithDelivery(delivery)
+                .WithAgentMode(work.AgentMode).WithDelivery(delivery)
                 .WithSupportedNativeDocumentMimeTypes(route.Supported).WithNativeDocumentPathFallbackPaths(route.FallbackPaths)
             let recorded = await writer.EmitAsync(EventEmission(builder.EventType, Payload(builder, item.Options),
                 AgentId: work.AgentId)).ConfigureAwait(false)
@@ -177,11 +170,14 @@ internal shared class NativeDocumentRouting {
                 if ProjectionField.Text(item, "type") != "file" { continue }
                 let path = ProjectionField.Text(item, "path")
                 if string.IsNullOrEmpty(path) { continue }
-                let mime = ProjectionField.Text(item, "mimeType") ??
-                    (if path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) { "application/pdf" } else { nil })
+                let mime = ProjectionField.Text(item, "mimeType")
+                // An extension flags a possible PDF for fallback reporting; it cannot establish its MIME type.
+                let document = if mime != nil { !mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) }
+                               else { path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) }
                 let frozen = ProjectionField.Text(item, "taggedFilesEntry")
-                if mime != nil && !mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) &&
-                    (!native.Contains(mime) || !string.IsNullOrEmpty(frozen)) && seen.Add(path) { fallback.Add(path) }
+                let asset = ProjectionField.Text(item, "assetId")
+                if document && (mime == nil || !native.Contains(mime) || string.IsNullOrEmpty(asset) ||
+                    !string.IsNullOrEmpty(frozen)) && seen.Add(path) { fallback.Add(path) }
             }
         }
         return NativeDocumentPlan(supported, fallback)

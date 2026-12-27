@@ -15,7 +15,7 @@ import System.Numerics
 import System.Security.Cryptography
 import System.Text.Json
 
-internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement,
+internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
                                           Variables JsonElement, Blocks SegmentedSystemContent? = nil) {
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
@@ -74,7 +74,7 @@ internal sealed class PreparedPromptCache {
                 content = redaction?.RedactText(flattened, true) ?? flattened
                 if content != flattened { blocks = nil }
             }
-            let next = PreparedPromptContext(fingerprint, content, JsonElement.Parse("[]"),
+            let next = PreparedPromptContext(fingerprint, content, nil,
                 inputs.GetProperty("variables").Clone(), blocks)
             prepared = next
             return next

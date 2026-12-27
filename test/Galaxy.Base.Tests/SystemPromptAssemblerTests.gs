@@ -117,7 +117,8 @@ public class SystemPromptAssemblerTests {
         Assert.DoesNotContain("version_information", result.SemanticSystemMessage)
         Assert.DoesNotContain("environment_context", result.SemanticSystemMessage)
         Assert.Equal[string]([]string{"identity_preamble", "interaction_mode", "model_information",
-            "identity_task_instructions", "host_system_message_content"}, result.Segments.Select(segment -> segment.Segment))
+            "identity_task_instructions", "environment_limitations", "host_system_message_content"},
+            result.Segments.Select(segment -> segment.Segment))
     }
 
     @Fact

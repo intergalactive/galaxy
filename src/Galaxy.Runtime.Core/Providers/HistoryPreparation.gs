@@ -31,7 +31,7 @@ internal shared class HistoryPreparation {
         if body.ValueKind != JsonValueKind.Object { return body }
         let hasMessages = body.TryGetProperty("messages", out _)
         let hasTools = body.TryGetProperty("tools", out _)
-        let usePreparedTools = preparedTools.ValueKind == JsonValueKind.Array && preparedTools.GetArrayLength() != 0
+        let usePreparedTools = preparedTools.ValueKind == JsonValueKind.Array
         if !hasMessages && conversation == nil && publishedPrompt == nil && !hasTools && !usePreparedTools { return body }
         let prefix = SystemPrefix(publishedPrompt, systemMessages)
         let buffer = ArrayBufferWriter[uint8]()

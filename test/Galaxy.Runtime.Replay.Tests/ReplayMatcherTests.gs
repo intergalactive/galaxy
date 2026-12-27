@@ -181,8 +181,23 @@ public class ReplayMatcherTests {
         Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + image + continuation))
         Assert.IsType[ReplayMatchedReply](Match(matcher, viewEcho + image + image + continuation, origins: origins))
         Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + continuation, origins: origins))
+        origins[2] = RelocatedImageOrigin(0, 1)
+        Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + continuation, origins: origins))
         Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + image + image + continuation))
         Assert.IsType[ReplayMatchMiss](Match(matcher, viewEcho + Image("Another image") + continuation))
+    }
+
+    @Fact
+    public func SwappingOriginsDoesNotMatchIdenticalFoldedText() {
+        let matcher = Create(ViewRecording(
+            "      - {role: user, content: \"First picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n" +
+            "      - {role: user, content: \"Second picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 1}}\n"))
+        let origins = Dictionary[int32, RelocatedImageOrigin]{[2] = RelocatedImageOrigin(0, 0), [3] = RelocatedImageOrigin(0, 1)}
+        let live = viewEcho + Image("First picture") + Image("Second picture") + continuation
+        Assert.IsType[ReplayMatchedReply](Match(matcher, live, origins: origins))
+        origins[2] = RelocatedImageOrigin(0, 1)
+        origins[3] = RelocatedImageOrigin(0, 0)
+        Assert.IsType[ReplayMatchMiss](Match(matcher, live, origins: origins))
     }
 
     @Fact
@@ -212,9 +227,9 @@ public class ReplayMatcherTests {
             "  - messages:\n" +
             "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}, " +
             "{id: toolcall_1, name: view, arguments: '{}'}, {id: toolcall_0, name: view, arguments: '{}'}]}\n" +
-            "      - {role: tool, toolCallId: toolcall_0, content: first}\n" +
-            "      - {role: tool, toolCallId: toolcall_1, content: middle}\n" +
-            "      - {role: tool, toolCallId: toolcall_0, content: last}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: first, sourceImageCount: 1}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: last, sourceImageCount: 1}\n" +
+            "      - {role: tool, toolCallId: toolcall_1, content: middle, sourceImageCount: 0}\n" +
             "      - {role: user, content: \"First picture\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n" +
             "      - {role: user, content: \"Last picture\\n[image]\", relocatedImage: {resultIndex: 2, imageIndex: 0}}\n" +
             "      - {role: user, content: continue}\n" +
@@ -358,7 +373,7 @@ public class ReplayMatcherTests {
         private func ViewRecording(users string) string ->
             "  - messages:\n" +
             "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n" +
-            "      - {role: tool, toolCallId: toolcall_0, content: 'Viewed image file successfully.'}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: 'Viewed image file successfully.', sourceImageCount: 3}\n" +
             users + "      - {role: user, content: continue}\n      - {role: assistant, content: done}\n"
 
         private func JsonString(text string) string -> ReplayJson.WriteCompact(JsonValue.Create(text))

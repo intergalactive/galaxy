@@ -96,6 +96,7 @@ public class ReplayRequestInput {
     internal prop IsNormalizedReplay bool -> ToolInterruptions != nil
     internal let ToolInterruptions FrozenSet[int32]? = nil
     internal let RelocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil
+    internal let SourceImageCounts IReadOnlyDictionary[int32, int32]? = nil
 
     public init(
         body JsonObject,
@@ -109,10 +110,12 @@ public class ReplayRequestInput {
     }
 
     internal init(body JsonObject, toolInterruptions FrozenSet[int32]?,
-                  relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil) {
+                  relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil,
+                  sourceImageCounts IReadOnlyDictionary[int32, int32]? = nil) {
         this.body = body
         ToolInterruptions = toolInterruptions
         RelocatedImages = relocatedImages
+        SourceImageCounts = sourceImageCounts
     }
 
     internal func CopyBody() JsonObject -> body.DeepClone().AsObject()
@@ -163,15 +166,18 @@ public class NormalizedReplayRequest {
     public let Mappings ReplayNormalizationMappings
     internal let ToolInterruptions FrozenSet[int32]
     internal let RelocatedImages FrozenDictionary[int32, RelocatedImageOrigin]
+    internal let SourceImageCounts FrozenDictionary[int32, int32]
 
     internal init(messages JsonArray, responseFormat JsonNode?, hasResponseFormat bool, mappings ReplayNormalizationMappings,
-                  toolInterruptions IReadOnlySet[int32], relocatedImages Dictionary[int32, RelocatedImageOrigin]? = nil) {
+                  toolInterruptions IReadOnlySet[int32], relocatedImages Dictionary[int32, RelocatedImageOrigin]? = nil,
+                  sourceImageCounts Dictionary[int32, int32]? = nil) {
         this.messages = messages.DeepClone().AsArray()
         this.responseFormat = ReplayJson.Clone(responseFormat)
         HasResponseFormat = hasResponseFormat
         Mappings = mappings
         ToolInterruptions = toolInterruptions.ToFrozenSet()
         RelocatedImages = relocatedImages?.ToFrozenDictionary() ?? FrozenDictionary[int32, RelocatedImageOrigin].Empty
+        SourceImageCounts = sourceImageCounts?.ToFrozenDictionary() ?? FrozenDictionary[int32, int32].Empty
     }
 
     public func ToJsonObject() JsonObject {
@@ -186,5 +192,6 @@ public class NormalizedReplayRequest {
     public func ToJson() string -> ReplayJson.WriteCompact(ToJsonObject())
 
     // Normalization provenance is not serialized with the request body.
-    public func ToReplayInput() ReplayRequestInput -> ReplayRequestInput(ToJsonObject(), ToolInterruptions, RelocatedImages)
+    public func ToReplayInput() ReplayRequestInput ->
+        ReplayRequestInput(ToJsonObject(), ToolInterruptions, RelocatedImages, SourceImageCounts)
 }

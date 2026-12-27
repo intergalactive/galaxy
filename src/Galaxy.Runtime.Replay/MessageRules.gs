@@ -1025,7 +1025,7 @@ internal class ConsecutiveToolRunOrderRule : IReplayNormalizationRule {
         for item in state.Messages {
             messages.Add(state.CloneMessage(item))
         }
-        var lastCallOrder = Dictionary[string, List[int32]](StringComparer.Ordinal)
+        var lastCallOrder = Dictionary[string, int32](StringComparer.Ordinal)
         var i = 0
         while i < messages.Count {
             if messages[i] is JsonObject msg {
@@ -1045,16 +1045,13 @@ internal class ConsecutiveToolRunOrderRule : IReplayNormalizationRule {
                     let runLength = i - runStart
                     if runLength > 1 && lastCallOrder.Count > 0 {
                         let indexed = List[(int32, int32, JsonNode?)]()
-                        let occurrences = Dictionary[string, int32](StringComparer.Ordinal)
                         for offset in 0 ... runLength {
                             let node = messages[runStart + offset]
                             var callRank = int32.MaxValue
                             if node is JsonObject toolObj {
                                 let id = ReplayJson.GetStringOrEmpty(toolObj, "tool_call_id")
-                                if lastCallOrder.TryGetValue(id, out let ranks) {
-                                    let occurrence = occurrences.GetValueOrDefault(id)
-                                    if occurrence < ranks.Count { callRank = ranks[occurrence] }
-                                    occurrences[id] = occurrence + 1
+                                if lastCallOrder.TryGetValue(id, out let rank) {
+                                    callRank = rank
                                 }
                             }
                             indexed.Add((callRank, offset, node))
@@ -1079,18 +1076,14 @@ internal class ConsecutiveToolRunOrderRule : IReplayNormalizationRule {
         state.Messages = rebuilt
     }
 
-    private func ReadCallOrder(assistantMsg JsonObject) Dictionary[string, List[int32]] {
-        let order = Dictionary[string, List[int32]](StringComparer.Ordinal)
+    private func ReadCallOrder(assistantMsg JsonObject) Dictionary[string, int32] {
+        let order = Dictionary[string, int32](StringComparer.Ordinal)
         if assistantMsg.TryGetPropertyValue("tool_calls", out let node) && node is JsonArray calls {
             for idx in 0 ... calls.Count {
                 if calls[idx] is JsonObject callObj {
                     let id = ReplayJson.GetStringOrEmpty(callObj, "id")
-                    if id.Length > 0 {
-                        if order.TryGetValue(id, out let ranks) {
-                            ranks.Add(idx)
-                        } else {
-                            order.Add(id, List[int32]{idx})
-                        }
+                    if id.Length > 0 && !order.ContainsKey(id) {
+                        order[id] = idx
                     }
                 }
             }

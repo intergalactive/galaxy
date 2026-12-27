@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Providers
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Base.Redaction
+import Galaxy.Base.Replay
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Concurrent
@@ -51,7 +52,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                    anthropicBudget int32?,
                                    rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool],
                                    redaction RedactionFilter? = nil, modelDisplayName string? = nil,
-                                   maxPromptTokens int64? = nil) : IDisposable {
+                                   maxPromptTokens int64? = nil, modelReplay IModelReplay? = nil) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
@@ -68,6 +69,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal prop ProviderType string -> provider.Configuration.Type
     internal let ModelDisplayName string? = modelDisplayName
     internal let MaxPromptTokens int64? = maxPromptTokens
+    internal let Replay IModelReplay? = modelReplay
+    internal let ReplayOnly bool = replay
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
@@ -97,11 +100,12 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         PrepareHistory(request, conversation, nil)
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
-                                 reasoning ProviderReasoningOptions?, publishedPrompt string? = nil) JsonElement {
+                                 reasoning ProviderReasoningOptions?, publishedPrompt string? = nil,
+                                 imageOrigins RequestImageOrigins? = nil) JsonElement {
         if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.ValidateHistory(request, WireOptions(reasoning, true, true, nil))
         }
-        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, publishedPrompt)
+        return HistoryPreparation.PrepareRequest(request, conversation, HistoryOptions, publishedPrompt, imageOrigins)
     }
 
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)

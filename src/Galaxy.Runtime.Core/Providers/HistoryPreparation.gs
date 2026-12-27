@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Replay
 import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
@@ -18,14 +19,15 @@ internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
 
     internal func WriteMessages(writer Utf8JsonWriter, history ImmutableList[CanonicalMessage],
-                                options HistoryPreparationOptions) {
+                                options HistoryPreparationOptions, images RequestImageOrigins? = nil) {
         writer.WriteStartArray()
-        for message in Prepare(history, options) { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+        for message in Prepare(history, options, images) { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
         writer.WriteEndArray()
     }
 
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
-                                 options HistoryPreparationOptions, publishedPrompt string? = nil) JsonElement {
+                                 options HistoryPreparationOptions, publishedPrompt string? = nil,
+                                 images RequestImageOrigins? = nil) JsonElement {
         if body.ValueKind != JsonValueKind.Object { return body }
         let hasMessages = body.TryGetProperty("messages", out _)
         if !hasMessages && conversation == nil && publishedPrompt == nil && !body.TryGetProperty("tools", out _) { return body }
@@ -40,15 +42,15 @@ internal shared class HistoryPreparation {
                 if field.Value.ValueKind == JsonValueKind.Array {
                     for message in field.Value.EnumerateArray() { messages.Add(CanonicalMessageJson.Read(message)) }
                 }
-                WriteMessages(writer, messages.ToImmutable(), options)
+                WriteMessages(writer, messages.ToImmutable(), options, images)
             } else if field.NameEquals("tools") && field.Value.ValueKind == JsonValueKind.Array {
                 WriteTools(writer, field.Value, options.Wire)
             } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
         }
         if !hasMessages && (conversation != nil || publishedPrompt != nil) {
             writer.WritePropertyName("messages")
-            if conversation != nil { conversation.WriteModelMessages(writer, options: options) }
-            else { WriteMessages(writer, ImmutableList.Create(CanonicalMessage(MessageRole.System, TextContent(publishedPrompt!!))), options) }
+            if conversation != nil { conversation.WriteModelMessages(writer, options: options, images: images) }
+            else { WriteMessages(writer, ImmutableList.Create(CanonicalMessage(MessageRole.System, TextContent(publishedPrompt!!))), options, images) }
         }
         writer.WriteEndObject()
         writer.Flush()
@@ -82,22 +84,87 @@ internal shared class HistoryPreparation {
         } else { item }
     }
 
-    internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
+    internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions, images RequestImageOrigins? = nil)
         IReadOnlyList[CanonicalMessage] {
         let chunks = AssistantChunkCoalescer.Coalesce(history, options.Wire)
         let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList()).Messages
         let placed = PlaceInstructions(repaired, options)
         let projected = List[CanonicalMessage](placed.Count)
+        let sources = List[MessageContent?](placed.Count)
         var imageCount = 0
         for message in placed {
             let current = ProjectProviderHistory(message, options)
             let content = ProjectImages(current, options.Vision, ref imageCount)
+            sources.Add(current.Content)
             projected.Add(if object.ReferenceEquals(content, current.Content) {
                 current
             } else { current with { Content = content } })
         }
         let style = if options.Wire == ClientKind.Chat { options.IdStyle } else { ToolCallIdStyle.Standard }
-        return ToolCallIds.Remap(projected, options.Wire, style)
+        let remapped = ToolCallIds.Remap(projected, options.Wire, style)
+        return if options.Wire == ClientKind.Chat { RelocateToolImages(remapped, sources, images) } else { remapped }
+    }
+
+    private func RelocateToolImages(history IReadOnlyList[CanonicalMessage], sources List[MessageContent?],
+                                    images RequestImageOrigins?) IReadOnlyList[CanonicalMessage] {
+        let output = List[CanonicalMessage](history.Count)
+        let calls = List[string]()
+        var i = 0
+        while i < history.Count {
+            let message = history[i]
+            if message.Role != MessageRole.Tool {
+                if message.Role == MessageRole.Assistant {
+                    calls.Clear()
+                    if let tools = message.ToolCalls { for tool in tools { calls.Add(tool.Id) } }
+                }
+                output.Add(message)
+                i++
+                continue
+            }
+            let results = List[string]()
+            let moved = List[List[(int32, ImagePart)]]()
+            while i < history.Count && history[i].Role == MessageRole.Tool {
+                let current = history[i]
+                results.Add(current.ToolCallId ?? "")
+                let relocations = List[(int32, ImagePart)]()
+                moved.Add(relocations)
+                if sources[i] is PartsContent original {
+                    let positions = original.Value.OfType[ImagePart]().ToArray()
+                    if positions.Length != 0 {
+                        images?.SourceCounts.Add(output.Count, positions.Length)
+                        if current.Content is PartsContent carried {
+                            let kept = List[ContentPart]()
+                            var index = 0
+                            for part in carried.Value {
+                                if part is ImagePart image {
+                                    while !Object.ReferenceEquals(positions[index], image) { index++ }
+                                    relocations.Add((index, image))
+                                    index++
+                                } else { kept.Add(part) }
+                            }
+                            if relocations.Count == 0 { output.Add(current) }
+                            else {
+                                let content MessageContent = if kept.All(part -> part is TextPart) {
+                                    TextContent(string.Join("\n", kept.OfType[TextPart]().Select(part -> part.Text)))
+                                } else { PartsContent(kept.AsReadOnly()) }
+                                output.Add(current with { Content = content })
+                            }
+                        } else { output.Add(current) }
+                    } else { output.Add(current) }
+                } else { output.Add(current) }
+                i++
+            }
+            let order = ToolResultPositions.InCallOrder(calls, results)
+            for resultIndex in 0 ... order.Length {
+                for (imageIndex, image) in moved[order[resultIndex]] {
+                    images?.Relocations.Add(output.Count, RelocatedImageOrigin(resultIndex, imageIndex))
+                    let lead = TextPart(InterfaceStrings.Format(StringKeys.S06_001))
+                    output.Add(CanonicalMessage(MessageRole.User, PartsContent([]ContentPart{lead, image}),
+                        Durability: MessageDurability.RequestOnly))
+                }
+            }
+        }
+        return output
     }
 
     private func PlaceInstructions(history IReadOnlyList[CanonicalMessage], options HistoryPreparationOptions)

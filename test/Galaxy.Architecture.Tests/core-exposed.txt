@@ -131,6 +131,7 @@ method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterServer(String, 
 method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSession(String, [System.Runtime]System.Func`4<[System.Text.Json]System.Text.Json.JsonElement, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
 method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSessionWithContext(String, [System.Runtime]System.Func`5<[System.Text.Json]System.Text.Json.JsonElement, Galaxy.Runtime.Core.LocalSessionContext, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
 method Public Galaxy.Runtime.Core.ProcessScope::.ctor(Galaxy.Runtime.Core.SeamRegistry):Void
+method Public Galaxy.Runtime.Core.ProcessScope::.ctor(Galaxy.Runtime.Core.SeamRegistry, [Galaxy.Base]Galaxy.Base.Replay.ReplayComponent):Void
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_IsCompiledOut():Boolean
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_Provider():!0
 method Public Galaxy.Runtime.Core.SeamRegistry::.ctor():Void

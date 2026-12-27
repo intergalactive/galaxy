@@ -5,6 +5,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
+import Galaxy.Base.Replay
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Base.Tests.Protocol
@@ -207,6 +208,79 @@ public class ProviderDispatchTests {
         Assert.False(request.Headers.ContainsKey("authorization"))
         Assert.Equal("text/event-stream", request.Headers["accept"])
         Assert.Equal("claude-sonnet-5-5", JsonElement.Parse(request.Body).GetProperty("model").GetString())
+    }
+
+    @Fact
+    public async func RelocatedImagesRoundTripThroughProviderRecording() Task {
+        using let temp = TestTempDirectory("provider-relocated-images")
+        let path = temp.ChildPath("recording.galaxy-replay.yaml")
+        File.WriteAllText(path, "format: 1\nruntimeVersion: old\nconversations:\n  - messages:\n" +
+            "      - {role: user, content: unrelated}\n      - {role: assistant, content: preserved}\n")
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{BaseUrl: "http://127.0.0.1:8000/v1/",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let handler = CaptureHandler()
+        let request = JsonElement.Parse("{\"messages\":[" +
+            "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":[{\"type\":\"text\",\"text\":\"output\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/svg+xml;base64,PHN2Zy8+\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AA==\"}}]}," +
+            "{\"role\":\"user\",\"content\":\"continue\"}]}")
+        let record = LaunchConfiguration(replayRecordingPath: path, replayMode: ReplayMode.Record)
+        {
+            await using let fetch = FixtureFetch(handler, record)
+            let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent, "gpt-6.1-sol"),
+                _ -> request, FixtureCompletionReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+        }
+        let body = Assert.Single(handler.Requests).Body
+        Assert.DoesNotContain("relocatedImage", body)
+        Assert.DoesNotContain("sourceImageCount", body)
+        let wire = JsonElement.Parse(body).GetProperty("messages")
+        Assert.Equal("output", wire[1].GetProperty("content").GetString())
+        let image = wire[2].GetProperty("content")
+        Assert.Equal("user", wire[2].GetProperty("role").GetString())
+        let lead = InterfaceStrings.Format(StringKeys.S06_001)
+        Assert.Equal("Here is an image:", lead)
+        Assert.Equal(lead, image[0].GetProperty("text").GetString())
+        Assert.Equal("data:image/png;base64,AA==", image[1].GetProperty("image_url").GetProperty("url").GetString())
+        Assert.Equal("continue", wire[3].GetProperty("content").GetString())
+
+        let replayFile = RecordingReader.Read(path)!!.Recording
+        Assert.Equal(2, replayFile.Conversations.Length)
+        let messages = replayFile.Conversations[0].Messages
+        Assert.Equal(2, messages[1].SourceImageCount!!)
+        Assert.Equal(RelocatedImageOrigin(0, 1), messages[2].RelocatedImage!!)
+        Assert.Equal(lead + "\n[image]", messages[2].Content)
+        Assert.Null(messages[3].RelocatedImage)
+        Assert.Equal("preserved", replayFile.Conversations[1].Messages[1].Content)
+        Assert.DoesNotContain("data:image", File.ReadAllText(path))
+
+        let unused = CaptureHandler()
+        {
+            await using let rewrite = FixtureFetch(unused, record)
+            let client = ProviderModelClient(_ -> Turn(rewrite, registry, key, fixtureAgent, "gpt-6.1-sol"), _ -> request)
+            let matched = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            Assert.IsType[AttemptOutcome.ResponseEmitted](matched.Outcome)
+        }
+        let rewritten = RecordingReader.Read(path)!!.Recording.Conversations[0].Messages
+        Assert.Equal(2, rewritten[1].SourceImageCount!!)
+        Assert.Equal(RelocatedImageOrigin(0, 1), rewritten[2].RelocatedImage!!)
+
+        await using let replay = FixtureFetch(unused, LaunchConfiguration(replayRecordingPath: path))
+        let replayClient = ProviderModelClient(_ -> Turn(replay, registry, key, fixtureAgent, "gpt-6.1-sol"), _ -> request)
+        let match = await replayClient.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.IsType[AttemptOutcome.ResponseEmitted](match.Outcome)
+        Assert.Equal("recorded\nreply", Assert.IsType[TextContent](match.Response!!.Completion.Choices[0].Message.Content).Value)
+        let shifted = JsonElement.Parse(request.GetRawText().Replace(
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/svg+xml;base64,PHN2Zy8+\"}},", ""))
+        let differentOrigin = ProviderModelClient(_ -> Turn(replay, registry, key, fixtureAgent, "gpt-6.1-sol"), _ -> shifted)
+        let miss = await differentOrigin.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let replayMiss = InterfaceStrings.Format(StringKeys.S16_001)
+        Assert.Equal("Replay miss: no recorded reply matches this model request.", replayMiss)
+        Assert.Equal(replayMiss, Assert.IsType[AttemptOutcome.NonRetryableError](miss.Outcome).Message)
+        Assert.Equal(0, unused.Attempts)
     }
 
     @Theory
@@ -3765,6 +3839,17 @@ public class ProviderDispatchTests {
             Task.FromResult(ModelAttemptResult(outcome?.Invoke(attempt) ?? AttemptOutcome.ResponseEmitted(nil), context.Continuation))
     }
 
+    private sealed class FixtureCompletionReader : IProviderStreamReader {
+        public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                              onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+            let message = CanonicalMessage(MessageRole.Assistant, TextContent("recorded\nreply"))
+            let completion = CanonicalCompletion("test", "test", 0, []CompletionChoice{CompletionChoice(0, message, "stop")},
+                nil, ProviderReportedUsage())
+            return Task.FromResult(ProviderModelClient.CompleteResponse(AnthropicStreamResult(default(JsonElement), completion,
+                []CheckedToolCall{}, []ToolCall{}, []CanonicalMessage{}, []AnthropicToolMetadata{}), context, attempt.CallId))
+        }
+    }
+
     private sealed class TrackingBody : MemoryStream {
         internal var Closed bool
         protected override func Dispose(disposing bool) {
@@ -3804,9 +3889,12 @@ public class ProviderDispatchTests {
             anthropicBudget: nil, rejectedThinkingBindings: registry.RejectedThinkingBindings)
     }
 
-    private func FixtureFetch(handler CaptureHandler) EngineFetch ->
-        EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
-            buildClient: _ -> HttpMessageInvoker(handler))
+    private func FixtureFetch(handler CaptureHandler, launch LaunchConfiguration? = nil) EngineFetch {
+        let configuration = launch ?? LaunchConfiguration()
+        let replay = RuntimeHost.OpenModelReplay(configuration, RedactionFilter(TimeProvider.System))
+        return EngineFetch(configuration, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler), modelReplay: replay)
+    }
 
     private sealed class RecordingConverter(convert Func[JsonElement, JsonElement]? = nil) : IProviderConverter {
         internal let RequestOptions List[ProviderWireOptions] = List[ProviderWireOptions]()

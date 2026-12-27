@@ -21,19 +21,26 @@ Both indexes are zero-based nonnegative 32-bit integers. `resultIndex`
 selects a result in the preceding group after sorting by tool-call order,
 using occurrences to distinguish repeated call IDs. `imageIndex` is the
 image's position in the source result, not its position among surviving
-relocations. Format 1 stores tool content as text, so the reader cannot
-recover the source image count. Malformed markers, wrong roles, duplicate
-origins within a group, and missing source results fail with `S01-069`.
+relocations. A tool entry whose images are relocated records the original
+`sourceImageCount` separately from its flattened content. A marked message
+requires that count on its source result, and its image index must be less
+than the count. Malformed markers or counts, wrong roles, duplicate origins
+within a group, and missing source results fail with `S01-069`. Unmarked
+legacy recordings need no counts, and legacy tool-text and alias ordering
+are unchanged.
 
-Capture writers must take origins from the runtime relocation step before
-flattening or merging and preserve them on rewrite. The live matcher takes
-the same origins separately from the request body; they never travel to
-providers. Phrases, `[image]`, and request JSON fields cannot establish
-provenance. The former `relocatedToolImage` flag is treated as an unknown
-field, not as provenance.
+The recorder takes origins from provider history preparation before
+flattening or merging and preserves them on atomic rewrite at runtime
+shutdown. The live matcher takes the same origins separately from the
+request body; they never travel to providers. The composition root supplies
+the replay implementation through a Base component, so Core has no
+dependency on the replay leaf. Phrases, `[image]`, and request JSON fields
+cannot establish provenance. The former `relocatedToolImage` flag is
+treated as an unknown field, not as provenance.
 
-Before prefix, equality, or closest-match checks, omit only a marked
+Before prefix, equality, or closest-match checks, pair marked messages
+by origin and compare each pair's normalized content. Omit only a marked
 recorded message whose origin is absent from the corresponding live group.
-Never drop a live message or split legacy text to do this. Then merge
-adjacent user messages on both sides with three newlines and compare
-normalized content, not marker fields.
+An unmatched live relocation cannot satisfy an unmarked upload. Never
+drop a live message or split legacy text. Then merge adjacent user messages
+on both sides with three newlines and compare the result.

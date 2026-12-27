@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Redaction
+import Galaxy.Base.Replay
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -57,6 +58,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal prop Clock TimeProvider -> clock
     private let proxyMode ProxyMode
     private let replay bool
+    private let modelReplay IModelReplay?
     private let credentialCommand ProviderCredentialCommand?
     private let proxyEnvironment FetchProxyEnvironment
     private let readEnvironment Func[string, string?]
@@ -90,11 +92,12 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
                   buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil,
                   redaction RedactionFilter? = nil, credentialCommand ProviderCredentialCommand? = nil,
-                  signalShutdown Func[CancellationTokenSource, Task]? = nil) {
+                  signalShutdown Func[CancellationTokenSource, Task]? = nil, modelReplay IModelReplay? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
         replay = launch.ReplayRecordingPath != nil && launch.ReplayMode == ReplayMode.Replay
+        this.modelReplay = modelReplay
         this.credentialCommand = credentialCommand
         proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
@@ -140,6 +143,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             await Task.WhenAll(sends.Select(StopSendAsync)
                 .Concat(responses.Select(response -> response.CloseForShutdownAsync(signaling)))
                 .Append(signaling).Append(ClosePool())).ConfigureAwait(false)
+            modelReplay?.Flush()
         } finally {
             lock gate {
                 for lease in proxySecrets.Values { lease.Dispose() }
@@ -242,7 +246,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
             anthropicBudget, providers.RejectedThinkingBindings, redaction, entry?.Name ?? row?.Name,
-            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row))
+            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), modelReplay)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

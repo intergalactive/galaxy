@@ -5,7 +5,6 @@ import Galaxy.Base.Redaction
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Replay
 import System
-import System.Collections.Concurrent
 import System.Text.Json.Nodes
 
 internal sealed class ReplayTransportFactory : IModelReplayFactory {
@@ -17,9 +16,6 @@ internal sealed class ReplayTransportFactory : IModelReplayFactory {
     }
 
     private sealed class ReplayTransport(matcher ReplayMatcher) {
-        private let conversations ConcurrentDictionary[(string?, string?, string?, int32), ReplayReplyConversation] =
-            ConcurrentDictionary[(string?, string?, string?, int32), ReplayReplyConversation]()
-
         internal func Dispatch(request ModelReplayRequest) ModelReplayReply? {
             guard let renderer = ReplayReplyRenderers.Find(request.Wire) else { return nil }
             let options = ReplayNormalizationOptions(request.WorkingDirectory, request.SessionDirectory,
@@ -28,13 +24,24 @@ internal sealed class ReplayTransportFactory : IModelReplayFactory {
             let match = matcher.Match(JsonObject.Create(request.CanonicalBody)!!, options, request.ShellToolName)
             if match is ReplayMatchedHold { return ModelReplayReply.Hold }
             let reply = switch match {
-                case answer is ReplayMatchedReply: renderer.Render(answer.Reply, ReplayReplyContext(request.WireModel,
-                    true, answer.Mappings, conversations.GetOrAdd(
-                        (request.SessionId, request.AgentId, request.InteractionId, answer.Conversation), _ -> ReplayReplyConversation())))
+                case answer is ReplayMatchedReply: RenderReply(renderer, request, answer)
                 case error is ReplayMatchedError: renderer.RenderError(error.Error, error.Mappings)
                 default: nil
             }
             return if reply != nil { ModelReplayReply(reply.Status, reply.Headers, reply.Body) } else { nil }
+        }
+
+        private func RenderReply(renderer IReplayReplyRenderer, request ModelReplayRequest, answer ReplayMatchedReply) ReplayWireReply? {
+            var conversation ReplayReplyConversation? = nil
+            if !answer.Reply.ToolCalls.IsEmpty {
+                if let session = request.Session {
+                    if session.GetOrAdd(request.AgentId, answer.Conversation, () -> ReplayReplyConversation()) is not ReplayReplyConversation state {
+                        return nil
+                    }
+                    conversation = state
+                }
+            }
+            return renderer.Render(answer.Reply, ReplayReplyContext(request.WireModel, true, answer.Mappings, conversation))
         }
     }
 }

@@ -30,14 +30,18 @@ field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::CanonicalBody:[Sy
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::EffortPhase:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::InteractionId:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::InteractionType:String
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::Session:Galaxy.Runtime.Core.ModelReplaySession
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::SessionDirectory:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::SessionId:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::ShellToolName:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::WindowsPathFlavor:Boolean
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::Wire:String
-field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::WireBody:[System.Runtime]System.ReadOnlyMemory`1<Byte>
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::WireModel:String
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::WireRequest:Galaxy.Runtime.Core.ModelReplayWireRequest
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::WorkingDirectory:String
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayWireRequest::Body:[System.Runtime]System.ReadOnlyMemory`1<Byte>
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayWireRequest::Method:[System.Net.Http]System.Net.Http.HttpMethod
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayWireRequest::Target:[System.Runtime]System.Uri
 field Public, InitOnly Galaxy.Runtime.Core.ProcessScope::FeatureHooks:Galaxy.Runtime.Core.SeamRegistry
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
@@ -146,6 +150,7 @@ method Public Galaxy.Runtime.Core.IWorkspaceFiles::StatAsync(String, [System.Run
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
 method Public Galaxy.Runtime.Core.ModelReplayReply::.ctor(Int32, [System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, String[]>, Byte[]):Void
+method Public Galaxy.Runtime.Core.ModelReplaySession::GetOrAdd(String, Int32, [System.Runtime]System.Func`1<Object>):Object
 method Public Galaxy.Runtime.Core.NativeHandlerRegistry::DeclareLeafProvided(String, String):Void
 method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterOutbound(String, String):Void
 method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterServer(String, [System.Runtime]System.Func`3<[System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
@@ -254,6 +259,8 @@ type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object where !0:
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
 type Public Galaxy.Runtime.Core.ModelReplayReply : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.ModelReplayRequest : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.ModelReplaySession : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.ModelReplayWireRequest : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.NativeHandlerErrors : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.NativeHandlerRegistry : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.ProcessScope : [System.Runtime]System.Object

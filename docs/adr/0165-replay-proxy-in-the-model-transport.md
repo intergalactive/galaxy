@@ -6,9 +6,12 @@
 ## Decision
 
 With `--replay` in replay mode, the model dispatch step intercepts the canonical
-request, its converted wire request, and the call context. The runtime shares
-one matcher for the loaded recording. The renderer uses the live match mappings
-and keeps generated tool-call IDs scoped to the calling conversation. Its
+request, its converted wire target, method, and body (but no headers), and the
+call context. The runtime shares one matcher for the loaded recording. The
+renderer uses the live match mappings, with shell names selected by the same
+platform rule as the live tool plan. It retains generated tool-call IDs across
+interactions in the same live agent and recorded conversation, clears them when
+the session closes, and creates no state for replies without tool calls. Its
 response enters the ordinary Anthropic stream parser and completion processing.
 
 The composition root registers a typed replay factory. Matching and rendering

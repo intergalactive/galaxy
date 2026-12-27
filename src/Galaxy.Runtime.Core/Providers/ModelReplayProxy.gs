@@ -10,7 +10,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class ModelReplayEnvironment(WorkingDirectory string = "", SessionDirectory string = "",
-                                           ShellToolName string = "bash", WindowsPathFlavor bool = false)
+                                           ShellToolName string = "bash", WindowsPathFlavor bool = false,
+                                           Session ModelReplaySession? = nil)
 
 internal sealed class ModelReplayFailure(message string) : Exception(message) {
     shared {
@@ -29,9 +30,10 @@ internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelRe
     internal func DispatchAsync(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                                 token CancellationToken) Task[ProviderHttpResponse] {
         token.ThrowIfCancellationRequested()
-        let reply = dispatch?.Invoke(ModelReplayRequest(attempt, turn, context)) ?? throw ModelReplayFailure.Miss()
-        if Object.ReferenceEquals(reply, ModelReplayReply.Hold) { return HoldAsync(token) }
+        let reply = dispatch?.Invoke(ModelReplayRequest(attempt, turn, context))
         token.ThrowIfCancellationRequested()
+        if reply == nil { throw ModelReplayFailure.Miss() }
+        if Object.ReferenceEquals(reply, ModelReplayReply.Hold) { return HoldAsync(token) }
         let headers = List[FetchHeader]()
         for field in reply.Headers {
             for value in field.Value { headers.Add(FetchHeader(field.Key, value)) }

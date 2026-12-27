@@ -423,13 +423,18 @@ public class ProviderDispatchTests {
         using let directory = TestTempDirectory()
         let fixture = CommandFixture()
         let handler = CaptureHandler()
+        let launch = ReplayLaunch(directory)
+        using let engine = fixture.Process.OpenEngine(LaunchConfiguration(), clock: fixture.Clock)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true, cwd: "C:\\workspace\\example")
+        let inputs = SessionPromptInputs(session.Route!!, default(JsonElement), engine.Knobs.ReadExact, windowsFlavor: true)
         var connections = 0
-        using let fetch = EngineFetch(ReplayLaunch(directory), fixture.Clock, _ -> nil, _ -> {},
+        let replayFactory = ReplayRequestSpy()
+        using let fetch = EngineFetch(launch, fixture.Clock, _ -> nil, _ -> {},
             buildClient: _ -> {
                 connections++
                 return HttpMessageInvoker(handler)
             }, credentialCommand: fixture.Command, redaction: fixture.Filter,
-            replayFactory: FeatureRegistrationCatalog.CreateRegistry().ModelReplay.Lookup().Provider)
+            replayFactory: replayFactory)
         using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("fixture", fixture.Configuration(type: "anthropic"))})
         let key = Key("anthropic")
         var tokenCountCalls = 0
@@ -440,22 +445,79 @@ public class ProviderDispatchTests {
             return Task.FromResult(100L)
         })
         let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key), _ -> request)
+        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()))
         let chunks = List[StreamingChunk]()
-        let result = await client.AttemptAsync(ModelContext() with {
-            ReplayEnvironment = ModelReplayEnvironment("/workspace/example", ShellToolName: "powershell")
-        }, chunk -> {
+        let result = await client.AttemptAsync(ModelContext() with { ReplayEnvironment = capture.Replay }, chunk -> {
             chunks.Add(chunk)
             return ValueTask.CompletedTask
         }, CancellationToken.None)
         Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
         Assert.True(chunks.Count > 1)
         let message = Assert.Single(result.Response!!.Completion.Choices).Message
-        Assert.Equal("Use powershell to run the example from /workspace/example. The example does not require any credentials.",
+        Assert.Equal("Use powershell to run the example from C:\\workspace\\example and read_powershell to read its output.",
             Assert.IsType[TextContent](message.Content).Value)
+        Assert.True(capture.Replay!!.WindowsPathFlavor)
+        Assert.Equal(0, capture.Replay!!.Session!!.Count)
+        let wire = replayFactory.Request!!.WireRequest
+        Assert.Equal(Uri("https://provider.invalid/v1/messages"), wire.Target)
+        Assert.Equal(HttpMethod.Post, wire.Method)
+        let body = JsonElement.Parse(wire.Body.Span)
+        Assert.Equal("claude-sonnet-4-5", body.GetProperty("model").GetString())
+        Assert.Contains("Where should I run the example?", body.GetProperty("messages").GetRawText())
         Assert.Equal(0, tokenCountCalls)
         Assert.Equal(0, connections)
         Assert.Equal(0, handler.Attempts)
         Assert.Empty(fixture.Target.Requests)
+    }
+
+    @Fact
+    public async func ReplayRetainsToolIdsAcrossInteractionsUntilTheSessionCloses() Task {
+        using let directory = TestTempDirectory()
+        let path = directory.ChildPath("tool-reply.galaxy-replay.yaml")
+        File.WriteAllText(path, "format: 1\nruntimeVersion: fixture\nconversations:\n  - messages:\n" +
+            "      - {role: user, content: Run the example}\n" +
+            "      - {role: assistant, finishReason: tool_calls, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n")
+        let launch = ReplayLaunch(directory, path)
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let inputs = SessionPromptInputs(session.Route!!, default(JsonElement), engine.Knobs.ReadExact)
+        using let fetch = EngineFetch(launch, clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."),
+            replayFactory: ReplayTransportFactory())
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key),
+            _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Run the example\"}]}"))
+        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())).Replay!!
+        let context = ModelContext() with {
+            ReplayEnvironment = capture, Origin = ModelCallOrigin(session.PublicId, "agent", "first")
+        }
+        let first = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let second = await client.AttemptAsync(context with { Origin = ModelCallOrigin(session.PublicId, "agent", "second") },
+            _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let firstId = Assert.Single(Assert.IsType[AttemptOutcome.ToolCallsReady](first.Outcome).CallIds)
+        let secondId = Assert.Single(Assert.IsType[AttemptOutcome.ToolCallsReady](second.Outcome).CallIds)
+        Assert.Equal(firstId, secondId)
+        let state = capture.Session!!
+        Assert.Equal(1, state.Count)
+        await session.DisposeAsync()
+        Assert.Equal(0, state.Count)
+        Assert.Null(state.GetOrAdd("agent", 0, () -> throw InvalidOperationException("Closed replay state must stay closed.")))
+    }
+
+    private sealed class ReplayRequestSpy : IModelReplayFactory {
+        public prop FeatureId string -> "replay"
+        internal var Request ModelReplayRequest? = nil
+
+        public func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]? {
+            let dispatch = ReplayTransportFactory().Create(launch, redaction)!!
+            return request -> {
+                Request = request
+                return dispatch(request)
+            }
+        }
     }
 
     @Fact
@@ -522,8 +584,8 @@ public class ProviderDispatchTests {
         Assert.Equal(expected, data.GetProperty("message").GetString())
     }
 
-    private func ReplayLaunch(directory TestTempDirectory) LaunchConfiguration {
-        let recording = Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
+    private func ReplayLaunch(directory TestTempDirectory, recordingPath string? = nil) LaunchConfiguration {
+        let recording = recordingPath ?? Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
         let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir",
             WrapperArgumentTests.PrivateDataDirectory(directory), "--replay", recording, "--offline"})
         Assert.Null(error)

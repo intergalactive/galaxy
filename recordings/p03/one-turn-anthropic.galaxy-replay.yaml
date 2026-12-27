@@ -5,5 +5,5 @@ conversations:
       - role: user
         content: Where should I run the example?
       - role: assistant
-        content: 'Use ${shell} to run the example from ${workdir}. The example does not require any credentials.'
+        content: 'Use ${shell} to run the example from ${workdir} and ${read_shell} to read its output.'
         usage: {inputTokens: 8, outputTokens: 20}

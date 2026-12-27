@@ -5,15 +5,62 @@ import Galaxy.Base.Redaction
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Net.Http
 import System.Text.Json
 
 public interface IModelReplayFactory : IFeatureHook {
     func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]?;
 }
 
+public sealed class ModelReplayWireRequest {
+    public let Target Uri
+    public let Method HttpMethod
+    public let Body ReadOnlyMemory[uint8]
+
+    internal init(attempt ProviderAttempt) {
+        Target = attempt.Url
+        Method = attempt.Method
+        Body = attempt.WireBody
+    }
+}
+
+public sealed class ModelReplaySession {
+    private let gate object = Object()
+    private var states Dictionary[(string?, int32), object]? = nil
+    private var closed bool
+
+    internal init() {}
+
+    public func GetOrAdd(agentId string?, recordingConversation int32, create Func[object]) object? {
+        lock gate {
+            if closed { return nil }
+            let key = (agentId, recordingConversation)
+            let active = states ?? Dictionary[(string?, int32), object]()
+            if active.TryGetValue(key, out let state) { return state }
+            let value = create()
+            active.Add(key, value)
+            states = active
+            return value
+        }
+    }
+
+    internal prop Count int32 {
+        get {
+            lock gate { return states?.Count ?? 0 }
+        }
+    }
+
+    internal func Close() {
+        lock gate {
+            closed = true
+            states = nil
+        }
+    }
+}
+
 public sealed class ModelReplayRequest {
     public let CanonicalBody JsonElement
-    public let WireBody ReadOnlyMemory[uint8]
+    public let WireRequest ModelReplayWireRequest
     public let Wire string
     public let WireModel string
     public let SessionId string?
@@ -25,10 +72,11 @@ public sealed class ModelReplayRequest {
     public let SessionDirectory string
     public let ShellToolName string
     public let WindowsPathFlavor bool
+    public let Session ModelReplaySession?
 
     internal init(attempt ProviderAttempt, turn ProviderTurn, context TurnAttemptContext) {
         CanonicalBody = attempt.CanonicalBody
-        WireBody = attempt.WireBody
+        WireRequest = ModelReplayWireRequest(attempt)
         Wire = turn.Route.ClientKind ?? ""
         WireModel = turn.Model.WireModel
         SessionId = context.Origin?.SessionId
@@ -40,6 +88,7 @@ public sealed class ModelReplayRequest {
         SessionDirectory = context.ReplayEnvironment?.SessionDirectory ?? ""
         ShellToolName = context.ReplayEnvironment?.ShellToolName ?? "bash"
         WindowsPathFlavor = context.ReplayEnvironment?.WindowsPathFlavor ?? false
+        Session = context.ReplayEnvironment?.Session
     }
 }
 

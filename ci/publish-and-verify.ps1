@@ -110,7 +110,7 @@ if ($RunnerMode -eq "native") {
     if ($LASTEXITCODE -ne 0) { throw "String catalog verification failed with exit code $LASTEXITCODE" }
 
     Write-CiPhase test
-    $testWorkers = if ($TargetRid -ceq "win-x64" -and [Environment]::ProcessorCount -ge 4) { 2 } else { 1 }
+    $testWorkers = 1
     Write-Host "==> Running dotnet test Galaxy.slnx (Release; $testWorkers MSBuild test worker(s))"
     $testFilter = @()
     switch -CaseSensitive ($env:CI_CLEAN_BUILD_TIER) {

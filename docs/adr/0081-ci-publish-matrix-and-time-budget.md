@@ -437,6 +437,26 @@ savings. Keep the ceilings above while collecting more matched samples;
 restore serial scheduling on an affected platform if contention or
 flakiness offsets the benefit.
 
+## Update (2026-12-27): Windows x64 tests run serially again
+
+This update supersedes the Windows x64 part of the previous update. Windows
+x64 runs test projects with one MSBuild worker again; Windows ARM64 was
+already serial. Linux and musl legs keep the quota-aware overlap.
+
+The first `main` run after the overlap landed failed on Windows x64. A
+recorded-session event-order test exceeded its 15-second real-time drain
+bound and ran for 36 seconds ([main failure][win-x64-overlap-main]).
+The same day, a PR run on the same leg failed two provider-variable child
+process cases that took 22 and 38 seconds ([PR failure][win-x64-overlap-pr]).
+Neither test failed on serial Windows runs. Two independent timing-bound
+failures in the first two overlapped runs are enough to restore serial
+scheduling until Windows contention is understood. Re-enable overlap only
+with repeated green Windows runs and tests that do not depend on short
+real-time bounds.
+
+[win-x64-overlap-main]: https://github.com/intergalactive/galaxy/actions/runs/52147561089/job/161254672875
+[win-x64-overlap-pr]: https://github.com/intergalactive/galaxy/actions/runs/52149189175/job/161255957153
+
 [windows-two-workers]: https://github.com/intergalactive/galaxy/actions/runs/52125887064/job/161181341019
 [win-arm64-embedded-timeout]: https://github.com/intergalactive/galaxy/actions/runs/52137303614/job/161217893418
 [dotnet-cpu-count]: https://learn.microsoft.com/dotnet/api/system.environment.processorcount#remarks

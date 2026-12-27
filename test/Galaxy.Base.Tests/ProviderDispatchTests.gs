@@ -1865,6 +1865,7 @@ public class ProviderDispatchTests {
     @InlineData(502, "{\"message\":\"HTTP/1.1 502 Bad Gateway \\\"opaque-body-fixture\\\"\"}", "Provider error: 502 status code (no body)")
     @InlineData(502, "{\"message\":\"Error from provider: \\\"opaque-body-fixture\\\"\"}", "Provider error: 502 status code (no body)")
     @InlineData(402, "{\"message\":\"Complete payment at checkout?access_token=opaque-fixture-token\"}", "402 status code (no body)")
+    @InlineData(402, "{\"message\":\"Complete payment at checkout%3Faccess_token%3Dopaque-fixture-token\"}", "402 status code (no body)")
     @InlineData(502, "{\"message\":\"The provider is temporarily unavailable.\"}", "Provider error: 502 The provider is temporarily unavailable.")
     @InlineData(418, "{\"error\":{\"message\":\"\\uD800\",\"code\":\"\\uDC00\"}}", "Provider error: 418 status code (no body)")
     @InlineData(418, "{\"error\":{\"message\":\"Rejected header-fixture-secret\",\"code\":\"fixture\"}}", "Provider error: 418 Rejected ******")
@@ -1883,7 +1884,7 @@ public class ProviderDispatchTests {
             buildClient: _ -> HttpMessageInvoker(handler))
         let key = Key("openai")
         let config = ProviderConfiguration.Validate(ProviderConfig{
-            BaseUrl: "https://provider.invalid/v1?key=query-fixture-secret", ApiKey: "header-fixture-secret"
+            BaseUrl: "https://provider.invalid/v1?key=query-fixture-secret&delimiter=%22", ApiKey: "header-fixture-secret"
         }, filter, _ -> {})
         using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
         let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
@@ -1899,7 +1900,7 @@ public class ProviderDispatchTests {
         Assert.DoesNotContain("query-fixture-secret", result.Message)
         Assert.DoesNotContain("header-fixture-secret", result.Message)
         Assert.DoesNotContain("opaque-body-fixture", result.Message)
-        Assert.Equal("?key=query-fixture-secret", Assert.Single(handler.Requests).Url.Query)
+        Assert.Equal("?key=query-fixture-secret&delimiter=%22", Assert.Single(handler.Requests).Url.Query)
         let failures = List[JsonElement]()
         while delivery.TryRead(out let record) {
             if record.Type == "model.call_failure" { failures.Add(record.Snapshot().Data) }
@@ -1940,10 +1941,8 @@ public class ProviderDispatchTests {
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
         let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
         let api = Assert.IsType[AttemptOutcome.ApiError](result.Failure.LastAttempt)
-        let url = "https://provider.invalid/v1/messages"
-        Assert.Equal("Billing is at " + url + " or https://other.invalid/pay or https%3A%2F%2Fencoded.invalid%2Fpay or /relative" +
-            " with ******, ****** and ******", result.Message)
-        Assert.Equal(url, api.ProviderFailure?.Url)
+        Assert.Equal("402 status code (no body)", result.Message)
+        Assert.Null(api.ProviderFailure?.Url)
         Assert.Equal("?key=decoded%2Ffixture%2Btoken&secret=form%20fixture%20secret&stream=on", Assert.Single(handler.Requests).Url.Query)
         let diagnostic = Assert.Single(events.TailEphemeral().Where(item -> item.Type == "model.call_failure")).Snapshot().Data
         Assert.Equal(result.Message, diagnostic.GetProperty("errorMessage").GetString())
@@ -1961,7 +1960,7 @@ public class ProviderDispatchTests {
                 return redirect
             }
             let response = HttpResponseMessage(HttpStatusCode.PaymentRequired)
-            let message = "Billing is at " + url.AbsoluteUri + " with previous keys initial-fixture-key, middle-fixture-key"
+            let message = "Billing is at " + url.GetLeftPart(UriPartial.Path) + " with keys initial-fixture-key, middle-fixture-key, final-fixture-key"
             response.Content = StringContent("{\"message\":" + JsonSerializer.Serialize(message) + "}")
             return response
         })
@@ -1977,7 +1976,7 @@ public class ProviderDispatchTests {
         let result = Assert.IsType[RunResult.Failed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
         let api = Assert.IsType[AttemptOutcome.ApiError](result.Failure.LastAttempt)
         let url = "https://provider.invalid/final"
-        Assert.Equal("Billing is at " + url + " with previous keys ******, ******", result.Message)
+        Assert.Equal("Billing is at " + url + " with keys ******, ******, ******", result.Message)
         Assert.Equal(url, api.ProviderFailure?.Url)
         let diagnostic = Assert.Single(events.TailEphemeral().Where(item -> item.Type == "model.call_failure")).Snapshot().Data
         Assert.Equal(result.Message, diagnostic.GetProperty("errorMessage").GetString())

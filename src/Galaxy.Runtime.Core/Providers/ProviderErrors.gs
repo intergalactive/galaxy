@@ -67,10 +67,10 @@ internal shared class ProviderErrors {
     internal func Display(error WireError, sanitize Func[string, string], credits bool = false) string {
         let detail = error.StructuredMessage ?? error.TopLevelMessage
         if detail == nil { return if credits { InterfaceStrings.Format(StringKeys.SX_020) } else { error.Display(nil) } }
-        let candidate = sanitize(detail)
-        if string.IsNullOrWhiteSpace(candidate) || candidate.AsSpan().IndexOfAny("?#\"{}\\`=&".AsSpan()) >= 0 {
+        if detail.AsSpan().IndexOfAny("?#\"{}\\`=&%".AsSpan()) >= 0 {
             return error.Display(nil)
         }
+        let candidate = sanitize(detail)
         return if credits { candidate } else { error.Display(candidate) }
     }
 

@@ -21,8 +21,10 @@ base layer. Core supplies session facts and stores the result. Tool invocation
 and effectful adapters stay in the tools leaf; neither Core nor the runtime
 composition project references that leaf.
 
-Use a fixed assembly plan with deferred rows left inert. Resolve model tool
-options through the model catalog. Overlay the local editing defaults on local
+Use a fixed 26-row assembly plan with deferred rows left inert. Rows 25 (GitHub)
+and 26 (CI) offer no tools until their owning features land. Assembly positions
+are independent of tool sort ranks. Resolve model tool options through the
+model catalog. Overlay the local editing defaults on local
 server models, but honor explicit tool overrides. Keep the split editing set
 when no patch descriptor is installed. The freeform adapter can project an
 installed descriptor to a function without changing the provider converters.
@@ -41,8 +43,6 @@ alone does not populate `activeTools`.
 
 ## Open specification questions
 
-- This slice reserves 24 assembly rows, while the broader table lists 26.
-  Additional rows remain deferred to their owning features.
 - The shell process flag override shape is unspecified. Keep overrides opaque
   until the launcher defines their platform-specific values. Omission keeps
   the platform defaults.

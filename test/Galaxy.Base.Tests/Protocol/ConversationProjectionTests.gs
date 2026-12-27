@@ -1107,6 +1107,39 @@ public class ConversationProjectionTests {
         }
     }
 
+    @Theory
+    @InlineData(true, true)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    public func ReplayInteractionOnlyResultsPairRepeatedIdsAcrossSiblingChunks(sameCall bool, sameTurn bool) {
+        let reader = EventEnvelopeReader()
+        let records = List[RecordReadResult]()
+        records.Add(ReplayRecord(reader, 0, "assistant.turn_start", "{\"turnId\":\"t\",\"interactionId\":\"i\"}"))
+        for i in 0 ... 2 {
+            if i == 1 && !sameTurn {
+                records.Add(ReplayRecord(reader, records.Count, "assistant.turn_end", "{\"turnId\":\"t\",\"interactionId\":\"i\"}"))
+                records.Add(ReplayRecord(reader, records.Count, "assistant.turn_start", "{\"turnId\":\"other\",\"interactionId\":\"i\"}"))
+            }
+            let apiCall = if sameCall { "same-call" } else { "call-$i" }
+            records.Add(ReplayRecord(reader, records.Count, "assistant.message", "{\"messageId\":\"m$i\",\"content\":\"chunk $i\"," +
+                "\"apiCallId\":\"$apiCall\",\"chunkIndex\":$i,\"chunkCount\":2," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"))
+        }
+        for i in 0 ... 2 {
+            records.Add(ReplayRecord(reader, records.Count, "tool.execution_complete",
+                "{\"toolCallId\":\"x\",\"interactionId\":\"i\",\"success\":true,\"result\":{\"content\":\"result $i\"}}"))
+        }
+        let history = ConversationReducer.ReplayDurable(records).ChatMessages
+        let issued = history.Where(message -> message.Role == MessageRole.Assistant).ToArray()
+        let completed = history.Where(message -> message.Role == MessageRole.Tool).ToArray()
+        Assert.Equal(2, issued.Length)
+        Assert.Equal(if sameCall && sameTurn { 2 } else { 0 }, completed.Length)
+        for i in 0 ... completed.Length {
+            Assert.Equal("result $i", Assert.IsType[TextContent](completed[i].Content).Value)
+            Assert.Same(Assert.Single(issued[i].ToolCalls!!), completed[i].PairedCall)
+        }
+    }
+
     private func ReplayRecord(reader EventEnvelopeReader, position int32, kind string, data string) RecordReadResult {
         let suffix = position.ToString("D12", CultureInfo.InvariantCulture)
         let raw = "{\"type\":\"$kind\",\"id\":\"37cdf192-b100-4280-a59d-$suffix\"," +

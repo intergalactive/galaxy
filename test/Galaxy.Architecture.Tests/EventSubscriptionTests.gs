@@ -248,7 +248,7 @@ public class EventSubscriptionTests {
             let inputs = JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"}," +
                 "\"variables\":{\"gitCommitTrailer\":" +
                 "{\"sessionId\":\"subscriptions\",\"clientName\":\"test\"}}}")
-            let driver = TurnLoopDriver(core, cancellation, clock, _ -> PromptCapture(inputs))
+            let driver = TurnLoopDriver(core, cancellation, clock, (_, _) -> PromptCapture(inputs))
             let model = ScriptedModelClient(clock, []ModelScript{
                 ModelScript(AttemptOutcome.ContinuationAdded(nil)),
                 ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))

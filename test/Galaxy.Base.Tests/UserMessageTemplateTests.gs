@@ -47,6 +47,21 @@ public class UserMessageTemplateTests {
         Assert.Equal("<ide_selection>\n$lead\nFile: a.txt (line 1)\n```\n$first...\n```\n$note\n</ide_selection>\n\nkeep going", text)
     }
 
+    @Theory
+    @InlineData(500)
+    @InlineData(300)
+    public func SelectionKeepsSurrogatePairsWholeAtTheLimit(limit int32) {
+        let path = Path.Combine(cwd, "a.txt")
+        let fits = String('x', limit - 2) + "🙂"
+        let kept = UserMessageTemplate.Primary("prompt", Selection(path, fits, 0, 0), cwd, clock, selectionLimit: limit)
+        Assert.Contains("\n```\n$fits\n```\n</ide_selection>", kept)
+
+        let prefix = String('x', limit - 1)
+        let cut = UserMessageTemplate.Primary("prompt", Selection(path, prefix + "🙂", 0, 0), cwd, clock, selectionLimit: limit)
+        let note = InterfaceStrings.Format(StringKeys.S18_008)
+        Assert.Contains("\n```\n$prefix...\n```\n$note\n</ide_selection>", cut)
+    }
+
     @Fact
     public func SelectionUsesFirstAttachmentAndCwdRelativePaths() {
         let file = Path.Combine(Path.GetDirectoryName(cwd)!!, "other", "a.txt")

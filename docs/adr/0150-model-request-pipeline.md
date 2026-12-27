@@ -36,7 +36,9 @@ Tool execution must not race durable assistant-message metadata.
 For multiple choices, use converter order. The first refusal or filter produces
 one terminal `content_filter` message, discarding tool calls, their metadata and
 replay envelopes. Otherwise use `length`, then `tool_calls` (requested or
-present), then `stop`. Usage belongs to the response, not to individual choices.
+present), then `stop`. Publish signed reasoning on its original chunk, with its
+own content and calls intact for history replay. The final chunk reports the
+merged finish reason. Usage belongs to the response, not to individual choices.
 See [#556](https://github.com/intergalactive/galaxy/issues/556). Live Anthropic
 returns a single choice. Indexed stream reduction, format-1 recording, retry
 and error classification, and per-call usage events remain separate changes.

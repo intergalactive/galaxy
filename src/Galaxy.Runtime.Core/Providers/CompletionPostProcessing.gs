@@ -55,12 +55,15 @@ internal shared class CompletionPostProcessing {
             Content = if hasParts { PartsContent(parts.AsReadOnly()) }
                 else if text.Length != 0 { TextContent(text.ToString()) } else { first.Message.Content },
             ReasoningText = if reasoning.Length == 0 { nil } else { reasoning.ToString() },
+            ReasoningBlocks = nil,
+            ReasoningOpaque = nil,
+            EncryptedContent = nil,
             ToolCalls = if calls.Count != 0 { calls.AsReadOnly() } else { nil }
         }
         return completion with { Choices = []CompletionChoice{CompletionChoice(first.Index, merged, finish)} }
     }
 
-    private func VisibleText(content MessageContent?) string {
+    internal func VisibleText(content MessageContent?) string {
         if let text = content as TextContent { return text.Value }
         if let parts = content as PartsContent {
             let text = StringBuilder()

@@ -2411,9 +2411,10 @@ public class ProviderDispatchTests {
         let result = ProviderModelClient.CompleteResponse(buffered, ModelContext(), "call")
         let response = result.Response!!
         let choice = Assert.Single(response.Completion.Choices)
+        let assistant = Assert.Single(response.AssistantEvents).Data
         Assert.Equal(expected, choice.FinishReason)
-        Assert.Equal(expected, response.Assistant.Data.GetProperty("finishReason").GetString())
-        Assert.Equal("firstsecond", response.Assistant.Data.GetProperty("content").GetString())
+        Assert.Equal(expected, assistant.GetProperty("finishReason").GetString())
+        Assert.Equal("firstsecond", assistant.GetProperty("content").GetString())
         if hasCall {
             Assert.IsType[AttemptOutcome.ToolCallsReady](result.Outcome)
             Assert.Same(call, Assert.Single(response.RunnableTools))
@@ -2421,6 +2422,101 @@ public class ProviderDispatchTests {
         Assert.Equal(26, response.Completion.Usage.Value.GetProperty("total_tokens").GetInt32())
         Assert.Same(usage, response.Completion.ProviderReportedUsage)
         Assert.Same(usage, result.Usage)
+    }
+
+    @Fact
+    public async func BufferedSignedChoicesPersistOriginalChunksForReplay() Task {
+        let first = SignedChoice(7, "first", "signed-first", "call-first", "tool_calls")
+        let second = SignedChoice(2, "second", "signed-second", "call-second", "length")
+        let choices = []CompletionChoice{first, second}
+        let calls = []ToolCall{first.Message.ToolCalls!![0], second.Message.ToolCalls!![0]}
+        let buffered = AnthropicStreamResult(default(JsonElement),
+            CanonicalCompletion("id", "fixture", 0L, choices, nil, ProviderReportedUsage()),
+            []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, calls[0]), CheckedToolCall(ToolArgumentStatus.Ready, calls[1])},
+            calls, []CanonicalMessage{},
+            []AnthropicToolMetadata{AnthropicToolMetadata("read", "{ }", false), AnthropicToolMetadata("read", "{  }", false)})
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            BufferedReader(buffered))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("buffered-signatures"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) -> {
+                Assert.IsType[AttemptOutcome.ToolCallsReady](result.Outcome)
+                let final = result.Response!!
+                let merged = Assert.Single(final.Completion.Choices)
+                Assert.Equal("firstsecond", Assert.IsType[TextContent](merged.Message.Content).Value)
+                Assert.Null(merged.Message.ReasoningBlocks)
+                Assert.Equal("length", merged.FinishReason)
+                Assert.Equal[ToolCall](calls, final.RunnableTools)
+                let published = events.Read(nil, 100).Where(item -> item.Type == "assistant.message").ToArray()
+                let history = events.ReadConversation().ChatMessages
+                Assert.Equal(2, published.Length)
+                Assert.Equal(2, history.Count)
+                for i in 0 ... published.Length {
+                    let data = published[i].Snapshot().Data
+                    let original = choices[i].Message
+                    Assert.Equal(i, data.GetProperty("chunkIndex").GetInt32())
+                    Assert.Equal(2, data.GetProperty("chunkCount").GetInt32())
+                    Assert.Equal(published[0].Snapshot().Data.GetProperty("apiCallId").GetString(),
+                        data.GetProperty("apiCallId").GetString())
+                    Assert.Equal(Assert.IsType[TextContent](original.Content).Value, data.GetProperty("content").GetString())
+                    Assert.Equal(original.ReasoningText, data.GetProperty("reasoningText").GetString())
+                    Assert.Equal(calls[i].Id, data.GetProperty("toolRequests")[0].GetProperty("toolCallId").GetString())
+                    Assert.Equal(buffered.ToolMetadata[i].RawArguments,
+                        data.GetProperty("toolRequestMetadata")[0].GetProperty("rawArguments").GetString())
+                    using let bytes = MemoryStream()
+                    using let writer = Utf8JsonWriter(bytes)
+                    writer.WriteStartObject()
+                    Assert.True(AnthropicResponse.TryWriteReplayContent(writer, history[i]))
+                    writer.WriteEndObject()
+                    writer.Flush()
+                    let replay = JsonElement.Parse(bytes.ToArray()).GetProperty("content")
+                    let expected = original.ReasoningBlocks!!.OrderedBlocks!!
+                    Assert.Equal(expected.Count, replay.GetArrayLength())
+                    for j in 0 ... expected.Count {
+                        Assert.Equal(expected[j].GetRawText(), replay[j].GetRawText())
+                    }
+                }
+                Assert.False(published[0].Snapshot().Data.TryGetProperty("finishReason", out _))
+                Assert.Equal("length", published[1].Snapshot().Data.GetProperty("finishReason").GetString())
+                return Task.FromResult(result with { Outcome = AttemptOutcome.ResponseEmitted(nil) })
+            })
+        Assert.IsType[RunResult.Completed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        Assert.Equal(1, handler.Attempts)
+    }
+
+    private func SignedChoice(index int32, text string, signature string, id string, finish string) CompletionChoice {
+        let thinking = JsonElement.Parse("{\"type\":\"thinking\",\"thinking\":\"$text thought\",\"signature\":\"$signature\"}")
+        let visible = JsonElement.Parse("{\"type\":\"text\",\"text\":\"$text\"}")
+        let tool = JsonElement.Parse("{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"read\",\"input\":{}}")
+        let envelope = ReasoningEnvelope(ReasoningFamily.AnthropicMessages, []JsonElement{thinking},
+            []JsonElement{thinking, visible, tool})
+        return CompletionChoice(index, CanonicalMessage(MessageRole.Assistant, TextContent(text),
+            ToolCalls: []ToolCall{ToolCall(id, FunctionInput("read", "{}"))}, ReasoningText: "$text thought",
+            ReasoningBlocks: envelope), finish)
+    }
+
+    @Fact
+    public func BufferedMultipartChoicePublishesVisibleTextInOrder() {
+        let multipart = PartsContent([]ContentPart{TextPart("two"), ImagePart("https://example.com/image.png", nil), TextPart("three")})
+        let choices = []CompletionChoice{
+            CompletionChoice(5, CanonicalMessage(MessageRole.Assistant, TextContent("one")), "stop"),
+            CompletionChoice(3, CanonicalMessage(MessageRole.Assistant, multipart), "stop"),
+            CompletionChoice(1, CanonicalMessage(MessageRole.Assistant, TextContent("four")), "stop")
+        }
+        let buffered = AnthropicStreamResult(default(JsonElement),
+            CanonicalCompletion("id", "fixture", 0L, choices, nil, ProviderReportedUsage()),
+            []CheckedToolCall{}, []ToolCall{}, []CanonicalMessage{}, []AnthropicToolMetadata{})
+        let result = ProviderModelClient.CompleteResponse(buffered, ModelContext(), "call")
+        Assert.Equal("onetwothreefour",
+            Assert.Single(result.Response!!.AssistantEvents).Data.GetProperty("content").GetString())
     }
 
     private sealed class BufferedReader(buffered AnthropicStreamResult) : IProviderStreamReader {

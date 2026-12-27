@@ -27,7 +27,7 @@ internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation Cont
                                        Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false,
                                        Response ModelCompletionResult? = nil)
 
-internal data class ModelCompletionResult(Completion CanonicalCompletion, Assistant EventEmission,
+internal data class ModelCompletionResult(Completion CanonicalCompletion, AssistantEvents IReadOnlyList[EventEmission],
                                           RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage])
 
 internal interface IModelClient {
@@ -163,9 +163,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                 AttemptOutcome.ToolCallsReady(nil, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
             } else if processed.ToolFailures.Count != 0 { AttemptOutcome.ContinuationAdded(nil) }
             else { AttemptOutcome.ResponseEmitted(nil) }
-            let assistant = AnthropicResponse.AssistantEvent(processed, Guid.NewGuid().ToString("N"),
-                turnId: context.TurnId, interactionId: context.Origin?.InteractionId, apiCallId: callId)
-            let result = ModelCompletionResult(processed.Completion, assistant, processed.RunnableTools, processed.ToolFailures)
+            let events = AnthropicResponse.AssistantEvents(completion, processed, context.TurnId,
+                context.Origin?.InteractionId, callId)
+            let result = ModelCompletionResult(processed.Completion, events, processed.RunnableTools, processed.ToolFailures)
             return ModelAttemptResult(outcome, context.Continuation, result.Completion.ProviderReportedUsage, Response: result)
         }
     }

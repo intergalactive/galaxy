@@ -353,6 +353,9 @@ recorded 15:38 for testing, with ten readable TRX reports and 5,325 cases.
 Architecture spent 4:39 of its 4:55 in the full-trim SeamHost catalog proof
 on the slow baseline; the product-assembly async-discipline scan took 8
 seconds. Caching metadata would not address that bottleneck.
+With two workers, a [hosted ARM64 PR job][arm64-two-workers] took 9:47 for
+testing, with ten readable TRX reports and passing P02 evidence. That is one
+full-tier observation without product publish, not an end-to-end estimate.
 SchemaGen's generated-contract and full-trim event probes exercise different
 programs and options from the product publish. Keep those proofs and both
 determinism builds isolated. Do not overlap testing with product publish:
@@ -368,6 +371,7 @@ clock directly with a PR run that skips product publish. Keep the
 
 [arm64-serial]: https://github.com/intergalactive/galaxy/actions/runs/52087445004/job/161058267431
 [arm64-serial-advisory]: https://github.com/intergalactive/galaxy/actions/runs/52103467261/job/161118281768
+[arm64-two-workers]: https://github.com/intergalactive/galaxy/actions/runs/52112647760/job/161139082624
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
 [first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297

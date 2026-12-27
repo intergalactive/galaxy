@@ -112,27 +112,47 @@ internal sealed class ReplayReplyExpansion {
     internal func JsonOrText(text string) string -> ReplayJson.TransformStringValues(text, Text, decodeNestedJson: true)
 
     internal func FunctionArguments(name string, arguments string) string {
-        let expanded = JsonOrText(arguments)
-        // Only these top-level fields carry aliases in assistant turns.
-        if name is not ("read_agent" or "write_agent") || agentIds.Count == 0 ||
-            !ReplayJson.TryParseJson(expanded, out let parsed) || parsed is not JsonObject fields {
-            return expanded
+        if name is not ("read_agent" or "write_agent") ||
+            !ReplayJson.TryParseJson(arguments, out let parsed) || parsed is not JsonObject fields {
+            return JsonOrText(arguments)
         }
+        // Agent ID fields are opaque: match their original values and do not expand placeholders inside them.
         var changed = false
-        if ReplayJson.TryGetString(fields["agent_id"], out let alias) && agentIds.TryGetValue(alias, out let id) {
-            fields["agent_id"] = JsonValue.Create(id)
-            changed = true
-        }
-        if fields["agent_ids"] is JsonArray ids {
-            for i in 0 ... ids.Count {
-                if ReplayJson.TryGetString(ids[i], out let item) && agentIds.TryGetValue(item, out let id) {
-                    ids[i] = JsonValue.Create(id)
+        let keys = List[string]()
+        for pair in fields { keys.Add(pair.Key) }
+        for key in keys {
+            let value = fields[key]
+            if key == "agent_id" {
+                if let id = ResolveAgentId(value) {
+                    fields[key] = id
                     changed = true
                 }
+            } else if key == "agent_ids" {
+                if value is JsonArray ids {
+                    for i in 0 ... ids.Count {
+                        if let id = ResolveAgentId(ids[i]) {
+                            ids[i] = id
+                            changed = true
+                        }
+                    }
+                }
+            } else if ReplayJson.TryGetString(value, out let text) {
+                let expanded = JsonOrText(text)
+                if expanded != text {
+                    fields[key] = JsonValue.Create(expanded)
+                    changed = true
+                }
+            } else if ReplayJson.TransformStringsInJson(value, JsonOrText) {
+                changed = true
             }
         }
-        return if changed { ReplayJson.WriteCompact(fields) } else { expanded }
+        return if changed { ReplayJson.WriteCompact(fields) } else { arguments }
     }
+
+    private func ResolveAgentId(value JsonNode?) JsonNode? ->
+        if ReplayJson.TryGetString(value, out let alias) && agentIds.TryGetValue(alias, out let id) && id != alias {
+            JsonValue.Create(id)
+        } else { nil }
 }
 
 internal shared class ReplayReplyDeltas {
@@ -153,6 +173,7 @@ internal shared class ReplayReplyDeltas {
 
     internal func RetryAfter(seconds float64?) string? {
         guard let value = seconds else { return nil }
+        if value == 0.0 { return "0" }
         let text = value.ToString("R", CultureInfo.InvariantCulture)
         if !text.Contains('E') { return text }
         let (negative, digits, exponent) = YamlNumbers.DecomposeDecimal(text)

@@ -42,6 +42,27 @@ public class AnthropicReplayReplyTests {
     }
 
     @Fact
+    public func AgentAliasesAreResolvedBeforeExpandingOtherArgumentValues() {
+        let alias = "inspect " + ReplayPlaceholders.Workdir
+        let task = HistoryCall("prior", "task", "{\"name\":\"$alias\"}")
+        let context = Context("{\"messages\":[" + task +
+            ",{\"role\":\"tool\",\"tool_call_id\":\"prior\",\"content\":\"agent_id: agent_123\"}]}")
+        Assert.Equal(alias, context.Mappings.Normalization.AgentIds["agent_123"])
+        let unmatched = "unknown " + ReplayPlaceholders.Workdir
+        let recorded = Fixture().Conversations[0].Messages[1]
+        let call = recorded.ToolCalls[0] with { Name = "write_agent",
+            Payload = "{\"agent_id\":\"$alias\",\"agent_ids\":[\"$alias\",\"$unmatched\"],\"nested\":{\"agent_id\":\"$alias\"},\"message\":\"$alias\"}" }
+        let reply = recorded with { ToolCalls = recorded.ToolCalls.SetItem(0, call) }
+        let message = Assert.Single(Parse(FixedRenderer().Render(reply, context).Body).Completion.Choices).Message
+        let args = JsonElement.Parse(Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
+        Assert.Equal("agent_123", args.GetProperty("agent_id").GetString())
+        Assert.Equal("agent_123", args.GetProperty("agent_ids")[0].GetString())
+        Assert.Equal(unmatched, args.GetProperty("agent_ids")[1].GetString())
+        Assert.Equal("inspect /live/work", args.GetProperty("nested").GetProperty("agent_id").GetString())
+        Assert.Equal("inspect /live/work", args.GetProperty("message").GetString())
+    }
+
+    @Fact
     public func SseAndAnthropicParsersRecoverTheReply() {
         let recorded = Fixture().Conversations[0].Messages[1]
         let context = Context()
@@ -128,6 +149,21 @@ public class AnthropicReplayReplyTests {
         Assert.Equal(expected, value)
         let delay = RetryDelay.ReadRetryAfterSeconds(value, TimeProvider.System)
         Assert.Equal(seconds, delay)
+    }
+
+    @Theory
+    @InlineData("-0.0", int64.MinValue)
+    @InlineData("0.0", 0L)
+    public func BothSignsOfZeroProduceAParseableRetryDelay(recorded string, bits int64) {
+        let recording = RecordingReader.Parse(Encoding.UTF8.GetBytes(
+            "format: 1\nruntimeVersion: test\nconversations:\n  - messages: [{role: user}]\n" +
+            "    error: {status: 503, message: retry, retryAfter: $recorded}\n"))
+        let error = recording.Conversations[0].Error!!
+        Assert.Equal(bits, BitConverter.DoubleToInt64Bits(error.RetryAfter!!))
+        let reply = FixedRenderer().RenderError(error, Context().Mappings)
+        let value = Assert.Single(reply.Headers["retry-after"])
+        Assert.Equal("0", value)
+        Assert.Equal(0.0, RetryDelay.ReadRetryAfterSeconds(value, TimeProvider.System))
     }
 
     @Fact

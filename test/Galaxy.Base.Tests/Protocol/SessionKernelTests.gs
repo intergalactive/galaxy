@@ -376,6 +376,76 @@ public class SessionKernelTests {
                 "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session.resume\",\"params\":$parameters}")))), output).Completion
 
     @Fact
+    public async func McpConjunctionSurvivesLateDiscoveryRepeatedResumeAndChildCreate() Task {
+        let tools = DiscoverableMcpTools()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(first, "{\"sessionId\":\"mcp-conjunction\",\"availableTools\":[\"server/*\",\"team/*\"]}")
+        let parent = engine.FindSession("mcp-conjunction")!!
+        let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
+        let cache = PreparedPromptCache()
+        let offered Func[SessionScope, []string] = session -> cache.Prepare(session.Route!!.PromptInputs.Capture(work))
+            .Tools.GetValueOrDefault().EnumerateArray().Select(tool -> tool.GetProperty("function").GetProperty("name").GetString()!!).ToArray()
+        let token = CancellationToken.None
+        let resume Func[string, Task[JsonElement]] = tail -> SessionResume.ResumeAsync(second,
+            JsonElement.Parse("{\"sessionId\":\"mcp-conjunction\",\"disableResume\":true" + tail + "}"), token)
+
+        let firstResume = (await resume(",\"availableTools\":[\"display/*\",\"team/tools/read\"]")).GetProperty("sessionConfiguration")
+        Assert.Equal("[]", firstResume.GetProperty("availableTools").GetRawText())
+        Assert.False(firstResume.TryGetProperty("droppedAvailableTools", out _))
+        Assert.Empty(offered(parent))
+
+        tools.Discover()
+        Assert.Equal([]string{"alias_match", "correct_split"}, offered(parent))
+        let repeated = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
+        Assert.Equal("[]", repeated.GetProperty("availableTools").GetRawText())
+        Assert.False(repeated.TryGetProperty("droppedAvailableTools", out _))
+        Assert.Equal("[\"alias_match\",\"correct_split\"]", repeated.GetProperty("activeTools").GetRawText())
+
+        let child = await SessionCreate.CreateAsync(first,
+            JsonElement.Parse("{\"sessionId\":\"mcp-child\",\"availableTools\":[\"mcp:*\"],\"excludedTools\":[\"display/*\"]}"),
+            token, creator: parent)
+        Assert.Equal("[\"correct_split\"]", child.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
+        Assert.Equal([]string{"correct_split"}, offered(engine.FindSession("mcp-child")!!))
+
+        let _ = await resume(",\"excludedTools\":[\"server/*\"]")
+        Assert.Equal([]string{"correct_split"}, offered(parent))
+        let _ = await resume(",\"availableTools\":[]")
+        let wider = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
+        Assert.Equal("[\"mcp:*\"]", wider.GetProperty("droppedAvailableTools").GetRawText())
+        Assert.Empty(offered(parent))
+    }
+
+    private class DiscoverableMcpTools : IToolHandlers {
+        private var candidates JsonElement = JsonElement.Parse("[]")
+        public prop FeatureId string -> "discoverable-mcp-fixture"
+        public func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement) {}
+
+        public func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
+                                            external JsonElement) JsonElement {
+            Assert.Equal("mcp:*", Assert.Single(available))
+            Assert.Empty(excluded)
+            return candidates
+        }
+
+        internal func Discover() {
+            candidates = JsonElement.Parse("[" + string.Join(",", []string{
+                Candidate("alias_match", "server", "display", "scan"),
+                Candidate("wrong_alias", "different", "display", "scan"),
+                Candidate("correct_split", "team", "team", "tools/read"),
+                Candidate("wrong_split", "team/tools", "team/tools", "read")
+            }) + "]")
+        }
+
+        private func Candidate(name string, server string, display string, tool string) string ->
+            "{\"name\":\"$name\",\"server\":\"$server\",\"serverDisplayName\":\"$display\"," +
+            "\"serverTool\":\"$tool\",\"definition\":{\"type\":\"function\",\"function\":{\"name\":\"$name\"}}}"
+    }
+
+    @Fact
     public async func AttachUsesOnlyTheLiveRegistryAndRefreshesTheHandle() Task {
         using let directory = TestTempDirectory("live-attach")
         await using let engine = OpenTestEngine(dataDirectory: directory.Path)

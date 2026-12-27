@@ -103,10 +103,12 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["featureFlags"] = flags
         document["capabilities"] = Strings(features.Capabilities.Distinct(StringComparer.Ordinal).OrderBy(name -> name, StringComparer.Ordinal))
         document["ambient"] = Node(features.Ambient)
-        document["allowTools"] = Strings(tools.Available)
+        let allowLists = JsonArray()
+        for list in tools.AllowLists { allowLists.Add(Strings(list)) }
+        document["allowTools"] = allowLists
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
-        if let toolInputs = toolConfiguration.Inputs {
+        if let toolInputs = toolConfiguration.Inputs?.RefreshMcp() {
             let facts = toolInputs.ResolveFacts(session, effective)
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()

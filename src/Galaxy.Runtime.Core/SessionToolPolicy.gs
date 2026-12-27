@@ -1,6 +1,5 @@
 package Galaxy.Runtime.Core
 
-import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -28,7 +27,7 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
                 (MatchesServerName(tool.Server) || MatchesServerName(tool.ServerDisplayName)))
     }
 
-    internal func Covers(other ToolSelector) bool {
+    private func Covers(other ToolSelector) bool {
         if Source != nil && Source != other.EffectiveSource() { return false }
         if Pattern == "*" { return Source != nil }
         if other.Pattern == "*" { return false }
@@ -39,41 +38,34 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
         } else { Pattern == other.Pattern }
     }
 
-    internal func EffectiveSource() SessionToolSource? ->
+    private func EffectiveSource() SessionToolSource? ->
         if IsPath && Source == nil { SessionToolSource.Mcp } else { Source }
 
-    internal func WithSource(source SessionToolSource) string ->
-        (switch source {
-            case SessionToolSource.Builtin: "builtin:"
-            case SessionToolSource.Mcp: "mcp:"
-            case SessionToolSource.Custom: "custom:"
-        }) + Pattern
+    internal func CanMatchSource(source SessionToolSource) bool ->
+        (EffectiveSource() == nil || EffectiveSource() == source) &&
+        (!IsPath || source == SessionToolSource.Mcp) && (Pattern != "*" || Source != nil)
 
-    internal func FlatOverlap(other ToolSelector) string? {
-        if (Source == nil || Source == SessionToolSource.Builtin) &&
-            (other.Source == nil || other.Source == SessionToolSource.Builtin) &&
-            Pattern != other.Pattern && Name(Pattern) == Name(other.Pattern) {
-            return "builtin:" + Name(Pattern)
+    internal func NarrowsToolName(source SessionToolSource) bool ->
+        if source == SessionToolSource.Mcp { IsPath } else { Pattern != "*" }
+
+    internal func MayOverlapAtSource(other ToolSelector, source SessionToolSource) bool {
+        if !CanMatchSource(source) || !other.CanMatchSource(source) { return false }
+        if Pattern == "*" || other.Pattern == "*" { return true }
+        if source == SessionToolSource.Mcp {
+            // Different server selectors may name aliases of the same server; only the actual tool name can rule out a split.
+            return !IsPath || !other.IsPath || Splits().Any(left -> other.Splits().Any(right ->
+                left.Name == "*" || right.Name == "*" || SameServer(left.Name, right.Name)))
         }
-        if (Source == nil || Source == SessionToolSource.Mcp) &&
-            (other.Source == nil || other.Source == SessionToolSource.Mcp) &&
-            !IsPath && !other.IsPath && Pattern != other.Pattern && SameServer(Pattern, other.Pattern) {
-            return "mcp:" + Pattern + "/*"
-        }
-        return nil
+        return ToolSelector(source, Pattern).Covers(ToolSelector(source, other.Pattern))
     }
 
-    internal func CoveredByUnion(exclusions []ToolSelector) bool {
-        if let source = EffectiveSource() { return CoveredAtSource(exclusions, source) }
-        return CoveredAtSource(exclusions, SessionToolSource.Builtin) &&
-            CoveredAtSource(exclusions, SessionToolSource.Mcp) &&
-            CoveredAtSource(exclusions, SessionToolSource.Custom)
-    }
+    internal func CoveredByUnion(selectors []ToolSelector) bool ->
+        Sources.All(source -> !CanMatchSource(source) || CoveredAtSource(selectors, source))
 
-    private func CoveredAtSource(exclusions []ToolSelector, source SessionToolSource) bool {
+    internal func CoveredAtSource(selectors []ToolSelector, source SessionToolSource) bool {
         let scoped = ToolSelector(source, Pattern)
-        if !IsPath { return exclusions.Any(denied -> denied.Covers(scoped)) }
-        return Splits().All(candidate -> exclusions.Any(denied -> denied.CoversPath(candidate)))
+        if !IsPath { return selectors.Any(selector -> selector.Covers(scoped)) }
+        return Splits().All(candidate -> selectors.Any(selector -> selector.CoversPath(candidate)))
     }
 
     private func CoversPath(candidate McpSelectorSplit) bool {
@@ -98,6 +90,9 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
     }
 
     shared {
+        internal let Sources []SessionToolSource =
+            []SessionToolSource{SessionToolSource.Builtin, SessionToolSource.Mcp, SessionToolSource.Custom}
+
         internal func Parse(entry string) ToolSelector {
             if entry.StartsWith("builtin:", StringComparison.Ordinal) {
                 return ToolSelector(SessionToolSource.Builtin, entry.Substring(8))
@@ -127,60 +122,73 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
 
 internal data class WarmToolPolicy(Policy SessionToolPolicy, DroppedAvailableTools ImmutableArray[string])
 
-internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded ImmutableArray[string]) {
+internal sealed class SessionToolPolicy {
+    internal let Available ImmutableArray[string]
+    internal let Excluded ImmutableArray[string]
+    internal let AllowLists ImmutableArray[ImmutableArray[string]]
+
+    internal init(available ImmutableArray[string], excluded ImmutableArray[string]) {
+        Available = ImmutableArray.CreateRange(available.Distinct(StringComparer.Ordinal))
+        Excluded = excluded
+        AllowLists = ImmutableArray.Create[ImmutableArray[string]](available)
+    }
+
+    private init(available ImmutableArray[string], excluded ImmutableArray[string], lists ImmutableArray[ImmutableArray[string]]) {
+        Available = available
+        Excluded = excluded
+        AllowLists = lists
+    }
+
     internal func WarmResume(available ImmutableArray[string], excluded ImmutableArray[string]) WarmToolPolicy {
         let exclusions = if excluded.IsDefaultOrEmpty { Excluded } else {
             ImmutableArray.CreateRange(Excluded.Concat(excluded).Distinct(StringComparer.Ordinal))
         }
         if available.IsDefault {
-            return WarmToolPolicy(SessionToolPolicy(Available, exclusions), ImmutableArray[string].Empty)
+            return WarmToolPolicy(SessionToolPolicy(Available, exclusions, AllowLists), ImmutableArray[string].Empty)
         }
-        let kept = ImmutableArray.CreateBuilder[string]()
-        let dropped = ImmutableArray.CreateBuilder[string]()
-        let seen = HashSet[string](StringComparer.Ordinal)
-        let denied = Excluded.Select(entry -> ToolSelector.Parse(entry)).ToArray()
-        for supplied in available {
-            let entry = ToolSelector.Parse(supplied)
-            var overlapped = false
-            for live in Available {
-                let prior = ToolSelector.Parse(live)
-                var narrowed = if prior.Covers(entry) { supplied } else if entry.Covers(prior) { live }
-                               else { entry.FlatOverlap(prior) }
-                if narrowed == nil {
-                    // An unqualified name can meet a source-qualified policy at that source only.
-                    let source = entry.EffectiveSource() ?? prior.EffectiveSource()
-                    if source != nil {
-                        for candidate in []string{entry.WithSource(source.Value), prior.WithSource(source.Value)} {
-                            let qualified = ToolSelector.Parse(candidate)
-                            if prior.Covers(qualified) && entry.Covers(qualified) {
-                                narrowed = candidate
-                                break
-                            }
-                        }
-                    }
-                }
-                if let retained = narrowed {
-                    if !ToolSelector.Parse(retained).CoveredByUnion(denied) {
-                        overlapped = true
-                        if seen.Add(retained) { kept.Add(retained) }
-                        if retained == supplied { break }
-                    }
-                }
+        let lists = AllowLists.Insert(0, available)
+        let clauses = lists.Select(list -> list.Select(ToolSelector.Parse).ToArray()).ToArray()
+        let denied = exclusions.Select(ToolSelector.Parse).ToArray()
+        let kept = ImmutableArray.CreateRange(lists.SelectMany(list -> list).Distinct(StringComparer.Ordinal).Where(entry -> {
+            let candidate = ToolSelector.Parse(entry)
+            return !candidate.CoveredByUnion(denied) && clauses.All(clause -> candidate.CoveredByUnion(clause))
+        }))
+        let dropped = ImmutableArray.CreateRange(available.Where(entry -> {
+            let candidate = ToolSelector.Parse(entry)
+            return !ToolSelector.Sources.Any(source -> MayOverlap(candidate, source, clauses, denied))
+        }))
+        return WarmToolPolicy(SessionToolPolicy(kept, exclusions, lists), dropped)
+    }
+
+    private func MayOverlap(candidate ToolSelector, source SessionToolSource, clauses [][]ToolSelector, denied []ToolSelector) bool {
+        if !candidate.CanMatchSource(source) || candidate.CoveredAtSource(denied, source) { return false }
+        let possible = clauses.Select(clause -> clause.Where(limit ->
+            candidate.MayOverlapAtSource(limit, source) && !limit.CoveredAtSource(denied, source)).ToArray()).ToArray()
+        if possible.Any(clause -> clause.Length == 0) { return false }
+        // Use a clause that constrains the tool name to detect conflicts even after repeated narrowing.
+        for anchors in possible {
+            if anchors.All(limit -> limit.NarrowsToolName(source)) {
+                return anchors.Any(anchor ->
+                    possible.All(clause -> clause.Any(limit -> anchor.MayOverlapAtSource(limit, source))))
             }
-            if !overlapped { dropped.Add(supplied) }
         }
-        return WarmToolPolicy(SessionToolPolicy(kept.ToImmutable(), exclusions), dropped.ToImmutable())
+        return true
     }
 
     internal func Narrow(available ImmutableArray[string], excluded ImmutableArray[string]) SessionToolPolicy ->
         WarmResume(available, excluded).Policy
 
-    internal func IsWithin(ceiling SessionToolPolicy) bool ->
-        Available.All(entry -> ceiling.Available.Any(limit -> ToolSelector.Parse(limit).Covers(ToolSelector.Parse(entry)))) &&
-        HashSet[string](Excluded, StringComparer.Ordinal).IsSupersetOf(ceiling.Excluded)
+    internal func IsWithin(ceiling SessionToolPolicy) bool {
+        if !HashSet[string](Excluded, StringComparer.Ordinal).IsSupersetOf(ceiling.Excluded) { return false }
+        // Prove each ceiling clause from one of our clauses. If containment is unclear, refuse adoption.
+        return ceiling.AllowLists.All(list -> {
+            let limits = list.Select(ToolSelector.Parse).ToArray()
+            return AllowLists.Any(clause -> clause.All(entry -> ToolSelector.Parse(entry).CoveredByUnion(limits)))
+        })
+    }
 
     internal func Allows(tool SessionTool) bool ->
-        Matches(Available, tool) && !Matches(Excluded, tool)
+        AllowLists.All(list -> Matches(list, tool)) && !Matches(Excluded, tool)
 
     internal func AllowsOfflineBuiltin(name string) bool ->
         Allows(SessionTool(name, SessionToolSource.Builtin, default(System.Text.Json.JsonElement)))

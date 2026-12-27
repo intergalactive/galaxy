@@ -15,16 +15,33 @@ public class SessionToolPolicyTests {
         Assert.Equal[string]([]string{"custom:other", "custom:*"}, resumed.Policy.Excluded)
     }
 
-    @Theory
-    @InlineData("mcp:Tools", "mcp:tools", "mcp:tools/*")
-    @InlineData("grep", "rg", "rg")
-    public func WarmResumePreservesFlatOverlaps(liveEntry string, requested string, retained string) {
-        let live = SessionToolPolicy(ImmutableArray.Create(liveEntry), ImmutableArray[string].Empty)
-        let resumed = live.WarmResume(ImmutableArray.Create(requested), ImmutableArray[string].Empty)
-        Assert.Equal(retained, Assert.Single(resumed.Policy.Available))
+    @Fact
+    public func LaterWildcardIsDroppedWhenEarlierClausesRequireDifferentNames() {
+        let live = SessionToolPolicy(ImmutableArray.Create("builtin:view"), ImmutableArray[string].Empty)
+        let disjoint = live.Narrow(ImmutableArray.Create("builtin:glob"), ImmutableArray[string].Empty)
+        let resumed = disjoint.WarmResume(ImmutableArray.Create("builtin:*"), ImmutableArray[string].Empty)
+        Assert.Equal("builtin:*", Assert.Single(resumed.DroppedAvailableTools))
+    }
+
+    @Fact
+    public func ReportUsesWholeEntriesInRequestThenRetainedOrder() {
+        let live = SessionToolPolicy(ImmutableArray.Create("builtin:view", "builtin:glob", "grep"), ImmutableArray[string].Empty)
+        let resumed = live.WarmResume(ImmutableArray.Create("builtin:*", "rg", "rg"), ImmutableArray[string].Empty)
+        Assert.Equal[string]([]string{"rg", "builtin:view", "builtin:glob", "grep"}, resumed.Policy.Available)
+        Assert.Empty(resumed.DroppedAvailableTools)
+    }
+
+    @Fact
+    public func EmptyMcpProjectionDoesNotProveContainmentInAnUnrelatedPolicy() {
+        let live = SessionToolPolicy(ImmutableArray.Create("mcp:Tools"), ImmutableArray[string].Empty)
+        let requested = SessionToolPolicy(ImmutableArray.Create("mcp:tools"), ImmutableArray[string].Empty)
+        let resumed = live.WarmResume(requested.Available, requested.Excluded)
+        Assert.Empty(resumed.Policy.Available)
         Assert.Empty(resumed.DroppedAvailableTools)
         Assert.True(resumed.Policy.IsWithin(live))
-        Assert.True(resumed.Policy.IsWithin(SessionToolPolicy(ImmutableArray.Create(requested), ImmutableArray[string].Empty)))
+        Assert.True(resumed.Policy.IsWithin(requested))
+        Assert.False(resumed.Policy.IsWithin(SessionToolPolicy(ImmutableArray.Create("builtin:*"), ImmutableArray[string].Empty)))
+        Assert.True(resumed.Policy.Allows(SessionTool("lookup", SessionToolSource.Mcp, JsonElement.Parse("{}"), Server: "tools")))
     }
 
     @Fact
@@ -39,7 +56,7 @@ public class SessionToolPolicyTests {
         let tool = Assert.Single(offered.Tools)
         Assert.Equal("grep", tool.Name)
         Assert.Equal(SessionToolSource.Custom, tool.Source)
-        Assert.False((live with { Excluded = ImmutableArray.Create("rg") }).Allows(tool))
+        Assert.False(live.Narrow(default(ImmutableArray[string]), ImmutableArray.Create("rg")).Allows(tool))
     }
 
     @Theory

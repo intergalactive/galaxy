@@ -10,6 +10,7 @@ import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
+import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
@@ -273,15 +274,18 @@ internal shared class SessionCreate {
         let externalDefinitions = if external.ValueKind == JsonValueKind.Undefined {
             live?.ExternalDefinitions ?? external
         } else { external }
+        var discoverMcp Func[JsonElement, ImmutableArray[SessionTool]]? = nil
         if !seam.IsCompiledOut {
-            seam.Provider.ValidateSessionTools(policy.Available, policy.Excluded, externalDefinitions)
+            let provider = seam.Provider
+            let entries = policy.AllowLists.SelectMany(list -> list).Distinct(StringComparer.Ordinal).ToArray()
+            provider.ValidateSessionTools(entries, policy.Excluded, externalDefinitions)
+            discoverMcp = definitions -> SessionToolComposition.Mcp(provider.BuildSessionToolSurface(
+                id, []string{"mcp:*"}, Array.Empty[string](), definitions))
         }
         return () -> {
-            let mcp = if seam.IsCompiledOut { ImmutableArray[SessionTool].Empty } else {
-                SessionToolComposition.Mcp(seam.Provider.BuildSessionToolSurface(id, policy.Available, policy.Excluded, externalDefinitions))
-            }
-            return SessionToolInputs(requested, SessionToolComposition.External(externalDefinitions), agent, mcp,
-                live?.BuiltinInstructions, externalDefinitions: externalDefinitions)
+            return SessionToolInputs(requested, SessionToolComposition.External(externalDefinitions), agent,
+                discoverMcp?.Invoke(externalDefinitions) ?? ImmutableArray[SessionTool].Empty,
+                live?.BuiltinInstructions, externalDefinitions: externalDefinitions, discoverMcp: discoverMcp)
         }
     }
 

@@ -16,9 +16,18 @@ Resolve an exact public ID under the lifecycle writer and acquire the
 exclusive dispatch barrier for warm resume. Keep the native ID, generation,
 local directory, and existing workspace and primary-member context. Capture
 the durable event count from the live writer, and reuse its registration.
-Reapply supplied runtime options in place; intersect tool policy at the
-session, not the connection. Clear temporary allow-all independently of the
-underlying permission mode (spec 09 §8.1).
+Reapply supplied runtime options in place. A supplied allowlist adds a clause
+to the shared session policy. Omission keeps the current clauses. Always
+union exclusions; deny wins. Children and later resumes inherit the exact
+conjunction, including clauses absent from the flat report (spec 02 §7.1–7.2,
+04 §7.2, 08 §6.5). Test each discovered MCP tool against all clauses on its
+own server identity and actual tool name, including server aliases.
+
+Report only whole entries covered by every clause, supplied entries first.
+Report a supplied entry as dropped only when the overlap is provably empty,
+not when it lacks a flat spelling or a tool has yet to be discovered.
+Clear temporary allow-all independently of the underlying permission mode
+(spec 09 §8.1).
 
 Gate the initiating connection at its existing delivery cursor, or at the
 current recording cursor for a new attachment. Drain earlier publication and

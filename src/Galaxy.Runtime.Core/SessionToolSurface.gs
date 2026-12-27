@@ -47,7 +47,8 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
 
 internal sealed class SessionToolInputs(requested ImmutableArray[string], external ImmutableArray[SessionTool],
     agent SessionToolSelection, mcp ImmutableArray[SessionTool],
-    builtinInstructions ImmutableDictionary[string, string]? = nil, externalDefinitions JsonElement = default(JsonElement)) {
+    builtinInstructions ImmutableDictionary[string, string]? = nil, externalDefinitions JsonElement = default(JsonElement),
+    discoverMcp Func[JsonElement, ImmutableArray[SessionTool]]? = nil) {
     internal let Fingerprint string = SessionToolComposition.InputFingerprint(requested, external, agent, mcp, builtinInstructions)
     internal let Requested ImmutableArray[string] = requested
     internal let Agent SessionToolSelection = agent
@@ -57,10 +58,15 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
     } else { externalDefinitions.Clone() }
 
     internal func WithBuiltinInstructions(instructions ImmutableDictionary[string, string]) SessionToolInputs ->
-        SessionToolInputs(requested, external, agent, mcp, instructions, ExternalDefinitions)
+        SessionToolInputs(requested, external, agent, mcp, instructions, ExternalDefinitions, discoverMcp)
 
     internal func WithExternalDefinitions(definitions JsonElement) SessionToolInputs ->
-        SessionToolInputs(requested, SessionToolComposition.External(definitions), agent, mcp, builtinInstructions, definitions)
+        SessionToolInputs(requested, SessionToolComposition.External(definitions), agent, mcp, builtinInstructions, definitions, discoverMcp)
+
+    internal func RefreshMcp() SessionToolInputs ->
+        if let discover = discoverMcp {
+            SessionToolInputs(requested, external, agent, discover(ExternalDefinitions), builtinInstructions, ExternalDefinitions, discover)
+        } else { this }
 
     internal func ResolveFacts(route LiveSession, model ModelIdentity?) BuiltinToolFacts {
         let policies = ModelPolicyCatalog.BuiltIn
@@ -138,7 +144,7 @@ internal shared class SessionToolComposition {
                 messages.Add(InterfaceStrings.Format("SX-025", 0, []StringSlot{StringSlot("names", string.Join(", ", removed))}))
             }
         }
-        Unknown(policy.Available, "tool allowlist", known, messages)
+        Unknown(policy.AllowLists.SelectMany(list -> list), "tool allowlist", known, messages)
         Unknown(policy.Excluded, "tool excludedlist", known, messages)
         if agent.AgentTools.IsDefault && !agent.CustomAgent {
             for entry in agent.DefaultExcluded.Distinct(StringComparer.Ordinal) {
@@ -197,7 +203,7 @@ internal shared class SessionToolComposition {
         writer.WriteEndArray()
     }
 
-    private func Unknown(entries ImmutableArray[string], list string, known []SessionTool,
+    private func Unknown(entries IEnumerable[string], list string, known []SessionTool,
                          messages ImmutableArray[string].Builder) {
         for entry in entries.Distinct(StringComparer.Ordinal) {
             let selector = ToolSelector.Parse(entry)

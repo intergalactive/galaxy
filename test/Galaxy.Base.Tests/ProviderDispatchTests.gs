@@ -959,22 +959,39 @@ public class ProviderDispatchTests {
     @InlineData("missing")
     @InlineData("separated")
     @InlineData("duplicate")
+    @InlineData("different-caller")
+    @InlineData("changed-input")
+    @InlineData("dropped-call")
+    @InlineData("remapped-call")
     public async func ManualThinkingRejectsInvalidSignedToolResultPrefixBeforeSending(kind string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
-        let result = "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"ok\"}"
+        let id = if kind == "remapped-call" { "old id" } else { "call_read" }
+        let caller = if kind == "different-caller" { ",\"responses_caller\":{\"type\":\"program\",\"callerId\":\"other\"}" } else { "" }
+        let result = "{\"role\":\"tool\",\"tool_call_id\":\"$id\",\"content\":\"ok\"$caller}"
         let suffix = switch kind {
             case "separated": ",{\"role\":\"user\",\"content\":\"intervening text\"},$result"
             case "duplicate": ",$result,$result"
+            case "changed-input" or "dropped-call" or "remapped-call" or "different-caller": ",$result"
             default: ""
+        }
+        let stale = kind is ("changed-input" or "dropped-call" or "remapped-call")
+        let thinking = "{\"type\":\"thinking\",\"thinking\":\"read first\",\"signature\":\"sig\"}"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"read\",\"input\":{\"path\":\"old\"}}"
+        let ordered = if stale { ",\"orderedBlocks\":[$thinking,$tool]" } else { "" }
+        let args = switch kind {
+            case "remapped-call": "{\\\"path\\\":\\\"old\\\"}"
+            case "changed-input": "{\\\"path\\\":\\\"new\\\"}"
+            default: "{}"
+        }
+        let calls = if kind == "dropped-call" { "" } else {
+            ",\"tool_calls\":[{\"type\":\"function\",\"id\":\"$id\",\"function\":{\"name\":\"read\",\"arguments\":\"$args\"}}]"
         }
         let request = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
             "{\"role\":\"user\",\"content\":\"read\"},{\"role\":\"assistant\",\"content\":null," +
-            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[{\"type\":\"thinking\"," +
-            "\"thinking\":\"read first\",\"signature\":\"sig\"}]},\"tool_calls\":[{\"type\":\"function\"," +
-            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}$suffix]," +
+            "\"reasoningBlocks\":{\"provider\":\"anthropic-messages\",\"blocks\":[$thinking]$ordered}$calls}$suffix]," +
             "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
         let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
             "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
@@ -982,9 +999,60 @@ public class ProviderDispatchTests {
         let response = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
         let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](response.Outcome)
         Assert.Equal("configuration_failure", outcome.ResultClass)
-        Assert.Equal("Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn.",
-            outcome.Message)
+        let expected = if stale {
+            "Anthropic manual thinking cannot continue: a signed tool turn no longer matches its recorded blocks."
+        } else {
+            "Anthropic manual thinking cannot continue: every signed tool call needs one matching tool result at the start of the immediately following user turn."
+        }
+        Assert.Equal(expected, outcome.Message)
         Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData("missing")
+    @InlineData("adjacent")
+    @InlineData("separated")
+    public async func ManualThinkingChecksConversationResultsBeforeRepair(resultPosition string) Task {
+        let clock = ManualTimeProvider()
+        let session = RegistryKey.Issue("signed-history")
+        using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let thinking = "{\"type\":\"thinking\",\"thinking\":\"read first\",\"signature\":\"sig\"}"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let durable = JsonElement.Parse("{\"messageId\":\"a\",\"content\":\"\",\"reasoningBlocks\":{" +
+            "\"provider\":\"anthropic-messages\",\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]}," +
+            "\"toolRequests\":[{\"toolCallId\":\"call_read\",\"name\":\"read\",\"arguments\":{}}]}")
+        let token = CancellationToken.None
+        let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", durable), token)
+        if resultPosition == "separated" {
+            let user = JsonElement.Parse("{\"content\":\"intervening text\"}")
+            let _ = await core.EmitAsync(session.Id, EventEmission("user.message", user), token)
+        }
+        if resultPosition != "missing" {
+            let result = JsonElement.Parse("{\"toolCallId\":\"call_read\",\"success\":true,\"result\":{\"content\":\"ok\"}}")
+            let _ = await core.EmitAsync(session.Id, EventEmission("tool.execution_complete", result), token)
+        }
+        using let writer = core.AdmitRun()!!
+        using let run = writer.BeginConversation()
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let request = JsonElement.Parse("{\"max_tokens\":2048,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5",
+            "claude-sonnet-4-5", "claude-sonnet-4-5", 2048.0,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        if resultPosition != "adjacent" {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareHistory(request, run) })
+            Assert.Contains("every signed tool call needs one matching tool result", error.Message)
+            Assert.Equal(0, handler.Attempts)
+            return
+        }
+        using let response = await turn.PrepareAttempt(turn.PrepareHistory(request, run)).OpenAsync(token)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal("enabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        let messages = sent.GetProperty("messages")
+        Assert.Equal("[$thinking,$tool]", messages[0].GetProperty("content").GetRawText())
+        Assert.Equal("call_read", messages[1].GetProperty("content")[0].GetProperty("tool_use_id").GetString())
     }
 
     @Fact

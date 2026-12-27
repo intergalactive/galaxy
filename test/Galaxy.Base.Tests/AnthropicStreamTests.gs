@@ -305,7 +305,7 @@ public class AnthropicStreamTests {
     }
 
     @Fact
-    public func ReplaysRemappedToolIdsWithoutChangingSignedBlocks() {
+    public func RemapsRepeatedCanonicalToolIdsWithoutChangingRecordedBlocks() {
         let (_, first) = Read("interruption", ProgressPolicy())
         let assistant = first.Completion.Choices[0].Message
         let history = []CanonicalMessage{assistant, Assert.Single(first.ToolFailures), assistant, Assert.Single(first.ToolFailures)}
@@ -321,21 +321,20 @@ public class AnthropicStreamTests {
             Assert.True(AnthropicResponse.TryWriteReplayContent(writer, mapped[2]))
             writer.WriteEndObject()
         }).GetProperty("content")
-        Assert.Equal(newId, replay[0].GetProperty("id").GetString())
-        Assert.Equal(original[0].GetProperty("input").GetRawText(), replay[0].GetProperty("input").GetRawText())
+        Assert.Equal(original[0].GetRawText(), replay[0].GetRawText())
         Assert.Equal(original[1].GetRawText(), replay[1].GetRawText())
         Assert.Equal("call_read", original[0].GetProperty("id").GetString())
     }
 
     @Fact
-    public func ReplaysRemappedToolIdsAfterCanonicalHistoryRoundTrip() {
+    public func RemappedToolIdsRebuildInsteadOfReusingRecordedBlocks() {
         let signed = "{ \"type\": \"thinking\", \"thinking\": \"\\u0061\\/\", \"signature\": \"\\u0073ig\" }"
         let nativeCall = "{ " + OpaqueToolMember + ", " + NativeToolMembers + " }"
         let envelope = "{ \"provider\": \"anthropic-messages\", \"\\uD800\": { \"id\": \"old id\" }, " +
             "\"blocks\": [" + signed + "], \"ordere\\u0064Blocks\" : [ " + signed + ",\n " + nativeCall + " ] }"
         let assistant = CanonicalMessageJson.Read(JsonElement.Parse(
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"old id\",\"type\":\"function\"," +
-            "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}],\"reasoningBlocks\":" + envelope + "}"))
+            "\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"id\\\":\\\"old id\\\"}\"}}],\"reasoningBlocks\":" + envelope + "}"))
         let result = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"tool\",\"tool_call_id\":\"old id\",\"content\":\"ok\"}"))
         let mapped = ToolCallIds.Remap([]CanonicalMessage{assistant, result}, ClientKind.Anthropic)
         let saved = Render(writer -> {
@@ -347,17 +346,20 @@ public class AnthropicStreamTests {
         let restoredResult = CanonicalMessageJson.Read(saved[1])
         let newId = Assert.Single(restored.ToolCalls!!).Id
         Assert.NotEqual("old id", newId)
-        let expectedCall = nativeCall.Replace("\"\\u0069d\" : \"old id\"", "\"\\u0069d\" : \"" + newId + "\"")
-        Assert.Equal(envelope.Replace(nativeCall, expectedCall), restored.ReasoningBlocks!!.Raw.Value.GetRawText())
-        let replay = Render(writer -> {
+        Assert.Equal(envelope, restored.ReasoningBlocks!!.Raw.Value.GetRawText())
+        let request = Render(writer -> {
             writer.WriteStartObject()
-            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, restored))
+            writer.WritePropertyName("messages")
+            writer.WriteRawValue(saved.GetRawText(), skipInputValidation: true)
             writer.WriteEndObject()
-        }).GetProperty("content")
-        Assert.Equal(restoredResult.ToolCallId, replay[1].GetProperty("id").GetString())
+        })
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let replay = AnthropicRequest.Convert(request, ProviderWireOptions(100.0, nil, caps, AnthropicGeneration: false))
+            .GetProperty("messages")[0].GetProperty("content")
         Assert.Equal(newId, restoredResult.ToolCallId)
         Assert.Equal(signed, replay[0].GetRawText())
-        Assert.Equal(expectedCall, replay[1].GetRawText())
+        Assert.Equal("{\"type\":\"tool_use\",\"id\":\"$newId\",\"name\":\"read\",\"input\":{\"id\":\"old id\"}}",
+            replay[1].GetRawText())
     }
 
     @Theory

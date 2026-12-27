@@ -235,7 +235,7 @@ internal sealed class LiveSession : IDisposable {
                 case SessionMode.Autopilot: "autopilot"
             }, engine.HostEvents.DrainPendingAsync,
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
-            beginSetup: session.TurnCancellation.BeginSetup)
+            beginSetup: session.TurnCancellation.BeginSetup, clock: engine.Clock)
         // The event writer already holds an admission lease for this route's generation.
         let admission = SessionSendAdmission(key, queue, drainer,
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,

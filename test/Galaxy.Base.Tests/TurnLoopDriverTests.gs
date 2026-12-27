@@ -233,6 +233,8 @@ public class TurnLoopDriverTests {
         Assert.Equal("model.call_failure", failed.Type)
         Assert.Equal("api", failed.Snapshot().Data.GetProperty("failureKind").GetString())
         Assert.Equal("assistant.turn_end", end.Type)
+        Assert.True(events.TryRead(out let terminal))
+        Assert.Equal("session.error", terminal.Type)
         Assert.False(events.TryRead(out _))
     }
 
@@ -663,7 +665,8 @@ public class TurnLoopDriverTests {
             Config = work.Config with { InitialTurnCount = 6U,
                 RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 10.0 } },
             Settle = _ -> {
-                AssertPairs(rig, Enumerable.Range(7, 101).Select(n -> n.ToString(CultureInfo.InvariantCulture)).ToArray())
+                AssertPairs(rig.Events, Enumerable.Range(7, 101).Select(n -> n.ToString(CultureInfo.InvariantCulture)).ToArray(),
+                    terminalError: true)
                 settled = true
                 return Task.CompletedTask
             }
@@ -684,11 +687,13 @@ public class TurnLoopDriverTests {
 
     private func AssertPairs(rig Rig, ids []string) -> AssertPairs(rig.Events, ids)
 
-    private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false, terminal bool = false) {
+    private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false, terminal bool = false,
+                             terminalError bool = false) {
         let records = events.Read(nil, 1000)
         let offset = if prepared { 1 } else { 0 }
         let turnRecords = ids.Length * 2 + offset
-        Assert.Equal(turnRecords + (if terminal { 1 } else { 0 }), records.Length)
+        let afterError = turnRecords + (if terminalError { 1 } else { 0 })
+        Assert.Equal(afterError + (if terminal { 1 } else { 0 }), records.Length)
         if prepared { Assert.Equal("system.message", records[0].Type) }
         for i in Enumerable.Range(0, ids.Length) {
             let start = records[2 * i + offset]
@@ -698,7 +703,8 @@ public class TurnLoopDriverTests {
             Assert.Equal(ids[i], start.Snapshot().Data.GetProperty("turnId").GetString())
             Assert.Equal(ids[i], end.Snapshot().Data.GetProperty("turnId").GetString())
         }
-        if terminal { Assert.Equal("session.shutdown", records[turnRecords].Type) }
+        if terminalError { Assert.Equal("session.error", records[turnRecords].Type) }
+        if terminal { Assert.Equal("session.shutdown", records[afterError].Type) }
     }
 
     private func Work(model ScriptedModelClient) TurnRunWork ->

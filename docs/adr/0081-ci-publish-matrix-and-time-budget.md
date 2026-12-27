@@ -319,6 +319,23 @@ enabling either repository switch.
 
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
+## Update (2026-12-27): Linux ARM64 at 45 minutes
+
+Raise `linux-arm64` from 35 to 45 minutes, so every product CI leg now has
+the same 45-minute ceiling. In 18 successful main-push and nightly legs from
+2026-12-26 to 2026-12-27, Linux ARM64 took a median of 31.2 minutes and a
+maximum of 33.8 minutes, leaving about 4% headroom. Then
+[run 52095373320](https://github.com/intergalactive/galaxy/actions/runs/52095373320/job/161083681172)
+hit the 35-minute ceiling.
+
+Durations are bimodal. Two legs took 18–19 minutes, and the rest took
+29–34 minutes. In the slow cohort, build, each test project, and
+publishing are uniformly about 1.7 times slower than in the fast cohort,
+while the test count grew only about 3%. The cause is runner speed, not
+suite growth. As with the earlier raises, this limit avoids reruns and
+changes neither the selected checks nor the publish forms. Shortening the
+slow cohort's critical path is separate work.
+
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
 [first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297

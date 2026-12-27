@@ -2042,6 +2042,122 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData(0, nil, nil)
+    @InlineData(403, "cyber_policy", "query")
+    @InlineData(401, nil, "authentication")
+    @InlineData(403, nil, "authentication")
+    @InlineData(402, nil, "quota")
+    @InlineData(429, "insufficient_quota", "quota")
+    @InlineData(429, "subscription_sharing_usage_limit_exceeded", "quota")
+    @InlineData(429, "subscription_sharing_user_not_eligible", "authentication")
+    @InlineData(429, nil, "rate_limit")
+    @InlineData(429, "content_policy_violation", "rate_limit")
+    @InlineData(400, "context_length_exceeded", "context_limit")
+    @InlineData(400, nil, "context_limit")
+    @InlineData(400, "invalid_parameter", "query")
+    public async func TerminalProviderRowsUseFirstMatch(status int32, code string?, expected string?) Task {
+        let clock = ManualTimeProvider()
+        let detail = if status == 400 && code == nil { "Prompt is too long [private details]" } else { "Provider details" }
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode(status))
+            response.Content = StringContent("{\"error\":{\"code\":" + JsonSerializer.Serialize(code) +
+                ",\"type\":\"invalid_request_error\",\"param\":\"messages[0].content[1]\",\"message\":" +
+                JsonSerializer.Serialize(detail) + "}}")
+            let _ = response.Headers.TryAddWithoutValidation("request-id", "req-59")
+            let _ = response.Headers.TryAddWithoutValidation("retry-after", "7")
+            let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "false")
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("openai"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        using let events = SessionEventCore(RegistryKey.Issue("terminal"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        if status == 0 { await run.CancelAsync() }
+        let config = ScriptedModelClient.Config()
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(config, client, ContinuationState(), OriginatingMessageId: "p03-59-message"), run)
+        Assert.Equal("ok", result.Outcome.Kind)
+        let errors = events.Read(nil, 100).Where(item -> item.Type == "session.error")
+        if expected == nil {
+            Assert.Empty(errors)
+            Assert.Empty(handler.Requests)
+            Assert.Equal("user_abort", result.Outcome.TerminalReason)
+            Assert.Null(result.Outcome.LifecycleFailed)
+            return
+        }
+        Assert.Single(handler.Requests)
+        Assert.True(result.Outcome.LifecycleFailed)
+        Assert.Null(result.Outcome.TerminalReason)
+        let data = Assert.Single(errors).Snapshot().Data
+        Assert.Equal(expected, data.GetProperty("errorType").GetString())
+        let message = data.GetProperty("message").GetString()!!
+        if expected == "rate_limit" {
+            Assert.Equal("rate_limited", result.Outcome.ErrorCode)
+            Assert.Equal(7.0, result.Outcome.RetryAfterSeconds)
+            Assert.Equal("rate_limited", data.GetProperty("errorCode").GetString())
+        } else {
+            Assert.Null(result.Outcome.ErrorCode)
+            Assert.Null(result.Outcome.RetryAfterSeconds)
+        }
+        if status == 400 && code == nil {
+            Assert.Equal("Provider error: 400 status code (no body)", message)
+        } else if code == "cyber_policy" {
+            Assert.Equal("rewind_conversation", data.GetProperty("remediation").GetString())
+            Assert.EndsWith("Provider details", message)
+        } else if code == "subscription_sharing_usage_limit_exceeded" {
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_021), message)
+        } else if code == "subscription_sharing_user_not_eligible" {
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S06_022), message)
+        } else if code == "invalid_parameter" {
+            let safeError = "Provider error: 400 Provider details"
+            Assert.Equal("Execution failed: " + safeError, message)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_012, []StringSlot{StringSlot("error", safeError)}), message)
+            Assert.Equal("p03-59-message", data.GetProperty("originatingMessageId").GetString())
+            Assert.Equal("req-59", data.GetProperty("providerCallId").GetString())
+            Assert.Equal(400, data.GetProperty("statusCode").GetInt32())
+            Assert.Equal("invalid_parameter", data.GetProperty("providerErrorCode").GetString())
+            Assert.Equal("invalid_request_error", data.GetProperty("providerErrorType").GetString())
+            Assert.Equal("messages[0].content[1]", data.GetProperty("providerErrorParam").GetString())
+        }
+    }
+
+    @Theory
+    @InlineData("{\"error\":{\"message\":\"Prompt is too long\",\"error\":{\"message\":\"[diagnostic]\"}}}",
+        "Provider error: 400 Prompt is too long")
+    @InlineData("{\"error\":{\"message\":\"Outer\",\"error\":{\"message\":\"Prompt is too long [diagnostic]\",\"error\":{\"message\":\"[inner]\"}}}}",
+        "Provider error: 400 Outer")
+    @InlineData("HTTP 400: {\"message\":\"Prompt is too long\",\"error\":{\"message\":\"[diagnostic]\"}}",
+        "Provider error: 400 status code (no body)")
+    public func TerminalProviderContextLimitReadsAllEnvelopeMessages(body string, expectedMessage string) {
+        let wire = WireError(400, Dictionary[string, []string](), body)
+        let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid", nil, TimeProvider.System)
+        let plan = TerminalErrorPlanner.Plan(TerminalErrorInput(failure.Message, Status: failure.Status,
+            ContextLimit: failure.ContextLimit))
+        Assert.Equal("context_limit", plan.ErrorType)
+        Assert.Equal(expectedMessage, plan.Message)
+    }
+
+    @Theory
+    @InlineData("first\nsecond", 1)
+    @InlineData("Authorization:opaque", 1)
+    @InlineData("a", 129)
+    @InlineData("café", 1)
+    public func TerminalProviderMetadataOmitsNonIdentifiers(fragment string, count int32) {
+        let value = JsonSerializer.Serialize(string.Concat(Enumerable.Repeat(fragment, count)))
+        let wire = WireError(400, nil, "{\"error\":{\"code\":" + value + ",\"type\":" + value + ",\"param\":" + value + "}}")
+        let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid", nil, TimeProvider.System,
+            _ -> throw InvalidOperationException("Invalid metadata reached the redactor."))
+        let input = TerminalErrorInput(failure.Message, Status: failure.Status, Fields: failure.Fields)
+        let data = TerminalErrorPlanner.Plan(input).Event(input, "fixture-message")!!.BuildRawData()
+        Assert.False(data.TryGetProperty("providerErrorCode", out _))
+        Assert.False(data.TryGetProperty("providerErrorType", out _))
+        Assert.False(data.TryGetProperty("providerErrorParam", out _))
+    }
+
+    @Theory
     @InlineData(0, "http://127.0.0.1:11434/v1", "Cannot connect to Ollama at http://127.0.0.1:11434/v1. Is Ollama running?")
     @InlineData(1, "http://localhost:8080/v1", "Cannot connect to the local model server at http://localhost:8080/v1. Is it running?")
     @InlineData(2, "https://provider.invalid/v1", "Connection refused by https://provider.invalid/v1.")
@@ -2113,7 +2229,8 @@ public class ProviderDispatchTests {
     @InlineData(402, "{\"message\":\"Complete payment at checkout%3Faccess_token%3Dopaque-fixture-token\"}", "402 status code (no body)")
     @InlineData(502, "{\"message\":\"The provider is temporarily unavailable.\"}", "Provider error: 502 The provider is temporarily unavailable.")
     @InlineData(418, "{\"error\":{\"message\":\"\\uD800\",\"code\":\"\\uDC00\"}}", "Provider error: 418 status code (no body)")
-    @InlineData(418, "{\"error\":{\"message\":\"Rejected header-fixture-secret\",\"code\":\"fixture\"}}", "Provider error: 418 Rejected ******")
+    @InlineData(418, "{\"error\":{\"message\":\"Rejected header-fixture-secret\",\"code\":\"fixture\",\"type\":\"gateway?token=opaque-body-fixture\",\"param\":\"query-fixture-secret\"}}",
+        "Provider error: 418 Rejected ******")
     @InlineData(402, "{\"error\":{\"message\":\"Billing rejected header-fixture-secret\"}}", "Billing rejected ******")
     public async func FailurePublicationOmitsQueryAndOpaqueBodySecrets(status int32, body string, expected string) Task {
         let clock = ManualTimeProvider()
@@ -2155,6 +2272,10 @@ public class ProviderDispatchTests {
         Assert.DoesNotContain("header-fixture-secret", diagnostic)
         Assert.DoesNotContain("opaque-body-fixture", diagnostic)
         Assert.Equal(api.Message, failures[0].GetProperty("errorMessage").GetString())
+        let terminal = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data.GetRawText()
+        Assert.DoesNotContain("query-fixture-secret", terminal)
+        Assert.DoesNotContain("header-fixture-secret", terminal)
+        Assert.DoesNotContain("opaque-body-fixture", terminal)
     }
 
     @Fact
@@ -2476,6 +2597,8 @@ public class ProviderDispatchTests {
         Assert.Equal("model.call_failure", failure.Type)
         Assert.True(subscription.TryRead(out let end))
         Assert.Equal("assistant.turn_end", end.Type)
+        Assert.True(subscription.TryRead(out let terminal))
+        Assert.Equal("session.error", terminal.Type)
         Assert.False(subscription.TryRead(out _))
     }
 
@@ -2961,6 +3084,7 @@ public class ProviderDispatchTests {
         let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
         let result = Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
         Assert.Equal("offline", result.Failure.LastAttempt.ResultClass)
+        Assert.True(result.Outcome.LifecycleFailed)
         Assert.Equal("Offline mode does not reach provider.invalid, so remote/requested cannot be called.", result.Message)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S01_073, []StringSlot{
             StringSlot("host", "provider.invalid"), StringSlot("model", "remote/requested")
@@ -3850,7 +3974,8 @@ public class ProviderDispatchTests {
         Assert.Empty(events.ReadConversation().ChatMessages)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
-        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.usage", "model.call_failure", "assistant.turn_end"}, reported)
+        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.usage", "model.call_failure",
+            "assistant.turn_end", "session.error"}, reported)
     }
 
     @Theory

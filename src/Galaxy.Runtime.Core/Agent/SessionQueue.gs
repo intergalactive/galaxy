@@ -97,7 +97,7 @@ internal data class SendAdmissionFence(RegistryGeneration uint64, MessageAdmissi
 internal data class FifoPosition(Fence SendAdmissionFence, Ready TaskCompletionSource)
 internal data class FullQueueClear(Generation int64, ThroughOrder int64)
 internal data class SendQueueStatus(Reserved bool, Compacting bool, QueuedOrPaused bool)
-internal enum QueueWake { Admission, Resume, IdleCheck }
+internal enum QueueWake { Admission, Resume, IdleCheck, ResumeFifo }
 
 // The session event writer guards both lanes and their publication order.
 internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock,
@@ -329,7 +329,9 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             Volatile.Write(ref this.paused, pauses.Count)
             return PendingMessageChange[bool](changed)
         }, token).ConfigureAwait(false)
-        if changed && !paused && !IsPaused && WakeDrainer.TryGet(out let wake) { wake(QueueWake.Resume, 0L) }
+        if changed && !paused && !IsPaused && WakeDrainer.TryGet(out let wake) {
+            wake(if reason == QueuePause.RateLimit { QueueWake.ResumeFifo } else { QueueWake.Resume }, 0L)
+        }
         return changed
     }
 

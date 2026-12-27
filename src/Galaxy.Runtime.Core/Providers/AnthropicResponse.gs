@@ -175,6 +175,7 @@ internal class AnthropicResponse {
                 let start = boundaries[i]
                 let end = boundaries[i + 1]
                 let last = i == boundaries.Count - 2
+                var native = false
                 for j in start ... end {
                     let block = blocks[j]
                     if block.Checked != nil {
@@ -186,6 +187,7 @@ internal class AnthropicResponse {
                         thinking.Add(ordered[j])
                         if block.Kind == "thinking" && !block.Interruption { let _ = reasoning.Append(block.Text) }
                     }
+                    native = native || block.Kind != "text" || Property(ordered[j], "citations")?.GetArrayLength() > 0
                 }
                 let orderedEnd = if last { ordered.Count } else { end }
                 for j in end ... orderedEnd {
@@ -196,8 +198,10 @@ internal class AnthropicResponse {
                     ToolCalls: if tools.Count == 0 { nil } else { tools.AsReadOnly() },
                     ReasoningText: if reasoning.Length == 0 { nil } else { reasoning.ToString() },
                     Refusal: if last { refusal } else { nil },
-                    ReasoningBlocks: ReasoningEnvelope(ReasoningFamily.AnthropicMessages, thinking.AsReadOnly(),
-                        ordered.GetRange(start, orderedEnd - start).AsReadOnly()))
+                    ReasoningBlocks: if native {
+                        ReasoningEnvelope(ReasoningFamily.AnthropicMessages, thinking.AsReadOnly(),
+                            ordered.GetRange(start, orderedEnd - start).AsReadOnly())
+                    } else { nil })
                 choices.Add(CompletionChoice(i, choice, if last { finish } else { nil }))
             }
             return choices.AsReadOnly()

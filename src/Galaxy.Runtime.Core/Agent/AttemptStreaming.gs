@@ -31,7 +31,7 @@ internal sealed class AttemptStreaming(writer SessionEventCore.RunWriter, progre
         let visible = if chunk.SyntheticSeparator { chunk.Content?.Substring(2) } else { chunk.Content }
         let content = if chunk.DisplayReasoning { nil } else { visible }
         let thought = if chunk.DisplayReasoning { visible } else { chunk.ReasoningContent }
-        if chunk.MessageStart == true || (messages.Count == 0 && !string.IsNullOrEmpty(content)) {
+        if chunk.MessageStart == true || (messages.Count == 0 && chunk.CarriesOutput) {
             let id = Guid.NewGuid().ToString("N")
             messages.Add(id)
             await EmitAsync(AssistantMessageStartEventBuilder(id).WithPhase(chunk.Phase)).ConfigureAwait(false)
@@ -69,7 +69,7 @@ internal sealed class AttemptStreaming(writer SessionEventCore.RunWriter, progre
 
     shared {
         internal func ReasoningEvent(assistant JsonElement, content string, streamedId string?) EventEmission {
-            let id = streamedId ?? EventEmissionFields.Text(assistant, "reasoningOpaque") ?? Guid.NewGuid().ToString("N")
+            let id = streamedId ?? Guid.NewGuid().ToString("N")
             let builder = AssistantReasoningEventBuilder(id, content)
                 .WithTurnId(EventEmissionFields.Text(assistant, "turnId"))
                 .WithApiCallId(EventEmissionFields.Text(assistant, "apiCallId"))

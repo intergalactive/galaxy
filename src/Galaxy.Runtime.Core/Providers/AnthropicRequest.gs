@@ -148,23 +148,50 @@ internal shared class AnthropicRequest {
             MarkBlock(system, 0, automatic, ref remaining)
             if system.Count > 1 { MarkBlock(system, system.Count - 1, automatic, ref remaining) }
         }
-        var markedLatest = false
+        var latestTurn = -1
+        var latestBlock = -1
+        if automatic {
+            for var i = turns.Count - 1; i >= 0 && latestTurn < 0; i-- {
+                let turn = turns[i]
+                let blocks = turn.Blocks
+                for var j = blocks.Count - 1; j >= 0; j-- {
+                    let block = blocks[j]
+                    let kind = ProjectionField.Text(block, "type")
+                    if turn.UnsignedBlocks == nil && kind is ("text" or "image" or "document" or "tool_result") &&
+                        ProjectionField.Flag(block, "cache_control") != false {
+                        latestTurn = i
+                        latestBlock = j
+                        MarkBlock(blocks, j, true, ref remaining)
+                        break
+                    }
+                }
+            }
+        }
         for var i = turns.Count - 1; i >= 0; i-- {
-            let turn = turns[i]
-            let blocks = turn.Blocks
+            let blocks = turns[i].Blocks
             for var j = blocks.Count - 1; j >= 0; j-- {
-                let block = blocks[j]
-                let kind = ProjectionField.Text(block, "type")
-                let eligible = turn.Role != MessageRole.Assistant && kind is ("text" or "image" or "document" or "tool_result") &&
-                    ProjectionField.Flag(block, "cache_control") != false
-                let autoMark = automatic && eligible && !markedLatest
-                if autoMark { markedLatest = true }
-                MarkBlock(blocks, j, autoMark, ref remaining)
+                if i != latestTurn || j != latestBlock { MarkBlock(blocks, j, false, ref remaining) }
+                BoundToolResultContent(blocks, j, ref remaining)
             }
         }
         for var i = system.Count - 2; i > 0; i-- { MarkBlock(system, i, false, ref remaining) }
         for var i = tools.Count - 2; i >= 0; i-- {
             tools[i] = tools[i] with { CacheControl = ChooseMarker(tools[i].CacheControl, false, ref remaining) }
+        }
+    }
+
+    private func BoundToolResultContent(blocks List[JsonElement], index int32, ref remaining int32) {
+        let block = blocks[index]
+        if ProjectionField.Text(block, "type") != "tool_result" { return }
+        let content = ProjectionField.Member(block, "content")
+        if content.ValueKind != JsonValueKind.Array { return }
+        let parts = List[JsonElement](content.EnumerateArray())
+        for var i = parts.Count - 1; i >= 0; i-- { MarkBlock(parts, i, false, ref remaining) }
+        let rendered = Build(writer -> WriteBlocks(writer, parts))
+        if rendered.GetRawText() != content.GetRawText() {
+            blocks[index] = ProviderRequestJson.RewriteMembers(block, []KeyValuePair[string, string?]{
+                KeyValuePair[string, string?]("content", rendered.GetRawText())
+            })
         }
     }
 
@@ -719,7 +746,7 @@ internal shared class AnthropicRequest {
         })
 
     private func CopyMarker(writer Utf8JsonWriter, value JsonElement) {
-        if ProjectionField.Member(value, "cache_control").ValueKind == JsonValueKind.Object {
+        if ProjectionField.Member(value, "cache_control").ValueKind is (JsonValueKind.Object or JsonValueKind.False) {
             Copy(writer, value, "cache_control")
         }
     }

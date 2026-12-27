@@ -1,6 +1,8 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
+import Json.Schema
 import System
 import System.Collections.Generic
 import System.Text
@@ -23,6 +25,42 @@ internal class ToolArguments {
 
         internal func AnthropicInputFailure(raw string, error string = "Expected a JSON object") string ->
             InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
+
+        internal func CheckOffered(checked CheckedToolCall, offeredTools JsonElement) CheckedToolCall {
+            if checked.Failure != nil || checked.Call.Input is not FunctionInput input ||
+                offeredTools.ValueKind != JsonValueKind.Array { return checked }
+            for tool in offeredTools.EnumerateArray() {
+                if ProjectionField.Text(tool, "name") != input.Name { continue }
+                let definition = ProjectionField.Member(tool, "input_schema")
+                if definition.ValueKind != JsonValueKind.Object { return checked }
+                var error = "Arguments do not match the offered tool schema"
+                try {
+                    let schema = JsonSchema.FromText(definition.GetRawText(), BuildOptions{SchemaRegistry: SchemaRegistry()})
+                    let result = schema.Evaluate(JsonElement.Parse(input.Arguments), EvaluationOptions{OutputFormat: OutputFormat.List})
+                    if result.IsValid { return checked }
+                    if let findings = result.Details {
+                        for finding in findings {
+                            if finding.IsValid || finding.Errors == nil { continue }
+                            let path = finding.InstanceLocation.ToString()
+                            if path != "" {
+                                error = "Parameter '$path' does not match the offered tool schema"
+                                break
+                            }
+                            for pair in finding.Errors!! {
+                                error = pair.Value
+                                break
+                            }
+                        }
+                    }
+                } catch (failure Exception) when (failure is JsonException || failure is JsonSchemaException ||
+                    failure is RefResolutionException || failure is InvalidOperationException) {
+                    error = "The offered tool schema could not be evaluated"
+                }
+                return Fail(checked.Call with { Input = FunctionInput(input.Name, "{}") },
+                    AnthropicInputFailure(input.Arguments, error), error)
+            }
+            return checked
+        }
 
         internal func Check(call ToolCall, wire string, truncated bool = false) CheckedToolCall {
             if call.MissingName && call.PrecomputedFailure is string missingName { return Fail(call, missingName) }

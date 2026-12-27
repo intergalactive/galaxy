@@ -61,7 +61,9 @@ internal shared class ModelVisibleJson {
             }
             let reasoning = request && (path.Count == 0 ||
                 (path.Count == 1 && depth == 3 && path[0].Item2 is ("messages" or "input")))
-            if !IsPrivate(name, reasoning) {
+            let runtimeMessage = request && path.Count == 1 && depth == 3 && path[0].Item2 is ("messages" or "input") &&
+                name is ("apiCallId" or "outputTokens" or "truncatorLatestUserPrompt" or "synthetic")
+            if !runtimeMessage && !IsPrivate(name, reasoning) {
                 if request || nativeToolInputs { path.Add((depth, name)) }
                 continue
             }

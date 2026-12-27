@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Providers
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
@@ -13,7 +14,8 @@ import System.Text.Json
 internal data class AnthropicStreamResult(WireResponse JsonElement, Completion CanonicalCompletion,
                                          ToolChecks IReadOnlyList[CheckedToolCall], RunnableTools IReadOnlyList[ToolCall],
                                          ToolFailures IReadOnlyList[CanonicalMessage],
-                                         ToolMetadata IReadOnlyList[AnthropicToolMetadata])
+                                         ToolMetadata IReadOnlyList[AnthropicToolMetadata],
+                                         Chunks IReadOnlyList[CompletionChoice]? = nil)
 
 internal data class AnthropicToolMetadata(Name string, RawArguments string?, ArgumentsTruncated bool)
 
@@ -28,7 +30,8 @@ internal class AnthropicResponse {
         internal func Normalize(message JsonElement, blocks IReadOnlyList[AnthropicStreamBlock],
                                 usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
                                 stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?,
-                                refusal string?) AnthropicStreamResult {
+                                refusal string?, validateOffered Func[AnthropicStreamBlock, CheckedToolCall, CheckedToolCall])
+                                AnthropicStreamResult {
             let reason = if let value = stopReason { value.GetString() } else { nil }
             let finish = FinishReason(reason)
             let atLimit = finish == "length"
@@ -51,16 +54,17 @@ internal class AnthropicResponse {
             var native = false
             for block in blocks {
                 var call = block.Checked
+                let name = block.Tool?.Input.Name
+                let missing = name == ""
+                let terminalIncomplete = call != nil && block == terminal && (block.Unclosed || call.AddedClosingDelimiter ||
+                    (interrupted && (block.MissingInput || call.Status == ToolArgumentStatus.Repaired)))
+                let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
+                let truncated = atLimit && incomplete && !missing
+                if call != nil && !truncated { call = validateOffered(block, call) }
                 let wireBlock = WriteBlock(block, call)
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
-                    let name = block.Tool!!.Input.Name
-                    let missing = name == ""
-                    let terminalIncomplete = block == terminal && (block.Unclosed || call.AddedClosingDelimiter ||
-                        (interrupted && (block.MissingInput || call.Status == ToolArgumentStatus.Repaired)))
-                    let incomplete = terminalIncomplete || (block.Unclosed && atLimit)
-                    let truncated = atLimit && incomplete && !missing
                     if incomplete && !missing { salvagedIds.Add(call.Call.Id) }
                     if truncated {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
@@ -72,7 +76,7 @@ internal class AnthropicResponse {
                     if suppressed {
                         call = call with { Call = call.Call with { ExecutionSuppressed = true } }
                     }
-                    metadata.Add(AnthropicToolMetadata(name, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
+                    metadata.Add(AnthropicToolMetadata(name!!, if truncated || call.Failure != nil { block.RawArguments } else { nil }, truncated))
                     checks.Add(call)
                     calls.Add(call.Call)
                     if let failure = call.Failure { failures.Add(failure) }
@@ -124,7 +128,7 @@ internal class AnthropicResponse {
                 writer.WriteEndObject()
             })
             let visible = if text.Length == 0 && calls.Count == 0 && finish == "content_filter" {
-                let fallback = if string.IsNullOrEmpty(refusal) { InterfaceStrings.Format(StringKeys.S18_057) } else { refusal }
+                let fallback = CompletionPostProcessing.FilteredText(refusal)
                 if native {
                     ordered.Add(Render(writer -> {
                         writer.WriteStartObject()
@@ -147,36 +151,93 @@ internal class AnthropicResponse {
             let completion = CanonicalCompletion(StringValue(message, "id") ?? "", StringValue(message, "model") ?? "",
                 Count(message, "created") ?? 0L, []CompletionChoice{CompletionChoice(0, assistant, finish)},
                 normalized, reported)
+            let chunks = SplitReasoningChunks(blocks, ordered, calls, refusal, finish)
             return AnthropicStreamResult(wire, completion, checks.AsReadOnly(), runnable.AsReadOnly(),
-                failures.AsReadOnly(), metadata.AsReadOnly())
+                failures.AsReadOnly(), metadata.AsReadOnly(), chunks)
+        }
+
+        internal func StartsReasoningChunk(previous string, next string) bool ->
+            next is ("thinking" or "redacted_thinking") && previous is not ("thinking" or "redacted_thinking")
+
+        private func SplitReasoningChunks(blocks IReadOnlyList[AnthropicStreamBlock], ordered List[JsonElement],
+                                          calls List[ToolCall], refusal string?, finish string) IReadOnlyList[CompletionChoice]? {
+            if blocks.Count < 2 { return nil }
+            let boundaries = List[int32]{0}
+            for i in 1 ... blocks.Count {
+                if StartsReasoningChunk(blocks[i - 1].Kind, blocks[i].Kind) { boundaries.Add(i) }
+            }
+            if boundaries.Count == 1 { return nil }
+            boundaries.Add(blocks.Count)
+            let choices = List[CompletionChoice](boundaries.Count - 1)
+            var callIndex = 0
+            for i in 0 ... (boundaries.Count - 1) {
+                let text = StringBuilder()
+                let reasoning = StringBuilder()
+                let thinking = List[JsonElement]()
+                let tools = List[ToolCall]()
+                let start = boundaries[i]
+                let end = boundaries[i + 1]
+                let last = i == boundaries.Count - 2
+                for j in start ... end {
+                    let block = blocks[j]
+                    if block.Checked != nil {
+                        tools.Add(calls[callIndex])
+                        callIndex++
+                    }
+                    if block.Kind == "text" { let _ = text.Append(block.Text) }
+                    if block.Kind is ("thinking" or "redacted_thinking") {
+                        thinking.Add(ordered[j])
+                        if block.Kind == "thinking" && !block.Interruption { let _ = reasoning.Append(block.Text) }
+                    }
+                }
+                let orderedEnd = if last { ordered.Count } else { end }
+                for j in end ... orderedEnd {
+                    let _ = text.Append(StringValue(ordered[j], "text"))
+                }
+                let choice = CanonicalMessage(MessageRole.Assistant,
+                    if text.Length == 0 { nil } else { TextContent(text.ToString()) },
+                    ToolCalls: if tools.Count == 0 { nil } else { tools.AsReadOnly() },
+                    ReasoningText: if reasoning.Length == 0 { nil } else { reasoning.ToString() },
+                    Refusal: if last { refusal } else { nil },
+                    ReasoningBlocks: ReasoningEnvelope(ReasoningFamily.AnthropicMessages, thinking.AsReadOnly(),
+                        ordered.GetRange(start, orderedEnd - start).AsReadOnly()))
+                choices.Add(CompletionChoice(i, choice, if last { finish } else { nil }))
+            }
+            return choices.AsReadOnly()
         }
 
         internal func AssistantEvents(original AnthropicStreamResult, resolved AnthropicStreamResult,
-                                      turnId string, interactionId string?, apiCallId string) IReadOnlyList[EventEmission] {
+                                      turnId string, interactionId string?, apiCallId string,
+                                      streaming AttemptStreaming? = nil) IReadOnlyList[EventEmission] {
+            if let chunks = original.Chunks {
+                return ChunkEvents(original, chunks, resolved.Completion.Choices[0].FinishReason, turnId,
+                    interactionId, apiCallId, streaming)
+            }
             let choices = original.Completion.Choices
             let finish = resolved.Completion.Choices[0].FinishReason
             if choices.Count > 1 && finish != "content_filter" {
                 for choice in choices {
                     let message = choice.Message
                     if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
-                        return OriginalChunkEvents(original, finish, turnId, interactionId, apiCallId)
+                        return ChunkEvents(original, choices, finish, turnId, interactionId, apiCallId, streaming)
                     }
                 }
             }
-            return []EventEmission{AssistantEvent(resolved, Guid.NewGuid().ToString("N"),
+            return []EventEmission{AssistantEvent(resolved, streaming?.MessageId(0) ?? Guid.NewGuid().ToString("N"),
                 turnId: turnId, interactionId: interactionId, apiCallId: apiCallId)}
         }
 
-        private func OriginalChunkEvents(result AnthropicStreamResult, finish string?, turnId string,
-                                         interactionId string?, apiCallId string) IReadOnlyList[EventEmission] {
-            let choices = result.Completion.Choices
+        private func ChunkEvents(result AnthropicStreamResult, choices IReadOnlyList[CompletionChoice], finish string?,
+                                turnId string, interactionId string?, apiCallId string,
+                                streaming AttemptStreaming?) IReadOnlyList[EventEmission] {
             let events = List[EventEmission](choices.Count)
             var callStart = 0
             for i in 0 ... choices.Count {
                 let choice = choices[i]
                 let callEnd = callStart + (choice.Message.ToolCalls?.Count ?? 0)
                 events.Add(RenderAssistantEvent(result, choice with { FinishReason = if i == choices.Count - 1 { finish } else { nil } },
-                    callStart, callEnd, Guid.NewGuid().ToString("N"), i, choices.Count, turnId, interactionId, apiCallId))
+                    callStart, callEnd, streaming?.MessageId(i) ?? Guid.NewGuid().ToString("N"), i, choices.Count,
+                    turnId, interactionId, apiCallId))
                 callStart = callEnd
             }
             return events.AsReadOnly()
@@ -203,6 +264,11 @@ internal class AnthropicResponse {
                 if let call = apiCallId { writer.WriteString("apiCallId", call) }
                 if let index = chunkIndex { writer.WriteNumber("chunkIndex", index) }
                 if let count = chunkCount { writer.WriteNumber("chunkCount", count) }
+                if chunkIndex == nil || chunkIndex == chunkCount - 1L {
+                    if let tokens = result.Completion.ProviderReportedUsage.OutputTokens {
+                        writer.WriteNumber("outputTokens", tokens)
+                    }
+                }
                 if let refusal = message.Refusal { writer.WriteString("refusal", refusal) }
                 if let reasoning = message.ReasoningText { writer.WriteString("reasoningText", reasoning) }
                 if let opaque = message.ReasoningOpaque { writer.WriteString("reasoningOpaque", opaque) }

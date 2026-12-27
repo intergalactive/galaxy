@@ -11,6 +11,8 @@ not its configuration slot, and apply the server clamp to the model cap
 where specified. Select the first matching thinking row before serializing
 temperature and `output_config`, keeping structured output compatible with
 effort. A zero-token cache keep-alive does not enter the generation table.
+In the disabled-thinking row, leave absent effort unset and cap explicit
+`xhigh` or `max` effort at `high`.
 
 Validate configured output limits at provider registration. Zero in capability
 limits means absent; invalid catalog output limits are also absent. Only

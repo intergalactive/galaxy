@@ -21,6 +21,11 @@ public shared class RetryDelay {
     public func SleepAsync(delay TimeSpan, clock TimeProvider, token CancellationToken) Task ->
         Task.Delay(delay, clock, token)
 
+    public func ReadRetryAfterSeconds(retryAfter string?, clock TimeProvider) float64? ->
+        if TryReadRetryAfter(nil, retryAfter, clock, out let ticks) && float64.IsFinite(ticks) {
+            ticks / TimeSpan.TicksPerSecond
+        } else { nil }
+
     public func RetryAfter(milliseconds string?, retryAfter string?, status int32, clock TimeProvider,
                            maximum TimeSpan, budget TimeSpan, sample float64 = 0) TimeSpan? {
         CheckSample(sample)

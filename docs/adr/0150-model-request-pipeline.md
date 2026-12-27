@@ -19,7 +19,10 @@ Tool execution must not race durable assistant-message metadata.
   count to a pre-send guard. A dispatch interceptor can return the same wire
   response abstraction as live HTTP; reduction does not know its source.
   Live dispatch starts at the first HTTP send, after credential and transport
-  setup.
+  setup. Starting a send does not by itself prove that request bytes reached
+  the transport; cancellation failure reporting uses confirmed request writes.
+  An interceptor that opens the attempt uses the same tracking as direct HTTP.
+  Synthetic responses do not count as dispatch.
 - Feed live Messages SSE through the Anthropic reducer. Pass canonical completion,
   provider-reported usage, runnable tools and live chunks to the turn loop.
   Stop reading once the reducer accepts `message_stop`; HTTP EOF is not required.
@@ -33,8 +36,17 @@ Tool execution must not race durable assistant-message metadata.
 
 ## Limits
 
-The specification does not define ordering or finish-reason precedence if a
-provider returns multiple choices. This implementation joins choices in the
-converter's order, with `length` taking precedence over `tool_calls`. Anthropic
-returns a single choice. Retry and error classification, per-call usage events,
-tool dispatch, and replay matching remain separate changes.
+For multiple choices, use converter order. The first refusal or filter produces
+one terminal `content_filter` message, discarding tool calls, their metadata and
+replay envelopes. Otherwise use `length`, then `tool_calls` (requested or
+present), then `stop`. Publish signed reasoning on its original chunk, with its
+own content and calls intact for history replay. The final chunk reports the
+merged finish reason. Redact joined visible text and reasoning before any chunk
+is published, and discard replay payloads if those channels need rewriting.
+Sibling tool calls in one turn share a phase. For manual thinking follow-ups,
+omit plain siblings of a signed tool chunk from the Anthropic wire history when
+tool results follow; the durable history keeps them and the signed chunk
+remains byte-for-byte intact. Usage belongs to the response, not individual choices.
+See [#556](https://github.com/intergalactive/galaxy/issues/556). Live Anthropic
+returns a single choice. Indexed stream reduction, format-1 recording, retry
+and error classification, and per-call usage events remain separate changes.

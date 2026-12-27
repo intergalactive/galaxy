@@ -27,7 +27,8 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       canonicalBody JsonElement,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
                                                 FetchCancellation.Registration?, ModelDispatchState?,
-                                                Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil) {
+                                                Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil,
+                                      dispatchState ModelDispatchState? = nil) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -38,8 +39,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
     private var opened int32
 
-    internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil,
-                            dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
+    internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
         token.ThrowIfCancellationRequested()
         if Interlocked.Exchange(ref opened, 1) != 0 { throw InvalidOperationException("The provider attempt has already started.") }
         return send(Url, Method, headers, body, token, registration, dispatchState)
@@ -61,7 +61,10 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let Policy ResolvedModelPolicy = policy
     internal let HistoryOptions HistoryPreparationOptions = historyOptions
     internal let Redaction RedactionFilter? = redaction
+    internal prop ErrorRedaction RedactionFilter -> provider.Configuration.Redaction
     internal prop Origin ProviderOrigin -> provider.Configuration.Origin
+    internal prop Kind ProviderKind -> provider.Configuration.Binding.Kind
+    internal prop BaseUrl string -> provider.Configuration.BaseUrl
     internal prop ProviderName string -> provider.Configuration.ProviderName ?? provider.Key.Id
     internal prop ModelProvider string -> provider.Configuration.ModelProvider
     internal prop ProviderType string -> provider.Configuration.Type
@@ -122,7 +125,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  verbosity string? = nil, hostedWebSearch bool = false,
                                  allowInlineSystem bool = true, logicalCallId string? = nil,
                                  observe Action[ModelRequestStep]? = nil, interceptDispatch bool = false,
-                                 turnOptions TurnLoopConfig? = nil, interactionType string = "conversation-agent") ProviderAttempt {
+                                 turnOptions TurnLoopConfig? = nil, interactionType string = "conversation-agent",
+                                 dispatchState ModelDispatchState? = nil) ProviderAttempt {
         if replay && !interceptDispatch { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
@@ -162,7 +166,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)
-        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem)
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem, dispatchState)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,

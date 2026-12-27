@@ -17,6 +17,20 @@ import System.Threading.Tasks
 import Xunit
 
 public class BuiltinToolPlanTests {
+    @Fact
+    public func GitHubAndCiReserveTheLastAssemblyRowsWithoutOfferingTools() {
+        let rows = Enum.GetValues[BuiltinToolRow]()
+        Assert.Equal(26, rows.Length)
+        Assert.Equal(BuiltinToolRow.CodeIndex, rows[23])
+        Assert.Equal(BuiltinToolRow.GitHub, rows[24])
+        Assert.Equal(BuiltinToolRow.Ci, rows[25])
+
+        let facts = Facts("github_pr_status", "github_ci_failures", "github_review_threads", "ci_run")
+        Assert.Empty(BuiltinToolPlan.Materialize(BuiltinToolRow.GitHub, facts))
+        Assert.Empty(BuiltinToolPlan.Materialize(BuiltinToolRow.Ci, facts))
+        Assert.Empty(BuiltinToolPlan.Assemble(facts).Tools)
+    }
+
     @Theory
     @InlineData(false, "bash,read_bash,stop_bash,list_bash,view,create,edit,grep,glob")
     @InlineData(true, "powershell,read_powershell,stop_powershell,list_powershell,view,create,edit,grep,glob")

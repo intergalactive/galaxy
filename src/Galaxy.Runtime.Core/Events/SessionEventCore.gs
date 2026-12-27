@@ -208,6 +208,9 @@ internal class SessionEventCore : IDisposable {
             return core.EmitAdmittedAsync(emission, CancellationToken.None, nil)
         }
 
+        internal func PrepareAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] ->
+            core.RedactAssistantChunks(chunks)
+
         internal async func PublishUsageAsync(build Func[EventEmission?]) Task {
             try {
                 if let usage = build() {
@@ -575,6 +578,39 @@ internal class SessionEventCore : IDisposable {
         } catch (error JsonException) {
             throw EventEmissionException("Invalid event data.", error)
         }
+    }
+
+    private func RedactAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] {
+        if chunks.Count < 2 || redaction == nil { return chunks }
+        let matcher = redaction.Snapshot()
+        let content = string.Concat(chunks.Select(chunk -> ProjectionField.Text(chunk.Data, "content")))
+        let reasoning = string.Concat(chunks.Select(chunk -> ProjectionField.Text(chunk.Data, "reasoningText")))
+        let safeContent = matcher.RedactText(content, true)
+        let safeReasoning = matcher.RedactText(reasoning, true)
+        if safeContent == content && safeReasoning == reasoning { return chunks }
+
+        // A replacement can straddle chunks. Keep the safe joined channel once;
+        // no original replay payload can describe the rewritten chunks.
+        let safe = List[EventEmission](chunks.Count)
+        for i in 0 ... chunks.Count {
+            let chunk = chunks[i]
+            let members = List[KeyValuePair[string, string?]]{
+                KeyValuePair[string, string?]("reasoningBlocks", nil),
+                KeyValuePair[string, string?]("reasoningOpaque", nil),
+                KeyValuePair[string, string?]("encryptedContent", nil),
+                KeyValuePair[string, string?]("serverTools", nil)
+            }
+            if safeContent != content {
+                members.Add(KeyValuePair[string, string?]("content",
+                    EventEmissionFields.StringValue(if i == 0 { safeContent } else { "" }).GetRawText()))
+            }
+            if safeReasoning != reasoning {
+                members.Add(KeyValuePair[string, string?]("reasoningText",
+                    if i == 0 { EventEmissionFields.StringValue(safeReasoning).GetRawText() } else { nil }))
+            }
+            safe.Add(chunk with { Data = ProviderRequestJson.RewriteMembers(chunk.Data, members.ToArray()) })
+        }
+        return safe.AsReadOnly()
     }
 
     private func SettleFor(idle JsonElement) EventEmission {

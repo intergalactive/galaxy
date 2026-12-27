@@ -34,6 +34,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let credential ProviderCredential?
     private let credentialHeader string
     private let registration CredentialRegistration
+    internal prop Redaction RedactionFilter -> registration.Filter
     private let modelFamily string?
     private let modelCapabilities JsonElement
     private let catalogLimits ModelCatalogLimits
@@ -135,8 +136,8 @@ internal sealed class ProviderConfiguration : IDisposable {
     }
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?,
-                                row NamedModelRow? = nil) ResolvedModelPolicy ->
-        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
+                                row NamedModelRow? = nil, flags FeatureFlagSnapshot? = nil) ResolvedModelPolicy ->
+        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: flags ?? policyFlags?.Snapshot(),
             toolConfigOverrides: toolConfigOverrides, declaredCapabilities: row?.Capabilities ?? modelCapabilities,
             localOrigin: Origin.Class == ProviderOriginClass.Local)
 
@@ -241,6 +242,7 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     private sealed class CredentialRegistration(redaction RedactionFilter) : IDisposable {
         private let leases List[IDisposable] = List[IDisposable]()
+        internal let Filter RedactionFilter = redaction
 
         internal func Register(value string?) {
             if !string.IsNullOrWhiteSpace(value) { leases.Add(redaction.Register(value)) }

@@ -2417,7 +2417,9 @@ public class SessionKernelTests {
         await using let session = engine.OpenSession(CancellationToken.None, publicId: "listed")
         using let connection = engine.OpenConnection(authenticated: true)
         let _ = await session.Route!!.Events.EmitAsync("listed", FixtureEmission("public"), CancellationToken.None)
-        let _ = await session.Route!!.Events.EmitAsync("listed", ContinuationNudge.ReasoningOnly(), CancellationToken.None)
+        let _ = await session.Route!!.Events.EmitAsync("listed", EventEmission("session.context_message",
+            JsonElement.Parse("{\"kind\":\"continuationNudge\",\"role\":\"user\",\"content\":\"internal\",\"source\":\"reasoning-only-continuation\"}")),
+            CancellationToken.None)
         Assert.Contains(session.Route!!.Events.Read(nil, 20), record -> record.Type == "session.context_message")
         let reply = await SessionQueryAsync(connection, "session.getMessages", "{\"sessionId\":\"listed\"}")
         let types = reply.GetProperty("events").EnumerateArray().Select(element -> element.GetProperty("type").GetString()).ToArray()

@@ -99,6 +99,7 @@ public class ProcessScope {
             ServerShutdown.Register(registry)
             SessionCreate.Register(registry)
             SessionClose.Register(registry)
+            SessionQueries.Register(registry)
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
         }

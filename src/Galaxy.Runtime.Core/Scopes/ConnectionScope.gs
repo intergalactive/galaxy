@@ -600,6 +600,9 @@ internal class ConnectionScope : IDisposable {
             if method == SessionCreate.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
                 return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token)))
             }
+            if SessionQueries.IsLifecycle(method) && route.Metadata?.EngineHandled == true {
+                return NativeResult(Task.FromResult(SessionQueries.Invoke(this, method, args, token)))
+            }
             return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
@@ -1018,6 +1021,7 @@ internal class ConnectionScope : IDisposable {
         // Fence registrations without closing request admission during fatal drain.
         for attachment in attachments.Values { WithdrawSessionEventsLocked(attachment) }
         closeReason = reason
+        Engine.ClearForegroundLocked(this)
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true
     }

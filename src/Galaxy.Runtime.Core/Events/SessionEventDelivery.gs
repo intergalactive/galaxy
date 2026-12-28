@@ -510,7 +510,16 @@ internal class SessionEventDelivery(session SessionScope) {
             writer.WriteString("method", Method)
             writer.WriteStartObject("params")
             writer.WriteString("sessionId", sessionId)
-            writer.WriteStartObject("event")
+            writer.WritePropertyName("event")
+            WriteEnvelope(writer, envelope)
+            writer.WriteEndObject()
+            writer.WriteEndObject()
+            writer.Flush()
+            return buffer.WrittenSpan.ToArray()
+        }
+
+        internal func WriteEnvelope(writer Utf8JsonWriter, envelope SessionEventEnvelope) {
+            writer.WriteStartObject()
             writer.WriteString("type", envelope.Type)
             writer.WritePropertyName("data")
             writer.WriteRawValue(envelope.Data.GetRawText(), skipInputValidation: true)
@@ -521,10 +530,6 @@ internal class SessionEventDelivery(session SessionScope) {
             writer.WriteString("parentId", envelope.ParentId)
             if let checkpoint = envelope.Checkpoint { writer.WriteBoolean("checkpoint", checkpoint) }
             writer.WriteEndObject()
-            writer.WriteEndObject()
-            writer.WriteEndObject()
-            writer.Flush()
-            return buffer.WrittenSpan.ToArray()
         }
     }
 }

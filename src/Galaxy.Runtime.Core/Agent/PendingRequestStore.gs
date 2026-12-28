@@ -27,7 +27,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
     }
 
     private class Entry(Info PendingRequestInfo, Responder PendingRequestResponder?, OwnerSessionId string?,
-                        CompletedEvent PendingRequestEvent) {
+                        CompletedEvent PendingRequestEvent, ActivityLease IDisposable?) {
         internal let Response TaskCompletionSource[PendingRequestCompletion] =
             TaskCompletionSource[PendingRequestCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
     }
@@ -36,6 +36,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
     private let kinds Dictionary[string, KindState] = Dictionary[string, KindState](StringComparer.Ordinal)
     private let answerMethods Dictionary[string, KindState] = Dictionary[string, KindState](StringComparer.Ordinal)
     private var disposed bool
+    internal var Activity SessionActivity? = nil
 
     internal init() {
         RegisterKind(ExternalToolPendingRequest.Kind)
@@ -65,7 +66,8 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
             ObjectDisposedException.ThrowIf(disposed, this)
             let state = kinds[kind]
             let entry = Entry(PendingRequestInfo(id, toolCallId, fields, hasDirectResponder), responder, ownerSessionId,
-                PendingRequestEvent(state.Kind.CompletedEvent, completed))
+                PendingRequestEvent(state.Kind.CompletedEvent, completed),
+                if ownerSessionId == nil { Activity?.Enter(Galaxy.Contracts.SessionMetadataActivityResultState.Client) } else { nil })
             let node = LinkedListNode[Entry](entry)
             state.Entries.Add(id, node)
             state.Order.AddLast(node)
@@ -198,6 +200,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
         let entry = node.Value
         let _ = state.Entries.Remove(entry.Info.RequestId)
         state.Order.Remove(node)
+        entry.ActivityLease?.Dispose()
         return entry
     }
 

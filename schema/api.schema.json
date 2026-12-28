@@ -63,6 +63,68 @@
       },
       "result": { "$ref": "#/definitions/SessionCloseResult" }
     },
+    "session.setForeground": {
+      "rpcMethod": "session.setForeground",
+      "description": "Designate the runtime's foreground session until replaced or the caller disconnects.",
+      "stability": "experimental",
+      "feature": "session",
+      "handling": "engine",
+      "params": { "$ref": "#/definitions/SessionLookupParams" },
+      "result": { "type": "object" }
+    },
+    "session.list": {
+      "rpcMethod": "session.list",
+      "description": "List active sessions, optionally matching their current context.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "params": {
+        "type": "object",
+        "properties": { "filter": { "$ref": "#/definitions/SessionListFilter" } }
+      },
+      "result": {
+        "type": "object",
+        "required": ["sessions"],
+        "properties": { "sessions": { "type": "array", "items": { "$ref": "#/definitions/SessionMetadataWire" } } }
+      }
+    },
+    "session.getMetadata": {
+      "rpcMethod": "session.getMetadata",
+      "description": "Get the listing metadata of an active session.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "params": { "$ref": "#/definitions/SessionLookupParams" },
+      "result": {
+        "type": "object",
+        "properties": { "session": { "$ref": "#/definitions/SessionMetadataWire" } }
+      }
+    },
+    "session.getLastId": {
+      "rpcMethod": "session.getLastId",
+      "description": "Find the most recently modified non-detached session with a name or non-housekeeping history.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "params": { "type": "object" },
+      "result": {
+        "type": "object",
+        "properties": { "sessionId": { "type": "string" } }
+      }
+    },
+    "session.getMessages": {
+      "rpcMethod": "session.getMessages",
+      "description": "Read the full externalized history of an active session.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "params": { "$ref": "#/definitions/SessionLookupParams" },
+      "result": {
+        "type": "object",
+        "required": ["events"],
+        "properties": { "events": { "type": "array", "items": { "$ref": "session-events.schema.json#/definitions/SessionEvent" } } }
+      }
+    },
     "session.create": {
       "rpcMethod": "session.create",
       "description": "Construct or adopt an in-memory session.",
@@ -379,6 +441,60 @@
     }
   },
   "session": {
+    "metadata": {
+      "snapshot": {
+        "rpcMethod": "session.metadata.snapshot",
+        "description": "Read the current listing data and processing status at one moment.",
+        "stability": "experimental",
+        "feature": "session.metadata",
+        "params": { "$ref": "#/definitions/SessionLookupParams" },
+        "result": {
+          "type": "object",
+          "required": ["sessionId", "startTime", "modifiedTime", "isProcessing"],
+          "properties": {
+            "sessionId": { "type": "string" },
+            "startTime": { "type": "string", "format": "date-time" },
+            "modifiedTime": { "type": "string", "format": "date-time" },
+            "summary": { "type": "string" },
+            "name": { "type": "string" },
+            "clientName": { "type": "string" },
+            "lastClientName": { "type": "string" },
+            "context": { "$ref": "#/definitions/LocalSessionListingContext" },
+            "isDetached": { "type": "boolean" },
+            "workspace": { "$ref": "#/definitions/SessionListingWorkspace" },
+            "isProcessing": { "type": "boolean" }
+          }
+        }
+      },
+      "isProcessing": {
+        "rpcMethod": "session.metadata.isProcessing",
+        "description": "Read whether a turn is active or accepted work remains, including parked work.",
+        "stability": "experimental",
+        "feature": "session.metadata",
+        "params": { "$ref": "#/definitions/SessionLookupParams" },
+        "result": {
+          "type": "object",
+          "required": ["isProcessing"],
+          "properties": { "isProcessing": { "type": "boolean" } }
+        }
+      },
+      "activity": {
+        "rpcMethod": "session.metadata.activity",
+        "description": "Read the current activity of the root agent.",
+        "stability": "experimental",
+        "feature": "session.metadata",
+        "params": { "$ref": "#/definitions/SessionLookupParams" },
+        "result": {
+          "type": "object",
+          "required": ["state", "since"],
+          "properties": {
+            "state": { "type": "string", "enum": ["idle", "model", "tool", "client", "retry"] },
+            "since": { "type": "string", "format": "date-time" },
+            "toolName": { "type": "string" }
+          }
+        }
+      }
+    },
     "featureFlags": {
       "configure": {
         "rpcMethod": "session.featureFlags.configure",
@@ -685,6 +801,65 @@
     }
   },
   "definitions": {
+    "SessionLookupParams": {
+      "type": "object",
+      "required": ["sessionId"],
+      "properties": { "sessionId": { "type": "string" } }
+    },
+    "SessionListFilter": {
+      "type": "object",
+      "properties": {
+        "cwd": { "type": "string" },
+        "gitRoot": { "type": "string" },
+        "repository": { "type": "string" },
+        "branch": { "type": "string" }
+      }
+    },
+    "SessionListingContext": {
+      "type": "object",
+      "required": ["cwd"],
+      "properties": {
+        "cwd": { "type": "string" },
+        "gitRoot": { "type": "string" },
+        "repository": { "type": "string" },
+        "branch": { "type": "string" }
+      }
+    },
+    "LocalSessionListingContext": {
+      "allOf": [
+        { "$ref": "#/definitions/SessionListingContext" },
+        {
+          "type": "object",
+          "properties": {
+            "hostType": { "type": "string" },
+            "repositoryHost": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "SessionListingWorkspace": {
+      "type": "object",
+      "required": ["id", "name", "implicit"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "root": { "type": "string" },
+        "implicit": { "type": "boolean" }
+      }
+    },
+    "SessionMetadataWire": {
+      "type": "object",
+      "required": ["sessionId", "startTime"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "startTime": { "type": "string", "format": "date-time" },
+        "modifiedTime": { "type": "string", "format": "date-time" },
+        "summary": { "type": "string" },
+        "context": { "$ref": "#/definitions/SessionListingContext" },
+        "clientName": { "type": "string" },
+        "lastClientName": { "type": "string" }
+      }
+    },
     "SessionCloseResult": {
       "type": "object",
       "required": ["success"],

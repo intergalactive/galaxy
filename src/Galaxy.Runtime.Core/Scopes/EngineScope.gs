@@ -539,6 +539,25 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
+    private var foreground (ConnectionScope, string)? = nil
+
+    internal prop ForegroundSession string? {
+        get { lock SessionGate { return foreground?.Item2 } }
+    }
+
+    internal func SetForeground(connection ConnectionScope, publicId string, token CancellationToken) {
+        lock SessionGate {
+            token.ThrowIfCancellationRequested()
+            connection.RequireRegistrationOpenLocked()
+            if FindSessionLocked(publicId) == nil { throw SessionQueries.Missing(publicId) }
+            foreground = (connection, publicId)
+        }
+    }
+
+    internal func ClearForegroundLocked(connection ConnectionScope) {
+        if Object.ReferenceEquals(foreground?.Item1, connection) { foreground = nil }
+    }
+
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
                                      ceiling SessionToolPolicy?, settings SessionCreatePlan) JsonElement? {
         var live SessionScope?
@@ -581,6 +600,17 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let session = FindSessionLocked(publicId)
             return session != nil && !session.CallerCancellation.IsCancellationRequested &&
                 mailbox.TryOffer(safeId, payload)
+        } finally {
+            Monitor.Exit(SessionGate)
+        }
+    }
+
+    internal func TryBridgeSessionLog(publicId string, notice SessionLogNotice) bool {
+        if !Monitor.TryEnter(SessionGate) { return false }
+        try {
+            let session = FindSessionLocked(publicId)
+            return session != nil && !session.CallerCancellation.IsCancellationRequested &&
+                HostEvents.SessionLogs.TryOffer(session.Route!!, notice)
         } finally {
             Monitor.Exit(SessionGate)
         }

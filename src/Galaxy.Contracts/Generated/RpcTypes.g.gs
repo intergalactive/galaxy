@@ -6,6 +6,184 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+public partial class SessionLookupParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionListFilter {
+    @JsonPropertyName("cwd")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Cwd string?
+
+    @JsonPropertyName("gitRoot")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GitRoot string?
+
+    @JsonPropertyName("repository")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repository string?
+
+    @JsonPropertyName("branch")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Branch string?
+
+    public init() {
+        Cwd = nil
+        GitRoot = nil
+        Repository = nil
+        Branch = nil
+    }
+}
+
+public partial class SessionListingContext {
+    @JsonPropertyName("cwd")
+    @JsonPropertyOrder(0)
+    public prop Cwd string
+
+    @JsonPropertyName("gitRoot")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GitRoot string?
+
+    @JsonPropertyName("repository")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repository string?
+
+    @JsonPropertyName("branch")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Branch string?
+
+    public init() {
+        Cwd = ""
+        GitRoot = nil
+        Repository = nil
+        Branch = nil
+    }
+}
+
+public partial class LocalSessionListingContext {
+    @JsonPropertyName("cwd")
+    @JsonPropertyOrder(0)
+    public prop Cwd string
+
+    @JsonPropertyName("gitRoot")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GitRoot string?
+
+    @JsonPropertyName("repository")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repository string?
+
+    @JsonPropertyName("branch")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Branch string?
+
+    @JsonPropertyName("hostType")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HostType string?
+
+    @JsonPropertyName("repositoryHost")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RepositoryHost string?
+
+    public init() {
+        Cwd = ""
+        GitRoot = nil
+        Repository = nil
+        Branch = nil
+        HostType = nil
+        RepositoryHost = nil
+    }
+}
+
+public partial class SessionListingWorkspace {
+    @JsonPropertyName("id")
+    @JsonPropertyOrder(0)
+    public prop Id string
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(1)
+    public prop Name string
+
+    @JsonPropertyName("root")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Root string?
+
+    @JsonPropertyName("implicit")
+    @JsonPropertyOrder(3)
+    public prop Implicit bool
+
+    public init() {
+        Id = ""
+        Name = ""
+        Root = nil
+        Implicit = default(bool)
+    }
+}
+
+public partial class SessionMetadataWire {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("startTime")
+    @JsonPropertyOrder(1)
+    public prop StartTime string
+
+    @JsonPropertyName("modifiedTime")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModifiedTime string?
+
+    @JsonPropertyName("summary")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Summary string?
+
+    @JsonPropertyName("context")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Context SessionListingContext?
+
+    @JsonPropertyName("clientName")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientName string?
+
+    @JsonPropertyName("lastClientName")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop LastClientName string?
+
+    public init() {
+        SessionId = ""
+        StartTime = ""
+        ModifiedTime = nil
+        Summary = nil
+        Context = nil
+        ClientName = nil
+        LastClientName = nil
+    }
+}
+
 public partial class SessionCloseResult {
     @JsonPropertyName("success")
     @JsonPropertyOrder(0)
@@ -3273,6 +3451,67 @@ public partial class SessionFeatureFlagsUpdateResult {
     }
 }
 
+public partial class SessionGetLastIdParams {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SessionGetLastIdResult {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionId string?
+
+    public init() {
+        SessionId = nil
+    }
+}
+
+public partial class SessionGetMessagesParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionGetMessagesResult {
+    @JsonPropertyName("events")
+    @JsonPropertyOrder(0)
+    public prop Events List[SessionEvent]?
+
+    public init() {
+        Events = nil
+    }
+}
+
+public partial class SessionGetMetadataParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionGetMetadataResult {
+    @JsonPropertyName("session")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Session SessionMetadataWire?
+
+    public init() {
+        Session = nil
+    }
+}
+
 public partial class SessionLifecycleParams {
     @JsonPropertyName("type")
     @JsonPropertyOrder(0)
@@ -3291,6 +3530,175 @@ public partial class SessionLifecycleParams {
         Type = nil
         SessionId = ""
         Metadata = nil
+    }
+}
+
+public partial class SessionListParams {
+    @JsonPropertyName("filter")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Filter SessionListFilter?
+
+    public init() {
+        Filter = nil
+    }
+}
+
+public partial class SessionListResult {
+    @JsonPropertyName("sessions")
+    @JsonPropertyOrder(0)
+    public prop Sessions List[SessionMetadataWire]?
+
+    public init() {
+        Sessions = nil
+    }
+}
+
+public partial class SessionMetadataActivityParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+@JsonConverter(typeof(SessionMetadataActivityResultStateConverter))
+public partial class SessionMetadataActivityResultState {
+    public const Idle string = "idle"
+    public const Model string = "model"
+    public const Tool string = "tool"
+    public const Client string = "client"
+    public const Retry string = "retry"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionMetadataActivityResultStateConverter : JsonConverter[SessionMetadataActivityResultState] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionMetadataActivityResultState {
+        return SessionMetadataActivityResultState(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionMetadataActivityResultState, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionMetadataActivityResult {
+    @JsonPropertyName("state")
+    @JsonPropertyOrder(0)
+    public prop State SessionMetadataActivityResultState?
+
+    @JsonPropertyName("since")
+    @JsonPropertyOrder(1)
+    public prop Since string
+
+    @JsonPropertyName("toolName")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolName string?
+
+    public init() {
+        State = nil
+        Since = ""
+        ToolName = nil
+    }
+}
+
+public partial class SessionMetadataIsProcessingParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionMetadataIsProcessingResult {
+    @JsonPropertyName("isProcessing")
+    @JsonPropertyOrder(0)
+    public prop IsProcessing bool
+
+    public init() {
+        IsProcessing = default(bool)
+    }
+}
+
+public partial class SessionMetadataSnapshotParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionMetadataSnapshotResult {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("startTime")
+    @JsonPropertyOrder(1)
+    public prop StartTime string
+
+    @JsonPropertyName("modifiedTime")
+    @JsonPropertyOrder(2)
+    public prop ModifiedTime string
+
+    @JsonPropertyName("summary")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Summary string?
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Name string?
+
+    @JsonPropertyName("clientName")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientName string?
+
+    @JsonPropertyName("lastClientName")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop LastClientName string?
+
+    @JsonPropertyName("context")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Context LocalSessionListingContext?
+
+    @JsonPropertyName("isDetached")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IsDetached bool?
+
+    @JsonPropertyName("workspace")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Workspace SessionListingWorkspace?
+
+    @JsonPropertyName("isProcessing")
+    @JsonPropertyOrder(10)
+    public prop IsProcessing bool
+
+    public init() {
+        SessionId = ""
+        StartTime = ""
+        ModifiedTime = ""
+        Summary = nil
+        Name = nil
+        ClientName = nil
+        LastClientName = nil
+        Context = nil
+        IsDetached = nil
+        Workspace = nil
+        IsProcessing = default(bool)
     }
 }
 
@@ -3432,6 +3840,25 @@ public partial class SessionResumeResult {
     }
 }
 
+public partial class SessionSetForegroundParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionSetForegroundResult {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -3491,6 +3918,7 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(HostEventSessionScope))
 @JsonSerializable(typeof(JsonRpcError))
 @JsonSerializable(typeof(LifecycleDiagnostic))
+@JsonSerializable(typeof(LocalSessionListingContext))
 @JsonSerializable(typeof(ManagedPolicySource))
 @JsonSerializable(typeof(ManagedPolicySourceKind))
 @JsonSerializable(typeof(MessageAttachment))
@@ -3586,11 +4014,31 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionFeatureFlagsReadResult))
 @JsonSerializable(typeof(SessionFeatureFlagsUpdateParams))
 @JsonSerializable(typeof(SessionFeatureFlagsUpdateResult))
+@JsonSerializable(typeof(SessionGetLastIdParams))
+@JsonSerializable(typeof(SessionGetLastIdResult))
+@JsonSerializable(typeof(SessionGetMessagesParams))
+@JsonSerializable(typeof(SessionGetMessagesResult))
+@JsonSerializable(typeof(SessionGetMetadataParams))
+@JsonSerializable(typeof(SessionGetMetadataResult))
 @JsonSerializable(typeof(SessionId))
 @JsonSerializable(typeof(SessionLifecycleEvent))
 @JsonSerializable(typeof(SessionLifecycleEventMetadata))
 @JsonSerializable(typeof(SessionLifecycleEventType))
 @JsonSerializable(typeof(SessionLifecycleParams))
+@JsonSerializable(typeof(SessionListFilter))
+@JsonSerializable(typeof(SessionListParams))
+@JsonSerializable(typeof(SessionListResult))
+@JsonSerializable(typeof(SessionListingContext))
+@JsonSerializable(typeof(SessionListingWorkspace))
+@JsonSerializable(typeof(SessionLookupParams))
+@JsonSerializable(typeof(SessionMetadataActivityParams))
+@JsonSerializable(typeof(SessionMetadataActivityResult))
+@JsonSerializable(typeof(SessionMetadataActivityResultState))
+@JsonSerializable(typeof(SessionMetadataIsProcessingParams))
+@JsonSerializable(typeof(SessionMetadataIsProcessingResult))
+@JsonSerializable(typeof(SessionMetadataSnapshotParams))
+@JsonSerializable(typeof(SessionMetadataSnapshotResult))
+@JsonSerializable(typeof(SessionMetadataWire))
 @JsonSerializable(typeof(SessionModelGetCurrentParams))
 @JsonSerializable(typeof(SessionModelGetCurrentResult))
 @JsonSerializable(typeof(SessionModelListParams))
@@ -3599,6 +4047,8 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(SessionResumeParams))
 @JsonSerializable(typeof(SessionResumeResult))
+@JsonSerializable(typeof(SessionSetForegroundParams))
+@JsonSerializable(typeof(SessionSetForegroundResult))
 @JsonSerializable(typeof(StatusGetParams))
 @JsonSerializable(typeof(StatusGetResult))
 @JsonSerializable(typeof(Uuid))

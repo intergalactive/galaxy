@@ -186,10 +186,12 @@ internal class ProcessLogging {
 
             let eventFields = if fields.ValueKind == JsonValueKind.Object { fields } else { emptyFields }
             let sessionId = TextField(eventFields, "session_id")
+            let sameEngine = engine != nil && Object.ReferenceEquals(engine.Process.Logging, this)
+            let bridge = rank <= global && sessionId != nil && sameEngine && BoolField(eventFields, "session_event") == true
             let processSink = if rank <= global { Volatile.Read(in stderr) } else { nil }
             let host = if rank <= global && sessionId != nil && Volatile.Read(in captureHost) != 0 &&
-                engine != nil && Object.ReferenceEquals(engine.Process.Logging, this) { engine.HostEvents } else { nil }
-            if host == nil && processSink == nil && !fileEnabled {
+                sameEngine { engine!!.HostEvents } else { nil }
+            if host == nil && processSink == nil && !fileEnabled && !bridge {
                 Drop()
                 return
             }
@@ -197,6 +199,12 @@ internal class ProcessLogging {
             let name = levelNames[rank]
             let safeMessage = redaction.RedactLogText(message)
             let safeFields = if eventFields.GetPropertyCount() == 0 { emptyFields } else { redaction.RedactLogFields(eventFields) }
+            let sessionEvent = BoolField(safeFields, "session_event")
+            let sessionMessage = SafeText(TextField(eventFields, "session_message"))
+            let sessionPersist = BoolField(safeFields, "session_persist")
+            let agentId = SafeText(TextField(eventFields, "agent_id"))
+            if bridge && sessionEvent == true && !engine!!.TryBridgeSessionLog(sessionId!!,
+                SessionLogNotice(level, sessionMessage ?? "", agentId, sessionPersist == true)) { Drop() }
             if processSink != nil || fileEnabled {
                 let escaped = OneLine(safeMessage)
                 let text = if escaped == safeMessage { escaped } else { redaction.Redact(escaped) }
@@ -210,10 +218,7 @@ internal class ProcessLogging {
                 let record = RuntimeLogRecord{
                     Level: RuntimeLogRecordLevel(name), Target: redaction.RedactLogText(target), Message: safeMessage,
                     Fields: safeFields, TimestampMs: time.ToUnixTimeMilliseconds(), SessionId: SafeText(sessionId),
-                    AgentId: SafeText(TextField(eventFields, "agent_id")),
-                    SessionEvent: BoolField(safeFields, "session_event"),
-                    SessionMessage: SafeText(TextField(eventFields, "session_message")),
-                    SessionPersist: BoolField(safeFields, "session_persist")
+                    AgentId: agentId, SessionEvent: sessionEvent, SessionMessage: sessionMessage, SessionPersist: sessionPersist
                 }
                 if !FitsHostRecord(record) {
                     Drop()

@@ -442,6 +442,9 @@ internal class RequestPipeline {
             if method == SessionCreate.Method && engine.Queries != nil && router.HasInboundBinding(method) {
                 return InvokeBodyAsync(connection, method, parameters, token)
             }
+            if SessionQueries.IsLifecycle(method) && router.HasInboundBinding(method) {
+                return Task.FromResult(SessionQueries.Invoke(connection, method, parameters, token))
+            }
             if let lifecycle = hooks.DispatchLifecycle {
                 return engine.InvokeWorkAsync[JsonElement](() -> {
                     if let result = lifecycle.Invoke(connection, method, parameters, token) { return result.Response }

@@ -139,6 +139,11 @@ internal sealed class SessionQueueDrainer {
         get { lock gate { return state } }
     }
     internal prop IsProcessing bool -> State != SessionProcessingState.Idle
+
+    // The query holds the session-state read lock, which stabilizes accepted queue contents.
+    internal func ReadProcessing() bool {
+        lock gate { return state != SessionProcessingState.Idle || turnActive() || queue.HasIdleBlockingWork }
+    }
     internal prop SteeringConsumer Task? {
         get { lock gate { return if steeringRun?.IsCompleted == false { steeringRun } else { nil } } }
     }

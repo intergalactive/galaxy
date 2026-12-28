@@ -454,7 +454,11 @@ internal sealed class ExecutionSessionHooks : ISessionConstruction, ISessionCont
 
 internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     stat Func[string, CancellationToken, ValueTask[WorkspaceStat?]]? = nil,
-    read Func[string, Stream]? = nil) : IExecutionTarget, IWorkspaceFiles {
+    read Func[string, Stream]? = nil,
+    openRead Func[string, CancellationToken, ValueTask[Stream]]? = nil,
+    openWrite Func[string, bool, CancellationToken, ValueTask[Stream]]? = nil,
+    resolve Func[string, string]? = nil,
+    readNoFollow Func[string, Stream?]? = nil) : IExecutionTarget, IWorkspaceFiles, IWorkspaceNoFollowReads {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
@@ -480,10 +484,16 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     }
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
         Calls.Add("read:$path")
+        if let handler = openRead { return handler(path, token) }
         return ValueTask.FromResult[Stream](read?.Invoke(path) ?? Stream.Null)
+    }
+    public func OpenRegularReadNoFollowAsync(path string, token CancellationToken) ValueTask[Stream?] {
+        Calls.Add("read-no-follow:$path")
+        return ValueTask.FromResult[Stream?](readNoFollow?.Invoke(path))
     }
     public func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream] {
         Calls.Add("write:$path:$overwrite")
+        if let handler = openWrite { return handler(path, overwrite, token) }
         return ValueTask.FromResult[Stream](Stream.Null)
     }
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {
@@ -505,6 +515,7 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     }
     public func RealPathAsync(path string, token CancellationToken) ValueTask[string] {
         Calls.Add("realpath:$path")
+        if let handler = resolve { return ValueTask.FromResult(handler(path)) }
         return ValueTask.FromResult("/work/canonical")
     }
     public func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?] {

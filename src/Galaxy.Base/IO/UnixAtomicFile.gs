@@ -328,12 +328,16 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    internal func OpenWorkspaceFile(path string, access FileAccess, overwrite bool = false) FileStream {
+    internal func OpenWorkspaceFile(path string, access FileAccess, overwrite bool = false,
+                                    noFollow bool = false) FileStream {
         let input = Marshal.StringToCoTaskMemUTF8(path)
         try {
             let darwin = OperatingSystem.IsMacOS()
             let write = access == FileAccess.Write
-            let flags = (if darwin { DarwinBaselineFlags & ~0x100 } else { LinuxBaselineFlags }) | (if write { 1 } else { 0 })
+            let flags = (if darwin { DarwinBaselineFlags & ~0x100 } else { LinuxBaselineFlags }) |
+                (if noFollow { if darwin { 0x100 } else if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 {
+                    0x8000
+                } else { 0x20000 } } else { 0 }) | (if write { 1 } else { 0 })
             var fd int32
             for {
                 fd = if write && overwrite { OpenWorkspaceForOverwrite(input, flags, darwin) }

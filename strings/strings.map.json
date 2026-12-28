@@ -725,6 +725,48 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
+  "S08-170": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "MissingRelativeEditFailsBeforePlanning"
+  },
+  "S08-171": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "OversizedDiffFailsBeforePermissionOrWrite"
+  },
+  "S08-172": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "UncRefusedBeforeProviderAccess"
+  },
+  "S08-173": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "HungReadTimesOutOnInjectedClock"
+  },
+  "S08-174": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "FailedWriteDoesNotRecordOrRewind"
+  },
+  "S08-175": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "ByteChangingInvisibleDiffIsRejected"
+  },
+  "S08-176": {
+    "sliceId": "P03.119",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEffectDriverTests",
+    "testMethod": "HungWriteTimesOutAndKeepsThePathLockedUntilSettlement"
+  },
   "S09-003": {
     "sliceId": "P03.75",
     "testAssembly": "Galaxy.Base.Tests",

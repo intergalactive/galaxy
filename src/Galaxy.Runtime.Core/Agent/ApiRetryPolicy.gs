@@ -15,7 +15,7 @@ internal shared class ApiRetryPolicy {
         let code = api.ProviderFailure?.Code ?? api.Wire?.Code ?? api.Wire?.DetailsCode ?? api.Wire?.Type ??
             ProjectionField.Text(api.Payload, "code") ?? ProjectionField.Text(error, "code") ?? ProjectionField.Text(error, "type")
         if status == 402 || code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") ||
-            (status == nil && code is ("cyber_policy" or "content_policy_violation" or "invalid_prompt" or "content_filter")) ||
+            code is ("cyber_policy" or "content_policy_violation" or "invalid_prompt" or "content_filter") ||
             (api.ProviderFailure?.NeverRetry == true && api.ProviderFailure.Class != "bad_request") { return nil }
         let headers = if let raw = api.Wire?.Headers { ResponseMetadata(raw) } else { nil }
         let retryAfter = headers?.Get("retry-after")

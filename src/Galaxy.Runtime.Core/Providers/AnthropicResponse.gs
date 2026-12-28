@@ -209,7 +209,7 @@ internal class AnthropicResponse {
         internal func AssistantEvents(original AnthropicStreamResult, resolved AnthropicStreamResult,
                                       turnId string, interactionId string?, apiCallId string,
                                       streaming AttemptStreaming? = nil) IReadOnlyList[EventEmission] {
-            if let chunks = original.Chunks {
+            if let chunks = resolved.Chunks {
                 return ChunkEvents(original, chunks, resolved.Completion.Choices[0].FinishReason, turnId,
                     interactionId, apiCallId, streaming)
             }

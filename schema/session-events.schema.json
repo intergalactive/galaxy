@@ -253,6 +253,24 @@
     }
   },
   "definitions": {
+    "ConversationRepetitionDetectedRecord": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "A repeated output pattern was detected during an inference turn.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "conversation.repetition.detected"},
+        "data": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
     "AssistantTurnRetryRecord": {
       "visibility": "internal",
       "type": "object",
@@ -417,7 +435,8 @@
         "apiCallId": {"type": "string"},
         "providerCallId": {"type": "string"},
         "apiEndpoint": {"type": "string", "enum": ["/chat/completions", "/v1/messages", "/responses", "ws:/responses", "/interactions"], "x-stability": "experimental"},
-        "finishReason": {"type": "string"}
+        "finishReason": {"type": "string"},
+        "content_filter_triggered": {"type": "boolean", "description": "The post-processed response ended on content filtering."}
       }
     },
     "AssistantUsageRecord": {
@@ -502,7 +521,8 @@
         { "$ref": "#/definitions/AssistantStreamingDeltaRecord" },
         { "$ref": "#/definitions/SessionToolsUpdatedRecord" },
         { "$ref": "#/definitions/AssistantTurnRetryRecord" },
-        { "$ref": "#/definitions/ModelCallFailureRecord" }
+        { "$ref": "#/definitions/ModelCallFailureRecord" },
+        { "$ref": "#/definitions/ConversationRepetitionDetectedRecord" }
       ]
     },
     "MessageResponsesReasoning": {

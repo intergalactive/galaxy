@@ -3867,6 +3867,7 @@ public class ProviderDispatchTests {
     @InlineData("numeric-secret")
     @InlineData("failed-publication")
     @InlineData("undecodable-finish")
+    @InlineData("content-filter")
     public async func UsageFollowsDeltasAndRequiresAResponseBody(mode string) Task {
         let failed = mode is ("empty-500" or "body-500" or "cancelled" or "undecodable-finish")
         var body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
@@ -3887,6 +3888,9 @@ public class ProviderDispatchTests {
         if mode == "undecodable-finish" {
             body = body.Substring(0, body.IndexOf("event: message_stop", StringComparison.Ordinal))
                 .Replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"\\uD800\"", StringComparison.Ordinal)
+        }
+        if mode == "content-filter" {
+            body = body.Replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"refusal\"", StringComparison.Ordinal)
         }
         let content = if mode == "empty-500" { "" } else if mode == "body-500" { "{}" } else { body }
         let status = if mode is ("empty-500" or "body-500") { HttpStatusCode.InternalServerError } else { HttpStatusCode.OK }
@@ -3986,9 +3990,14 @@ public class ProviderDispatchTests {
             Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
         } else { Assert.Equal("/v1/messages", data.GetProperty("apiEndpoint").GetString()) }
         if mode is ("cancelled" or "undecodable-finish") { Assert.False(data.TryGetProperty("finishReason", out _)) }
+        if mode == "content-filter" {
+            Assert.True(data.GetProperty("content_filter_triggered").GetBoolean())
+            let answer = Assert.Single(answers.Where(record -> record.Type == "assistant.message"))
+            Assert.Equal("content_filter", answer.Snapshot().Data.GetProperty("finishReason").GetString())
+        } else { Assert.False(data.TryGetProperty("content_filter_triggered", out _)) }
         Assert.False(data.TryGetProperty("timings", out _))
         Assert.False(data.TryGetProperty("reasoningTokens", out _))
-        if mode is ("reported" or "redacted" or "numeric-secret" or "cancelled" or "undecodable-finish") {
+        if mode is ("reported" or "redacted" or "numeric-secret" or "cancelled" or "undecodable-finish" or "content-filter") {
             if mode == "numeric-secret" {
                 Assert.False(data.TryGetProperty("inputTokens", out _))
                 Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
@@ -4000,7 +4009,7 @@ public class ProviderDispatchTests {
                 Assert.False(data.TryGetProperty(name, out _))
             }
         }
-        if mode is ("reported" or "redacted" or "numeric-secret" or "undecodable-finish") {
+        if mode is ("reported" or "redacted" or "numeric-secret" or "undecodable-finish" or "content-filter") {
             Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64())
         }
         else { Assert.False(data.TryGetProperty("outputTokens", out _)) }

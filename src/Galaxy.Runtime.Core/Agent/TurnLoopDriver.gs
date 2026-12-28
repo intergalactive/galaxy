@@ -277,9 +277,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var budget = TurnRetryBudget()
         var waited = TimeSpan.Zero
         let turnStarted = clock.GetTimestamp()
+        let repetition = TurnRepetition()
         var slowFailures = 0U
         for {
-            let pending = AttemptAsync(work, current, cancellation, writer)
+            let retryAllowed = budget.TryRetry(current.Config, ResponseClassification.EmptyDelaySeconds, processorRecovery: false) != nil
+            let pending = AttemptAsync(work, current, cancellation, writer, retryAllowed, repetition)
             let attempt = await pending.ConfigureAwait(false)
             current = current with { Continuation = attempt.Result.Continuation }
             var outcome = ApplyAbort(current, cancellation, attempt.Result.Outcome)
@@ -399,35 +401,49 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func AttemptAsync(work TurnRunWork, context TurnAttemptContext,
-                                    cancellation RunCancellation, writer SessionEventCore.RunWriter) Task[AttemptResult] {
+                                    cancellation RunCancellation, writer SessionEventCore.RunWriter, retryAllowed bool,
+                                    repetition TurnRepetition) Task[AttemptResult] {
         let streaming = if context.Config.Streaming {
             AttemptStreaming(writer, context.StreamProgress!!, work.AgentId, work.ParentToolCallId)
         } else { nil }
+        let detector = if streaming != nil && !repetition.Detected { StreamRepetition(repetition) } else { nil }
         let current = context with { Streaming = streaming }
-        let attempt = await DispatchAsync(work, current, cancellation).ConfigureAwait(false)
+        let attempt = await DispatchAsync(work, current, cancellation, writer, detector).ConfigureAwait(false)
         if attempt.Skipped { return attempt }
-        let outcome = if attempt.ProviderDispatched { attempt.Result.Outcome }
-            else { ApplyAbort(context, cancellation, attempt.Result.Outcome) }
+        let mainToken = cancellation.MainToken
+        if (mainToken.IsCancellationRequested || attempt.Result.Outcome is (AttemptOutcome.UserAbort or AttemptOutcome.SteeringInterrupted)) &&
+            detector?.ObserveCancellation() == true {
+            await ReportRepetitionAsync(work, context, writer).ConfigureAwait(false)
+        }
+        let classified = if !mainToken.IsCancellationRequested && attempt.Result.Response != nil &&
+            attempt.Result.Outcome is (AttemptOutcome.ResponseEmitted or AttemptOutcome.ToolCallsReady) {
+            ResponseClassification.Classify(attempt.Result, current, retryAllowed, repetition.Detected)
+        } else { ClassifiedResponse(attempt.Result, Persist: false) }
+        let completion = classified.Result
+        let outcome = if attempt.ProviderDispatched { completion.Outcome }
+            else { ApplyAbort(context, cancellation, completion.Outcome) }
         let failure = FailureEvent(work, outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
-        let mainToken = cancellation.MainToken
-        if !mainToken.IsCancellationRequested && attempt.Result.Response is ModelCompletionResult response {
+        if classified.Persist && !mainToken.IsCancellationRequested && completion.Response is ModelCompletionResult response {
             try {
                 let pending = PersistCompletionAsync(response, current, work, writer, mainToken)
                 await pending.ConfigureAwait(false)
+                if let nudge = classified.Nudge {
+                    await writer.EmitCompletionAsync(nudge with { AgentId = work.AgentId }, mainToken).ConfigureAwait(false)
+                }
             } catch (OperationCanceledException) when (mainToken.IsCancellationRequested) {
                 // The handoff below observes the same cancellation.
             }
         }
-        if work.FinishAttempt != nil { BeforeFinishAttemptForTest?.Invoke(attempt.Result.Outcome) }
-        let interrupted = attempt.Result.Outcome is AttemptOutcome.SteeringInterrupted
+        if work.FinishAttempt != nil { BeforeFinishAttemptForTest?.Invoke(completion.Outcome) }
+        let interrupted = completion.Outcome is AttemptOutcome.SteeringInterrupted
         let cancelled = cancellation.MainToken.IsCancellationRequested
         let handoff = if cancelled &&
             (attempt.Result.Response != nil || attempt.Result.Outcome is AttemptOutcome.ToolCallsReady || interrupted) {
-            attempt.Result with { Outcome = ApplyAbort(context, cancellation, outcome), Response = nil }
-        } else if !Object.ReferenceEquals(outcome, attempt.Result.Outcome) {
-            attempt.Result with { Outcome = outcome }
-        } else { attempt.Result }
+            completion with { Outcome = ApplyAbort(context, cancellation, outcome), Response = nil }
+        } else if !Object.ReferenceEquals(outcome, completion.Outcome) {
+            completion with { Outcome = outcome }
+        } else { completion }
         let source = if cancelled && interrupted && attempt.TransportSource == TurnCancellationSource.Interrupt {
             TurnCancellationSource.Main
         } else { attempt.TransportSource }
@@ -460,14 +476,15 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func DispatchAsync(work TurnRunWork, context TurnAttemptContext,
-                                     cancellation RunCancellation) Task[AttemptResult] {
+                                     cancellation RunCancellation, writer SessionEventCore.RunWriter,
+                                     detector StreamRepetition?) Task[AttemptResult] {
         using let attempt = cancellation.BeginAttempt()
         if cancellation.MainToken.IsCancellationRequested { return AttemptResult(Abort(context), Skipped: true) }
         let started = clock.GetTimestamp()
         let dispatch = ModelDispatchState(cancellation.MainToken, attempt.InterruptToken)
         try {
             let pending = work.Model.AttemptAsync(context with { DispatchState = dispatch },
-                chunk -> ForwardChunkAsync(context, work, chunk), attempt.HttpToken)
+                chunk -> ForwardChunkAsync(context, work, chunk, writer, detector), attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
             return AttemptResult(result, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched,
                 OutputObserved: dispatch.OutputObserved, ResponseOrigin: dispatch.ResponseOrigin)
@@ -493,9 +510,20 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             InterfaceStrings.Format(StringKeys.S05_006, 1)
         } else { abort.ErrorText }
 
-    private async func ForwardChunkAsync(context TurnAttemptContext, work TurnRunWork, chunk StreamingChunk) ValueTask {
+    private async func ForwardChunkAsync(context TurnAttemptContext, work TurnRunWork, chunk StreamingChunk,
+                                        writer SessionEventCore.RunWriter, detector StreamRepetition?) ValueTask {
         if let stream = context.Streaming { await stream.PublishAsync(chunk).ConfigureAwait(false) }
+        if detector != nil && ((chunk.Content != nil && detector.Observe(chunk.Content, StreamOutput.Answer)) ||
+            (chunk.ReasoningContent != nil && detector.Observe(chunk.ReasoningContent, StreamOutput.Reasoning))) {
+            await ReportRepetitionAsync(work, context, writer).ConfigureAwait(false)
+        }
         if let forward = work.OnChunk { await forward(chunk).ConfigureAwait(false) }
+    }
+
+    private func ReportRepetitionAsync(work TurnRunWork, context TurnAttemptContext,
+                                       writer SessionEventCore.RunWriter) Task[RecordedSessionEvent?] {
+        let fields = Dictionary[string, JsonElement]{["turnId"] = EventEmissionFields.StringValue(context.TurnId)}
+        return writer.EmitAsync(EventEmission("conversation.repetition.detected", EventEmissionFields.Payload(fields), true, work.AgentId))
     }
 
     private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent?] ->
@@ -518,6 +546,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {
         if outcome.ResultClass == "offline" || outcome.ResultClass == ModelReplayFailure.ResultClass { return nil }
+        if outcome.ResultClass == ResponseClassification.ExhaustedReasoning ||
+            (outcome as AttemptOutcome.NonApiRetry)?.Reason == ResponseClassification.EmptyResponse { return nil }
         if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched && attempt.ResponseOrigin == nil { return nil }
         let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")

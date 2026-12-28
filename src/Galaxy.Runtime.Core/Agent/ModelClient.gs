@@ -33,7 +33,11 @@ internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation Cont
                                        Response ModelCompletionResult? = nil)
 
 internal data class ModelCompletionResult(Completion CanonicalCompletion, AssistantEvents IReadOnlyList[EventEmission],
-                                          RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage])
+                                          RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage],
+                                          HasSplitReasoning bool = false, HasSplitServerOutput bool = false) {
+    internal prop HasReasoning bool -> HasSplitReasoning || CompletionPostProcessing.HasReasoning(Completion.Choices[0].Message)
+    internal prop HasServerOutput bool -> HasSplitServerOutput || CompletionPostProcessing.HasServerOutput(Completion.Choices[0].Message)
+}
 
 internal interface IModelClient {
     func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
@@ -269,16 +273,23 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                     if string.IsNullOrEmpty(call.Id) { throw MissingToolCallIdException() }
                 }
             }
-            let empty = CompletionPostProcessing.IsEmpty(choice)
             let ids = ImmutableArray.CreateBuilder[string]()
             for call in processed.RunnableTools { ids.Add(call.Id) }
-            let toolsReady = ids.Count != 0 || processed.ToolFailures.Count != 0
-            let outcome AttemptOutcome = if !empty && toolsReady {
+            let outcome AttemptOutcome = if choice.Message.ToolCalls?.Count > 0 {
                 AttemptOutcome.ToolCallsReady(nil, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
             } else { AttemptOutcome.ResponseEmitted(nil) }
             let events = AnthropicResponse.AssistantEvents(completion, processed, context.TurnId,
                 context.Origin?.InteractionId, callId, context.Streaming)
-            let result = ModelCompletionResult(processed.Completion, events, processed.RunnableTools, processed.ToolFailures)
+            var splitReasoning = false
+            var splitServerOutput = false
+            if completion.Completion.Choices.Count > 1 && choice.FinishReason != "content_filter" {
+                for original in completion.Completion.Choices {
+                    splitReasoning = splitReasoning || CompletionPostProcessing.HasReasoning(original.Message)
+                    splitServerOutput = splitServerOutput || CompletionPostProcessing.HasServerOutput(original.Message)
+                }
+            }
+            let result = ModelCompletionResult(processed.Completion, events, processed.RunnableTools, processed.ToolFailures,
+                splitReasoning, splitServerOutput)
             return ModelAttemptResult(outcome, context.Continuation, result.Completion.ProviderReportedUsage, Response: result)
         }
     }

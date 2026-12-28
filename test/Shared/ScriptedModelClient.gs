@@ -33,7 +33,7 @@ internal abstract class ModelStep {
 }
 
 internal data class ModelScript(Outcome AttemptOutcome, Steps IReadOnlyList[ModelStep]? = nil,
-                                Continuation ContinuationState? = nil)
+                                Continuation ContinuationState? = nil, Response ModelCompletionResult? = nil)
 
 internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerable[ModelScript],
                                           markDispatched bool = true) : IModelClient {
@@ -65,6 +65,6 @@ internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerabl
                 }
             }
         }
-        return ModelAttemptResult(script.Outcome, script.Continuation ?? context.Continuation)
+        return ModelAttemptResult(script.Outcome, script.Continuation ?? context.Continuation, Response: script.Response)
     }
 }

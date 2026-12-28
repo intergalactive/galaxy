@@ -258,6 +258,24 @@
     }
   },
   "definitions": {
+    "AssistantIntentRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Reports the intent of a host-supplied report_intent tool call. An empty string clears the intent.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "assistant.intent"},
+        "data": {
+          "type": "object",
+          "required": ["intent"],
+          "properties": {
+            "intent": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
     "ConversationRepetitionDetectedRecord": {
       "visibility": "internal",
       "type": "object",
@@ -527,7 +545,8 @@
         { "$ref": "#/definitions/SessionToolsUpdatedRecord" },
         { "$ref": "#/definitions/AssistantTurnRetryRecord" },
         { "$ref": "#/definitions/ModelCallFailureRecord" },
-        { "$ref": "#/definitions/ConversationRepetitionDetectedRecord" }
+        { "$ref": "#/definitions/ConversationRepetitionDetectedRecord" },
+        { "$ref": "#/definitions/AssistantIntentRecord" }
       ]
     },
     "MessageResponsesReasoning": {
@@ -617,6 +636,7 @@
       "required": ["content"],
       "properties": {
         "content": {"type": "string"},
+        "toolReferences": {"x-raw-json": true, "description": "Optional ordered tool names; replay ignores invalid entries and retains content."},
         "detailedContent": {"type": "string"},
         "contents": {"type": "array", "items": {"x-raw-json": true}},
         "binaryResultsForLlm": {"type": "array", "items": {"type": "object", "x-raw-json": true}},

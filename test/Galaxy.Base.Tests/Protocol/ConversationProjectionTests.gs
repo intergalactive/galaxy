@@ -8,6 +8,10 @@ import Galaxy.Runtime.Core.Agent
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
+import ToolDispatch = Galaxy.Runtime.Tools.ToolDispatch
+import ToolDispatchInventory = Galaxy.Runtime.Tools.ToolDispatchInventory
+import DispatchCall = Galaxy.Runtime.Tools.ToolCall
+import DispatchInput = Galaxy.Runtime.Tools.FunctionInput
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -389,6 +393,219 @@ public class ConversationProjectionTests {
             Assert.Equal("Tool execution failed", text)
             Assert.Equal(InterfaceStrings.Format(StringKeys.S03_004), text)
         }
+    }
+
+    @Theory
+    @InlineData("", "\"model text\"")
+    @InlineData(",\"toolReferences\":[\"view\",\"grep\"]",
+        "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
+    @InlineData(",\"toolReferences\":[]", "\"model text\"")
+    @InlineData(",\"toolReferences\":[\"view\",false,\"\",null,\"bad name\",\"grep\"]",
+        "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
+    @InlineData(",\"toolReferences\":[false,null,\"\",\"bad name\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]",
+        "\"model text\"")
+    @InlineData(",\"toolReferences\":\"view\"", "\"model text\"")
+    public func ToolResultEnvelopeContentMatchesGolden(references string, expected string) {
+        let result = DurableRecord("tool.execution_complete",
+            "{\"toolCallId\":\"c\",\"success\":true,\"result\":{\"content\":\"model text\",\"detailedContent\":\"client log\"$references}}")
+        Assert.Equal("model text", result.Data.GetProperty("result").GetProperty("content").GetString())
+        let replay = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), result})
+        let completion = Assert.Single(replay.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal("c", completion.ToolCallId)
+        Assert.Equal(expected, JsonElement.Parse(CanonicalText(completion)).GetProperty("content").GetRawText())
+    }
+
+    @Fact
+    public func AssistantIntentHasNoDurableOrModelProjection() {
+        let builder = AssistantIntentEventBuilder("")
+        let writer = EventEnvelopeWriter(TimeProvider.System)
+        let intent = writer.Create(builder.EventType, builder.BuildRawData())
+        Assert.True(intent.Ephemeral)
+        Assert.Equal("", intent.Data.GetProperty("intent").GetString())
+        Assert.Null(Externalizer().Archive(intent))
+        Assert.Same(ConversationProjection.Empty, ConversationReducer.Apply(ConversationProjection.Empty, intent))
+    }
+
+    // Spec 08 §14. Deferred producers supply recorded outcomes rather than live backends.
+    @Theory
+    @InlineData("unknown or filtered", "error-only", "Tool 'ghost' does not exist. Available tools that can be called are view.")
+    @InlineData("missing name", "error-only", "Invalid input: Tool call has no resolvable name (missing function.name / custom.name).")
+    @InlineData("malformed JSON", "error-only", "Invalid input: Invalid JSON")
+    @InlineData("invalid fields", "error-only", "Invalid input: \"path\": Required")
+    @InlineData("hook refusal", "denied", "Not allowed by the pre-tool hook")
+    @InlineData("memory throttle store", "denied", "store_memory budget exhausted for this user request. Do not call store_memory again until the next user message.")
+    @InlineData("memory throttle vote", "denied", "vote_memory budget exhausted for this user request. Do not call vote_memory again until the next user message.")
+    @InlineData("plan-mode write", "denied", "Plan mode cannot write outside the session directory. Finish the plan and call exit_plan_mode.")
+    @InlineData("rejection without feedback", "rejected", "The user rejected this tool call.")
+    @InlineData("rejection with feedback", "denied", "The user rejected this tool call. User feedback: Use a narrower path.")
+    @InlineData("sibling rejection", "denied", "This tool call was not run because the user rejected another tool call in the same batch. Re-plan with the user's response in mind before retrying this call.")
+    @InlineData("policy denial", "denied", "Permission to run this tool was denied due to the following rules: `write(doc)`")
+    @InlineData("removed external tool", "error-only", "External tool 'demo' is no longer available")
+    @InlineData("external client error", "error-only", "Tool execution failed")
+    @InlineData("external handler throw", "failure", "Failed to execute `demo` tool with arguments: {} due to error: Error: fixture error")
+    @InlineData("MCP backend error", "failure", "MCP server 'fixture': Tool execution failed")
+    @InlineData("post-processing crash", "failure", "Tool result withheld: post-tool processing failed before the result could be finalized.")
+    @InlineData("oversized result", "success", "Output too large to read at once (21.0 KB). Saved to: /session/temp/1766880000000-galaxy-tool-output-fixture.txt\nUse grep (search), head/tail (beginning or end), view with view_range (selected sections), or jq (JSON) to inspect only parts of the saved output\n\nPreview (first 200 chars):\nhello")
+    @InlineData("abort", "abort", "The execution of this tool, or a previous tool was interrupted.")
+    @InlineData("retained mode tool", "success", "This tool is not applicable in the current mode. Continue working.")
+    @InlineData("subagent memory mutation", "failure", "Memory mutation tools are only available to the root agent.")
+    @InlineData("shell context change", "failure", "<shell context is being reconfigured; retry the command>")
+    @InlineData("advisor limit", "failure", "Advisor limit reached for this request. Continue without consulting the advisor.")
+    @InlineData("advisor failure", "failure", "Advisor consultation failed: the advisor returned an empty reply")
+    @InlineData("advisor timeout", "timeout", "The advisor did not answer within 180 seconds. Continue without its advice.")
+    @InlineData("direct program-only tool", "failure", "demo can only be called from run_program, through tools.call.")
+    @InlineData("mixed edit inputs", "failure", "Use either edits or old_str, new_str and replace_all, not both.")
+    @InlineData("overlapping edits", "failure", "Edits 1 and 2 overlap at lines 3-4; no edit was applied.")
+    @InlineData("failed edit entry", "failure", "No match found: old_str not found in file.txt; no changes made; you might want to try again with correct old_str\nNo edit was applied.")
+    @InlineData("write without pty", "failure", "The command with shellId 1 was not started with pty: true, so it cannot receive input.")
+    @InlineData("hidden shell input", "failure", "The command with shellId 1 is waiting for hidden input such as a password. Do not supply it; ask the user to run the command themselves.")
+    @InlineData("web search failure", "failure", "Web search failed (fixture): unavailable.")
+    @InlineData("web search timeout", "failure", "Web search failed (fixture): timed out.")
+    @InlineData("verifier failed", "failed", "File file.txt updated with changes.")
+    @InlineData("verifier timed out", "timed_out", "File file.txt updated with changes.")
+    @InlineData("verifier skipped", "skipped_budget", "File file.txt updated with changes.")
+    @InlineData("no host slot", "failure", "The command did not run: no build slot became free within 2 seconds, because other agents on this machine are running builds or tests. Run it again later, or run a narrower command.")
+    @InlineData("invalid test map", "warning", "Ignored test map .galaxy/test-map.json: it is not valid JSON.")
+    @InlineData("index unavailable", "failure", "The code index cannot serve this search: it is untrusted. Use grep, glob and lsp instead.")
+    @InlineData("outside index scope", "failure", "other is outside the indexed root src.")
+    @InlineData("no supported code matches", "success", "[code_search: 0 result(s); lexical; index ready]\n\nNo indexed code matched well enough. Use grep for exact text, or lsp for definitions and references.")
+    @InlineData("container unavailable", "failure", "The workspace container cannot be reached: container workspace is not running. Tools that use the workspace work again once the container is running.")
+    @InlineData("container lacks rg", "failure", "grep and glob cannot run: the container has no rg, and none is available for its arm64 architecture. Search with the shell instead.")
+    @InlineData("container cannot use pty", "failure", "A pseudo-terminal is not available here (commands run in a container). Run the command without pty.")
+    public func ReplaysPipelineOutcome(row string, kind string, expected string) {
+        if kind == "abort" {
+            let transcript = []SessionEventEnvelope{
+                DurableRecord("user.message", "{\"messageId\":\"u\",\"content\":\"Read the file\"}"),
+                DurableRecord("session.run_started", "{\"originatingMessageId\":\"u\",\"interactionId\":\"i\",\"kind\":\"message\"}"),
+                DurableRecord("assistant.turn_start", "{\"turnId\":\"t\"}"),
+                DurableRecord("assistant.message", "{\"messageId\":\"m\",\"turnId\":\"t\",\"content\":\"\"," +
+                    "\"toolRequests\":[{\"toolCallId\":\"c\",\"name\":\"view\",\"arguments\":{\"path\":\"file.txt\"}}]}"),
+                DurableRecord("tool.execution_start", "{\"toolCallId\":\"c\",\"toolName\":\"view\",\"arguments\":{\"path\":\"file.txt\"}}"),
+                DurableRecord("assistant.turn_end", "{\"turnId\":\"t\"}"),
+                DurableRecord("session.run_ended", "{\"originatingMessageId\":\"u\",\"outcome\":\"aborted\"}")
+            }
+            Assert.DoesNotContain(transcript, record -> record.Type == "tool.execution_complete")
+            let aborted = ConversationReducer.Replay(transcript)
+            Assert.DoesNotContain(aborted.ChatMessages, message -> message.Role == MessageRole.Tool)
+            let records = transcript.Append(DurableRecord("session.resume",
+                "{\"resumeTime\":\"2026-12-22T00:00:01.000Z\",\"eventCount\":7,\"sessionWasActive\":false,\"continuePendingWork\":false}"))
+            let repaired = ConversationReducer.Replay(records)
+            let tool = Assert.Single(repaired.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+            Assert.Equal("c", tool.ToolCallId)
+            Assert.True(tool.Synthetic)
+            Assert.True(tool.ReplayPlaceholder)
+            let model = JsonElement.Parse(ModelBytes(repaired))
+            Assert.Equal(expected, model[2].GetProperty("content").GetString())
+            return
+        }
+        if kind == "warning" {
+            let warning = DurableRecord("session.warning", "{\"warningType\":\"verifier\"," +
+                "\"message\":\"Ignored test map .galaxy/test-map.json: it is not valid JSON.\"}")
+            Assert.Equal(expected, warning.Data.GetProperty("message").GetString())
+            let initial = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall()})
+            let replay = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), warning})
+            Assert.Equal[uint8](ModelBytes(initial), ModelBytes(replay))
+            return
+        }
+        let verifier = row.StartsWith("verifier ", StringComparison.Ordinal)
+        let success = kind == "success" || verifier
+        let completion = ToolExecutionCompleteEventBuilder("c", success)
+        let recorded = RecordedOutcome(row)
+        if kind == "error-only" {
+            let _ = completion.WithError(ToolExecutionErrorBuilder(recorded))
+        } else {
+            let _ = completion.WithResult(ToolExecutionResultBuilder(recorded).WithDetailedContent("client log"))
+            if !success { let _ = completion.WithError(ToolExecutionErrorBuilder("client-only error").WithCode(kind)) }
+        }
+        if verifier {
+            let _ = completion.WithVerifier(JsonElement.Parse("{\"checkedFiles\":1,\"newProblems\":0,\"formatted\":[]," +
+                "\"durationMs\":20,\"checks\":[{\"rule\":\"lint\",\"kind\":\"command\",\"outcome\":\"$kind\",\"files\":1,\"durationMs\":10}]}"))
+        }
+        let event = DurableRecord(completion.EventType, completion.BuildRawData().GetRawText())
+        if verifier {
+            let check = event.Data.GetProperty("verifier").GetProperty("checks")[0]
+            Assert.Equal(kind, check.GetProperty("outcome").GetString())
+        }
+        let projected = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(if verifier { "edit" } else { "demo" }), event})
+        let result = Assert.Single(projected.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal("c", result.ToolCallId)
+        let golden = if row == "oversized result" { expected + String('x', 195) } else { expected }
+        Assert.Equal(golden, Assert.IsType[TextContent](result.Content).Value)
+    }
+
+    private func RecordedOutcome(row string) string -> switch row {
+        case "unknown or filtered": RejectedDispatch("ghost", "{}")
+        case "missing name": RejectedDispatch("", "{}")
+        case "malformed JSON": RejectedDispatch("view", "{")
+        case "invalid fields": RejectedDispatch("view", "{}")
+        case "removed external tool": InterfaceStrings.Format("S08-008", []StringSlot{StringSlot("name value", "demo")})
+        case "external client error": InterfaceStrings.Format("S08-010")
+        case "external handler throw": InterfaceStrings.Format(StringKeys.S08_012, 0, []StringSlot{
+            StringSlot("tool", "demo"), StringSlot("json", "{}"), StringSlot("message value", "fixture error")
+        })
+        case "post-processing crash": InterfaceStrings.Format("S08-004")
+        case "oversized result": {
+            let output = "hello" + String('x', 21 * 1024 - 5)
+            LargeOutputMessage.Build(output, output.Length, "/session/temp/1766880000000-galaxy-tool-output-fixture.txt", "grep", "lean")
+        }
+        case "retained mode tool": InterfaceStrings.Format("S08-002")
+        case "subagent memory mutation": InterfaceStrings.Format("S08-003")
+        // Recorded outcomes for producers not yet wired into the runtime.
+        case "hook refusal": "Not allowed by the pre-tool hook"
+        case "memory throttle store": "store_memory budget exhausted for this user request. Do not call store_memory again until the next user message."
+        case "memory throttle vote": "vote_memory budget exhausted for this user request. Do not call vote_memory again until the next user message."
+        case "plan-mode write": "Plan mode cannot write outside the session directory. Finish the plan and call exit_plan_mode."
+        case "rejection without feedback": "The user rejected this tool call."
+        case "rejection with feedback": "The user rejected this tool call. User feedback: Use a narrower path."
+        case "sibling rejection": "This tool call was not run because the user rejected another tool call in the same batch. " +
+            "Re-plan with the user's response in mind before retrying this call."
+        case "policy denial": "Permission to run this tool was denied due to the following rules: `write(doc)`"
+        case "MCP backend error": "MCP server 'fixture': Tool execution failed"
+        case "shell context change": "<shell context is being reconfigured; retry the command>"
+        case "advisor limit": "Advisor limit reached for this request. Continue without consulting the advisor."
+        case "advisor failure": "Advisor consultation failed: the advisor returned an empty reply"
+        case "advisor timeout": "The advisor did not answer within 180 seconds. Continue without its advice."
+        case "direct program-only tool": "demo can only be called from run_program, through tools.call."
+        case "mixed edit inputs": "Use either edits or old_str, new_str and replace_all, not both."
+        case "overlapping edits": "Edits 1 and 2 overlap at lines 3-4; no edit was applied."
+        case "failed edit entry": "No match found: old_str not found in file.txt; no changes made; " +
+            "you might want to try again with correct old_str\nNo edit was applied."
+        case "write without pty": "The command with shellId 1 was not started with pty: true, so it cannot receive input."
+        case "hidden shell input": "The command with shellId 1 is waiting for hidden input such as a password. " +
+            "Do not supply it; ask the user to run the command themselves."
+        case "web search failure": "Web search failed (fixture): unavailable."
+        case "web search timeout": "Web search failed (fixture): timed out."
+        case "verifier failed" or "verifier timed out" or "verifier skipped": "File file.txt updated with changes."
+        case "no host slot": "The command did not run: no build slot became free within 2 seconds, because other agents on " +
+            "this machine are running builds or tests. Run it again later, or run a narrower command."
+        case "index unavailable": "The code index cannot serve this search: it is untrusted. Use grep, glob and lsp instead."
+        case "outside index scope": "other is outside the indexed root src."
+        case "no supported code matches": "[code_search: 0 result(s); lexical; index ready]\n\n" +
+            "No indexed code matched well enough. Use grep for exact text, or lsp for definitions and references."
+        case "container unavailable": "The workspace container cannot be reached: container workspace is not running. " +
+            "Tools that use the workspace work again once the container is running."
+        case "container lacks rg": "grep and glob cannot run: the container has no rg, and none is available for its arm64 " +
+            "architecture. Search with the shell instead."
+        case "container cannot use pty": "A pseudo-terminal is not available here (commands run in a container). Run the command without pty."
+        default: throw ArgumentOutOfRangeException("row", row, "Missing pipeline fixture.")
+    }
+
+    private func RejectedDispatch(name string, arguments string) string {
+        let (_, failure) = ToolDispatch.Prepare(DispatchCall("c", DispatchInput(name, arguments)),
+            ToolDispatchInventory(nil, nil, []string{"view"}))
+        return failure!!.TextResultForLlm
+    }
+
+    private func PipelineCall(name string = "demo") SessionEventEnvelope ->
+        DurableRecord("assistant.message",
+            "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"c\",\"name\":\"$name\",\"arguments\":{}}]}")
+
+    private func DurableRecord(tag string, raw string) SessionEventEnvelope {
+        let wire = JsonElement.Parse("{\"type\":\"$tag\",\"id\":\"${Guid.NewGuid()}\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":$raw}")
+        let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
+        Assert.True(result.Classification == RecordClassification.Keep, result.Reason)
+        return result.Envelope!!
     }
 
     @Theory

@@ -1,5 +1,7 @@
 package Galaxy.Runtime.Tools
 
+import SharedToolNames = Galaxy.Shared.ToolNames
+import SharedToolNameValidation = Galaxy.Shared.ToolNameValidation
 import System.Collections.Generic
 
 public enum ToolNameValidation {
@@ -7,17 +9,12 @@ public enum ToolNameValidation {
 }
 
 public shared class ToolNames {
-    public func Validate(name string) ToolNameValidation {
-        if name.Length > 64 { return ToolNameValidation.TooLong }
-        if name.Length == 0 { return ToolNameValidation.InvalidCharacters }
-        for character in name {
-            if !(character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
-                character >= '0' && character <= '9' || character == '_' || character == '-') {
-                return ToolNameValidation.InvalidCharacters
-            }
+    public func Validate(name string) ToolNameValidation ->
+        switch SharedToolNames.Validate(name) {
+            case SharedToolNameValidation.Valid: ToolNameValidation.Valid
+            case SharedToolNameValidation.TooLong: ToolNameValidation.TooLong
+            default: ToolNameValidation.InvalidCharacters
         }
-        return ToolNameValidation.Valid
-    }
 
     public func BuiltinNamesMatch(first string, second string) bool -> first == second || SearchAlias(first) == second
 

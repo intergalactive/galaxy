@@ -439,8 +439,9 @@ internal sealed class LiveSession : IDisposable {
                 flags: session.FeatureFlags, activity: activity,
                 userMessages: UserMessagePreparation(engine.Clock, documentStage: NativeDocumentStage(
                     (path string, token CancellationToken) -> WorkingDirectory.AuthorizeDocumentAsync(engine.Execution, path, token))),
-                prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult) ->
-                    ExternalToolDispatch.SettleAtCallStart(this, context, result),
+                prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult, writer SessionEventCore.RunWriter,
+                                 agentId string?, token CancellationToken) ->
+                   ExternalToolDispatch.SettleAtCallStartAsync(this, context, result, writer, agentId, token),
                 readMode: () -> Mode.Current.ToString().ToLowerInvariant(),
                 clearPending: () -> queue.ClearForStopAsync(int64.MaxValue, CancellationToken.None),
                 readModel: () -> session.ModelSelection.Identity, finalHistory: PromptInputs.FinalHistory,

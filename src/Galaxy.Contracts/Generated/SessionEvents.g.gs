@@ -712,44 +712,50 @@ public partial class ToolExecutionResult {
         }
     }
 
-    @JsonPropertyName("detailedContent")
+    @JsonPropertyName("toolReferences")
     @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ToolReferences JsonElement
+
+    @JsonPropertyName("detailedContent")
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop DetailedContent string?
 
     @JsonPropertyName("contents")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Contents List[JsonElement]?
 
     @JsonPropertyName("binaryResultsForLlm")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop BinaryResultsForLlm List[JsonElement]?
 
     @JsonPropertyName("uiResource")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop UiResource JsonElement
 
     @JsonPropertyName("structuredContent")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop StructuredContent JsonElement
 
     @JsonPropertyName("mcpResultMeta")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(7)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop McpResultMeta JsonElement
 
     @JsonPropertyName("citableSources")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(8)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CitableSources List[JsonElement]?
 
     public init() {
         _v_Content = ""
         _hasContent = false
+        ToolReferences = default(JsonElement)
         DetailedContent = nil
         Contents = nil
         BinaryResultsForLlm = nil
@@ -5007,6 +5013,25 @@ public partial class SessionEventEnvelope {
     }
 }
 
+public partial class AssistantIntentData {
+    private var _v_Intent string
+    internal var _hasIntent bool
+    @JsonPropertyName("intent")
+    @JsonPropertyOrder(0)
+    public prop Intent string {
+        get -> _v_Intent
+        set {
+            _v_Intent = value
+            _hasIntent = true
+        }
+    }
+
+    public init() {
+        _v_Intent = ""
+        _hasIntent = false
+    }
+}
+
 public partial class AssistantMessageData {
     private var _v_MessageId string
     internal var _hasMessageId bool
@@ -6002,6 +6027,7 @@ public sealed partial class SessionEvent {
     internal func SerializeTypedData() JsonElement {
         return switch this {
             case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
+            case item is AssistantIntentEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIntentData)
             case item is AssistantMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageData)
             case item is AssistantMessageDeltaEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
             case item is AssistantMessageStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageStartData)
@@ -6054,6 +6080,7 @@ public sealed partial class SessionEvent {
         let cloned = nextEnvelope.Data
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
+            case _ is AssistantIntentEvent: AssistantIntentEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIntentData), cloned)
             case _ is AssistantMessageEvent: AssistantMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageData), cloned)
             case _ is AssistantMessageDeltaEvent: AssistantMessageDeltaEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageDeltaData), cloned)
             case _ is AssistantMessageStartEvent: AssistantMessageStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageStartData), cloned)
@@ -6092,6 +6119,16 @@ public class AssistantIdleEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantIntentEvent : SessionEvent {
+    public let Data AssistantIntentData
+    public init(envelope SessionEventEnvelope, data AssistantIntentData) : base(envelope, "assistant.intent", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantIntentData, rawData JsonElement) : base(envelope, "assistant.intent", rawData, true) {
         Data = data
     }
 }
@@ -6388,6 +6425,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
             case "assistant.idle": AssistantIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIdleData), raw)
+            case "assistant.intent": AssistantIntentEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIntentData), raw)
             case "assistant.message": AssistantMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageData), raw)
             case "assistant.message_delta": AssistantMessageDeltaEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageDeltaData), raw)
             case "assistant.message_start": AssistantMessageStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageStartData), raw)
@@ -6441,6 +6479,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AccountingSnapshot))
 @JsonSerializable(typeof(AgentMetric))
 @JsonSerializable(typeof(AssistantIdleData))
+@JsonSerializable(typeof(AssistantIntentData))
 @JsonSerializable(typeof(AssistantMessageData))
 @JsonSerializable(typeof(AssistantMessageDeltaData))
 @JsonSerializable(typeof(AssistantMessageStartData))

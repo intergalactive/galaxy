@@ -79,9 +79,19 @@ public class ToolPlanningTests {
         if owner == "System.Convert" {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
         }
-        if caller == "Galaxy.Runtime.Tools.SessionToolInvoker" {
-            if owner == "System.Threading.Tasks.Task" { return target.MethodName is "FromResult" or "FromCanceled" }
-            if owner == "System.Threading.CancellationToken" { return target.MethodName == "get_IsCancellationRequested" }
+        if caller == "Galaxy.Runtime.Tools.SessionToolInvoker" ||
+            caller.StartsWith("Galaxy.Runtime.Tools.SessionToolInvoker+<InvokeAsync>d__", StringComparison.Ordinal) {
+            // Await only the injected backend future; none of these members starts work or reads a clock.
+            if owner == "System.Threading.CancellationToken" { return target.MethodName == "ThrowIfCancellationRequested" }
+            if owner == "System.Threading.Tasks.Task`1" { return target.MethodName == "ConfigureAwait" }
+            if owner == "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1" { return target.MethodName == "GetAwaiter" }
+            if owner == "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter" {
+                return target.MethodName is "get_IsCompleted" or "GetResult"
+            }
+            if owner == "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1" {
+                return target.MethodName is "Create" or "Start" or "get_Task" or "AwaitUnsafeOnCompleted" or
+                    "SetResult" or "SetException" or "SetStateMachine"
+            }
         }
         if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" {
             if owner == "System.ValueTuple`2" { return target.MethodName == ".ctor" }

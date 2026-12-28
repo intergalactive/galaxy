@@ -1,0 +1,6 @@
+{
+  "18-U008": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AbortWhileCredentialCommandIsBlockedDoesNotReportProviderFailure",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.PreRequestFinalizesExactlyOncePerAttemptAcrossCredentialRetry"
+  ]
+}

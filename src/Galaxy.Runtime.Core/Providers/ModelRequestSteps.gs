@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
 import System
+import System.Collections.Immutable
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -18,7 +19,10 @@ internal data class ModelRequestHooks(
     ObserveStage Action[string]? = nil,
     ResizeImage Func[ImagePart, ImagePart?]? = nil,
     MeasureRequestBytes Func[ProviderAttempt, int32]? = nil,
-    RequestLimitBytes int32? = nil)
+    RequestLimitBytes int32? = nil,
+    FinalCut Func[ImmutableList[CanonicalMessage], ImmutableList[CanonicalMessage]?]? = nil,
+    ObserveFinalizedMessages Action[ImmutableList[CanonicalMessage]]? = nil,
+    ObserveBuildMessages Action[ImmutableList[CanonicalMessage]]? = nil)
 
 internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?, AgentTaskId string? = nil)
 

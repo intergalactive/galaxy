@@ -8,6 +8,7 @@ import Galaxy.Base.Tokens
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Net.Http
 import System.Text.Json
 import System.Threading
@@ -20,7 +21,7 @@ internal data class ProviderAttemptMetadata(CallId string, CorrelationId string,
 internal enum ProviderAttemptMode { Generation, MessagesCacheKeepAlive }
 
 internal data class ProviderReasoningOptions(Effort CatalogEffort? = nil, Summary ReasoningSummary? = nil,
-                                             DisableThinking bool = false)
+                                             DisableThinking bool = false, EffectiveEffort CatalogEffort? = nil)
 
 internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri, method HttpMethod,
                                       headers []FetchHeader, body []uint8,
@@ -99,6 +100,10 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         rejectedThinkingBindings[(provider.Key, Model.WireModel)] = true
     }
 
+    internal func RefreshCredentialAsync(token CancellationToken) Task[AcquiredProviderCredential?] ->
+        if replay || provider.Configuration.ApiKeyCommand == nil { Task.FromResult[AcquiredProviderCredential?](nil) }
+        else { RequireClient().AcquireAsync(provider.Configuration, endpoint.Resolve(provider.ResolveBaseUrl()), token) }
+
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?) JsonElement ->
         PrepareHistory(request, conversation, nil)
 
@@ -106,7 +111,19 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  reasoning ProviderReasoningOptions?, prompt PreparedPromptContext? = nil,
                                  omitHistoricalBinaries bool = false, onBinaryRemoval Action[int32]? = nil,
                                  sizeShape RequestHistoryShape? = nil, resizeImage Func[ImagePart, ImagePart?]? = nil,
-                                 inspectRemovableBinaries Action[int32]? = nil) JsonElement {
+                                 inspectRemovableBinaries Action[int32]? = nil) JsonElement ->
+        BuildHistory(request, RequestMessages(request, conversation, prompt), reasoning, prompt, omitHistoricalBinaries,
+            onBinaryRemoval, sizeShape, resizeImage, inspectRemovableBinaries)
+
+    internal func RequestMessages(request JsonElement, conversation SessionEventCore.RunConversation?,
+                                  prompt PreparedPromptContext?) ImmutableList[CanonicalMessage]? ->
+        HistoryPreparation.RequestMessages(request, conversation, prompt?.ModelContent, SystemMessages)
+
+    internal func BuildHistory(request JsonElement, messages ImmutableList[CanonicalMessage]?,
+                               reasoning ProviderReasoningOptions?, prompt PreparedPromptContext?,
+                               omitHistoricalBinaries bool, onBinaryRemoval Action[int32]?,
+                               sizeShape RequestHistoryShape?, resizeImage Func[ImagePart, ImagePart?]?,
+                               inspectRemovableBinaries Action[int32]?) JsonElement {
         let validation = if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.PrepareHistoryValidation(request, WireOptions(reasoning, true, true, nil))
         } else { nil }
@@ -117,8 +134,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                 OnBinaryRemoval = onBinaryRemoval, SizeShape = sizeShape, ResizeImage = resizeImage,
                 InspectRemovableBinaries = inspectRemovableBinaries }
         }
-        return HistoryPreparation.PrepareRequest(request, conversation, options, prompt?.ModelContent,
-            SystemMessages, prompt?.Tools ?? default(JsonElement))
+        return HistoryPreparation.BuildRequest(request, messages, options, prompt?.Tools ?? default(JsonElement))
     }
 
     private prop SystemMessages SystemMessageKind ->
@@ -147,7 +163,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  allowInlineSystem bool = true, logicalCallId string? = nil,
                                  observe Action[ModelRequestStep]? = nil, interceptDispatch bool = false,
                                  turnOptions TurnLoopConfig? = nil, interactionType string = "conversation-agent",
-                                 dispatchState ModelDispatchState? = nil) ProviderAttempt {
+                                 dispatchState ModelDispatchState? = nil,
+                                 refreshedCredential FetchHeader? = nil) ProviderAttempt {
         if replay && !interceptDispatch { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
@@ -187,7 +204,11 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)
-        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
+        let send = (url Uri, method HttpMethod, fields []FetchHeader, payload []uint8, token CancellationToken,
+                    registration FetchCancellation.Registration?, state ModelDispatchState?) ->
+            RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, fields, payload.AsMemory(), token,
+                registration, state, refreshedCredential)
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, send, inlineSystem,
             dispatchState, ProjectionField.Member(wire, "tools"),
             RequestSizeRecovery.Supports(Route.ClientKind) && RequestSizeRecovery.HasBinaryParts(wire))
     }
@@ -225,7 +246,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let wire = Converter.ToWireRequest(request, options)
         let prepared = if chat {
                            ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId,
-                               Policy.Reasoning.ResolveEffort(reasoning?.Effort) == CatalogEffort.None, provider.Configuration.ServerKind)
+                               ResolveEffort(reasoning) == CatalogEffort.None, provider.Configuration.ServerKind)
                        } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
         if forcedChoice != nil { RequestToolOptions.ValidateWireChoice(forcedChoice, prepared, Route.ClientKind) }
         return prepared
@@ -234,7 +255,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     private func WireOptions(requested ProviderReasoningOptions?, generation bool,
                              allowInlineSystem bool, betas List[string]?) ProviderWireOptions {
         let reasoning = Policy.Reasoning
-        let resolved = if generation { reasoning.ResolveEffort(requested?.Effort) } else { nil }
+        let resolved = if generation { ResolveEffort(requested) } else { nil }
         let anthropic = Route.ClientKind == ClientKind.Anthropic
         let capabilities = if anthropic && !allowInlineSystem {
             Policy.Capabilities with { MidConversationSystemMessages = false }
@@ -248,10 +269,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             AnthropicBetas: betas, AnthropicEffortRequested: anthropic && requested?.Effort != nil && resolved != nil)
     }
 
-    private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
-                           token CancellationToken, registration FetchCancellation.Registration?,
-                           dispatchState ModelDispatchState?) Task[ProviderHttpResponse] ->
-        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration, dispatchState)
+    internal func ResolveEffort(options ProviderReasoningOptions?) CatalogEffort? ->
+        options?.EffectiveEffort ?? Policy.Reasoning.ResolveEffort(options?.Effort)
 
     private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
 

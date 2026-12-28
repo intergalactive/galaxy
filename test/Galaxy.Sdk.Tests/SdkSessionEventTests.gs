@@ -178,11 +178,9 @@ public class SdkSessionEventTests {
                 "{\"requestId\":\"p\",\"permissionRequest\":{\"kind\":\"shell\"}}")
 
             await handled.Task.WaitAsync(timeout)
-            await EventAsync(peer, "known", "external_tool.requested",
-                "{\"requestId\":\"first\",\"sessionId\":\"known\",\"toolCallId\":\"one\",\"toolName\":\"fixture\"}")
+            await EventAsync(peer, "known", "external_tool.requested", "{\"requestId\":\"first\"}")
             await firstTool.Task.WaitAsync(timeout)
-            await EventAsync(peer, "known", "external_tool.requested",
-                "{\"requestId\":\"second\",\"sessionId\":\"known\",\"toolCallId\":\"two\",\"toolName\":\"fixture\"}")
+            await EventAsync(peer, "known", "external_tool.requested", "{\"requestId\":\"second\"}")
             await secondTool.Task.WaitAsync(timeout)
             Assert.False(finishTool.Task.IsCompleted)
             Assert.False(delivered.Task.IsCompleted)

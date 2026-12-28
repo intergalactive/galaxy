@@ -17,9 +17,11 @@ public data class ToolPhaseEvent(Type string, Data JsonElement)
 public data class ToolResultImagePolicy(SupportsVision bool, MaxBytes int32? = nil,
     Resize Func[JsonElement, JsonElement?]? = nil, SupportedMediaTypes IReadOnlySet[string]? = nil)
 
-// The owner records or enqueues both callbacks synchronously, preserving acceptance order.
+public data class ToolPhasePublication(Message ToolPhaseMessage, Receipt ToolPhaseEvent)
+
+// The owner records or enqueues the already-admitted pair together.
 public sealed class ToolResultPostProcessing(turnId string, callId string?, model string?, interactionId string?,
-    images ToolResultImagePolicy, publishMessage Action[ToolPhaseMessage], publishEvent Action[ToolPhaseEvent],
+    images ToolResultImagePolicy, publishResult Action[ToolPhasePublication], publishEvent Action[ToolPhaseEvent],
     rewrite Func[ToolExecutionEnvelope, CancellationToken, Task[ToolResult]]? = nil,
     occurrence Func[ToolCall, string?]? = nil, reset Action? = nil,
     finalize Func[CancellationToken, Task[ToolPhaseFinalization]]? = nil,
@@ -43,13 +45,18 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         return execution with { ToolResult = result with { BinaryResultsForLlm = binaries, StructuredContent = structured } }
     }
 
-    public func Deliver(execution ToolExecutionEnvelope) JsonElement? {
-        let message = ToolPhaseProjection.Message(execution)
-        publishMessage(ToolPhaseMessage(turnId, callId, message))
+    public func Deliver(execution ToolExecutionEnvelope) JsonElement? -> Publish(Project(execution))
+
+    internal func Project(execution ToolExecutionEnvelope) ToolPhasePublication {
+        let message = ToolPhaseMessage(turnId, callId, ToolPhaseProjection.Message(execution))
         let match = occurrence?.Invoke(execution.OriginalCall)
         let complete = ToolPhaseProjection.Complete(execution, model, interactionId, turnId, match)
-        publishEvent(ToolPhaseEvent("tool.execution_complete", complete))
-        return message
+        return ToolPhasePublication(message, ToolPhaseEvent("tool.execution_complete", complete))
+    }
+
+    internal func Publish(batch ToolPhasePublication) JsonElement {
+        publishResult(batch)
+        return batch.Message.Message
     }
 
     public func FinalizeAsync(token CancellationToken) Task[ToolPhaseFinalization] ->
@@ -57,8 +64,22 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         else { Task.FromResult(ToolPhaseFinalization(Array.Empty[JsonElement]())) }
 
     shared {
+        private let pngCrcTable []uint32 = CreatePngCrcTable()
+
         internal func Withheld(execution ToolExecutionEnvelope) ToolExecutionEnvelope ->
             execution with { ToolResult = ToolResult(InterfaceStrings.Format(StringKeys.S08_004), ToolResultType.Failure) }
+
+        private func CreatePngCrcTable() []uint32 {
+            let table = [256]uint32
+            for i in 0 ... table.Length {
+                var crc = uint32(i)
+                for _ in 0 ... 8 {
+                    crc = (crc >> 1) ^ (if (crc & 1U) != 0U { 0xEDB88320U } else { 0U })
+                }
+                table[i] = crc
+            }
+            return table
+        }
     }
 
     private func RestoreShellId(original JsonElement?, rewritten JsonElement?) JsonElement? {
@@ -171,11 +192,17 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         var index = 8
         var hasData = false
         while index <= bytes.Length - 12 {
-            let length = uint32(bytes[index]) << 24 | uint32(bytes[index + 1]) << 16 |
-                uint32(bytes[index + 2]) << 8 | uint32(bytes[index + 3])
+            let length = Big32(bytes, index)
             if length > uint32(bytes.Length - index - 12) { return false }
             let tag = Little32(bytes, index + 4)
             if index == 8 && (tag != 0x52444849U || length != 13U) { return false }
+            let checksum = index + 8 + int32(length)
+            var crc = uint32.MaxValue
+            // PNG checksums cover the chunk type and payload, not the length.
+            for offset in index + 4 ... checksum {
+                crc = (crc >> 8) ^ pngCrcTable[int32((crc ^ uint32(bytes[offset])) & 255U)]
+            }
+            if (crc ^ uint32.MaxValue) != Big32(bytes, checksum) { return false }
             if tag == 0x54414449U && length != 0U { hasData = true }
             if tag == 0x444E4549U { return hasData && length == 0U && index + 12 == bytes.Length }
             index += int32(length) + 12
@@ -238,6 +265,9 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
 
     private func Little32(bytes []uint8, index int32) uint32 ->
         uint32(bytes[index]) | uint32(bytes[index + 1]) << 8 | uint32(bytes[index + 2]) << 16 | uint32(bytes[index + 3]) << 24
+
+    private func Big32(bytes []uint8, index int32) uint32 ->
+        uint32(bytes[index]) << 24 | uint32(bytes[index + 1]) << 16 | uint32(bytes[index + 2]) << 8 | uint32(bytes[index + 3])
 
     private func LogImage(toolCallId string, text string) {
         publishEvent(ToolPhaseEvent("model.log", ToolPhaseProjection.Build(writer -> {

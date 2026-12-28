@@ -87,6 +87,10 @@ public class ToolPlanningTests {
             "Galaxy.Runtime.Tools.ToolPhaseLocks" or "Galaxy.Runtime.Tools.SessionToolInvoker" {
             if AllowedSequencing(target) { return true }
         }
+        if owner == "System.Func`1" {
+            return (toolType == "Galaxy.Runtime.Tools.ToolPhaseSequencer" && target.MethodName == ".ctor") ||
+                (toolType == "Galaxy.Runtime.Tools.PhaseState" && target.MethodName == "Invoke")
+        }
         if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" or
             "Galaxy.Runtime.Tools.ToolBatchPreparation" {
             if owner == "System.ValueTuple`2" { return target.MethodName == ".ctor" }

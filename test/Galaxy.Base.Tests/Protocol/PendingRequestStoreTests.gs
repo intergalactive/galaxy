@@ -22,7 +22,7 @@ public class PendingRequestStoreTests {
 
     @Fact
     public func ReadsLegacyExternalRequestsButRejectsThemAsNewWrites() {
-        let data = "{\"requestId\":\"req\",\"toolCallId\":\"one\"}"
+        let data = "{\"requestId\":\"req\"}"
         let raw = JsonElement.Parse("{\"type\":\"external_tool.requested\",\"data\":" + data +
             ",\"id\":\"bc623624-f568-4f2f-8011-b186c8c5201e\",\"timestamp\":\"2026-12-24T00:00:00.000Z\",\"parentId\":null}")
         let reader = EventEnvelopeReader()
@@ -33,7 +33,14 @@ public class PendingRequestStoreTests {
         Assert.Equal(data, recorded.Envelope!!.Data.GetRawText())
         let writer = EventEnvelopeWriter(TimeProvider.System)
         Assert.Throws[ArgumentException](() -> { let _ = writer.Create("external_tool.requested", JsonElement.Parse(data)) })
-        Assert.Throws[InvalidOperationException](() -> { let _ = ExternalToolRequestedEventBuilder("req", "one").BuildRawData() })
+        let withoutCall = "{\"requestId\":\"req\",\"sessionId\":\"session\",\"toolName\":\"read\"}"
+        let missing = Assert.Throws[ArgumentException](() -> {
+            let _ = writer.Create("external_tool.requested", JsonElement.Parse(withoutCall))
+        })
+        Assert.Contains("data.toolCallId", missing.Message)
+        let builder = ExternalToolRequestedEventBuilder("req").WithSessionId("session").WithToolName("read")
+        Assert.Throws[InvalidOperationException](() -> { let _ = builder.BuildRawData() })
+        Assert.Equal("one", builder.WithToolCallId("one").BuildData().ToolCallId)
         let fresh = writer.Create("external_tool.requested",
             JsonElement.Parse("{\"requestId\":\"req\",\"toolCallId\":\"one\",\"sessionId\":\"session\",\"toolName\":\"read\"}"))
         Assert.False(fresh.Ephemeral == true)

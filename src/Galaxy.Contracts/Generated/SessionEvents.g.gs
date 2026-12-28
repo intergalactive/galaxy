@@ -5458,17 +5458,10 @@ public partial class ExternalToolRequestedData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SessionId string?
 
-    private var _v_ToolCallId string
-    internal var _hasToolCallId bool
     @JsonPropertyName("toolCallId")
     @JsonPropertyOrder(2)
-    public prop ToolCallId string {
-        get -> _v_ToolCallId
-        set {
-            _v_ToolCallId = value
-            _hasToolCallId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallId string?
 
     @JsonPropertyName("toolName")
     @JsonPropertyOrder(3)
@@ -5509,8 +5502,7 @@ public partial class ExternalToolRequestedData {
         _v_RequestId = ""
         _hasRequestId = false
         SessionId = nil
-        _v_ToolCallId = ""
-        _hasToolCallId = false
+        ToolCallId = nil
         ToolName = nil
         Arguments = default(JsonElement)
         HasHandler = nil

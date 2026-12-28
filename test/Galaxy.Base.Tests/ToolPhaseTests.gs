@@ -25,13 +25,12 @@ public class ToolPhaseTests {
         let events = List[ToolPhaseEvent]()
         let order = List[string]()
         let callbacks = ToolResultPostProcessing("turn", "call", "model", "interaction",
-            ToolResultImagePolicy(true), message -> {
-                messages.Add(message)
+            ToolResultImagePolicy(true), publication -> {
+                messages.Add(publication.Message)
                 order.Add("message")
-            }, emission -> {
-                events.Add(emission)
-                order.Add(emission.Type)
-            }, rewrite: (_ ToolExecutionEnvelope, _ CancellationToken) -> throw InvalidOperationException("post-processing crashed"))
+                events.Add(publication.Receipt)
+                order.Add(publication.Receipt.Type)
+            }, _ -> {}, rewrite: (_ ToolExecutionEnvelope, _ CancellationToken) -> throw InvalidOperationException("post-processing crashed"))
         let call = Call("one", "echo")
         let backend = PhaseFixture()
         let batch = if precomputed {
@@ -65,10 +64,9 @@ public class ToolPhaseTests {
     @Fact
     public async func CancelledProcessingDoesNotPublishAnUnfinishedResult() Task {
         using let cancellation = CancellationTokenSource()
-        let messages = List[ToolPhaseMessage]()
-        let events = List[ToolPhaseEvent]()
+        let publications = List[ToolPhasePublication]()
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil,
-            ToolResultImagePolicy(false), messages.Add, events.Add, rewrite: (execution ToolExecutionEnvelope, _ CancellationToken) -> {
+            ToolResultImagePolicy(false), publications.Add, _ -> {}, rewrite: (execution ToolExecutionEnvelope, _ CancellationToken) -> {
                 cancellation.Cancel()
                 return Task.FromResult(execution.ToolResult)
             })
@@ -77,8 +75,32 @@ public class ToolPhaseTests {
         await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
             let _ = await Run(batch, PhaseFixture(), callbacks, token: cancellation.Token).WaitAsync(TestLiveness.Watchdog)
         })
-        Assert.Empty(messages)
-        Assert.Empty(events)
+        Assert.Empty(publications)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AbortAtResultAdmissionPublishesNeitherOrBoth(afterAdmission bool) Task {
+        using let cancellation = CancellationTokenSource()
+        let publications = List[ToolPhasePublication]()
+        let callbacks = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false), publication -> {
+            cancellation.Cancel()
+            publications.Add(publication)
+        }, _ -> {}, occurrence: _ -> {
+            if !afterAdmission { cancellation.Cancel() }
+            return nil
+        })
+        let result = ToolExecutionEnvelope(0, Call("one", "echo"), ToolResult("output", ToolResultType.Success))
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{result}, []ToolCall{}, Offered(Array.Empty[string]()))
+        await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+            let _ = await Run(batch, PhaseFixture(), callbacks, token: cancellation.Token).WaitAsync(TestLiveness.Watchdog)
+        })
+        if afterAdmission {
+            let publication = Assert.Single(publications)
+            Assert.Equal("output", publication.Message.Message.GetProperty("content").GetString())
+            Assert.Equal("one", publication.Receipt.Data.GetProperty("toolCallId").GetString())
+        } else { Assert.Empty(publications) }
     }
 
     @Theory
@@ -87,7 +109,7 @@ public class ToolPhaseTests {
     public func FailureProjectsModelTextOnlyWhenItDiffers(text string, hasResult bool) {
         let events = List[ToolPhaseEvent]()
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil,
-            ToolResultImagePolicy(false), _ -> {}, events.Add)
+            ToolResultImagePolicy(false), batch -> events.Add(batch.Receipt), _ -> {})
         let message = callbacks.Deliver(ToolExecutionEnvelope(0, Call("one", "view"),
             ToolResult(text, ToolResultType.Failure, Error: "failed")))
         Assert.Equal(text, message.Value.GetProperty("content").GetString())
@@ -131,19 +153,21 @@ public class ToolPhaseTests {
     }
 
     @Fact
-    public async func ValidatesInlineImageUrlsAndRejectsTruncatedImages() Task {
+    public async func ValidatesInlineImageUrlsAndRejectsTruncatedOrCorruptImages() Task {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC"
+        let badIdatCrc = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl8dcI/AAAAAElFTkSuQmCC"
         let truncated = png.Substring(0, png.Length - 8)
         let binary = Json("[{\"mimeType\":\"image/png\",\"url\":\"data:image/png;base64,$png\"}," +
             "{\"mimeType\":\"image/png\",\"url\":\"data:image/png;base64,$truncated\"}," +
             "{\"mimeType\":\"image/png\",\"data\":\"$truncated\"}," +
+            "{\"mimeType\":\"image/png\",\"data\":\"$badIdatCrc\"}," +
             "{\"mimeType\":\"image/png\",\"url\":\"data:image/jpeg;base64,$png\"}]")
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(true), _ -> {}, _ -> {})
         let result = await callbacks.PostProcessAsync(ToolExecutionEnvelope(0, Call("one", "view"),
             ToolResult("image", ToolResultType.Success, BinaryResultsForLlm: binary)), CancellationToken.None)
         let images = result.ToolResult.BinaryResultsForLlm.Value
         Assert.True(JsonElement.DeepEquals(binary[0], images[0]))
-        for i in 1 ... 4 {
+        for i in 1 ... binary.GetArrayLength() {
             Assert.Equal("invalid_data", images[i].GetProperty("omittedReason").GetString())
             Assert.False(images[i].TryGetProperty("url", out _))
             Assert.False(images[i].TryGetProperty("data", out _))
@@ -480,7 +504,7 @@ public class ToolPhaseTests {
             return execution.ToolResult
         }
         return ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false),
-            _ -> {}, events.Add, rewrite: rewrite, settleAccepted: settle)
+            batch -> events.Add(batch.Receipt), _ -> {}, rewrite: rewrite, settleAccepted: settle)
     }
 
     private func PublishAsync(backend PhaseFixture, ids []string, commit bool = false) Task ->

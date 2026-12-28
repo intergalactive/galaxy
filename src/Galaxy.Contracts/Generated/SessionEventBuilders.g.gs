@@ -260,12 +260,6 @@ public partial class ExternalToolRequestedData {
         if RequestId == nil {
             return "Missing required field '" + path + "." + "requestId" + "'."
         }
-        if !_hasToolCallId {
-            return "Missing required field '" + path + "." + "toolCallId" + "'."
-        }
-        if ToolCallId == nil {
-            return "Missing required field '" + path + "." + "toolCallId" + "'."
-        }
         return nil
     }
 }
@@ -6318,14 +6312,12 @@ public partial class ExternalToolCompletedEventBuilder : SessionEventBuilder {
 
 public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
     private var hasRequestId bool = false
-    private var hasToolCallId bool = false
     private let data ExternalToolRequestedData = ExternalToolRequestedData()
 
     public init() : base("external_tool.requested", false) { }
 
-    public init($requestId string, $toolCallId string) : base("external_tool.requested", false) {
+    public init($requestId string) : base("external_tool.requested", false) {
         let _ = WithRequestId($requestId)
-        let _ = WithToolCallId($toolCallId)
     }
 
     public func WithRequestId(value string) ExternalToolRequestedEventBuilder {
@@ -6340,10 +6332,8 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
         return this
     }
 
-    public func WithToolCallId(value string) ExternalToolRequestedEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithToolCallId(value string?) ExternalToolRequestedEventBuilder {
         data.ToolCallId = value
-        hasToolCallId = true
         return this
     }
 
@@ -6385,9 +6375,6 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
     public func BuildData() ExternalToolRequestedData {
         if !hasRequestId {
             throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "external_tool.requested" + "'.")
-        }
-        if !hasToolCallId {
-            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "external_tool.requested" + "'.")
         }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + missing)

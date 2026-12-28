@@ -92,16 +92,18 @@ internal shared class ContractValidation {
     internal func MissingExternalToolRequestField(data JsonElement) string? {
         var session = false
         var tool = false
+        var call = false
         for field in data.EnumerateObject() {
             try {
                 if field.NameEquals("sessionId") { session = true }
                 if field.NameEquals("toolName") { tool = true }
-                if session && tool { return nil }
+                if field.NameEquals("toolCallId") { call = true }
+                if session && tool && call { return nil }
             } catch (InvalidOperationException) {
                 // An undecodable property name is not a required field.
             }
         }
-        return if !session { "sessionId" } else { "toolName" }
+        return if !session { "sessionId" } else if !tool { "toolName" } else { "toolCallId" }
     }
 
     internal func ReadString(value JsonElement) string? {

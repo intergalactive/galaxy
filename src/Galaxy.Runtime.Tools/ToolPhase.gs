@@ -71,10 +71,14 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
     public async func InvokeAsync(batch ToolPhaseBatch, invoker SessionToolInvoker, backend IToolDispatchBackend,
                                   token CancellationToken, callbacks IToolPhaseCallbacks? = nil) Task[ToolPhaseOutcome] {
         let dispatch = ToolDispatch(batch.Inventory)
-        let state = PhaseState(batch, dispatch, callbacks)
+        using let work = CancellationTokenSource()
+        let completed = CompletionQueue(token, work)
+        using let abort = token.Register(() -> completed.Stop())
+        let state = PhaseState(batch, dispatch, callbacks, completed.TryAdmitPublication)
         await ConsumePrecomputedAsync(batch, state, token).ConfigureAwait(false)
         let prepared = PrepareBatch(batch, dispatch, callbacks, token)
-        await ExecuteBatchAsync(batch.Precomputed.Count, prepared, dispatch, invoker, backend, state, token).ConfigureAwait(false)
+        await ExecuteBatchAsync(batch.Precomputed.Count, prepared, dispatch, invoker, backend, state, completed, token)
+            .ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
         return await state.FinalizeAsync(token).ConfigureAwait(false)
     }
@@ -107,11 +111,8 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
 
     private async func ExecuteBatchAsync(offset int, prepared IReadOnlyList[PreparedToolCall], dispatch ToolDispatch,
                                          invoker SessionToolInvoker, backend IToolDispatchBackend, state PhaseState,
-                                         token CancellationToken) Task {
-        using let work = CancellationTokenSource()
-        let completed = CompletionQueue(token, work)
-        using let abort = token.Register(() -> completed.Stop())
-        let workers = StartInOrder(offset, prepared, dispatch, invoker, backend, completed, work.Token)
+                                         completed CompletionQueue, token CancellationToken) Task {
+        let workers = StartInOrder(offset, prepared, dispatch, invoker, backend, completed, completed.WorkToken)
         let failure = await ConsumeCompletionsAsync(prepared.Count, completed, state, token).ConfigureAwait(false)
         await Task.WhenAll(workers).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
@@ -167,6 +168,11 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
                 // The turn token may be canceled even while an earlier cancellation callback is blocked.
                 if !turn.IsCancellationRequested { let _ = channel.Writer.TryWrite(completion) }
             }
+        }
+
+        internal func TryAdmitPublication() bool {
+            // A work failure closes the queue, but withheld receipts can still be admitted until turn abort.
+            lock admission { return !turn.IsCancellationRequested }
         }
 
         internal func Stop() {
@@ -293,7 +299,8 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
     }
 }
 
-internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?) {
+internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?,
+                          admitPublication Func[bool]) {
     internal let Results List[ToolExecutionEnvelope] = List[ToolExecutionEnvelope]()
     private let messages []JsonElement? = [batch.Precomputed.Count + batch.Executable.Count]JsonElement?
     private let order []int = HistoryOrder(batch.HistoryOrder, batch.Precomputed.Count + batch.Executable.Count)
@@ -318,7 +325,8 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
                 publication.Settle(effective)
                 if turnToken.IsCancellationRequested { return failure }
                 if !process || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
-                messages[index] = publication.Deliver(effective)
+                let prepared = publication.Project(effective)
+                if admitPublication() { messages[index] = publication.Publish(prepared) }
             } else {
                 messages[index] = callbacks?.Deliver(effective)
                 Settle(effective)

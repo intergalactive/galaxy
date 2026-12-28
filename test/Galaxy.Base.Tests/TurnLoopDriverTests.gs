@@ -74,7 +74,7 @@ public class TurnLoopDriverTests {
                 let backend = PhaseFixture(inlineCompletions: true)
                 let batches = List[ToolPhaseEvent]()
                 let callbacks = ToolResultPostProcessing(context.TurnId, nil, attempt.Response!!.Completion.Model,
-                    rig.Events.CurrentRunInteractionId, ToolResultImagePolicy(false), _ -> {}, batches.Add)
+                    rig.Events.CurrentRunInteractionId, ToolResultImagePolicy(false), batch -> batches.Add(batch.Receipt), _ -> {})
                 let inventory = ToolDispatchInventory(
                     []ToolMetadataEntry{ToolMetadata.FromBuiltin(BuiltinToolDescriptor("echo", "", false, false))}, nil, nil)
                 let runnable = attempt.Response!!.RunnableTools.Select(call -> {

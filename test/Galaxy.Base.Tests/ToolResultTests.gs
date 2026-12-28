@@ -49,7 +49,8 @@ public class ToolResultTests {
         Assert.Equal(char(0xD801).ToString(), result.SessionLog)
         Assert.Equal(char(0xD802).ToString(), Assert.Single(result.ToolReferences!!))
         let events = System.Collections.Generic.List[ToolPhaseEvent]()
-        let publisher = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false), _ -> {}, events.Add)
+        let publisher = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false),
+            batch -> events.Add(batch.Receipt), _ -> {})
         let call = ToolCall("one", FunctionInput("echo", "{}"))
         let message = publisher.Deliver(ToolExecutionEnvelope(0, call, result with { ToolReferences = nil })).Value
         Assert.Contains("\\uD800", message.GetProperty("content").GetRawText())

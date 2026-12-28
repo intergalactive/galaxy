@@ -180,7 +180,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
                         let _ = message.Content.Headers.TryAddWithoutValidation(field.Name, field.Value)
                     }
                 }
-                return ProviderHttpResponse(FetchStream(url, message, body, nil), responseOrigin: responseOrigin)
+                return ProviderHttpResponse(FetchStream(url, message, body, nil), responseOrigin: responseOrigin ?? "synthetic")
             } catch (Exception) {
                 message.Dispose()
                 rethrow

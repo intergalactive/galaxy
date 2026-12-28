@@ -4,8 +4,9 @@ A baseline is an unmodified [v1 report](../report.schema.json) collected with
 `--runtime`, `--diff true`, `--request-build true` and `--size-recovery true`,
 named `<rid>.json`. Keeping the whole report preserves the source
 commit, runner label, build form, sampling settings and individual samples.
-The first Linux x64 request-build measurement in `advisory/` is a reference
-only. The nightly gate never compares against it. Record the first suitable
+The Linux x64 measurement in `advisory/` includes request build and size
+recovery. It is a reference only; the nightly gate never compares against it.
+Record the first suitable
 pinned CI artifacts using the [baseline procedure](../README.md#record-baselines-and-compare).
 
 | OS | Baseline files to record | Source |

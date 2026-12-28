@@ -2482,10 +2482,17 @@ public class ProviderDispatchTests {
         let direct = Uri("https://api.anthropic.com/v1/messages")
         let proxy = Uri("https://proxy.invalid/v1/messages")
         Assert.Equal(128_000_000, ProviderSizeLimits.PreSendBytes(ProviderKind.Anthropic, ClientKind.Anthropic, direct))
+        for endpoint in []string{"https://aws-external-anthropic.us-east-1.api.aws/v1/messages",
+            "https://claude.googleapis.com/v1/projects/project/locations/global/workspaces/workspace/invoke",
+            "https://fixture.services.ai.azure.com/anthropic/v1/messages"} {
+            Assert.Equal(32_000_000, ProviderSizeLimits.PreSendBytes(ProviderKind.Anthropic, ClientKind.Anthropic, Uri(endpoint)))
+        }
         Assert.Equal(20_000_000, ProviderSizeLimits.PreSendBytes(ProviderKind.AnthropicBedrock, ClientKind.Anthropic, proxy))
         Assert.Equal(5_242_880, ProviderSizeLimits.PreSendBytes(ProviderKind.GitHubCopilot, ClientKind.Chat, proxy))
         Assert.Null(ProviderSizeLimits.PreSendBytes(ProviderKind.OpenRouter, ClientKind.Anthropic, proxy))
         Assert.Null(ProviderSizeLimits.PreSendBytes(ProviderKind.Anthropic, ClientKind.Anthropic, proxy))
+        Assert.Null(ProviderSizeLimits.PreSendBytes(ProviderKind.Anthropic, ClientKind.Anthropic,
+            Uri("https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages")))
     }
 
     @Fact

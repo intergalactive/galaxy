@@ -40,12 +40,23 @@ internal shared class ProviderSizeLimits {
         if wire != ClientKind.Anthropic { return nil }
         return switch kind {
             case ProviderKind.Anthropic when target.Host == "api.anthropic.com": AnthropicDirectBytes
-            case ProviderKind.Anthropic when target.Host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase):
-                AnthropicHostedBytes
+            case ProviderKind.Anthropic when IsAnthropicHosted(target.Host): AnthropicHostedBytes
             case ProviderKind.AnthropicVertex: VertexBytes
             case ProviderKind.AnthropicBedrock: BedrockBytes
             case ProviderKind.GitHubCopilot: CopilotResponsesAndMessagesBytes
             default: nil
         }
+    }
+
+    private func IsAnthropicHosted(host string) bool {
+        if host == "claude.googleapis.com" || host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase) {
+            return true
+        }
+        let prefix = "aws-external-anthropic."
+        let suffix = ".api.aws"
+        return host.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
+            host.IndexOf('.', prefix.Length) == host.Length - suffix.Length &&
+            host.Length > prefix.Length + suffix.Length
     }
 }

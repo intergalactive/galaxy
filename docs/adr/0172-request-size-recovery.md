@@ -14,9 +14,10 @@ history.
 
 - Keep the provider limits and their check date as data. Measure the
   serialized JSON body, not tokens or source attachment bytes. Use known
-  route body caps for the Chat and Messages guard; don't guess a limit for
-  a custom host. Routes that cannot yet dispatch do not become available
-  because their limit is recorded. Item-level image and file limits are
+  route body caps for the Chat and Messages guard, including the 32 MB
+  Claude Platform on AWS, Anthropic-managed Google Cloud, and Foundry hosts.
+  Don't guess a limit for a custom host. Routes that cannot yet dispatch do not
+  become available because their limit is recorded. Item-level image and file limits are
   reference data here; this guard applies to total body bytes.
 - Try inline image downscaling, historical attachment omission, then
   historical reasoning omission on the outgoing projection. An admitted
@@ -28,11 +29,15 @@ history.
 - After a physical 400 or 413 with binary parts, seek a smaller
   representation at 30,000,000 bytes, then at 20,000,000 bytes. Keep the
   smallest fitting prefix omission of eligible attachments in history
-  order. Skip a stage when no changed body fits. Use the same processor
-  delay and shared recovery credit as other request-changing retries.
+  order. Select the capped set of images before shaping, so an omission
+  cannot pull a different image into a probe. Skip a stage when no changed
+  body fits. Use the same processor delay and shared recovery credit as
+  other request-changing retries.
 - The shared history transformation defines historical as preceding the
   latest user group, never request-only input. Do not omit current inputs,
   edit signed or hosted tool replay blocks, or break call/result pairing.
+  An outgoing user turn emptied by attachment omission gets a short
+  placeholder so Anthropic does not merge the surrounding assistant turns.
   Size reductions are local to the retry sequence. Upload timeout remains
   separate: a recognized timeout's first retry must keep the exact
   outgoing body on a fresh connection, before any historical omissions.

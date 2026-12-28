@@ -37,6 +37,24 @@ public class BenchmarkTests {
     }
 
     @Fact
+    public func CheckedInAdvisoryBaselineCoversSizeRecovery() {
+        let bench = Path.Combine(RepoPaths.FindRepoRoot(), "bench")
+        let directory = Path.Combine(bench, "baselines", "advisory")
+        let baseline = Path.Combine(directory, "linux-x64.json")
+        let tolerances = Path.Combine(bench, "tolerances.json")
+        let json = File.ReadAllText(baseline)
+        Assert.True(ValidateSchema(json))
+        using let output = StringWriter()
+        Assert.Equal(0, StartupComparison.Compare(baseline, directory, tolerances, false, output))
+        let summary = output.ToString()
+        for id in []string{"oversized_request_recovery", "oversized_request_recovery.allocated_bytes",
+            "oversized_request_recovery.cold_start"} {
+            Assert.Contains("$id p50:", summary)
+            Assert.Contains("$id p95:", summary)
+        }
+    }
+
+    @Fact
     public async func RunCommand_LoadsAdapterAndWritesValidReport() Task {
         using let temp = TestTempDirectory("bench-cli")
         let target = temp.ChildPath("target.json")

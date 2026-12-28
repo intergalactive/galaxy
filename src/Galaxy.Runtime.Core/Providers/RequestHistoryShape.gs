@@ -8,6 +8,8 @@ import System.Linq
 internal data class RequestHistoryShape(ScaleImages bool = false, OmitBinaryCount int32 = 0, StripReasoning bool = false)
 
 internal shared class RequestHistoryShaping {
+    private const OmittedAttachment string = "[Attachment omitted]"
+
     internal func IsBinary(part ContentPart) bool -> part is (ImagePart or FilePart)
 
     internal func IsHistorical(message CanonicalMessage, index int32, boundary int32) bool ->
@@ -64,8 +66,10 @@ internal shared class RequestHistoryShaping {
                 }
                 if kept != nil {
                     changed = true
-                    if kept.Count == 0 && message.Role == MessageRole.User { continue }
-                    message = message with { Content = if kept.Count == 0 { TextContent("") } else { PartsContent(kept) } }
+                    // An empty user turn can disappear on the wire and merge signed assistant turns.
+                    message = message with { Content = if kept.Count == 0 {
+                        TextContent(if message.Role == MessageRole.User { OmittedAttachment } else { "" })
+                    } else { PartsContent(kept) } }
                 }
             }
             if shape.StripReasoning && CanStripReasoning(message, i, boundary) {

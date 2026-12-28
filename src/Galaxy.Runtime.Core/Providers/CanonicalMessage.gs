@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -159,6 +160,9 @@ internal data class CanonicalMessage(
     GalaxyCompactionInstruction bool = false,
     CrossedUserBoundary bool = false
 ) {
+    internal prop Slot RequestSlot? { get; init; }
+    internal prop RequestRun object? { get; init; }
+
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {
             AssistantCoalesceKey(ApiCallId, ProviderId)

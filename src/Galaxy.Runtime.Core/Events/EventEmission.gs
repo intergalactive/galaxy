@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.PromptPreparation
 import System
 import System.Collections.Generic
 import System.IO
@@ -9,6 +10,7 @@ import System.Text.Json
 internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool? = nil, AgentId string? = nil,
                                   Id string? = nil, Timestamp string? = nil, ParentId string? = nil,
                                   HasParent bool = false) {
+    internal prop UserSlot RequestSlot? { get; init; }
     internal prop ResumeReplyConnection uint32? { get; init; }
     internal prop JoinedActiveWork bool { get; init; }
     internal prop ResumeSelection EventModelSelection? { get; init; }

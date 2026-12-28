@@ -99,6 +99,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             CheckBeforeDispatch(context, httpToken)
             using let standalone = if context.ModelTurn == nil { ModelTurnScope() } else { nil }
             let observe = hooks?.Observe
+            let pipeline = PreRequestPipeline(hooks)
+            pipeline.Start()
             observe?.Invoke(ModelRequestStep.ResolveModel)
             let bound = context.BoundModel
             if requireBoundModel && bound == nil { throw ProviderHttpConfigurationException("The run has no bound model.") }
@@ -108,19 +110,30 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if bound != nil && bound != turn.Model {
                 throw ProviderHttpConfigurationException("The provider turn does not match the run's bound model.")
             }
-            PreRequestPipeline.Run(hooks?.ObserveStage)
+            let effort = turn.ResolveEffort(context.Reasoning)
+            CheckBeforeDispatch(context, httpToken)
+            let refresh = pipeline.RefreshAsync(turn, httpToken)
+            using let credential = await refresh.ConfigureAwait(false)
+            CheckBeforeDispatch(context, httpToken)
+            let prepared = context with { Reasoning = pipeline.UpdateEffort(context.Reasoning, effort) }
             observe?.Invoke(ModelRequestStep.PrepareHistory)
-            let input = request(context)
+            let input = request(prepared)
+            let source = turn.RequestMessages(input, prepared.Conversation, prepared.PreparedPrompt)
+            let finalized = pipeline.FinalizeMessages(source ?? ImmutableList[CanonicalMessage].Empty)
+            pipeline.Build(finalized)
+            let messages = if source != nil || !finalized.IsEmpty { finalized } else { nil }
             var removed = 0
             let reportRemoval Action[int32]? = if context.ReportHistoricalBinaryRemoval { count -> { removed = count } } else { nil }
             let sizeState = SizeState(context)
-            let attempt = PrepareSizedAttempt(turn, input, context, context.SizeRecovery?.Shape, reportRemoval, nil, observe)
+            let header = credential?.Header
+            let attempt = PrepareSizedAttempt(turn, input, messages, prepared, context.SizeRecovery?.Shape,
+                reportRemoval, nil, header, observe)
             let probe Func[RequestHistoryShape, SizeRecoveryCandidate] = shape -> {
                 CheckBeforeDispatch(context, httpToken)
                 var removable = 0
                 var omitted = 0
-                let candidate = PrepareSizedAttempt(turn, input, context, shape,
-                    count -> { omitted = count }, count -> { removable = count })
+                let candidate = PrepareSizedAttempt(turn, input, messages, prepared, shape,
+                    count -> { omitted = count }, count -> { removable = count }, header)
                 return SizeRecoveryCandidate(RequestBytes(candidate), removable, omitted)
             }
             if let limit = hooks?.RequestLimitBytes ?? ProviderSizeLimits.PreSendBytes(turn.Kind, turn.Route.ClientKind, attempt.Url) {
@@ -148,7 +161,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
             let count = turn.EstimateTokens(attempt.CanonicalBody).BaseCount
-            let pending = DispatchWithUsageAsync(turn, attempt, count, context, onChunk, httpToken, probe)
+            let pending = DispatchWithUsageAsync(turn, attempt, count, prepared, onChunk, httpToken, probe)
             return await pending.ConfigureAwait(false)
         } catch (error ModelReplayFailure) {
             CheckFailureCancellation(context, httpToken)
@@ -188,15 +201,17 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
     }
 
-    private func PrepareSizedAttempt(turn ProviderTurn, input JsonElement, context TurnAttemptContext,
+    private func PrepareSizedAttempt(turn ProviderTurn, input JsonElement, messages ImmutableList[CanonicalMessage]?,
+                                     context TurnAttemptContext,
                                      shape RequestHistoryShape?, report Action[int32]?, inspect Action[int32]?,
+                                     credential FetchHeader?,
                                      observe Action[ModelRequestStep]? = nil) ProviderAttempt {
-        let canonical = turn.PrepareHistory(input, context.Conversation, context.Reasoning,
+        let canonical = turn.BuildHistory(input, messages, context.Reasoning,
             context.PreparedPrompt, context.OmitHistoricalBinaries, report, shape, hooks?.ResizeImage, inspect)
         return turn.PrepareAttempt(canonical, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
             logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
             turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
-            dispatchState: context.DispatchState)
+            dispatchState: context.DispatchState, refreshedCredential: credential)
     }
 
     private func RequestBytes(attempt ProviderAttempt) int32 ->

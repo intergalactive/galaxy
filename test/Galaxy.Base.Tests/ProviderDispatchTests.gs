@@ -3737,7 +3737,10 @@ public class ProviderDispatchTests {
         using let fetch = fixture.Fetch(handler)
         let key = Key("openai")
         using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
-        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FixtureStreamReader())
+        let stages = List[string]()
+        let hooks = ModelRequestHooks(ObserveStage: stages.Add)
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            FixtureStreamReader(), hooks)
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
         let clock = fixture.Clock
@@ -3752,9 +3755,66 @@ public class ProviderDispatchTests {
             Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
             Assert.Equal(0, handler.Attempts)
             Assert.Equal(1, fixture.Target.Disposals)
+            Assert.Equal[string]([]string{"0a", "0b"}, stages)
             let reported = List[string]()
             while delivery.TryRead(out let record) { reported.Add(record.Type) }
             Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+        } finally {
+            await cancellation.AbortAsync()
+            await fixture.Router.CloseAsync()
+        }
+    }
+
+    @Fact
+    public async func PreRequestFinalizesExactlyOncePerAttemptAcrossCredentialRetry() Task {
+        let fixture = CommandFixture()
+        let handler = CaptureHandler(script: (number int32) -> {
+            let response = HttpResponseMessage(if number == 1 { HttpStatusCode.Unauthorized } else { HttpStatusCode.OK })
+            response.Content = StringContent("{}")
+            return response
+        })
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        let stages = List[string]()
+        let stageOrder = []string{"0a", "0b", "0c", "1", "2", "3", "4", "5", "6", "7", "7a", "8"}
+        let warning = CanonicalMessage(MessageRole.User, TextContent("warning")) with { Slot = RequestSlot.G2 }
+        let hint = CanonicalMessage(MessageRole.User, TextContent("hint")) with { Slot = RequestSlot.G1 }
+        let finalized = List[ImmutableList[CanonicalMessage]]()
+        let built = List[ImmutableList[CanonicalMessage]]()
+        let hooks = ModelRequestHooks(ObserveStage: stages.Add, ObserveFinalizedMessages: finalized.Add, ObserveBuildMessages: built.Add,
+            FinalCut: (messages ImmutableList[CanonicalMessage]) -> {
+                if messages[0].Slot != RequestSlot.C { return nil }
+                return messages.RemoveAt(0).Add(warning).Add(hint)
+            })
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"cut me\"}]}")
+        let converter = RecordingConverter()
+        let model = "gpt-5.2"
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0,
+            _ -> converter, userAgent: fixtureAgent), _ -> request, FixtureStreamReader(), hooks)
+        let clock = PlacementRetryClock()
+        using let events = SessionEventCore(RegistryKey.Issue("pre-request-retry"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: true))
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
+        try {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            clock.Advance(delay)
+            Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+            Assert.Equal[string](stageOrder.Concat(stageOrder), stages)
+            Assert.Equal(2, finalized.Count)
+            Assert.Equal(2, built.Count)
+            Assert.Equal(2, handler.Requests.Count)
+            Assert.Equal(2, fixture.Target.Requests.Count)
+            Assert.Equal(2, converter.RequestOptions.Count)
+            for i in 0 ... 2 {
+                Assert.Same(finalized[i], built[i])
+                Assert.Equal(CatalogEffort.Medium, converter.RequestOptions[i].ReasoningEffort)
+                let wire = JsonElement.Parse(handler.Requests[i].Body).GetProperty("messages")
+                Assert.Equal[string]([]string{"hint", "warning"}, wire.EnumerateArray().Select(part -> part.GetProperty("content").GetString()!!))
+                Assert.Equal("Bearer command-fixture-" + (i + 1).ToString() + "-secret", handler.Requests[i].Headers["authorization"])
+            }
         } finally {
             await cancellation.AbortAsync()
             await fixture.Router.CloseAsync()

@@ -374,3 +374,15 @@ jobs:
           path: artifacts/ci-metrics/report.json
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload built OS coverage verifier
+        # Reuse the advisory deadline guard so this optional upload does not crowd the job ceiling.
+        if: ${{ github.event_name == 'pull_request' && fromJSON(inputs.target).rid == 'linux-x64' && steps.ci-metrics.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-coverage-tool-${{ github.run_attempt }}
+          path: tools/Galaxy.OsCoverage/bin/Release/net11.0/
+          if-no-files-found: error
+          retention-days: 1

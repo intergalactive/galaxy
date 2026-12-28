@@ -591,8 +591,8 @@ public class ConversationProjectionTests {
     }
 
     private func RejectedDispatch(name string, arguments string) string {
-        let (_, failure) = ToolDispatch.Prepare(DispatchCall("c", DispatchInput(name, arguments)),
-            ToolDispatchInventory(nil, nil, []string{"view"}))
+        let dispatch = ToolDispatch(ToolDispatchInventory(nil, nil, []string{"view"}))
+        let (_, failure) = dispatch.Prepare(DispatchCall("c", DispatchInput(name, arguments)))
         return failure!!.TextResultForLlm
     }
 

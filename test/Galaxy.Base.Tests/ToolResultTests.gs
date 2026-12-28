@@ -1,9 +1,12 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Time
 import Galaxy.Runtime.Tools
 import System
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class ToolResultTests {
@@ -53,18 +56,20 @@ public class ToolResultTests {
     @InlineData("timeout", ToolResultType.Timeout, true)
     @InlineData("denied", ToolResultType.Denied, true)
     @InlineData("rejected", ToolResultType.Rejected, false)
-    public func OnlyRejectedHaltsAfterPhase(kind string, expected ToolResultType, shouldContinue bool) {
+    public async func OnlyRejectedHaltsAfterPhase(kind string, expected ToolResultType, shouldContinue bool) Task {
         using let raw = JsonDocument.Parse("{\"textResultForLlm\":\"message\",\"resultType\":\"$kind\",\"sessionLog\":\"UI\"}")
-        let first = ToolCall("first", FunctionInput("edit", "{}"))
+        let first = ToolCall("first", FunctionInput("edit", "{\"changed\":true}"))
         let second = ToolCall("second", FunctionInput("view", "{}"))
-        let phase = ToolPhaseSequencer.Invoke([]ToolCall{first, second}, planned -> {
-            if planned.Call.Id == "second" { return ToolExecutionEnvelope(1, second, ToolResult("ok", ToolResultType.Success)) }
-            let effective = ToolCall(first.Id, FunctionInput("edit", "{\"changed\":true}"))
-            return ToolExecutionEnvelope(17, effective, ToolResultNormalization.Read(raw.RootElement),
+        let computed = []ToolExecutionEnvelope{
+            ToolExecutionEnvelope(17, first, ToolResultNormalization.Read(raw.RootElement),
                 []ToolFileEdit{ToolFileEdit(ToolFileSnapshot("doc", "before"), ToolFileSnapshot("doc", "after"))},
-                raw.RootElement.Clone())
-        })
-        Assert.Equal(shouldContinue, phase.ShouldContinue)
+                raw.RootElement.Clone()),
+            ToolExecutionEnvelope(1, second, ToolResult("ok", ToolResultType.Success))
+        }
+        let phase = await ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(
+            ToolPhaseBatch(computed, []ToolCall{}, ToolDispatchInventory(nil, nil, nil)),
+            SessionToolInvoker(), DispatchFixture(), CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(!shouldContinue, phase.UserHalted)
         Assert.Equal(2, phase.Executions.Count)
         let execution = phase.Executions[0]
         Assert.Equal(expected, execution.ToolResult.ResultType)
@@ -206,16 +211,18 @@ public class ToolResultTests {
     @Theory
     @InlineData(false, ToolResultType.Denied, true)
     @InlineData(true, ToolResultType.Rejected, false)
-    public func GateRefusalPreservesMessageWithoutDispatching(reject bool, kind ToolResultType, shouldContinue bool) {
+    public async func GateRefusalPreservesMessageWithoutDispatching(reject bool, kind ToolResultType, shouldContinue bool) Task {
         let message = "Permission refused. Follow-up detail."
-        let call = ToolCall("write-id", FunctionInput("edit", "{}"))
-        let request = WritePermissionRequest("doc", "+text", "Edit file", true, call.Id)
+        let call = ToolCall("read-id", FunctionInput("view", "{\"path\":\"doc\"}"))
         let decision = if reject { ToolPermissionDecision.Reject(message) } else { ToolPermissionDecision.Deny(message) }
         let invoker = SessionToolInvoker(FixedFixtureGate(decision))
-        let phase = ToolPhaseSequencer.Invoke([]ToolCall{call}, planned ->
-            invoker.Invoke(planned.Call, request, _ -> { throw InvalidOperationException("Refused calls must not dispatch.") }))
+        let backend = DispatchFixture()
+        let phase = await ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(
+            ToolPhaseBatch([]ToolExecutionEnvelope{}, []ToolCall{call}, ToolDispatchInventory(nil, nil, nil)),
+            invoker, backend, CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
         let result = Assert.Single(phase.Executions).ToolResult
-        Assert.Equal(shouldContinue, phase.ShouldContinue)
+        Assert.Null(backend.Request)
+        Assert.Equal(!shouldContinue, phase.UserHalted)
         Assert.Equal(kind, result.ResultType)
         Assert.Equal(message, result.TextResultForLlm)
         Assert.Equal(message, result.SessionLog)

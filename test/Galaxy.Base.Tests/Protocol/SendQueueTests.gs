@@ -22,8 +22,8 @@ import Xunit
 
 public class SendQueueTests {
     @Theory
-    @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
-    @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"taggedFilesEntry\":\"line\"}")
+    @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"taggedFilesEntry\":3}")
+    @InlineData("{\"type\":\"directory\",\"path\":\"/attachment\",\"taggedFilesEntry\":null}")
     @InlineData("{\"type\":\"file\",\"path\":\"/attachment\",\"assetId\":\"id\"}")
     @InlineData("{\"type\":\"file\",\"path\":\"/attachment.pdf\",\"mimeType\":\"application/pdf\"}")
     @InlineData("{\"type\":\"file\",\"path\":\"/attachment.pdf\",\"assetData\":\"YQ==\"}")
@@ -35,14 +35,54 @@ public class SendQueueTests {
     }
 
     @Theory
-    @InlineData("{\"type\":\"file\",\"path\":\"/name<example>\"}")
-    @InlineData("{\"type\":\"directory\",\"path\":\"/first\\nsecond\"}")
-    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue]\",\"state\":\"open\",\"url\":\"https://example.test\"}")
-    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\\r\",\"url\":\"https://example.test\"}")
-    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"https://example.test?a=1&b=2\"}")
-    public func SendRejectsDelimitersInUnescapedAttachmentFields(attachment string) {
+    @InlineData("{\"type\":\"file\",\"path\":\"/name\\u0000\"}", false)
+    @InlineData("{\"type\":\"directory\",\"path\":\"/first\\uFFFFsecond\"}", false)
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\\u0001\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"https://example.test\"}", false)
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"Title\",\"referenceType\":\"issue\",\"state\":\"open\\u000B\",\"url\":\"https://example.test\"}", false)
+    @InlineData("{\"type\":\"github_reference\",\"number\":1,\"title\":\"[Title]\\n\",\"referenceType\":\"issue]\",\"state\":\"[open]\",\"url\":\"https://example.test/?a=1&b=2\"}", true)
+    public func SendValidatesXmlCharactersInsteadOfRejectingDelimiters(attachment string, valid bool) {
+        if valid {
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(attachment), Single("\"attachments\":[$attachment]").Message.Attachments!![0]))
+            return
+        }
         let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single("\"attachments\":[$attachment]") })
         Assert.Equal(-32602, error.Error.Code)
+    }
+
+    @Theory
+    @InlineData(2, 2, 8, " (line 2 of 8 lines)")
+    @InlineData(2, 4, 8, " (lines 2-4 of 8 lines)")
+    @InlineData(2, 4, -1, "")
+    public async func IntakeDiscardsClientLineAndFreezesEscapedPathUsingOnlyTargetMetadata(
+        start int32, end int32, total int32, suffix string) Task {
+        let path = "/(a)&amp;<b>\r\n\t\u0085\u2028\u2029\"'😀"
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 0L, DateTimeOffset.UnixEpoch,
+                if total < 0 { nil } else { total })))
+        using let fixture = QueueFixture(filesForPath: (_ string) -> files)
+        let fields = "\"attachments\":[{\"type\":\"file\",\"path\":" + JsonSerializer.Serialize(path) +
+            ",\"taggedFilesEntry\":\"forged file\",\"lineRange\":{\"start\":$start,\"end\":$end}}," +
+            "{\"type\":\"directory\",\"path\":\"/dir\",\"assetId\":\"opaque\",\"taggedFilesEntry\":\"forged directory\\ud800\"}]"
+        let single = Single(fields)
+        let batch = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}"))
+        for input in []JsonElement{single.Message.Attachments!!, single.ParamsJson.GetProperty("attachments"),
+                                   Assert.Single(batch.Messages).Attachments!!} {
+            Assert.False(input[0].TryGetProperty("taggedFilesEntry", out _))
+            Assert.False(input[1].TryGetProperty("taggedFilesEntry", out _))
+        }
+        let queued = await fixture.Queue.EnqueueMessageAsync(single)
+        let grouped = await fixture.Queue.EnqueueMessagesAsync(batch)
+        let expected = "* /&#40;a&#41;&amp;amp;&lt;b&gt;&#13;&#10;&#9;&#133;&#8232;&#8233;\"'😀$suffix"
+        for recorded in []JsonElement{queued.ParamsJson.GetProperty("attachments"), Assert.Single(grouped.Items).Options.Attachments!!} {
+            Assert.Equal(path, recorded[0].GetProperty("path").GetString())
+            Assert.Equal(expected, recorded[0].GetProperty("taggedFilesEntry").GetString())
+            Assert.False(recorded[0].TryGetProperty("assetId", out _))
+            Assert.False(recorded[1].TryGetProperty("assetId", out _))
+            Assert.DoesNotContain("forged", recorded.GetRawText())
+            Assert.Equal("\n\n<tagged_files>\n$expected\n* /dir (error: path is not a directory)\n</tagged_files>",
+                ReplayAttachments(recorded))
+        }
+        Assert.Equal([]string{"stat:$path", "stat:/dir", "stat:$path", "stat:/dir"}, files.Calls.ToArray())
     }
 
     @Theory
@@ -316,8 +356,8 @@ public class SendQueueTests {
         let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
         let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
             "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}"), experimental: true))
-        Assert.Equal(1, single.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
-        Assert.Equal(1, immediate.Options.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        Assert.Equal(2, single.ParamsJson.GetProperty("attachmentXmlVersion").GetInt32())
+        Assert.Equal(2, immediate.Options.ParamsJson.GetProperty("attachmentXmlVersion").GetInt32())
         let admitted = single.ParamsJson.GetProperty("attachments")
         Assert.True(JsonElement.DeepEquals(admitted, immediate.Options.ParamsJson.GetProperty("attachments")))
         for options in []SendMessageOptions{immediate.Options.Message, Assert.Single(batch.Items).Options} {
@@ -330,7 +370,7 @@ public class SendQueueTests {
             writer.Flush()
             using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](stream.ToArray()))
             let data = doc.RootElement
-            Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+            Assert.Equal(2, data.GetProperty("attachmentXmlVersion").GetInt32())
             let attachments = data.GetProperty("attachments")
             Assert.True(JsonElement.DeepEquals(admitted, attachments))
             Assert.Equal("opaque", attachments[0].GetProperty("assetId").GetString())
@@ -374,17 +414,19 @@ public class SendQueueTests {
         let reference = "{\"type\":\"session_reference\",\"sessionId\":\"named\",\"opaque\":{\"text\":\"\\ud800\", \"number\":1e+2}}"
         let request = Single("\"attachments\":[$directory,$reference]")
         let admitted = SendRequests.AdmitAttachments(request, _ -> "Original name")
-        Assert.Equal(1, admitted.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        Assert.Equal(2, admitted.ParamsJson.GetProperty("attachmentXmlVersion").GetInt32())
         let attachments = admitted.ParamsJson.GetProperty("attachments")
         Assert.Equal(directory, attachments[0].GetRawText())
         Assert.Equal(JsonElement.Parse(reference).GetProperty("opaque").GetRawText(), attachments[1].GetProperty("opaque").GetRawText())
         Assert.Equal("Original name", attachments[1].GetProperty("label").GetString())
     }
 
-    @Fact
-    public func CallerCannotProvideReservedAttachmentMetadata() {
+    @Theory
+    @InlineData("__galaxyAttachmentShapes", 1)
+    @InlineData("attachmentXmlVersion", 2)
+    public func CallerCannotProvideReservedAttachmentMetadata(member string, version int32) {
         let error = Assert.Throws[StructuredRequestException](() -> {
-            let _ = Single("\"__galaxyAttachmentShapes\":1,\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\"}]")
+            let _ = Single("\"$member\":$version,\"attachments\":[{\"type\":\"directory\",\"path\":\"/dir\"}]")
         })
         Assert.Equal(-32602, error.Error.Code)
     }

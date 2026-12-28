@@ -32,16 +32,15 @@ public class ConversationAttachmentTests {
         Assert.Equal(tag, attachment.Type)
         let output = JsonSerializer.SerializeToElement(attachment, context.SendAttachment)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), output))
-        let version = if tag is "directory" or "selection" or "extension_context" { ",\"__galaxyAttachmentShapes\":1" } else { "" }
         let durable = "{\"type\":\"$tag\",$members,\"galaxyAttachmentShape\":{\"opaque\":true},\"extra\":[1,null]}"
-        let raw = "{\"content\":\"prompt\",\"attachments\":[" + durable + "]$version}"
+        let raw = "{\"content\":\"prompt\",\"attachmentXmlVersion\":2,\"attachments\":[" + durable + "]}"
         Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", JsonElement.Parse(raw)).IsValid)
         let recorded = JsonSerializer.Deserialize(raw, context.UserMessageData)!!
         let encoded = JsonSerializer.SerializeToElement(recorded, context.UserMessageData)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(raw), encoded))
         Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", encoded).IsValid)
         let rebuilt = UserMessageEventBuilder(recorded.Content).WithAttachments(recorded.Attachments)
-            .WithGalaxyAttachmentShapes(recorded.GalaxyAttachmentShapes).BuildRawData()
+            .WithAttachmentXmlVersion(recorded.AttachmentXmlVersion).BuildRawData()
         Assert.True(JsonElement.DeepEquals(encoded, rebuilt))
     }
 
@@ -67,23 +66,30 @@ public class ConversationAttachmentTests {
             ",\"definitions\":$definitions," + payload.Substring(1),
             BuildOptions{SchemaRegistry: SchemaRegistry()})
         let legacy = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[$attachment]}")
-        let marked = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[$attachment],\"__galaxyAttachmentShapes\":1}")
         Assert.True(schema.Evaluate(legacy).IsValid)
-        Assert.False(schema.Evaluate(marked).IsValid)
         Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", legacy).IsValid)
-        Assert.False(SessionEventRecordValidator.ValidatePayload("user.message", marked).IsValid)
+        for marker in []string{"\"__galaxyAttachmentShapes\":1", "\"attachmentXmlVersion\":2"} {
+            let marked = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[$attachment],$marker}")
+            Assert.False(schema.Evaluate(marked).IsValid)
+            Assert.False(SessionEventRecordValidator.ValidatePayload("user.message", marked).IsValid)
+        }
     }
 
     @Theory
-    @InlineData("1", true)
-    @InlineData("1.0", true)
-    @InlineData("2", false)
-    @InlineData("1.000000000000000000000000000001", false)
-    public func DurableAttachmentRequiresExactVersionEvenIfLegacyFieldsAreValid(version string, valid bool) {
+    @InlineData("\"__galaxyAttachmentShapes\":1", true)
+    @InlineData("\"__galaxyAttachmentShapes\":1.0", true)
+    @InlineData("\"__galaxyAttachmentShapes\":2", false)
+    @InlineData("\"__galaxyAttachmentShapes\":null", false)
+    @InlineData("\"__galaxyAttachmentShapes\":1.000000000000000000000000000001", false)
+    @InlineData("\"attachmentXmlVersion\":2", true)
+    @InlineData("\"attachmentXmlVersion\":1", false)
+    @InlineData("\"attachmentXmlVersion\":null", false)
+    @InlineData("\"attachmentXmlVersion\":2.000000000000000000000000000001", false)
+    public func DurableAttachmentRequiresExactVersionEvenIfLegacyFieldsAreValid(marker string, valid bool) {
         for fields in []string{"\"type\":\"directory\",\"path\":\"dir\"",
                               "\"type\":\"selection\",\"filePath\":\"log.txt\",\"displayName\":\"Log\"",
                               "\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\""} {
-            let payload = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[{$fields}],\"__galaxyAttachmentShapes\":$version}")
+            let payload = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[{$fields}],$marker}")
             Assert.Equal(valid, SessionEventRecordValidator.ValidatePayload("user.message", payload).IsValid)
             Assert.Equal(valid, SessionEventRecordValidator.ValidatePublicPayload("user.message", payload).IsValid)
         }

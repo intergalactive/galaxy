@@ -30,6 +30,9 @@ public shared class ContractRouterTable {
         result.Add(("session.featureFlags.update", true), ContractRoute("session", "featureFlags.update", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.model.getCurrent", true), ContractRoute("session", "model.getCurrent", 1, "public", ContractAccess(false, false, false)))
         result.Add(("session.model.list", true), ContractRoute("session", "model.list", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.tools.getCurrentMetadata", true), ContractRoute("session", "tools.getCurrentMetadata", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("session.tools.set", true), ContractRoute("session", "tools.set", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("tools.list", true), ContractRoute("server", "tools.list", 1, "public", ContractAccess(false, false, false)))
         return result
     }
 }
@@ -66,7 +69,10 @@ public shared class ContractMetadataTable {
         result.Add(("session.model.getCurrent", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.model.list", true), ContractMetadata("experimental", "session.model", "public", ContractAccess(false, false, false), "router"))
         result.Add(("session.resume", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "engine"))
+        result.Add(("session.tools.getCurrentMetadata", true), ContractMetadata("experimental", "session.tools", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.tools.set", true), ContractMetadata("experimental", "session.tools", "public", ContractAccess(false, false, false), "router"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
+        result.Add(("tools.list", true), ContractMetadata("experimental", "tools", "public", ContractAccess(false, false, false), "router"))
         return result
     }
 }
@@ -84,7 +90,7 @@ public shared class ContractExperimentalFieldsTable {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
         result.Add(("session.create", true), Array.AsReadOnly([]string{"contextTier", "edit", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "featureFlags", "includedBuiltinAgents", "infiniteSessions", "interactiveShellInput", "isExperimentalMode", "largeOutput", "logInteractiveShells", "mcpOAuthTokenStorage", "memory", "models", "providers.aws", "providers.azure", "providers.hasBearerTokenProvider", "providers.maxConcurrentRequests", "providers.messageThreads", "providers.modelCapabilities", "providers.modelId", "providers.modelProvider", "providers.providerName", "providers.serverKind", "providers.slotAffinity", "providers.transport", "providers.vertex", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "requestedTools", "secretEnvVarNames", "sessionCapabilities", "shellInitProfile", "shellProcessFlags", "shellToolProcessFlags", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
-        result.Add(("session.resume", true), Array.AsReadOnly([]string{"models"}))
+        result.Add(("session.resume", true), Array.AsReadOnly([]string{"contextTier", "continueInterruptedRun", "edit", "embeddingCacheStorage", "enableConfigDiscovery", "enableEnvironmentContext", "enableFileHooks", "enableHostGitOperations", "enableInstalledPlugins", "enableOnDemandInstructionDiscovery", "enableOnDeviceMcpRegistry", "enableSessionStore", "enableSkills", "errorCodesToRetry", "excludedBuiltinAgents", "featureFlags", "includedBuiltinAgents", "infiniteSessions", "interactiveShellInput", "isExperimentalMode", "largeOutput", "logInteractiveShells", "mcpOAuthTokenStorage", "memory", "models", "reasoningSummary", "requestCanvasRenderer", "requestShellAuthentication", "requestedTools", "secretEnvVarNames", "sessionCapabilities", "shellInitProfile", "shellProcessFlags", "shellToolProcessFlags", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory", "verbosity"}))
         return result
     }
 }

@@ -29,6 +29,7 @@ public shared class StringKeys {
     public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
     public let S06_088 string = "S06-088"
+    public let S06_089 string = "S06-089"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
     public let S06_093 string = "S06-093"
@@ -95,8 +96,6 @@ public shared class StringKeys {
 }
 
 public shared class InterfaceStrings {
-    private const continueFromHere string = "Please continue from where you left off."
-
     private let entries []StringEntry = []StringEntry{
         StringEntry(StringKeys.S01_001, "Runtime listening on port <port>", "", []SlotBinding{SlotBinding("port", "port")}),
         StringEntry("S01-002", "unsupported argument '<argument>'", "", []SlotBinding{SlotBinding("argument", "argument")}),
@@ -243,6 +242,14 @@ public shared class InterfaceStrings {
             "Resource not found at <url> (HTTP 404).",
             "Provider error: <message>"
         }, "", []SlotBinding{SlotBinding("message", "message value"), SlotBinding("model", "model"), SlotBinding("url", "url")}),
+        StringEntry(StringKeys.S06_089, []string{
+            "The request was <size> MB, over the <limit> MB limit; <action> so it fits.",
+            "an oversized tool output was replaced",
+            "program output was omitted",
+            "an oversized image was scaled down",
+            "attachments were removed",
+            "reasoning from earlier turns was removed"
+        }, "", []SlotBinding{SlotBinding("size", "size"), SlotBinding("limit", "limit"), SlotBinding("action", "action")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
         StringEntry.Literal(StringKeys.S06_091, "Stream event exceeded the 4 MiB limit."),
         StringEntry.Literal(StringKeys.S06_093, "The selected model and available tools cannot satisfy the required tool choice."),
@@ -381,12 +388,13 @@ public shared class InterfaceStrings {
             "Do not repeat the identical call, because it would be cut off again. " +
             "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
-        StringEntry(StringKeys.S18_024, continueFromHere),
-        StringEntry(StringKeys.S18_025, "{contract}",
+        StringEntry(StringKeys.S18_024, "Please continue from where you left off."),
+        StringEntry(StringKeys.S18_025,
             "Your previous response used up its output-token budget while reasoning, before you could reply or call a tool. " +
             "That reasoning was dropped from the conversation because of its length. " +
             "You must reason briefly this time. " +
-            "Then act on that reasoning by making the next tool call or writing the answer. " + continueFromHere),
+            "Then act on that reasoning by making the next tool call or writing the answer. " +
+            "Please continue from where you left off."),
         StringEntry(StringKeys.S18_057, "The model returned no content because the response was blocked by content filtering."),
         StringEntry(StringKeys.S18_027, "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
             "Preview (first <n> chars):\n<preview>",

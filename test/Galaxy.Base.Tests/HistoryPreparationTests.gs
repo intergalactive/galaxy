@@ -17,6 +17,95 @@ public class HistoryPreparationTests {
     private const Interrupted string = "The execution of this tool, or a previous tool was interrupted."
     private const ImageOmitted string = "<an image attachment was omitted from this request because image input is unavailable for the current model>"
 
+    @Fact
+    public func RequestShapePreservesSignedReplayCurrentInputsAndDurableHistory() {
+        let binary = PartsContent([]ContentPart{ImagePart("data:image/png;base64,QQ==", nil)})
+        let signed = ReasoningEnvelope(ReasoningFamily.AnthropicMessages,
+            []JsonElement{JsonElement.Parse("{\"type\":\"thinking\",\"signature\":\"required\"}")})
+        let history = ImmutableList.Create[CanonicalMessage](
+            CanonicalMessage(MessageRole.User, TextContent("earlier question")),
+            CanonicalMessage(MessageRole.Assistant, binary, ReasoningText: "bound", ReasoningBlocks: signed),
+            CanonicalMessage(MessageRole.Assistant, TextContent("prior answer"), ReasoningText: "removable"),
+            CanonicalMessage(MessageRole.User, binary),
+            CanonicalMessage(MessageRole.User, TextContent("current input"), Durability: MessageDurability.RequestOnly))
+        let shaped = RequestHistoryShaping.Apply(history, RequestHistoryShape(OmitBinaryCount: 1, StripReasoning: true), nil, nil, nil)
+        Assert.Same(history[1], shaped[1])
+        Assert.Same(signed, shaped[1].ReasoningBlocks)
+        Assert.Null(shaped[2].ReasoningText)
+        Assert.Same(history[3], shaped[3])
+        Assert.Same(history[4], shaped[4])
+        Assert.Equal("removable", history[2].ReasoningText)
+    }
+
+    @Theory
+    @InlineData(nil)
+    @InlineData("")
+    @InlineData(" \t")
+    @InlineData("keep this text")
+    public func HistoricalImageOmissionPreservesTheSignedToolTurnOnTheWire(separator string?) {
+        let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
+        let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let textPart = if separator == nil { "" } else {
+            "{\"type\":\"text\",\"text\":" + JsonSerializer.Serialize(separator) + "},"
+        }
+        let body = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"start\"},{\"role\":\"assistant\",\"content\":\"plain reply\"}," +
+            "{\"role\":\"user\",\"content\":[$textPart{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}," +
+            "{\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
+            "\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]},\"tool_calls\":[{\"type\":\"function\"," +
+            "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"call_read\",\"content\":\"read result\"}," +
+            "{\"role\":\"user\",\"content\":\"continue\"}],\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}")
+        let prepared = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "claude-sonnet-4-5", true,
+                SizeShape: RequestHistoryShape(OmitBinaryCount: 1)))
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("claude-sonnet-4-5", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let converter = AnthropicConverter(_ -> throw System.NotSupportedException())
+        let sent = converter.ToWireRequest(prepared, ProviderWireOptions(2048.0, nil, caps))
+        let messages = sent.GetProperty("messages")
+        Assert.Equal("user", messages[2].GetProperty("role").GetString())
+        let text = messages[2].GetProperty("content")[0].GetProperty("text").GetString()
+        Assert.Equal(if string.IsNullOrWhiteSpace(separator) { "[Attachment omitted]" } else { separator }, text)
+        Assert.DoesNotContain("base64,QQ==", sent.GetRawText())
+        let replayed = messages[3].GetProperty("content")
+        Assert.Equal(thinking, replayed[0].GetRawText())
+        Assert.Equal("call_read", replayed[1].GetProperty("id").GetString())
+        let result = messages[4].GetProperty("content")[0]
+        Assert.Equal("tool_result", result.GetProperty("type").GetString())
+        Assert.Equal("call_read", result.GetProperty("tool_use_id").GetString())
+        Assert.Contains("read result", result.GetRawText())
+    }
+
+    @Fact
+    public func SizeProbeDoesNotBackfillImagesAtTheCap() {
+        let imagePart = (i int32) -> "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://images.invalid/$i.png\"}}"
+        let historical = string.Join(",", Enumerable.Range(0, 4).Select(imagePart))
+        let current = string.Join(",", Enumerable.Range(4, 50).Select(imagePart))
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"old\"},$historical]}," +
+            "{\"role\":\"assistant\",\"content\":\"answer\"},{\"role\":\"user\",\"content\":[$current]}]}")
+        let build = (shape RequestHistoryShape) -> {
+            var available = 0
+            var removed = 0
+            let prepared = HistoryPreparation.PrepareRequest(body, nil,
+                HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", true,
+                    SizeShape: shape, OnBinaryRemoval: (count int32) -> { removed = count },
+                    InspectRemovableBinaries: (count int32) -> { available = count }))
+            var bytes = 28_000_000
+            let wire = prepared.GetRawText()
+            for i in 0 ... 3 {
+                if wire.Contains("https://images.invalid/$i.png", System.StringComparison.Ordinal) { bytes += 3_000_000 }
+            }
+            if wire.Contains("https://images.invalid/53.png", System.StringComparison.Ordinal) { bytes += 20_000_000 }
+            return SizeRecoveryCandidate(bytes, available, removed)
+        }
+        let initial = RequestHistoryShape()
+        let candidate = build(initial)
+        let decision = Assert.IsType[SizeRecoveryDecision](
+            RequestSizeRecovery.Reactive(SizeRecoveryState(initial), candidate.Bytes, 413, true, false, build))
+        Assert.Equal(3, decision.RemovedBinaries)
+        Assert.Equal(28_000_000, build(decision.State.Shape).Bytes)
+    }
+
     @Theory
     @InlineData("anthropic", "blocks", "first|tail")
     @InlineData("responses", "blocks", "first|tail")

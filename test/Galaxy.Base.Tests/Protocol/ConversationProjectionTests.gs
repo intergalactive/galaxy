@@ -102,6 +102,21 @@ public class ConversationProjectionTests {
     }
 
     @Theory
+    @InlineData("", "* /a&(b)", "#7 - A[&amp;amp;] [is]sue] [o[pen] (https://example.test/(a)?a=1&b=2)")
+    @InlineData(",\"attachmentXmlVersion\":2", "* /a&amp;&#40;b&#41;",
+        "#7 - A&#91;&amp;amp;&#93; [is&#93;sue] [o&#91;pen] (https://example.test/&#40;a&#41;?a=1&amp;b=2)")
+    public func RenderingVersionControlsUnfrozenPathsAndReferencesButNotFrozenLines(
+        marker string, expectedPath string, expectedReference string) {
+        let data = "{\"content\":\"\"$marker,\"nativeDocumentPathFallbackPaths\":[\"/a&(b)\"],\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"/frozen\",\"taggedFilesEntry\":\"* /frozen&amp;\"}," +
+            "{\"type\":\"file\",\"path\":\"/a&(b)\",\"assetId\":\"document\"}," +
+            "{\"type\":\"github_reference\",\"number\":7,\"title\":\"A[&amp;]\",\"referenceType\":\"is]sue\",\"state\":\"o[pen\"," +
+            "\"url\":\"https://example.test/(a)?a=1&b=2\"}]}"
+        Assert.Equal("\n\n<tagged_files>\n* /frozen&amp;\n$expectedPath\n</tagged_files>\n\n" +
+            "<github_references>\n$expectedReference\n</github_references>", AttachmentText(data))
+    }
+
+    @Theory
     @InlineData("", false, "\n\n<tagged_files>\n* /a\n</tagged_files>")
     @InlineData("base", false, "base\n\n\n\n<tagged_files>\n* /a\n</tagged_files>")
     @InlineData("", true, "\n\n<tagged_files>\n* /a\n</tagged_files>\n\n<github_urls>\nu\n</github_urls>")
@@ -1623,20 +1638,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func ExhaustedReasoningReplacementRemovesOnlyTheTriggeringCall() {
-        let nudge = ContinuationNudge.ReplaceExhaustedReasoning()
+    public func ExhaustedReasoningReplacementReplaysHistoricalTextAndRemovesOnlyTheTriggeringCall() {
+        let historical = "  Earlier replacement wording.\n"
+        Assert.NotEqual(InterfaceStrings.Format(StringKeys.S18_025), historical)
         let events = []SessionEventEnvelope{
             ReplayEvent("assistant.message", "{\"messageId\":\"earlier\",\"content\":\"Earlier reply\",\"apiCallId\":\"previous\"}"),
             ReplayEvent("assistant.message", "{\"messageId\":\"a\",\"content\":\"\",\"reasoningText\":\"think\",\"apiCallId\":\"exhausted\"}"),
             ReplayEvent("assistant.message", "{\"messageId\":\"b\",\"content\":\"\",\"reasoningText\":\"more\",\"apiCallId\":\"exhausted\"}"),
-            SessionEventEnvelope{Type: nudge.Type, Data: nudge.Data}
+            ReplayEvent("session.context_message",
+                "{\"kind\":\"continuationNudge\",\"role\":\"user\",\"source\":\"thinking-exhausted-continuation\"," +
+                "\"replacesLastAssistant\":true,\"content\":" + JsonSerializer.Serialize(historical) + "}")
         }
         let result = ConversationReducer.Replay(events)
         Assert.Equal(2, result.ChatMessages.Count)
         Assert.Equal("Earlier reply", Assert.IsType[TextContent](result.ChatMessages[0].Content).Value)
         let prompt = result.ChatMessages[1]
         Assert.Equal(MessageRole.User, prompt.Role)
-        Assert.Equal(nudge.Data.GetProperty("content").GetString(), Assert.IsType[TextContent](prompt.Content).Value)
+        Assert.Equal(historical, Assert.IsType[TextContent](prompt.Content).Value)
     }
 
     @Fact

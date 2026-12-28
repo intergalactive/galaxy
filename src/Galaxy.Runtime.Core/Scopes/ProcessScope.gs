@@ -98,9 +98,11 @@ public class ProcessScope {
             Handshake.Register(registry, Redaction)
             ServerShutdown.Register(registry)
             SessionCreate.Register(registry)
+            SessionResume.Register(registry)
             SessionClose.Register(registry)
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
+            ExternalToolRpc.Register(registry)
         }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" &&

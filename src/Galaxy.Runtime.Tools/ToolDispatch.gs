@@ -1,6 +1,6 @@
 package Galaxy.Runtime.Tools
 
-import Galaxy.Base.Strings
+import Galaxy.Shared
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -39,7 +39,7 @@ internal shared class ToolDispatch {
         }
 
         let known = inventory.Snapshot != nil || inventory.Live != nil || inventory.Projection != nil
-        if !known || seen.Contains(name) {
+        if OfferedToolRoutes.IsOffered(known, seen.Contains(name)) {
             let metadata = if entries.TryGetValue(name, out let entry) { entry } else { nil }
             if let route = Route(name, metadata) {
                 return ToolInvocationInput.Prepare(call, name, route, metadata)
@@ -52,10 +52,7 @@ internal shared class ToolDispatch {
                 available.Add(offered)
             }
         }
-        let text = InterfaceStrings.Format(StringKeys.S08_001, []StringSlot{
-            StringSlot("name value", name), StringSlot("joined names", string.Join(", ", available))
-        })
-        return (nil, ToolResult(text, ToolResultType.Failure))
+        return (nil, ToolResult(OfferedToolRoutes.Unavailable(name, available), ToolResultType.Failure))
     }
 
     private func Add(source IReadOnlyList[ToolMetadataEntry]?, entries Dictionary[string, ToolMetadataEntry],
@@ -70,24 +67,17 @@ internal shared class ToolDispatch {
     }
 
     private func Route(name string, entry ToolMetadataEntry?) ToolDispatchRoute? {
-        if entry != nil {
-            if entry.Source == ToolSource.External {
-                if entry.Value.TryGetProperty("overridesBuiltInTool", out let overrides) &&
-                    overrides.ValueKind == JsonValueKind.True { return ToolDispatchRoute.External }
-                if name is not ("extensions_reload" or "extensions_manage") { return ToolDispatchRoute.External }
-            }
-            if entry.Source == ToolSource.Mcp { return nil }
-        }
-        return switch name {
-            case "view" or "create" or "edit" or "apply_patch" or "edit_notebook": ToolDispatchRoute.File
-            case "grep" or "rg" or "glob": ToolDispatchRoute.Search
-            case "bash" or "read_bash" or "write_bash" or "stop_bash" or "list_bash" or
-                 "powershell" or "read_powershell" or "write_powershell" or "stop_powershell" or "list_powershell":
-                ToolDispatchRoute.Shell
-            case "exit_plan_mode" or "list_canvas_capabilities" or "open_canvas" or "invoke_canvas_action" or
-                 "run_dynamic_workflow" or "tool_search_tool" or "read_inbox" or "manage_schedule" or "read_agent" or
-                 "list_agents" or "write_agent" or "stop_agent" or "skill" or "read_resource" or
-                 "task" or "search_code_subagent" or "execution_subagent": ToolDispatchRoute.Native
+        let external = entry?.Source == ToolSource.External
+        let overridesBuiltin = entry != nil && external &&
+            entry.Value.TryGetProperty("overridesBuiltInTool", out let overrides) && overrides.ValueKind == JsonValueKind.True
+        guard let route = OfferedToolRoutes.Resolve(name, external, overridesBuiltin, entry?.Source == ToolSource.Mcp)
+            else { return nil }
+        return switch route {
+            case DispatchRoute.External: ToolDispatchRoute.External
+            case DispatchRoute.File: ToolDispatchRoute.File
+            case DispatchRoute.Search: ToolDispatchRoute.Search
+            case DispatchRoute.Shell: ToolDispatchRoute.Shell
+            case DispatchRoute.Native: ToolDispatchRoute.Native
             default: nil
         }
     }

@@ -216,14 +216,25 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
         } catch (OperationCanceledException) when waiter.IsCancellationRequested {
             // Provider callbacks are not on the clock or caller's cancellation path.
             if boundary != nil && !boundary.TryCancel() {
-                boundary.ObserveInterruptedWait()
-                return await work.ConfigureAwait(false)
+                return await AwaitStartedWriteAsync(work, deadline.Token, boundary).ConfigureAwait(false)
             }
             pending = Task.WhenAll(work, provider.CancelAsync())
             if deadline.IsCancellationRequested {
                 throw FileEffectFailure(StringKeys.S08_173, ToolResultType.Timeout)
             }
             rethrow
+        }
+    }
+
+    private async func AwaitStartedWriteAsync[T](work Task[T], deadline CancellationToken,
+                                                 boundary FileEffectWriteBoundary) Task[T] {
+        try {
+            deadline.ThrowIfCancellationRequested()
+            boundary.ObserveInterruptedWait()
+            return await work.WaitAsync(deadline).ConfigureAwait(false)
+        } catch (OperationCanceledException) when deadline.IsCancellationRequested {
+            // Leave the worker pending so disposal transfers the lease to its settlement observer.
+            throw FileEffectFailure(StringKeys.S08_176, ToolResultType.Timeout)
         }
     }
 

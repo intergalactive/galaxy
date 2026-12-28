@@ -393,16 +393,14 @@ public class FileEffectDriverTests {
     }
 
     @Theory
-    @InlineData(false, false)
-    @InlineData(true, false)
-    @InlineData(true, true)
-    public async func StartedWriteWaitsForDefinitiveOutcome(deadline bool, fail bool) Task {
+    @InlineData(false)
+    @InlineData(true)
+    public async func CallerCancellationDoesNotStopAStartedWrite(fail bool) Task {
         let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let released = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let interrupted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let root = Root()
         let path = Path.Join(root, "file")
-        let clock = FileTimerObservation()
         using let cancellation = CancellationTokenSource()
         using let output = GatedWrite(writing, released)
         let fake = RecordingExecutionTarget(resolve: Identity,
@@ -413,15 +411,12 @@ public class FileEffectDriverTests {
                 return ValueTask.FromResult[Stream](output)
             })
         let recorded = List[ToolFileEdit]()
-        let result = Driver(fake, root, clock: clock, onWriteWaitInterrupted: () -> interrupted.SetResult())
+        let result = Driver(fake, root, onWriteWaitInterrupted: () -> interrupted.SetResult())
             .WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 0, "new"),
             cancellation.Token, recordEdit: edit -> recorded.Add(edit))
         try {
             await writing.Task.WaitAsync(TestWatchdog.Timeout)
-            if deadline {
-                clock.Advance(TimeSpan.FromSeconds(30))
-                Assert.Equal(1, clock.Firings)
-            } else { cancellation.Cancel() }
+            cancellation.Cancel()
             await interrupted.Task.WaitAsync(TestWatchdog.Timeout)
             Assert.False(result.IsCompleted)
             Assert.Empty(recorded)
@@ -438,6 +433,64 @@ public class FileEffectDriverTests {
                 Assert.Equal("new", Encoding.UTF8.GetString(output.ToArray()))
             }
         } finally { let _ = released.TrySetResult() }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func HungWriteTimesOutAndKeepsThePathLockedUntilSettlement(cancelCaller bool) Task {
+        let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseWrite = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let interrupted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let contended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = FileTimerObservation()
+        let root = Root()
+        let path = Path.Join(root, "file")
+        using let caller = CancellationTokenSource()
+        using let firstOutput = GatedWrite(writing, releaseWrite)
+        using let secondOutput = MemoryStream()
+        var writeCount = 0
+        var records = 0
+        var postimages = 0
+        let fake = RecordingExecutionTarget(resolve: Identity,
+            read: (_ string) -> MemoryStream(firstOutput.ToArray()),
+            openWrite: (_ string, _ bool, token CancellationToken) -> {
+                Assert.False(token.CanBeCanceled)
+                writeCount++
+                return ValueTask.FromResult[Stream](if writeCount == 1 { firstOutput } else { secondOutput })
+            })
+        let first = Driver(fake, root, clock: clock, onWriteWaitInterrupted: () -> interrupted.SetResult())
+            .WriteAsync(Call("edit"), path, "first", _ -> Plan(0, 0, "first"),
+                caller.Token, recordEdit: _ -> { let _ = Interlocked.Increment(ref records) },
+                rewindPostimage: _ -> { let _ = Interlocked.Increment(ref postimages) })
+        try {
+            await writing.Task.WaitAsync(TestWatchdog.Timeout)
+            if cancelCaller {
+                caller.Cancel()
+                await interrupted.Task.WaitAsync(TestWatchdog.Timeout)
+            }
+            clock.Advance(TimeSpan.FromSeconds(29))
+            Assert.Equal(0, clock.Firings)
+            Assert.False(first.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(1))
+            Assert.Equal(1, clock.Firings)
+            let timeout = await first.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(ToolResultType.Timeout, timeout.ToolResult.ResultType)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S08_176), timeout.ToolResult.Error)
+            Assert.Null(timeout.CommittedFileEdits)
+            Assert.False(releaseWrite.Task.IsCompleted)
+
+            let second = Driver(fake, root, clock: clock, onLockContended: () -> contended.SetResult())
+                .WriteAsync(Call("edit"), path, "second", text -> Plan(text!!.Text.Length, 0, " second"),
+                    CancellationToken.None)
+            await contended.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal([]string{"realpath:$path", "read:$path", "write:$path:True", "realpath:$path"}, fake.Calls)
+            releaseWrite.SetResult()
+            Assert.Equal(ToolResultType.Success, (await second.WaitAsync(TestWatchdog.Timeout)).ToolResult.ResultType)
+            Assert.Equal("first second", Encoding.UTF8.GetString(secondOutput.ToArray()))
+            Assert.Equal(0, records)
+            Assert.Equal(0, postimages)
+        } finally { let _ = releaseWrite.TrySetResult() }
     }
 
     @Fact
@@ -485,7 +538,7 @@ public class FileEffectDriverTests {
     }
 
     private func Driver(target RecordingExecutionTarget, root string, gate IToolPermissionGate? = nil,
-                        clock TimeProvider? = nil,
+                        clock TimeProvider? = nil, onLockContended Action? = nil,
                         onWriteWaitInterrupted Action? = nil) FileEffectDriver {
         let registry = SeamRegistry()
         let hooks = ExecutionSessionHooks()
@@ -503,7 +556,7 @@ public class FileEffectDriverTests {
             router.Bind(ExecutionPlacement.Workspace, descriptor).Files(), root), () -> root)
         return FileEffectDriver(resolver, SessionToolInvoker(gate ?? FileGate((_ ToolPermissionRequest) ->
             ToolPermissionDecision.Approve())),
-            clock ?? ManualTimeProvider(), onWriteWaitInterrupted: onWriteWaitInterrupted)
+            clock ?? ManualTimeProvider(), onLockContended, onWriteWaitInterrupted)
     }
 
     private func Call(name string) EffectCall -> EffectCall("edit-id", EffectInput(name, "{}"))

@@ -26,12 +26,14 @@ preservation. The planning component cannot depend on runtime effects.
   execution target. Serialize mutation from original read through permission,
   write, edit fact and the rewind slot, keyed by provider domain and physical
   path. Overwrite in place to preserve the destination's mode, ACL, owner
-  and hard links; use an exclusive open when creating a new entry. The caller's
-  cancellation and injected 30-second deadline apply up to the write-open
-  boundary. After crossing it, wait under the lock for the open, write, flush
-  and close to settle. Record success or return the I/O error, never a timeout
-  for a write that may still complete. An I/O failure can leave partial
-  contents; the write is not transactional.
+  and hard links; use an exclusive open when creating a new entry. Caller
+  cancellation and the injected deadline can stop a write before the
+  write-open boundary. After crossing it, neither cancels the provider.
+  If the 30-second deadline ends the driver's wait, report a timeout with
+  unknown file state, without recording an edit or rewind postimage. A
+  continuation retains the path lock until the provider settles. An I/O
+  failure can leave partial contents; we accept that trade-off rather than
+  require atomic replacement, which §11.1 does not require.
 - Plan changes against lossy decoded UTF-16 offsets. Record each invalid
   UTF-8 span and splice normalized replacement bytes into the original rather
   than encoding the whole document. Retain the BOM. Diffs compare the actual
@@ -56,5 +58,6 @@ preservation. The planning component cannot depend on runtime effects.
 
 The driver is callable by later tool slices and does not register model-facing
 tools. Sandbox, exclusions, protected paths, verifier and rewind storage
-retain their own follow-up slices. An in-place write preserves hard links,
-but the path-keyed mutex does not serialize distinct hard-link names.
+retain their own follow-up slices. An in-place write preserves hard links.
+Hard-link identity locking is out of scope: §§8.1 and 11.1 key the mutex by
+normalized path, with symlink resolution but no inode-identity lookup.

@@ -924,6 +924,8 @@ public class CompatTests {
     @InlineData("append", false)
     @InlineData("prepend", true)
     @InlineData("duplicate", true)
+    @InlineData("history", false)
+    @InlineData("negated history", true)
     public func ComposedEventRecordsCanAppendOnlyDisjointTags(edit string, blocks bool) {
         using let pair = CompatFixturePair()
         let first = "{\"$$ref\":\"#/definitions/First\"}"
@@ -936,6 +938,13 @@ public class CompatTests {
         let next = if edit == "duplicate" { branch } else { branch.Replace("\"first\"", "\"second\"") }
         let after = before.Replace("[$first]", "[$arms]").Replace("\"First\":", "\"Second\":$next,\"First\":")
         pair.Change("session-events.schema.json", before, after)
+        if edit is ("history" or "negated history") {
+            let history = "{\"type\":\"array\",\"items\":{\"$$ref\":\"session-events.schema.json#/definitions/SessionEvent\"}}"
+            let events = if edit == "history" { history } else { "{\"not\":$history}" }
+            let api = "{\"methods\":{\"session.getMessages\":{\"rpcMethod\":\"session.getMessages\",\"stability\":\"stable\"," +
+                "\"result\":{\"type\":\"object\",\"properties\":{\"events\":$events}}}}}"
+            pair.Change("api.schema.json", api, api)
+        }
         let report = pair.Check()
         Assert.Empty(report.Errors)
         Assert.Equal(blocks, report.HasBlocking)

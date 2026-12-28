@@ -39,8 +39,8 @@ optional `tool.execution_complete.result.toolReferences` list alongside
 `content`. The event reader accepts this optional field as raw JSON so a
 malformed field cannot discard the completion. Replay ignores non-array
 values and entries that fail the runtime's tool-name rules; usable names
-retain their original order. The
-durable `result.content` remains a string and supplies the fallback when no
+retain their original order. The durable `result.content` remains a string
+and supplies the fallback when no
 usable references remain.
 The durable representation remains open in
 [issue #628](https://github.com/intergalactive/galaxy/issues/628).

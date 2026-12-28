@@ -145,10 +145,14 @@ public class ToolPlanningTests {
     private func AllowedSequencing(target CallTarget) bool {
         let method = target.MethodName
         return switch target.DeclaringType {
-            case "System.Threading.CancellationToken": method == "ThrowIfCancellationRequested"
+            case "System.Action": method == ".ctor"
+            case "System.Threading.CancellationToken":
+                method is "ThrowIfCancellationRequested" or "Register" or "get_IsCancellationRequested" or "get_None"
+            case "System.Threading.CancellationTokenRegistration": method == "Dispose"
             case "System.Threading.CancellationTokenSource": method is ("CreateLinkedTokenSource" or "get_Token" or
                 "get_IsCancellationRequested" or "Cancel" or "Dispose") ||
-                (method == ".ctor" && target.Signature.Contains("System.TimeProvider", StringComparison.Ordinal))
+                (method == ".ctor" && (target.Signature.StartsWith("()", StringComparison.Ordinal) ||
+                    target.Signature.Contains("System.TimeProvider", StringComparison.Ordinal)))
             case "System.Threading.Monitor": method is "Enter" or "Exit"
             case "System.OperatingSystem": method is "IsWindows" or "IsMacOS"
             case "System.TimeSpan": method == "FromMilliseconds"
@@ -159,7 +163,7 @@ public class ToolPlanningTests {
             case "System.Threading.Channels.Channel": method == "CreateUnbounded"
             case "System.Threading.Channels.Channel`2": method is "get_Reader" or "get_Writer"
             case "System.Threading.Channels.ChannelReader`1": method == "ReadAsync"
-            case "System.Threading.Channels.ChannelWriter`1": method == "TryWrite"
+            case "System.Threading.Channels.ChannelWriter`1": method is "TryWrite" or "TryComplete"
             case "System.Runtime.CompilerServices.ConfiguredTaskAwaitable" or "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1"
               or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1": method == "GetAwaiter"
             case "System.Runtime.CompilerServices.ConfiguredTaskAwaitable+ConfiguredTaskAwaiter"

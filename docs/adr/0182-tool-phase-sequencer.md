@@ -10,18 +10,22 @@ The phase consumes precomputed envelopes in insertion order, resets the
 per-response throttle for root batches, and prepares the entire executable
 batch before first-polling calls in model order. The offered inventory is
 resolved once, using the existing dispatch precedence. `rg` and `grep` only
-alias to a built-in search route. Claude argument repair requires an enabled
-`TOOL_CALL_REPAIR` flag and reads the advertised schema. Dispatch uses the
+alias to a built-in search route. The phase boundary reads `TOOL_CALL_REPAIR`
+from the resolved flag snapshot; it defaults off. Repair applies only to
+Claude and uses the advertised schema. Dispatch uses the
 prepared name and arguments; the result envelope and assistant history retain
-the original call. Alias and repair notes are appended in that order.
+the original call. Alias and repair notes are appended in that order only
+when dispatch occurred.
 
 Calls publish to a completion queue; the consumer processes one result at a
 time. History order is independent and uses occurrence positions, not tool-call
 IDs. The caller supplies the assistant's occurrence order if it interleaves
 precomputed and executable calls. Post-processing can return a message for an
 occurrence; finalization appends queued messages after tool messages and
-returns refreshes. Cancellation or a consumer exception skips finalization and
-cancels and joins the outstanding dispatches. Event emission, conversation
+returns refreshes. Abort seals the completion queue before canceling workers,
+then drains published results in order before propagating cancellation.
+Abort and consumer failure both skip finalization and join outstanding
+dispatches. Event emission, conversation
 repair and refresh producers are owned by subsequent slices.
 
 File drivers supply the complete canonical write set, using the same path
@@ -38,8 +42,9 @@ has returned (for example, detached processes).
 For runtime operations without their own timeout, the injected clock drives a
 30,000 ms deadline from dispatch. A backend must honor cancellation so the
 phase can join it rather than leave orphaned effects. External requests have
-no generic deadline; the file, shell and search drivers own their
-operation-specific deadlines. This phase does not change external request
+no generic deadline. Operations with explicit budgets, including `read_agent`
+and its caller-selected wait, keep those budgets instead of the generic one.
+This phase does not change external request
 ownership or pending request IDs, and does not interpret glob patterns.
 
 ## Open specification questions

@@ -2,6 +2,8 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import FeatureFlagResolver = Galaxy.Runtime.Core.FeatureFlagResolver
+import ProviderGates = Galaxy.Runtime.Core.ProviderGates
 import Galaxy.Runtime.Tools
 import System
 import System.Collections.Concurrent
@@ -63,9 +65,11 @@ public class ToolPhaseTests {
         let view = ToolMetadata.FromBuiltin(BuiltinToolDescriptor("view", "", false, false,
             InputSchema: Json("{\"type\":\"object\",\"properties\":{\"view_range\":{\"type\":\"array\"}}}")))
         let call = Call("view-id", "view", "{\"path\":\"file\",\"view_range\":\"[2,3]]\"}")
-        let original = ToolPhaseBatch([]ToolExecutionEnvelope{}, []ToolCall{call},
-            ToolDispatchInventory([]ToolMetadataEntry{view}, nil, nil), IsClaude: claude)
-        let batch = if enabled { original with { ToolCallRepairEnabled = true } } else { original }
+        let overrides = if enabled { Dictionary[string, bool]{["TOOL_CALL_REPAIR"] = true} } else { nil }
+        let flags = FeatureFlagResolver.ResolveSession(ProviderGates(false, false), false, nil, nil, overrides)
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{}, []ToolCall{call},
+            ToolDispatchInventory([]ToolMetadataEntry{view}, nil, nil), IsClaude: claude,
+            ResolvedSessionFlags: flags.Snapshot().Values)
         let backend = PhaseFixture()
         let pending = Run(batch, backend)
         if repairs {
@@ -85,8 +89,35 @@ public class ToolPhaseTests {
                 InterfaceStrings.Format(StringKeys.S08_007, 1, []StringSlot{
                     StringSlot("arg", "view_range"), StringSlot("how", InterfaceStrings.Format(StringKeys.S08_007, 5))
                 }) + InterfaceStrings.Format(StringKeys.S08_007, 7)
-            Assert.Equal("view-id\n\n" + note, result.ToolResult.TextResultForLlm)
+            let text = result.ToolResult.TextResultForLlm
+            Assert.Equal("view-id\n\n" + note, text)
+            Assert.Equal("view-id\n\nNote: this tool call was repaired before it ran." +
+                " Argument 'view_range' was sent as a string and was parsed as a JSON array after dropping unmatched closing brackets." +
+                " Use the exact tool names and argument types from the tool schemas.", text)
         }
+    }
+
+    @Fact
+    public async func AliasAndRepairNotesAreAbsentWhenValidationOrPermissionStopsDispatch() Task {
+        let backend = PhaseFixture()
+        let view = ToolMetadata.FromBuiltin(BuiltinToolDescriptor("view", "", false, false,
+            InputSchema: Json("{\"properties\":{\"view_range\":{\"type\":\"array\"}}}")))
+        let grep = ToolMetadata.FromBuiltin(BuiltinToolDescriptor("grep", "", false, false))
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
+            []ToolCall{Call("invalid", "rg"), Call("denied", "view", "{\"path\":\"file\",\"view_range\":\"[2,3]]\"}")},
+            ToolDispatchInventory([]ToolMetadataEntry{view, grep}, nil, nil), IsClaude: true,
+            ResolvedSessionFlags: Dictionary[string, bool]{["TOOL_CALL_REPAIR"] = true})
+        let phase = ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(batch,
+            SessionToolInvoker(FixedFixtureGate(ToolPermissionDecision.Deny("denied by fixture"))),
+            backend, CancellationToken.None)
+        let result = await phase.WaitAsync(TestLiveness.Watchdog)
+        Assert.False(backend.HasStarted())
+        let invalid = result.Executions[0].ToolResult
+        Assert.Equal(ToolResultType.Failure, invalid.ResultType)
+        Assert.StartsWith("Invalid input: ", invalid.TextResultForLlm)
+        Assert.DoesNotContain("\n\n", invalid.TextResultForLlm)
+        Assert.Equal(ToolResultType.Denied, result.Executions[1].ToolResult.ResultType)
+        Assert.Equal("denied by fixture", result.Executions[1].ToolResult.TextResultForLlm)
     }
 
     @Fact
@@ -139,6 +170,75 @@ public class ToolPhaseTests {
     }
 
     @Fact
+    public async func AbortDrainsAlreadyPublishedWritesInCompletionOrder() Task {
+        using let stop = CancellationTokenSource()
+        let backend = PhaseFixture(inlineCompletions: true)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let callbacks = PhaseCallbacks(pause: (id string, token CancellationToken) -> if id == "anchor" {
+            release.Task.WaitAsync(token)
+        } else { Task.CompletedTask })
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
+            []ToolCall{Create("anchor", "a"), Create("first", "b"), Create("second", "c"), Create("late", "d")},
+            Offered([]string{"create"}))
+        let pending = ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(batch,
+            SessionToolInvoker(AllowAllFixtureGate()), backend, stop.Token, callbacks)
+        for id in []string{"anchor", "first", "second", "late"} {
+            Assert.Equal(id, (await backend.NextAsync()).Call.Id)
+        }
+        backend.Finish("anchor")
+        Assert.Equal("anchor", await callbacks.NextAsync())
+        // Complete on the default scheduler so worker continuations publish inline, outside xUnit's context.
+        await Task.Run(() -> {
+            backend.Finish("second")
+            backend.Finish("first")
+        }).WaitAsync(TestLiveness.Watchdog)
+        stop.Cancel()
+        Assert.True(backend.OperationToken("late").IsCancellationRequested)
+        backend.Finish("late")
+        release.SetResult()
+        Assert.Equal("second", await callbacks.NextAsync())
+        Assert.Equal("first", await callbacks.NextAsync())
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.False(callbacks.HasConsumed())
+        Assert.False(callbacks.Finalized)
+    }
+
+    @Theory
+    @InlineData("list_bash")
+    @InlineData("list_powershell")
+    public async func ShellListIgnoresExtraNonStringIdAndDoesNotCancelSibling(name string) Task {
+        let backend = PhaseFixture()
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
+            []ToolCall{Call("list", name, "{\"shellId\":42}"), Call("sibling", "echo")}, Offered([]string{name, "echo"}))
+        let pending = Run(batch, backend)
+        Assert.Equal("list", (await backend.NextAsync()).Call.Id)
+        Assert.Equal("sibling", (await backend.NextAsync()).Call.Id)
+        backend.Finish("list")
+        backend.Finish("sibling")
+        let outcome = await pending.WaitAsync(TestLiveness.Watchdog)
+        Assert.All(outcome.Executions, execution -> Assert.Equal(ToolResultType.Success, execution.ToolResult.ResultType))
+    }
+
+    @Fact
+    public async func ReadAgentOwnsItsCallerSelectedSixtySecondDeadline() Task {
+        let clock = ManualTimeProvider()
+        let backend = PhaseFixture(readAgentClock: clock)
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
+            []ToolCall{Call("read", "read_agent", "{\"agent_id\":\"other\",\"wait\":true,\"timeout\":60}")},
+            Offered([]string{"read_agent"}))
+        let pending = Run(batch, backend, clock: clock)
+        let request = await backend.NextAsync()
+        Assert.True(request.Arguments.Value.GetProperty("wait").GetBoolean())
+        clock.Advance(TimeSpan.FromSeconds(30))
+        Assert.False(backend.OperationToken("read").IsCancellationRequested)
+        Assert.False(pending.IsCompleted)
+        clock.Advance(TimeSpan.FromSeconds(30))
+        let outcome = await pending.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(ToolResultType.Success, outcome.Executions[0].ToolResult.ResultType)
+        Assert.Equal(60000L, outcome.Executions[0].DurationMs)
+    }
+
+    @Fact
     public async func BusyShellFailsBeforeDispatchAndGenericTimeoutUsesOnlyInjectedClock() Task {
         let clock = ManualTimeProvider()
         let backend = PhaseFixture()
@@ -187,7 +287,8 @@ public class ToolPhaseTests {
             .ToArray(), nil, nil)
 }
 
-internal class PhaseFixture : IToolDispatchBackend, IToolFixtureRoute, IToolMutationPaths {
+internal class PhaseFixture(inlineCompletions bool = false, readAgentClock TimeProvider? = nil)
+    : IToolDispatchBackend, IToolFixtureRoute, IToolMutationPaths {
     private data class Pending(Completion TaskCompletionSource[ToolBackendResult], Token CancellationToken)
     private let started Channel[ToolDispatchRequest] = Channel.CreateUnbounded[ToolDispatchRequest]()
     private let operations ConcurrentDictionary[string, Pending] = ConcurrentDictionary[string, Pending]()
@@ -207,10 +308,20 @@ internal class PhaseFixture : IToolDispatchBackend, IToolFixtureRoute, IToolMuta
         CustomToolPermissionRequest(request.Call.Input.Name!!, "", Args: request.Arguments, ToolCallId: request.Call.Id)
 
     public func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult] {
-        let completion = TaskCompletionSource[ToolBackendResult](TaskCreationOptions.RunContinuationsAsynchronously)
+        let completion = TaskCompletionSource[ToolBackendResult](if inlineCompletions { TaskCreationOptions.None }
+            else { TaskCreationOptions.RunContinuationsAsynchronously })
         Assert.True(operations.TryAdd(request.Call.Id, Pending(completion, token)))
+        let result = if let clock = readAgentClock { WaitForAgentAsync(request, clock, token) }
+            else if inlineCompletions { completion.Task } else { completion.Task.WaitAsync(token) }
         Assert.True(started.Writer.TryWrite(request))
-        return completion.Task.WaitAsync(token)
+        return result
+    }
+
+    private async func WaitForAgentAsync(request ToolDispatchRequest, clock TimeProvider, token CancellationToken)
+        Task[ToolBackendResult] {
+        let wait = TimeSpan.FromSeconds(request.Arguments.Value.GetProperty("timeout").GetDouble())
+        await Task.Delay(wait, clock, token).ConfigureAwait(false)
+        return ToolBackendResult(int64(wait.TotalMilliseconds), ToolResult(request.Call.Id, ToolResultType.Success))
     }
 
     internal func NextAsync() Task[ToolDispatchRequest] -> started.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
@@ -222,7 +333,7 @@ internal class PhaseFixture : IToolDispatchBackend, IToolFixtureRoute, IToolMuta
     }
 }
 
-internal class PhaseCallbacks(onReset Action? = nil) : IToolPhaseCallbacks {
+internal class PhaseCallbacks(onReset Action? = nil, pause Func[string, CancellationToken, Task]? = nil) : IToolPhaseCallbacks {
     private let consumed Channel[string] = Channel.CreateUnbounded[string]()
     internal var Resets int32 = 0
     internal var Finalized bool = false
@@ -232,10 +343,11 @@ internal class PhaseCallbacks(onReset Action? = nil) : IToolPhaseCallbacks {
         onReset?.Invoke()
     }
 
-    public func ConsumeAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[JsonElement?] {
+    public async func ConsumeAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[JsonElement?] {
         let id = execution.OriginalCall.Id
         Assert.True(consumed.Writer.TryWrite(id))
-        return Task.FromResult[JsonElement?](JsonSerializer.SerializeToElement(id))
+        if let wait = pause { await wait(id, token).ConfigureAwait(false) }
+        return JsonSerializer.SerializeToElement(id)
     }
 
     public func FinalizeAsync(token CancellationToken) Task[ToolPhaseFinalization] {
@@ -244,4 +356,5 @@ internal class PhaseCallbacks(onReset Action? = nil) : IToolPhaseCallbacks {
     }
 
     internal func NextAsync() Task[string] -> consumed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
+    internal func HasConsumed() bool -> consumed.Reader.TryPeek(out let _)
 }

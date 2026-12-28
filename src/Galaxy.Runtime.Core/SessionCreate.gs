@@ -22,7 +22,8 @@ internal data class SessionCreateFeatures(Ambient JsonElement, Callbacks Immutab
 
 internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
-    readToolInputs Func[SessionToolInputs], permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
+    readToolInputs Func[SessionToolInputs], external ExternalToolDefinitions,
+    permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
     dispatch RequestDispatch?) {
     internal let Id string = internalId
     internal let Options JsonElement = options
@@ -68,12 +69,26 @@ internal sealed class SessionCreatePlan(
         let providers = route.Model.Providers
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
                     else { model }
-        let toolInputs = readToolInputs()
-        let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()), Tools, route.AgentTree.Depth == 0)
-        let registrations = if toolInputs.ExternalDefinitions.ValueKind == JsonValueKind.Undefined { nil } else {
-            ImmutableSortedDictionary[uint32, JsonElement].Empty.Add(owner?.ConnectionId ?? 0U, toolInputs.ExternalDefinitions)
+        let baseInputs = readToolInputs()
+        let facts = baseInputs.ResolveFacts(route, bound, OperatingSystem.IsWindows())
+        let root = route.AgentTree.Depth == 0
+        if !external.Tools.IsEmpty {
+            let (offered, _) = baseInputs.Build(facts, Tools, root, diagnostics: false)
+            ExternalToolDefinitions.ValidateClashes(external.Tools, offered.Tools)
         }
-        route.Tools.Configuration = SessionToolConfiguration(Tools, toolInputs, surface, builtins, registrations)
+        lock session.Engine.SessionGate {
+            let basis = SessionToolConfiguration(Tools, baseInputs)
+            let registrations = if owner != nil && owner.CanSetExternalToolsLocked(session) {
+                route.Tools.PlanExternalLocked(basis, owner, external.Tools)
+            } else { ImmutableArray[ExternalToolRegistration].Empty }
+            let combined = basis.WithRegistrations(registrations)
+            let (surface, builtins) = combined.Inputs!!.Build(facts, Tools, root)
+            route.Tools.Configuration = combined with {
+                Surface = surface with { Diagnostics = surface.Diagnostics.AddRange(external.Warnings) },
+                Builtins = builtins
+            }
+            owner?.TrackDirectExternalToolsLocked(session, !registrations.IsEmpty)
+        }
         let selected = route.Model.SelectedModel
         let providerId = session.ModelSelection.Identity?.Provider?.Id
         route.Model.InitialSelection = EventModelSelection(selected, providerId, nil, nil, nil, nil,
@@ -206,7 +221,7 @@ internal shared class SessionCreate {
         let id = SessionId.ForCreate(options)
         ValidateAgents(options, "excludedBuiltinAgents")
         ValidateAgents(options, "includedBuiltinAgents")
-        let external = ExternalTools(options)
+        let external = ExternalToolDefinitions.Read(options)
         let inherited = creator?.Route?.Tools.Policy
         let available = Names(options, "availableTools", required: inherited == nil)
         let excluded = Names(options, "excludedTools")
@@ -215,8 +230,8 @@ internal shared class SessionCreate {
         }
         ValidateOptions(options)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
-        let readInputs = PlanToolInputs(engine, id, options, policy, external)
-        let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, permission,
+        let readInputs = PlanToolInputs(engine, id, options, policy, external.Wire)
+        let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, external, permission,
             engine.RuntimeInstanceId, emitStart, dispatch)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
@@ -271,21 +286,18 @@ internal shared class SessionCreate {
             live.Agent
         } else { ReadToolSelection(options) }
         let seam = engine.Process.FeatureHooks.ToolHandlers.Lookup()
-        let externalDefinitions = if external.ValueKind == JsonValueKind.Undefined {
-            live?.ExternalDefinitions ?? external
-        } else { external }
         var discoverMcp Func[JsonElement, ImmutableArray[SessionTool]]? = nil
         if !seam.IsCompiledOut {
             let provider = seam.Provider
             let entries = policy.AllowLists.SelectMany(list -> list).Distinct(StringComparer.Ordinal).ToArray()
-            provider.ValidateSessionTools(entries, policy.Excluded, externalDefinitions)
+            provider.ValidateSessionTools(entries, policy.Excluded, external)
             discoverMcp = definitions -> SessionToolComposition.Mcp(provider.BuildSessionToolSurface(
                 id, []string{"mcp:*"}, Array.Empty[string](), definitions))
         }
         return () -> {
-            return SessionToolInputs(requested, SessionToolComposition.External(externalDefinitions), agent,
-                discoverMcp?.Invoke(externalDefinitions) ?? ImmutableArray[SessionTool].Empty,
-                live?.BuiltinInstructions, externalDefinitions: externalDefinitions, discoverMcp: discoverMcp)
+            return SessionToolInputs(requested, ImmutableArray[SessionTool].Empty, agent,
+                discoverMcp?.Invoke(external) ?? ImmutableArray[SessionTool].Empty,
+                live?.BuiltinInstructions, externalDefinitions: external, discoverMcp: discoverMcp)
         }
     }
 
@@ -391,20 +403,6 @@ internal shared class SessionCreate {
         for name in agents {
             if !builtInAgents.Contains(name) { throw Invalid("Unknown built-in agent '$name' in $field.") }
         }
-    }
-
-    internal func ExternalTools(options JsonElement) JsonElement {
-        if !options.TryGetProperty("tools", out let external) { return default(JsonElement) }
-        if external.ValueKind != JsonValueKind.Array { throw Invalid("tools must be an array.") }
-        for tool in external.EnumerateArray() {
-            if tool.ValueKind != JsonValueKind.Object { throw Invalid("tools entries must be objects.") }
-            let name = Text(tool, "name")
-            if name == nil || name.Length > 64 || !SessionId.IsValid(name) {
-                throw Invalid("External tool name contains invalid characters or exceeds 64 characters.")
-            }
-            if name is "tool_search_tool" or "run_program" { throw Invalid("External tool name '$name' is reserved.") }
-        }
-        return external
     }
 
     internal func Names(options JsonElement, field string, required bool = false) ImmutableArray[string] {

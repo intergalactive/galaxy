@@ -34,7 +34,26 @@ internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation Cont
                                        Response ModelCompletionResult? = nil)
 
 internal data class ModelCompletionResult(Completion CanonicalCompletion, AssistantEvents IReadOnlyList[EventEmission],
-                                          RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage])
+                                          RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage]) {
+    internal func CallOccurrences() Dictionary[ToolCall, string] {
+        let calls = List[ToolCall]()
+        for choice in Completion.Choices {
+            if let tools = choice.Message.ToolCalls { calls.AddRange(tools) }
+        }
+        let occurrences = Dictionary[ToolCall, string](ReferenceEqualityComparer.Instance)
+        var offset = 0
+        for assistant in AssistantEvents {
+            let id = EventEmissionFields.Text(assistant.Data, "messageId")
+            let requests = ProjectionField.Items(assistant.Data, "toolRequests")
+            for index in 0 ... requests.Count {
+                if offset >= calls.Count { return occurrences }
+                if id != nil { occurrences[calls[offset]] = ToolCompletionMatching.Occurrence(id, index) }
+                offset++
+            }
+        }
+        return occurrences
+    }
+}
 
 internal interface IModelClient {
     func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],

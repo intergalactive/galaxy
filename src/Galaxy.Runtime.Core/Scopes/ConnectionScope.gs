@@ -156,6 +156,7 @@ internal enum HostEventWriterHandoff { NotRecipient, Queued, BeforeWriter, Expir
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
+    internal let ExternalToolOwnerId string = Guid.NewGuid().ToString("N")
     internal prop IsDirect bool -> ConnectionId == 0U
     internal prop Authenticated bool {
         get { lock Engine.SessionGate { return authenticated } }
@@ -203,6 +204,7 @@ internal class ConnectionScope : IDisposable {
     private var transportClock TimeProvider?
     private var teardownReport Action[TeardownDiagnostic]?
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
+    private let directToolSessions List[WeakReference[SessionScope]] = List[WeakReference[SessionScope]]()
     private let releasingSessions HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let closingOwners Dictionary[SessionScope, OrphanRetirementClaim?] = Dictionary[SessionScope, OrphanRetirementClaim?]()
     private let pendingHostEvents Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
@@ -644,8 +646,11 @@ internal class ConnectionScope : IDisposable {
             if route.Handler == nil { return NativeEngine(route.Metadata!!) }
             bound = route
         }
-        return NativeResult(SessionDispatch.InvokeAsync[JsonElement](session, method, args, token,
-            () -> InvokeLeasedAsync(bound.Metadata?.Access.OwnerOnly == true, method, session, args, token)))
+        let invoke Func[Task[JsonElement]] = () -> SessionDispatch.InvokeAsync[JsonElement](session, method, args, token,
+            () -> InvokeLeasedAsync(bound.Metadata?.Access.OwnerOnly == true, method, session, args, token))
+        return NativeResult(if method == ExternalToolRpc.SetMethod {
+            Engine.Requests.ReserveToolSet(session.PublicId).InvokeAsync[JsonElement](invoke)
+        } else { invoke() })
     }
 
     private async func InvokeLeasedAsync(ownerOnly bool, method string, session SessionScope, args JsonElement,
@@ -718,6 +723,17 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
+
+    internal func CanSetExternalToolsLocked(session SessionScope) bool ->
+        IsExternalToolOwnerLiveLocked && CanRouteHostCapabilityLocked && PassesTokenGateLocked && (IsDirect || attachments.ContainsKey(session))
+
+    internal prop IsExternalToolOwnerLiveLocked bool -> !closed && closeReason == nil
+
+    internal func TrackDirectExternalToolsLocked(session SessionScope, registered bool) {
+        if !IsDirect { return }
+        let _ = directToolSessions.RemoveAll(item -> !item.TryGetTarget(out let target) || target == session)
+        if registered { directToolSessions.Add(WeakReference[SessionScope](session)) }
+    }
 
     internal func AddCreatedAttachmentLocked(session SessionScope, options JsonElement?, dispatch RequestDispatch?,
                                              constructing bool = false, callbackFlags ImmutableHashSet[string]? = nil) {
@@ -1135,6 +1151,10 @@ internal class ConnectionScope : IDisposable {
         let candidates = List[KeyValuePair[SessionScope, OrphanRetirementClaim]]()
         lock Engine.SessionGate {
             SignalLifetimeLocked()
+            for tracked in directToolSessions {
+                if tracked.TryGetTarget(out let session) { RemoveExternalLocked(session) }
+            }
+            directToolSessions.Clear()
             let former = List[SessionAttachment](attachments.Values)
             attachments.Clear()
             pendingHostEvents.Clear()
@@ -1187,7 +1207,7 @@ internal class ConnectionScope : IDisposable {
 
     private func RemoveExternalLocked(session SessionScope) {
         try {
-            SessionResume.RemoveExternalLocked(session, ConnectionId)
+            if let route = session.Route { route.Tools.RemoveExternalLocked(route, this) }
         } catch (error Exception) {
             Engine.HostEvents.ReportDeliveryFailure(error)
         }

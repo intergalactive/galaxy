@@ -54,7 +54,12 @@ public sealed class NativeHandlerRegistry {
     }
 
     internal func RegisterSessionWithScope(method string, body Func[SessionScope, JsonElement, CancellationToken, Task[JsonElement]]) {
-        Add(method, NativeHandler(NativeHandlerKind.Session, (_, session, args, token) -> body.Invoke(session!!, args, token)))
+        RegisterSessionWithConnection(method, (_, session, args, token) -> body.Invoke(session, args, token))
+    }
+
+    internal func RegisterSessionWithConnection(method string,
+        body Func[ConnectionScope, SessionScope, JsonElement, CancellationToken, Task[JsonElement]]) {
+        Add(method, NativeHandler(NativeHandlerKind.Session, (connection, session, args, token) -> body.Invoke(connection, session!!, args, token)))
     }
 
     public func RegisterSessionWithContext(method string,

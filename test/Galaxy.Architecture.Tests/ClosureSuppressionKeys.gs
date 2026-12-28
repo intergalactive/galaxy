@@ -412,7 +412,7 @@ internal class ClosureSuppressionKeys {
         return normalized
     }
 
-    private func ResolveToken(handle EntityHandle) string? {
+    internal func ResolveToken(handle EntityHandle) string? {
         switch handle.Kind {
             case HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification: {
                 return signatures.TypeName(handle)

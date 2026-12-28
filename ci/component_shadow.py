@@ -29,7 +29,6 @@ GRAPH_FIX = "MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate"
 POLICY = ("ci/component-map.json", RID_MAP_PATH, PROJECT_GRAPH, RID_DEFINITION,
           "ci/classify_changes.py", "ci/component_shadow.py")
 SHA = re.compile(r"[0-9a-f]{40}")
-FORMS = ["aot", "r2r"]
 PR_PUBLISH_RIDS = ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")
 EXTRA_PLATFORM = (
     r"(^|[^[:alnum:]_])(windows|linux|macos|osx|win32|darwin|freebsd|android|"
@@ -403,7 +402,7 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
 
     return {
         "reason": reason, "rids": list(rids), "wire": wire,
-        "publish": {rid: FORMS for rid in rids if rid in PR_PUBLISH_RIDS} if publish else {},
+        "publish": planned_publish(rids, event) if publish else {},
         "suites": sorted(Path(suite).parent.name for suite in tests),
         "catalog_suites": sorted(Path(suite).parent.name for suite in suites),
         "components": {project: (
@@ -423,9 +422,15 @@ def expected_reports(rids, wire):
                   + (["junit-conformance-wire"] if wire else []))
 
 
+def planned_publish(rids, event):
+    if event == "pull_request":
+        return {rid: ["aot"] for rid in rids if rid in PR_PUBLISH_RIDS}
+    return {rid: ["aot", "r2r"] for rid in rids}
+
+
 def full(reason, projects=(), suites=(), *, event="pull_request"):
     return {"reason": reason, "rids": list(RIDS), "wire": True, "compile": "full",
-            "publish": {rid: FORMS for rid in (PR_PUBLISH_RIDS if event == "pull_request" else RIDS)},
+            "publish": planned_publish(RIDS, event),
             "reports": expected_reports(RIDS, True),
             "suites": sorted(Path(suite).parent.name for suite in suites),
             "catalog_suites": sorted(Path(suite).parent.name for suite in suites),
@@ -436,7 +441,7 @@ def existing_coverage(paths, labels, detect_platform):
     rids = select_rids(paths, labels, detect_platform)
     _, publish, wire = classify(paths)
     return {"rids": list(rids), "wire": wire,
-            "publish": {rid: FORMS for rid in rids if publish and rid in PR_PUBLISH_RIDS}}
+            "publish": planned_publish(rids, "pull_request") if publish else {}}
 
 
 def prompt_omissions(existing, selected):

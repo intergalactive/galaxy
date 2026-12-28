@@ -319,7 +319,7 @@ class RidJobGateTests(unittest.TestCase):
         def job(rid, status="success", prefix=""):
             return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status,
                     "run_attempt": 3, "steps": [
-                        {"name": "CI cohort (full-requested, 45 min, aot=true, r2r=true) and advisory cutoffs"},
+                        {"name": "CI cohort (full-requested, 45 min, aot=false, r2r=false) and advisory cutoffs"},
                         {"name": "Clean-build tier (full)", "conclusion": "success"},
                     ]}
 
@@ -340,24 +340,34 @@ class RidJobGateTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(list(RIDS), json.loads(output.split("=", 1)[1]))
 
-    def test_gate_marks_macos_deferral_and_rejects_reuse_after_rollback(self):
-        jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
-                 "run_attempt": 3, "steps": [
-                     {"name": "CI cohort (pr-verified-reduced, 45 min, aot=true, r2r=false) and advisory cutoffs"},
-                     {"name": "Clean-build tier (full)", "conclusion": "success"},
-                 ]}
-                for rid in (*DEFAULT_PR_RIDS, "osx-arm64")]
-        env = dict(SELECTED_RIDS=json.dumps([*DEFAULT_PR_RIDS, "osx-arm64"]), JOB_FIXTURE=json.dumps(jobs),
-                   GITHUB_EVENT_NAME="pull_request", PLAN_REASON="pr-verified-reduced")
-        result, output = self.step("Require each expected RID job to succeed", **env,
-                                   ALLOW_MACOS_R2R_DEFERRAL="true")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("macos_r2r_deferred=true", output)
-        result, output = self.step("Require each expected RID job to succeed", **env,
-                                   ALLOW_MACOS_R2R_DEFERRAL="false")
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("Start a fresh full PR run", result.stdout)
-        self.assertEqual("", output)
+    def test_gate_requires_macos_publish_forms_for_the_event(self):
+        rids = (*DEFAULT_PR_RIDS, "osx-arm64")
+        for event, plan, aot, r2r, accepted in (
+            ("pull_request", "pr-verified-reduced", "true", "false", True),
+            ("pull_request", "pr-verified-full", "true", "false", True),
+            ("pull_request", "pr-fallback", "true", "true", False),
+            ("pull_request", "pr-verified-full", "false", "false", False),
+            ("push", "push", "true", "true", True),
+            ("schedule", "full-requested", "true", "false", False),
+            ("workflow_dispatch", "workflow_dispatch", "true", "true", True),
+            ("merge_group", "merge_group", "true", "true", True),
+        ):
+            with self.subTest(event=event, plan=plan, aot=aot, r2r=r2r):
+                jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                         "run_attempt": 3, "steps": [
+                             {"name": f"CI cohort ({plan}, 45 min, aot={aot}, r2r={r2r}) and advisory cutoffs"},
+                             {"name": "Clean-build tier (full)", "conclusion": "success"},
+                         ]} for rid in rids]
+                jobs.append({"name": "Spike compile", "run_attempt": 3, "steps": [
+                    {"name": "Verify hook-enabled Linux NativeAOT supervisor startup", "conclusion": "success"},
+                ]})
+                result, output = self.step("Require each expected RID job to succeed",
+                                           SELECTED_RIDS=json.dumps(rids), PRODUCT_RIDS=json.dumps(rids),
+                                           JOB_FIXTURE=json.dumps(jobs), GITHUB_EVENT_NAME=event, RUN_PUBLISH="true")
+                self.assertEqual(accepted, result.returncode == 0, result.stderr)
+                if not accepted:
+                    self.assertIn("osx-arm64: expected publish selection", result.stderr)
+                    self.assertEqual("", output)
 
 
 class SchemaWaiverTests(unittest.TestCase):

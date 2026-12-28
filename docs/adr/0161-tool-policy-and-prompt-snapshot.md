@@ -35,7 +35,10 @@ precedence. For MCP, test every clause against the same server identity and
 actual tool name. Discovery supplies unfiltered candidates; recompose the
 offered tools and prompt as their catalog or the exact policy changes.
 Live-ID create refreshes `activeTools` from the same catalog snapshot path
-without reconstructing the session. Equivalent allowlists share a clause
-in the predicate and prompt cache key; response entry order is independent.
+without reconstructing the session. An allowlist already implied by the
+live policy adds no clause or prompt cache key input. The flat report
+still considers supplied entries first. Containment can rule out an MCP
+tool by name across clauses but does not assume distinct server selectors
+cannot be aliases.
 Flat reports keep only whole entries provably covered by every clause, and
 do not govern discovery, child inheritance, or enforcement.

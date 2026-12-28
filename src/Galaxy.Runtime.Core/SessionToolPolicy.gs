@@ -46,18 +46,16 @@ internal data class ToolSelector(Source SessionToolSource?, Pattern string) {
         (!IsPath || source == SessionToolSource.Mcp) && (Pattern != "*" || Source != nil)
 
     internal func NarrowsToolName(source SessionToolSource) bool ->
-        if source == SessionToolSource.Mcp { IsPath } else { Pattern != "*" }
+        if source == SessionToolSource.Mcp { IsPath && !Pattern.EndsWith("/*", StringComparison.Ordinal) }
+        else { Pattern != "*" }
 
-    internal func MayOverlapAtSource(other ToolSelector, source SessionToolSource) bool {
-        if !CanMatchSource(source) || !other.CanMatchSource(source) { return false }
-        if Pattern == "*" || other.Pattern == "*" { return true }
+    internal func ToolNames(source SessionToolSource) IEnumerable[string] ->
+        if source == SessionToolSource.Mcp { Splits().Select(pair -> pair.Name) } else { []string{Pattern} }
+
+    internal func CanMatchToolName(name string, source SessionToolSource) bool ->
         if source == SessionToolSource.Mcp {
-            // Different server selectors may name aliases of the same server; only the actual tool name can rule out a split.
-            return !IsPath || !other.IsPath || Splits().Any(left -> other.Splits().Any(right ->
-                left.Name == "*" || right.Name == "*" || SameServer(left.Name, right.Name)))
-        }
-        return ToolSelector(source, Pattern).Covers(ToolSelector(source, other.Pattern))
-    }
+            !IsPath || Splits().Any(pair -> pair.Name == "*" || SameServer(pair.Name, name))
+        } else { ToolSelector(source, Pattern).Covers(ToolSelector(source, name)) }
 
     internal func CoveredByUnion(selectors []ToolSelector) bool ->
         Sources.All(source -> !CanMatchSource(source) || CoveredAtSource(selectors, source))
@@ -148,12 +146,13 @@ internal sealed class SessionToolPolicy {
         }
         let added = Parse(available)
         let current = AllowLists.Select(Parse).ToArray()
-        let unchanged = current.Any(clause -> IsCovered(added, clause) && IsCovered(clause, added))
+        let denied = Parse(exclusions)
+        let unchanged = ImpliesClause(current, denied, added)
         let lists = if unchanged { AllowLists } else {
             AllowLists.Add(ImmutableArray.CreateRange(available.Distinct(StringComparer.Ordinal)))
         }
-        let clauses = if unchanged { current } else { lists.Select(Parse).ToArray() }
-        let denied = exclusions.Select(ToolSelector.Parse).ToArray()
+        // The report must still consider the supplied entries, even when the predicate need not retain the clause.
+        let clauses = current.Append(added).ToArray()
         let kept = ImmutableArray.CreateRange(available.Concat(Available).Distinct(StringComparer.Ordinal).Where(entry -> {
             let candidate = ToolSelector.Parse(entry)
             return !candidate.CoveredByUnion(denied) && clauses.All(clause -> candidate.CoveredByUnion(clause))
@@ -168,19 +167,24 @@ internal sealed class SessionToolPolicy {
 
     private func Parse(entries ImmutableArray[string]) []ToolSelector -> entries.Select(ToolSelector.Parse).ToArray()
 
-    private func IsCovered(entries []ToolSelector, limits []ToolSelector) bool ->
-        entries.All(entry -> entry.CoveredByUnion(limits))
+    private func ImpliesClause(clauses [][]ToolSelector, denied []ToolSelector, limits []ToolSelector) bool {
+        let outside = denied.Concat(limits).ToArray()
+        return ToolSelector.Sources.All(source -> !MayOverlap(ToolSelector(source, "*"), source, clauses, outside))
+    }
 
     private func MayOverlap(candidate ToolSelector, source SessionToolSource, clauses [][]ToolSelector, denied []ToolSelector) bool {
         if !candidate.CanMatchSource(source) || candidate.CoveredAtSource(denied, source) { return false }
         let possible = clauses.Select(clause -> clause.Where(limit ->
-            candidate.MayOverlapAtSource(limit, source) && !limit.CoveredAtSource(denied, source)).ToArray()).ToArray()
+            limit.CanMatchSource(source) && !limit.CoveredAtSource(denied, source)).ToArray()).ToArray()
         if possible.Any(clause -> clause.Length == 0) { return false }
-        // Use a clause that constrains the tool name to detect conflicts even after repeated narrowing.
-        for anchors in possible {
-            if anchors.All(limit -> limit.NarrowsToolName(source)) {
-                return anchors.Any(anchor ->
-                    possible.All(clause -> clause.Any(limit -> anchor.MayOverlapAtSource(limit, source))))
+        // Any finite clause bounds the names to try. Keep the same actual name across all clauses;
+        // names alone cannot disprove an overlap between different MCP server aliases.
+        let testName Func[string, bool] = name -> candidate.CanMatchToolName(name, source) &&
+            possible.All(clause -> clause.Any(limit -> limit.CanMatchToolName(name, source)))
+        if candidate.NarrowsToolName(source) { return candidate.ToolNames(source).Any(testName) }
+        for clause in possible {
+            if clause.All(limit -> limit.NarrowsToolName(source)) {
+                return clause.SelectMany(limit -> limit.ToolNames(source)).Any(testName)
             }
         }
         return true
@@ -193,8 +197,7 @@ internal sealed class SessionToolPolicy {
         let clauses = AllowLists.Select(Parse).ToArray()
         let denied = Parse(Excluded)
         // A candidate outside a ceiling clause is a counterexample unless the full intersection rules it out.
-        return ceiling.AllowLists.All(list -> ToolSelector.Sources.All(source ->
-            !MayOverlap(ToolSelector(source, "*"), source, clauses, denied.Concat(Parse(list)).ToArray()))) &&
+        return ceiling.AllowLists.All(list -> ImpliesClause(clauses, denied, Parse(list))) &&
             Parse(ceiling.Excluded).All(entry -> ToolSelector.Sources.All(source -> !MayOverlap(entry, source, clauses, denied)))
     }
 

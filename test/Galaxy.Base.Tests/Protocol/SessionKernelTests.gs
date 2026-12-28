@@ -430,24 +430,44 @@ public class SessionKernelTests {
         Assert.Empty(offered(parent))
     }
 
-    @Fact
-    public async func ChildAdoptionProvesContainmentAcrossAllClauses() Task {
+    @Theory
+    @InlineData("[\"builtin:view\",\"builtin:grep\",\"builtin:glob\"]", "builtin:view", "builtin:grep", "builtin:glob")
+    @InlineData("[\"mcp:some/*\"]", "mcp:some/foo", "mcp:some/bar", "mcp:some/baz")
+    public async func ChildAdoptionProvesContainmentAcrossAllClauses(initial string, common string, first string, second string) Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let owner = engine.OpenConnection(authenticated: true)
         using let peer = engine.OpenConnection(authenticated: true)
         let token = CancellationToken.None
-        let _ = await CreateAsync(owner, "{\"sessionId\":\"policy-parent\",\"availableTools\":[\"builtin:view\",\"builtin:grep\",\"builtin:glob\"]}")
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"policy-parent\",\"availableTools\":$initial}")
         let parent = engine.FindSession("policy-parent")!!
-        let child = JsonElement.Parse("{\"sessionId\":\"policy-child\",\"availableTools\":[\"builtin:view\",\"builtin:grep\"]}")
+        let child = JsonElement.Parse("{\"sessionId\":\"policy-child\",\"availableTools\":[\"$common\",\"$first\"]}")
         let _ = await SessionCreate.CreateAsync(owner, child, token, creator: parent)
         let before = engine.FindSession("policy-child")!!
         let _ = await SessionResume.ResumeAsync(owner, JsonElement.Parse(
-            "{\"sessionId\":\"policy-child\",\"disableResume\":true,\"availableTools\":[\"builtin:view\",\"builtin:glob\"]}"), token)
+            "{\"sessionId\":\"policy-child\",\"disableResume\":true,\"availableTools\":[\"$common\",\"$second\"]}"), token)
         let _ = await SessionResume.ResumeAsync(owner, JsonElement.Parse(
-            "{\"sessionId\":\"policy-parent\",\"disableResume\":true,\"availableTools\":[\"builtin:view\"]}"), token)
+            "{\"sessionId\":\"policy-parent\",\"disableResume\":true,\"availableTools\":[\"$common\"]}"), token)
         let result = await SessionCreate.CreateAsync(peer, child, token, creator: parent)
-        Assert.Equal("[\"view\"]", result.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
+        Assert.Equal("[\"$common\"]", result.GetProperty("sessionConfiguration").GetProperty("availableTools").GetRawText())
         Assert.Same(before, engine.FindSession("policy-child"))
+    }
+
+    @Fact
+    public async func RedundantWiderResumesDoNotChangeThePredicateOrPromptCacheKey() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"stable-policy\",\"availableTools\":[\"builtin:view\"]}")
+        let route = engine.FindSession("stable-policy")!!.Route!!
+        let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
+        let cache = PreparedPromptCache()
+        let baseline = cache.Prepare(route.PromptInputs.Capture(work))
+
+        for i in 0 ... 1000 {
+            route.Tools.Policy = route.Tools.Policy.Narrow(ImmutableArray.Create("builtin:view", "custom:added-$i"),
+                ImmutableArray[string].Empty)
+        }
+        Assert.Equal("builtin:view", Assert.Single(Assert.Single(route.Tools.Policy.AllowLists)))
+        Assert.Same(baseline, cache.Prepare(route.PromptInputs.Capture(work)))
     }
 
     private class DiscoverableMcpTools : IToolHandlers {

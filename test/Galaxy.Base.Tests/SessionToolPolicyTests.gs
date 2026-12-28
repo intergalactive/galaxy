@@ -24,6 +24,16 @@ public class SessionToolPolicyTests {
     }
 
     @Fact
+    public func WildcardMcpClauseDoesNotHideDisjointToolNames() {
+        let live = SessionToolPolicy(ImmutableArray.Create("mcp:some/*"), ImmutableArray[string].Empty)
+        let noOverlap = live.Narrow(ImmutableArray.Create("mcp:some/foo"), ImmutableArray[string].Empty)
+            .WarmResume(ImmutableArray.Create("mcp:some/bar"), ImmutableArray[string].Empty)
+        Assert.Equal("mcp:some/bar", Assert.Single(noOverlap.DroppedAvailableTools))
+        let wider = noOverlap.Policy.WarmResume(ImmutableArray.Create("mcp:*"), ImmutableArray[string].Empty)
+        Assert.Equal("mcp:*", Assert.Single(wider.DroppedAvailableTools))
+    }
+
+    @Fact
     public func EquivalentResumesReuseExactClausesButReportRequestedOrder() {
         let first = ImmutableArray.Create("builtin:*", "mcp:*", "custom:*")
         let equivalent = ImmutableArray.Create("custom:*", "mcp:*", "builtin:*", "mcp:*")

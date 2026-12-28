@@ -478,51 +478,42 @@ not depend on short real-time bounds.
 [win-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51587155620
 [linux-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51658884329/job/159683096499
 
-## Update (2026-12-28): Windows x64 test projects overlap again
+## Update (2026-12-28): Windows x64 overlap rejected
 
-This update supersedes the 2026-12-27 serial Windows x64 update. Windows x64
-again runs up to two MSBuild test projects when the runner reports at least
-four logical CPUs. Windows ARM64 stays serial.
+We tried again to run two MSBuild test projects on Windows x64. The
+experiment failed, so Windows x64 and Windows ARM64 stay serial. The
+2026-12-27 serial update still applies.
 
-The serial update asked for tests that don't depend on short real-time
-bounds. These changes address the failures it cites and the Windows flakes
-found since:
+Before the trial, these changes removed the failures that the serial update
+cites and other Windows flakes found later:
 
 - [#638](https://github.com/intergalactive/galaxy/pull/638) removed the
-  event-order golden's 15-second drain cutoff. It also stopped the provider
-  audit from launching an unrelated containment helper. It removed those
-  dependencies but did not establish why the in-process startup returned
-  server ID zero under contention. A recurrence of that symptom is a signal
-  to return to serial scheduling.
+  event-order golden's 15-second drain cutoff and the provider audit's
+  unrelated containment-helper launch.
 - [#642](https://github.com/intergalactive/galaxy/pull/642) closed the stdio
   stage-channel accept race.
 - [#643](https://github.com/intergalactive/galaxy/pull/643) replaced the peer
   drain's wall-clock wait with completion signals.
 
-Some Windows tests still bound real work with short wall-clock limits:
+The acceptance bar was three green full workflow attempts on the same head,
+each with a `win-x64` log that shows two MSBuild test workers. Two of four
+attempts failed, and each failure was a different short wall-clock bound:
 
-- the native peer deadline tests (5 s and 8 s), which intentionally check
-  product deadlines;
-- conformance wire-tier and runner subprocess scenarios (5–10 s);
-- the SDK inherit-all probe (8 s);
-- the containment fixture and its embedded-host stop check (4–5 s);
-- the native regex worker (5 s).
+- `SdkProcessLaunchTests.StdioLaunchUsesTheSelectedEnvironmentAndPipes` hit
+  the 15-second bound of its `dotnet` child-process helper.
+- In [run 52303134353][overlap-fail], three
+  `EmbeddedHostStartTests` cases hit their 5–10 s `WaitAsync` bounds.
 
-The first validation run found one more. On the third full attempt,
-`SdkProcessLaunchTests.StdioLaunchUsesTheSelectedEnvironmentAndPipes` hit the
-15-second bound of its `dotnet` child-process helper under overlap. The
-helper now uses the shared watchdog. On timeout it kills the probe and
-reports the probe's output, so a hang is distinguishable from slow startup.
+Each fix exposed another bound, so the overlap is not worth the flake risk.
+This change keeps one improvement: the SDK child-process helper now uses the
+shared test watchdog. On timeout, it kills the probe and reports its output,
+so a hang is distinguishable from slow startup.
 
-There's no overlapped evidence yet for the two Windows-only cases: the SDK
-inherit-all probe and the Windows paths of the containment fixture. Before
-this change, Windows ran them only serially. The other cases also run on the
-Linux and musl legs, which overlap test projects. The macOS leg reported one
-worker in the sampled run. These tests are the most likely contention
-failures on Windows. Track any that fail as P1 flakes, and convert them to
-completion signals with the shared watchdog as a backstop.
+Revisit overlap only after the Windows suites no longer use short real-time
+bounds for work completion. Before that, replace the remaining bounds with
+completion signals, using the shared watchdog as a backstop. The remaining
+bounds are in `EmbeddedHostStartTests`, the conformance wire-tier and runner
+subprocess scenarios, the SDK inherit-all probe, the containment fixture and
+the native regex worker. Use the same three-green acceptance bar.
 
-Keep overlap only after three green same-head `win-x64` runs whose logs show
-two MSBuild test workers. Validate with full workflow reruns, because the
-required gate checks every selected RID in the same attempt. Return to
-serial scheduling if a `main` run fails on Windows x64 from contention.
+[overlap-fail]: https://github.com/intergalactive/galaxy/actions/runs/52303134353/job/161754808000

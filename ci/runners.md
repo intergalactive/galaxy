@@ -34,8 +34,7 @@ Native Unix product runners with at least four effective logical CPUs use
 two MSBuild workers for `dotnet test --no-build`; other runners or an
 unavailable CPU count use one. The Unix helper uses `nproc`, caps it by
 visible Linux cgroup CPU quotas (including in Alpine), and falls back to
-macOS `sysctl`. `win-x64` uses two workers when .NET reports at least four
-logical CPUs; `win-arm64` stays serial.
+macOS `sysctl`. Both Windows legs (`win-x64` and `win-arm64`) stay serial.
 Test projects retain separate result directories, and product publishing
 waits for the test run to finish. Test selection and evidence requirements are unchanged.
 

@@ -32,7 +32,7 @@ internal abstract class RunResult(continuation ContinuationState, outcome RunOut
     internal let Continuation ContinuationState = continuation
     internal let Outcome RunOutcome = outcome
     internal func ToDrainStep(salvagedUserPromptOrder int64? = nil) DrainStep ->
-        DrainStep.TurnCompleted(salvagedUserPromptOrder, Outcome)
+        DrainStep.TurnCompleted(salvagedUserPromptOrder, Outcome, (this as Failed)?.WaitFailure)
 
     internal sealed class Completed(flags TurnResultFlags, continuation ContinuationState, outcome RunOutcome? = nil,
                                     terminalTool bool = false)
@@ -40,10 +40,12 @@ internal abstract class RunResult(continuation ContinuationState, outcome RunOut
         internal let Flags TurnResultFlags = flags
         internal let TerminalTool bool = terminalTool
     }
-    internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState, outcome RunOutcome)
+    internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState, outcome RunOutcome,
+                                 waitFailure MessageCompletionException? = nil)
         : RunResult(continuation, outcome) {
         internal let Failure FailedRun = failure
         internal let Message string = message
+        internal let WaitFailure MessageCompletionException? = waitFailure
     }
 }
 
@@ -268,6 +270,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 setupToken.IsCancellationRequested, (error as McpDiscoveryChurnException)?.Message).ConfigureAwait(false)
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
+        if let missing = MissingRequiredTool(work.Input?.Item, preparedRun.Prompt?.Surface) {
+            return await FinishPreparationFailureAsync(work, writer, setupToken.IsCancellationRequested,
+                "Required tool '$missing' is not available.", failSendWait: true).ConfigureAwait(false)
+        }
         let captured = preparedRun.Capture
         let model = captured?.Model
         if work.Config.Model == nil && model != nil {
@@ -411,7 +417,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter,
-                                                     cancelled bool, safeMessage string? = nil) Task[RunResult] {
+                                                     cancelled bool, safeMessage string? = nil,
+                                                     failSendWait bool = false) Task[RunResult] {
         // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
         let diagnostic = safeMessage ?? "User-message preparation failed."
         let failure FailedRun = if cancelled {
@@ -421,10 +428,36 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             else { diagnostic }
         let input = TerminalErrorPlanner.FromAttempt(failure.LastAttempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
-        if let builder = plan.Event(input, work.OriginatingMessageId) {
-            await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
+        let builder = plan.Event(input, work.OriginatingMessageId)
+        let record = if builder == nil { nil } else { await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false) }
+        let waitFailure = if failSendWait && record != nil {
+            MessageCompletionException(EventEmissionFields.Text(record.Snapshot().Data, "message") ?? plan.Message, record.Id)
+        } else { nil }
+        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome, waitFailure)
+    }
+
+    private func MissingRequiredTool(item FifoItem?, surface SessionToolSurface?) string? {
+        if let single = item as FifoItem.Message {
+            let name = EventEmissionFields.Text(single.ParamsJson, "requiredTool")
+            if name != nil && !HasRequiredTool(surface, name) { return name }
         }
-        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome)
+        if let batch = item as FifoItem.Messages {
+            for entry in batch.Items {
+                if let name = entry.Options.RequiredTool {
+                    if !HasRequiredTool(surface, name) { return name }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func HasRequiredTool(surface SessionToolSurface?, name string) bool {
+        if surface != nil {
+            for tool in surface.Tools {
+                if tool.Name == name { return true }
+            }
+        }
+        return false
     }
 
     private async func DriveTurnAsync(work TurnRunWork, context TurnAttemptContext,
@@ -707,7 +740,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                               work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
         var index = 0
         for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
-            let pending = writer.EmitCompletionAsync(assistant with { AgentId = work.AgentId }, token)
+            let pending = writer.EmitCompletionAsync(AttributeAssistant(assistant, work), token)
             await pending.ConfigureAwait(false)
             if let reasoning = EventEmissionFields.Text(assistant.Data, "reasoningText") {
                 if reasoning != "" {
@@ -718,6 +751,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             index++
         }
         await PersistToolFailuresAsync(response, 0, context, work, writer, token).ConfigureAwait(false)
+    }
+
+    private func AttributeAssistant(assistant EventEmission, work TurnRunWork) EventEmission {
+        let emission = assistant with { AgentId = work.AgentId }
+        guard let origin = work.OriginatingMessageId else { return emission }
+        if work.AgentId != nil { return emission }
+        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        for property in emission.Data.EnumerateObject() { fields[property.Name] = property.Value }
+        fields["originatingMessageId"] = EventEmissionFields.StringValue(origin)
+        return emission with { Data = EventEmissionFields.Payload(fields) }
     }
 
     private async func PersistToolFailuresAsync(response ModelCompletionResult, first int32, context TurnAttemptContext,

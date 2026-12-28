@@ -356,10 +356,12 @@ public class LintTests {
     @InlineData("session.send", "result", "sessionId")
     public func UnlistedMembersRequireExperimentalMarker(method string, part string, name string) {
         using let fixture = SchemaFixture()
-        let leaf = fixture.Leaf("server", method, method, "stable", "core")
+        let (group, key) = if method == "session.send" { ("session", "send") } else { ("server", method) }
+        let leaf = fixture.Leaf(group, key, method, "stable", "core")
         let member = JsonNode.Parse("{\"properties\":{\"$name\":{}}}")!!.AsObject()
+        if group == "session" && part == "params" { member["properties"]!!.AsObject()["sessionId"] = JsonObject() }
         leaf[part] = member
-        fixture.Reject("SG023", "$method/$part/properties/$name")
+        fixture.Reject("SG023", "$group/$key/$part/properties/$name")
         member["properties"]!!.AsObject()[name] = JsonNode.Parse("{\"x-stability\":\"experimental\"}")
         fixture.Save()
         Assert.Empty(fixture.ProtocolErrors())
@@ -379,9 +381,12 @@ public class LintTests {
     @InlineData("session.send", "result", "messageId")
     public func StableMembersCannotBeDemoted(method string, part string, name string) {
         using let fixture = SchemaFixture()
-        let leaf = fixture.Leaf("server", method, method, "stable", "core")
-        leaf[part] = JsonNode.Parse("{\"properties\":{\"$name\":{\"x-stability\":\"experimental\"}}}")
-        fixture.Reject("SG023", "$method/$part/properties/$name")
+        let (group, key) = if method == "session.send" { ("session", "send") } else { ("server", method) }
+        let leaf = fixture.Leaf(group, key, method, "stable", "core")
+        let member = JsonNode.Parse("{\"properties\":{\"$name\":{\"x-stability\":\"experimental\"}}}")!!.AsObject()
+        if group == "session" && part == "params" { member["properties"]!!.AsObject()["sessionId"] = JsonObject() }
+        leaf[part] = member
+        fixture.Reject("SG023", "$group/$key/$part/properties/$name")
     }
 
     @Fact

@@ -1,0 +1,44 @@
+[
+  {
+    "type": "pending_messages.modified"
+  },
+  {
+    "type": "pending_messages.modified"
+  },
+  {
+    "type": "user.message"
+  },
+  {
+    "type": "system.message"
+  },
+  {
+    "type": "assistant.turn_start"
+  },
+  {
+    "type": "assistant.message_start"
+  },
+  {
+    "type": "assistant.message_delta"
+  },
+  {
+    "type": "assistant.streaming_delta"
+  },
+  {
+    "type": "assistant.usage"
+  },
+  {
+    "type": "assistant.message"
+  },
+  {
+    "type": "assistant.turn_end"
+  },
+  {
+    "type": "assistant.idle"
+  },
+  {
+    "type": "session.idle"
+  },
+  {
+    "type": "session.run_settled"
+  }
+]

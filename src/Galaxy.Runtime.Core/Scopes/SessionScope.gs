@@ -354,9 +354,16 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             trackClose?.Invoke(disposal)
             return true
         }
-        if TurnCancellation.HasActiveRun {
-            let abort = TurnCancellation.AbortAsync()
-            await AwaitCloseStepAsync(abort, token).ConfigureAwait(false)
+        if let drainer = Route?.QueueAndTurn.Drainer {
+            let active = drainer.StopStartingSends()
+            try {
+                // Cancel setup too: an item may have been popped just before the close fence.
+                let abort = TurnCancellation.AbortAsync()
+                await AwaitCloseStepAsync(abort, token).ConfigureAwait(false)
+                await AwaitCloseStepAsync(active, token).ConfigureAwait(false)
+            } finally {
+                drainer.ReleaseSendWaits()
+            }
         }
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         var failure ExceptionDispatchInfo? = nil
@@ -480,6 +487,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             PendingCreateLifecycleLocked = nil
         }
         Route?.TurnDriver.StopAccepting()
+        Route?.QueueAndTurn.Drainer.ReleaseSendWaits()
         return true
     }
 

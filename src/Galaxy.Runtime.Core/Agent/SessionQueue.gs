@@ -220,7 +220,8 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         } finally { FinishPreparation(position) }
     }
 
-    internal async func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
+    internal async func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken),
+                                             waiter SendDrainWait? = nil)
                                       Task[FifoItem.Messages] {
         let position = ReserveFifoPosition()
         try {
@@ -232,7 +233,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let messages = items.MoveToImmutable()
             let options = request.Options
             return await AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
-                options.Prepend, token, position: position).ConfigureAwait(false)
+                options.Prepend, token, position: position, waiter: waiter).ConfigureAwait(false)
         } finally { FinishPreparation(position) }
     }
 
@@ -242,14 +243,15 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     private async func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
                                                   options SendTurnOptions? = nil,
-                                                  position LinkedListNode[FifoPosition]? = nil) Task[T] {
+                                                  position LinkedListNode[FifoPosition]? = nil,
+                                                  waiter SendDrainWait? = nil) Task[T] {
         if position != nil {
             while let earlier = EarlierPreparation(position) { await earlier.Task.WaitAsync(token).ConfigureAwait(false) }
         }
         let item = await events.ChangePendingMessagesAsync[T](() -> {
             if position != nil { CheckAdmissionFence(position.Value.Fence) }
             let item = create(NextOrder())
-            let work = FifoWork(item, options)
+            let work = FifoWork(item, options, Waiter: waiter)
             return PendingMessageChange[T](item, () -> AppendFifo(work, prepend))
         }, token).ConfigureAwait(false)
         if WakeDrainer.TryGet(out let wake) { wake(QueueWake.Admission, item.Order) }

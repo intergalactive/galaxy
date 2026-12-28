@@ -432,7 +432,7 @@ internal sealed class LiveSession : IDisposable {
         // The event writer already holds an admission lease for this route's generation.
         let admission = SessionSendAdmission(key, queue, drainer,
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
-            () -> Mode.Current, engine.Clock)
+            () -> Mode.Current, engine.Clock, supportsSteering: false)
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact)
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,

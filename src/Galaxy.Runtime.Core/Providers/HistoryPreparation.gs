@@ -136,7 +136,13 @@ internal shared class HistoryPreparation {
 
     internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
         IReadOnlyList[CanonicalMessage] {
-        let chunks = AssistantChunkCoalescer.Coalesce(history, options.Wire)
+        // On the ordinary final retry, freed slots can admit current images that the cap previously hid.
+        let input = if options.OmitHistoricalBinaries {
+            let shape = options.SizeShape ?? RequestHistoryShape()
+            RequestHistoryShaping.Apply(history, shape with { OmitBinaryCount = int32.MaxValue },
+                options.ResizeImage, options.OnBinaryRemoval, options.InspectRemovableBinaries)
+        } else { history }
+        let chunks = AssistantChunkCoalescer.Coalesce(input, options.Wire)
         let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList()).Messages
         let placed = PlaceInstructions(repaired, options)
         let selected = List[CanonicalMessage](placed.Count)
@@ -149,10 +155,9 @@ internal shared class HistoryPreparation {
         }
         // Fix the image selection before removal so probes never backfill a dropped image.
         var outgoing IReadOnlyList[CanonicalMessage] = selected
-        if options.OmitHistoricalBinaries || options.SizeShape != nil || options.InspectRemovableBinaries != nil {
+        if !options.OmitHistoricalBinaries && (options.SizeShape != nil || options.InspectRemovableBinaries != nil) {
             let shape = options.SizeShape ?? RequestHistoryShape()
-            let effective = if options.OmitHistoricalBinaries { shape with { OmitBinaryCount = int32.MaxValue } } else { shape }
-            outgoing = RequestHistoryShaping.Apply(selected.ToImmutableList(), effective, options.ResizeImage, options.OnBinaryRemoval,
+            outgoing = RequestHistoryShaping.Apply(selected.ToImmutableList(), shape, options.ResizeImage, options.OnBinaryRemoval,
                 options.InspectRemovableBinaries)
         }
         let projected = outgoing.Select(message -> ProjectProviderHistory(message, options)).ToArray()

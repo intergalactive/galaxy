@@ -30,13 +30,15 @@ history.
   representation at 30,000,000 bytes, then at 20,000,000 bytes. Keep the
   smallest fitting prefix omission of eligible attachments in history
   order. Select the capped set of images before shaping, so an omission
-  cannot pull a different image into a probe. Skip a stage when no changed
-  body fits. Use the same processor delay and shared recovery credit as
+  cannot pull a different image into a size probe. The ordinary final retry
+  omits historical binaries before the cap so freed slots can admit current
+  images. Skip a stage when no changed body fits. Use the same processor
+  delay and shared recovery credit as
   other request-changing retries.
 - The shared history transformation defines historical as preceding the
   latest user group, never request-only input. Do not omit current inputs,
   edit signed or hosted tool replay blocks, or break call/result pairing.
-  An outgoing user turn emptied by attachment omission gets a short
+  If attachment omission leaves no visible user content, insert a short
   placeholder so Anthropic does not merge the surrounding assistant turns.
   Size reductions are local to the retry sequence. Upload timeout remains
   separate: a recognized timeout's first retry must keep the exact

@@ -2973,8 +2973,10 @@ public class ProviderDispatchTests {
             "{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$current\"}}]}]}")
     }
 
-    @Fact
-    public async func ConfiguredApiStatusRetriesAndShrinksOnlyTheLastOutgoingRequest() Task {
+    @Theory
+    @InlineData(1)
+    @InlineData(50)
+    public async func ConfiguredApiStatusRetriesAndShrinksOnlyTheLastOutgoingRequest(historicalImageCount int32) Task {
         let clock = PlacementRetryClock()
         let handler = CaptureHandler(script: (_ int32) -> {
             let response = HttpResponseMessage(HttpStatusCode(418))
@@ -2986,9 +2988,11 @@ public class ProviderDispatchTests {
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
             ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let historicalImages = string.Concat(Enumerable.Repeat(
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/historical.png\"}},", historicalImageCount))
         let body = JsonElement.Parse("{\"messages\":[" +
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"historical question\"}," +
-            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/historical.png\"}}," +
+            historicalImages +
             "{\"type\":\"file\",\"file\":{\"filename\":\"historical.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}}]}," +
             "{\"role\":\"assistant\",\"content\":\"historical answer\"}," +
             "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"current question\"}," +
@@ -3016,6 +3020,7 @@ public class ProviderDispatchTests {
         for i in 0 ... 5 {
             Assert.Contains("historical.png", handler.Requests[i].Body)
             Assert.Contains("JVBERg==", handler.Requests[i].Body)
+            if historicalImageCount == 50 { Assert.DoesNotContain("current.png", handler.Requests[i].Body) }
         }
         let last = handler.Requests[5].Body
         Assert.DoesNotContain("historical.png", last)
@@ -3030,7 +3035,7 @@ public class ProviderDispatchTests {
         }
         let removal = Assert.Single(removals)
         Assert.True(removal.Ephemeral)
-        Assert.Equal(2, removal.Snapshot().Data.GetProperty("count").GetInt32())
+        Assert.Equal(historicalImageCount + 1, removal.Snapshot().Data.GetProperty("count").GetInt32())
         Assert.Null(Externalizer().Live(removal.Snapshot()))
         Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "session.binary_removed")
     }

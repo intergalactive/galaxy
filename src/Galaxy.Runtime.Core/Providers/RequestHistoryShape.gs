@@ -12,6 +12,9 @@ internal shared class RequestHistoryShaping {
 
     internal func IsBinary(part ContentPart) bool -> part is (ImagePart or FilePart)
 
+    private func IsVisibleUserPart(part ContentPart) bool ->
+        IsBinary(part) || (part is TextPart text && !string.IsNullOrWhiteSpace(text.Text))
+
     internal func IsHistorical(message CanonicalMessage, index int32, boundary int32) bool ->
         index < boundary && message.Durability != MessageDurability.RequestOnly
 
@@ -66,9 +69,11 @@ internal shared class RequestHistoryShaping {
                 }
                 if kept != nil {
                     changed = true
-                    // An empty user turn can disappear on the wire and merge signed assistant turns.
-                    message = message with { Content = if kept.Count == 0 {
-                        TextContent(if message.Role == MessageRole.User { OmittedAttachment } else { "" })
+                    // A user turn with no visible content can disappear and merge signed assistant turns.
+                    message = message with { Content = if message.Role == MessageRole.User && !kept.Any(part -> IsVisibleUserPart(part)) {
+                        TextContent(OmittedAttachment)
+                    } else if kept.Count == 0 {
+                        TextContent("")
                     } else { PartsContent(kept) } }
                 }
             }

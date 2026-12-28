@@ -37,13 +37,20 @@ public class HistoryPreparationTests {
         Assert.Equal("removable", history[2].ReasoningText)
     }
 
-    @Fact
-    public func HistoricalImageOmissionPreservesTheSignedToolTurnOnTheWire() {
+    @Theory
+    @InlineData(nil)
+    @InlineData("")
+    @InlineData(" \t")
+    @InlineData("keep this text")
+    public func HistoricalImageOmissionPreservesTheSignedToolTurnOnTheWire(separator string?) {
         let thinking = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
         let tool = "{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}"
+        let textPart = if separator == nil { "" } else {
+            "{\"type\":\"text\",\"text\":" + JsonSerializer.Serialize(separator) + "},"
+        }
         let body = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
             "{\"role\":\"user\",\"content\":\"start\"},{\"role\":\"assistant\",\"content\":\"plain reply\"}," +
-            "{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}," +
+            "{\"role\":\"user\",\"content\":[$textPart{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}," +
             "{\"role\":\"assistant\",\"content\":null,\"reasoningBlocks\":{\"provider\":\"anthropic-messages\"," +
             "\"blocks\":[$thinking],\"orderedBlocks\":[$thinking,$tool]},\"tool_calls\":[{\"type\":\"function\"," +
             "\"id\":\"call_read\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}," +
@@ -57,6 +64,8 @@ public class HistoryPreparationTests {
         let sent = converter.ToWireRequest(prepared, ProviderWireOptions(2048.0, nil, caps))
         let messages = sent.GetProperty("messages")
         Assert.Equal("user", messages[2].GetProperty("role").GetString())
+        let text = messages[2].GetProperty("content")[0].GetProperty("text").GetString()
+        Assert.Equal(if string.IsNullOrWhiteSpace(separator) { "[Attachment omitted]" } else { separator }, text)
         Assert.DoesNotContain("base64,QQ==", sent.GetRawText())
         let replayed = messages[3].GetProperty("content")
         Assert.Equal(thinking, replayed[0].GetRawText())

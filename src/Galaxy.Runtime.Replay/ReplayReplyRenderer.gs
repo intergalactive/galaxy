@@ -28,7 +28,7 @@ internal sealed class ReplayWireReply(status int32, contentType string, body []b
 }
 
 internal data class ReplayReplyContext(WireModel string, Stream bool, Mappings ReplayRenderMappings,
-                                       Conversation ReplayReplyConversation, IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard)
+                                       Conversation ReplayReplyConversation?, IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard)
 
 internal interface IReplayReplyRenderer {
     func Render(reply RecordedMessage, context ReplayReplyContext) ReplayWireReply;

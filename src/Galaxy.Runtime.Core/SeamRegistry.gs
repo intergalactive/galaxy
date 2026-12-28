@@ -33,6 +33,7 @@ public class SeamRegistry {
     public let McpOAuth SingleOptional[IMcpOAuth]
     public let MaterializedPluginInstaller SingleOptional[IMaterializedPluginInstaller]
     public let ModelList SingleOptional[IModelList]
+    public let ModelReplay SingleOptional[IModelReplayFactory]
     public let AhpLauncher SingleOptional[IAhpLauncher]
     public let CatalogReader SingleOptional[ICatalogReader]
     public let DiscoveryManagedSettingsProvider SingleOptional[IDiscoveryManagedSettingsProvider]
@@ -66,6 +67,7 @@ public class SeamRegistry {
         McpOAuth = SingleOptional[IMcpOAuth](state, "McpOAuth")
         MaterializedPluginInstaller = SingleOptional[IMaterializedPluginInstaller](state, "MaterializedPluginInstaller")
         ModelList = SingleOptional[IModelList](state, "ModelList")
+        ModelReplay = SingleOptional[IModelReplayFactory](state, "ModelReplay")
         AhpLauncher = SingleOptional[IAhpLauncher](state, "AhpLauncher")
         CatalogReader = SingleOptional[ICatalogReader](state, "CatalogReader")
         DiscoveryManagedSettingsProvider = SingleOptional[IDiscoveryManagedSettingsProvider](state, "DiscoveryManagedSettingsProvider")

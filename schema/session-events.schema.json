@@ -407,6 +407,8 @@
         "interTokenLatencyMs": {"type": "number"},
         "timings": {"$ref": "#/definitions/AssistantUsageTimings", "x-stability": "experimental"},
         "initiator": {"type": "string"},
+        "partial": {"type": "boolean"},
+        "responseOrigin": {"type": "string", "enum": ["synthetic", "replay"], "x-stability": "experimental"},
         "phase": {"type": "string", "enum": ["turnStart", "toolFollowUp", "continuation", "compaction", "utility", "advisor", "subagent"]},
         "reasoningEffort": {"type": "string"},
         "effort": {"type": "string"},
@@ -435,6 +437,22 @@
       "properties": {
         "prefillMs": {"type": "number"},
         "decodeMs": {"type": "number"}
+      }
+    },
+    "ModelCallFailureRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "model.call_failure"},
+        "data": {
+          "type": "object",
+          "properties": {
+            "responseOrigin": {"type": "string", "enum": ["synthetic", "replay"], "x-stability": "experimental"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
       }
     },
     "PermissionRecoveryAttempt": {
@@ -483,7 +501,8 @@
         { "$ref": "#/definitions/AssistantToolCallDeltaRecord" },
         { "$ref": "#/definitions/AssistantStreamingDeltaRecord" },
         { "$ref": "#/definitions/SessionToolsUpdatedRecord" },
-        { "$ref": "#/definitions/AssistantTurnRetryRecord" }
+        { "$ref": "#/definitions/AssistantTurnRetryRecord" },
+        { "$ref": "#/definitions/ModelCallFailureRecord" }
       ]
     },
     "MessageResponsesReasoning": {

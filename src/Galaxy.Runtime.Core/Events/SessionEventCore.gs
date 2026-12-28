@@ -241,6 +241,14 @@ internal class SessionEventCore : IDisposable {
 
         internal prop Redaction RedactionFilter? -> core.redaction
 
+        internal prop AttachmentAssets IReadOnlyDictionary[string, JsonElement] -> core.ReadConversation().BinaryAssets
+
+        internal func EnsureAttachmentAssetAsync(asset StagedAttachmentAsset, agentId string?) Task {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            return core.EmitAdmittedAsync(EventEmission("session.binary_asset", asset.Payload, AgentId: agentId),
+                CancellationToken.None, nil, binaryAssetId: asset.AssetId)
+        }
+
         internal func PrepareAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] ->
             core.RedactAssistantChunks(chunks)
 
@@ -313,7 +321,8 @@ internal class SessionEventCore : IDisposable {
     }
 
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
-                                         receipt EventEmission?, prompt PromptPublication? = nil) Task[RecordedSessionEvent?] {
+                                         receipt EventEmission?, prompt PromptPublication? = nil,
+                                         binaryAssetId string? = nil) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
@@ -324,6 +333,10 @@ internal class SessionEventCore : IDisposable {
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
         try {
+            if binaryAssetId != nil && ReadConversation().BinaryAssets.ContainsKey(binaryAssetId) {
+                write.Dispose()
+                return nil
+            }
             let (record, batch) = RecordAndRelease(write, emission, enabledReceipt, token, ref reservation, prompt)
             reservation?.Release(batch)
             return record
@@ -622,7 +635,9 @@ internal class SessionEventCore : IDisposable {
                 if input.Type == "assistant.usage" {
                     envelope.Data = ModelUsageObservation.RedactPayload(original, redaction!!, matcher)
                 } else {
-                    let redacted = redaction!!.RedactJsonValues(original, matcher, if prompt != nil { "role" } else { nil })
+                    let trusted = if input.Type == "model.call_failure" { "responseOrigin" }
+                        else if prompt != nil { "role" } else { nil }
+                    let redacted = redaction!!.RedactJsonValues(original, matcher, trusted)
                     envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
                 }
             }

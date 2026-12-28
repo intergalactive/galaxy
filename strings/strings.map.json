@@ -749,6 +749,18 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LoginHasThreeLinesAndOpaqueSlotValues"
   },
+  "S16-001": {
+    "sliceId": "P03.60",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ReplayMissEmitsExactTerminalErrorWithoutRetry"
+  },
+  "S16-002": {
+    "sliceId": "P03.60",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ReplayRefusesNonTransportProviderInEveryMode"
+  },
   "S16-005": {
     "sliceId": "P02.19",
     "testAssembly": "Galaxy.Sdk.Tests",
@@ -916,6 +928,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
     "testMethod": "ImagesFollowTextAndOmissionNotes"
+  },
+  "S18-011": {
+    "sliceId": "P03.101",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
+  },
+  "S18-012": {
+    "sliceId": "P03.101",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
   },
   "S18-013": {
     "sliceId": "P03.43",

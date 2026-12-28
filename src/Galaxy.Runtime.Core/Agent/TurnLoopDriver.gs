@@ -146,10 +146,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
         var preparedRun PreparedRun
         try {
-            let pendingPreparation = PrepareRunAsync(work, identity, flagSnapshot, writer, conversation, origin, phase, progress)
+            let pendingPreparation = PrepareRunAsync(work, identity, flagSnapshot, writer, conversation, origin, phase, progress,
+                cancellation.MainToken)
             preparedRun = await pendingPreparation.ConfigureAwait(false)
-        } catch (Exception) {
-            return await FinishPreparationFailureAsync(work, writer).ConfigureAwait(false)
+        } catch (error Exception) {
+            return await FinishPreparationFailureAsync(work, writer,
+                error is OperationCanceledException && cancellation.MainToken.IsCancellationRequested).ConfigureAwait(false)
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
         let captured = preparedRun.Capture
@@ -186,7 +188,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         TurnAttemptContext(number.ToString(CultureInfo.InvariantCulture), work.Config, state, phase, conversation,
             CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
             Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
-            Origin: origin, FlagSnapshot: flagSnapshot, StreamProgress: progress)
+            Origin: origin, FlagSnapshot: flagSnapshot, StreamProgress: progress, ReplayEnvironment: captured?.Replay)
 
     private func ConfigureRun(work TurnRunWork) TurnRunWork {
         let batch = work.Input?.Item as FifoItem.Messages
@@ -204,7 +206,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func PrepareRunAsync(work TurnRunWork, identity UserMessageRunIdentity, flagSnapshot FeatureFlagSnapshot?,
                                       writer SessionEventCore.RunWriter, conversation SessionEventCore.RunConversation?,
-                                      origin ModelCallOrigin, phase string, progress RunStreamProgress) Task[PreparedRun] {
+                                      origin ModelCallOrigin, phase string, progress RunStreamProgress,
+                                      token CancellationToken) Task[PreparedRun] {
         let captured = promptInputs?.Invoke(work, flagSnapshot, nil)
         if work.Input != nil && captured == nil { throw InvalidOperationException("Queued work requires prompt inputs.") }
         if work.ContinuationRun && captured != nil && captured.UserModel?.Route.ClientKind == ClientKind.Anthropic &&
@@ -220,7 +223,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             EventEmissionFields.Text(ProjectionField.Member(captured.Document, "assembler"), "currentWorkingDirectory")
         } else { nil }
         let model = captured?.Model?.SelectionId ?? work.Config.Model
-        await preparation.EmitUsersAsync(work, identity, cwd, model, captured?.UserModel, writer).ConfigureAwait(false)
+        await preparation.EmitUsersAsync(work, identity, cwd, model, captured?.UserModel, writer, token).ConfigureAwait(false)
         var prompt PreparedPromptContext? = nil
         if captured != nil {
             let publication = PromptPublication(promptCache, captured, identity.InteractionId)
@@ -236,15 +239,20 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return PreparedRun(captured, prompt)
     }
 
-    private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter) Task[RunResult] {
+    private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter,
+                                                     cancelled bool) Task[RunResult] {
         // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
-        let error = AttemptOutcome.NonRetryableError("internal", "User-message preparation failed.")
-        let input = TerminalErrorPlanner.FromAttempt(error, error.Message)
+        let failure FailedRun = if cancelled {
+            FailedRun.AbortedRun(AttemptOutcome.UserAbort(nil, InterfaceStrings.Format(StringKeys.S05_006), TurnCancellationSource.Main))
+        } else { FailedRun.InternalRunError(AttemptOutcome.NonRetryableError("internal", "User-message preparation failed.")) }
+        let message = if let abort = failure.LastAttempt as AttemptOutcome.UserAbort { AbortMessage(abort) }
+            else { "User-message preparation failed." }
+        let input = TerminalErrorPlanner.FromAttempt(failure.LastAttempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
         if let builder = plan.Event(input, work.OriginatingMessageId) {
             await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
         }
-        return RunResult.Failed(FailedRun.InternalRunError(error), error.Message, work.Continuation, plan.Outcome)
+        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome)
     }
 
     private async func DriveTurnAsync(work TurnRunWork, context TurnAttemptContext,
@@ -462,7 +470,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 chunk -> ForwardChunkAsync(context, work, chunk), attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
             return AttemptResult(result, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched,
-                OutputObserved: dispatch.OutputObserved)
+                OutputObserved: dispatch.OutputObserved, ResponseOrigin: dispatch.ResponseOrigin)
         } catch (OperationCanceledException) {
             let source = dispatch.Source
             if source == TurnCancellationSource.None && !attempt.HttpToken.IsCancellationRequested { rethrow }
@@ -471,7 +479,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
             return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
-                ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved)
+                ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved,
+                ResponseOrigin: dispatch.ResponseOrigin)
         }
     }
 
@@ -508,8 +517,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {
-        if outcome.ResultClass == "offline" { return nil }
-        if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched { return nil }
+        if outcome.ResultClass == "offline" || outcome.ResultClass == ModelReplayFailure.ResultClass { return nil }
+        if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched && attempt.ResponseOrigin == nil { return nil }
         let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")
             case retry is AttemptOutcome.NonApiRetry: (retry.LastErrorMessage, "transport")
@@ -522,6 +531,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if message == nil { return nil }
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         fields.Add("source", EventEmissionFields.StringValue(if work.AgentId == nil { "top_level" } else { "subagent" }))
+        if let origin = attempt.ResponseOrigin { fields.Add("responseOrigin", EventEmissionFields.StringValue(origin)) }
         fields.Add("errorMessage", EventEmissionFields.StringValue(message))
         if let model = work.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
         if kind != nil { fields.Add("failureKind", EventEmissionFields.StringValue(kind)) }
@@ -535,7 +545,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
                                      Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false,
-                                     ProviderDispatched bool = false, OutputObserved bool = false)
+                                     ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

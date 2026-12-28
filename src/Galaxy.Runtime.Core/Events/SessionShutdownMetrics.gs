@@ -11,6 +11,7 @@ internal sealed class SessionShutdownMetrics {
     private var elapsedMs float64
 
     internal func Observe(data JsonElement) {
+        if data.TryGetProperty("responseOrigin", out _) { return }
         guard let model = EventEmissionFields.Text(data, "model") else { return }
         if !models.TryGetValue(model, out var metric) {
             metric = ModelMetric{

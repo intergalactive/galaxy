@@ -41,6 +41,8 @@
 
 ## Later
 
-Disk-backed listing and journal modification times belong to P04.48. The same
-live context projection can receive workspace member facts when workspace
-resolution supplies them.
+Disk-backed listing and journal modification times belong to P04.48.
+Production sessions currently supply only `cwd`; filters on `gitRoot`,
+`repository`, or `branch` match nothing until P03.132 (workspace model and
+resolution) supplies repository facts for the current primary member. Listing
+does not probe git.

@@ -18,6 +18,9 @@ internal shared class SessionQueries {
         method is "session.setForeground" or "session.list" or "session.getMetadata" or
             "session.getLastId" or "session.getMessages"
 
+    internal func RequiresCommittedSession(method string) bool ->
+        method is "session.metadata.isProcessing" or "session.metadata.snapshot" or "session.metadata.activity"
+
     internal func Register(registry NativeHandlerRegistry) {
         for method in []string{"session.setForeground", "session.list", "session.getMetadata", "session.getLastId", "session.getMessages"} {
             registry.RegisterEngineHandled("server", method)
@@ -43,17 +46,17 @@ internal shared class SessionQueries {
                 if !connection.HasExperimentalOptIn {
                     throw StructuredRequestException(RequestAdmission.Experimental(method, nil))
                 }
-                engine.SetForeground(connection, RequireId(args), token)
+                engine.SetForeground(connection, RequireId(method, args), token)
                 return empty
             }
             case "session.getMetadata" {
-                let route = engine.FindOpenableSession(RequireId(args))?.Route
+                let route = engine.FindOpenableSession(RequireId(method, args))?.Route
                 return JsonSerializer.SerializeToElement(SessionGetMetadataResult{
                     Session: if route != nil { Entry(route) } else { nil }
                 }, RpcJsonContext.Default.SessionGetMetadataResult)
             }
             default {
-                let id = RequireId(args)
+                let id = RequireId(method, args)
                 let route = engine.FindOpenableSession(id)?.Route ?? throw Missing(id)
                 return History(route, token)
             }
@@ -66,9 +69,13 @@ internal shared class SessionQueries {
         StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InternalError,
             InterfaceStrings.Format("S02-005", []StringSlot{StringSlot("id", id)}), nil))
 
-    private func RequireId(args JsonElement) string ->
-        if args.ValueKind == JsonValueKind.Object && args.TryGetProperty("sessionId", out let value) &&
-            value.ValueKind == JsonValueKind.String { value.GetString()!! } else { throw SessionCreate.Invalid("Invalid params") }
+    private func RequireId(method string, args JsonElement) string {
+        if args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("sessionId", out let value) ||
+            value.ValueKind != JsonValueKind.String { throw SessionCreate.Invalid("Invalid params") }
+        let (id, error) = SessionPreparation.ValidateBinding(method, args)
+        if error != nil { throw StructuredRequestException(error) }
+        return id!!
+    }
 
     private func ListSessions(engine EngineScope, args JsonElement) JsonElement {
         let filter = if args.ValueKind == JsonValueKind.Object && args.TryGetProperty("filter", out let item) { item } else { empty }

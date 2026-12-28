@@ -661,7 +661,7 @@ internal class ConnectionScope : IDisposable {
             if let error = RequestAdmission.CheckShutdown(Engine.ShutdownPhase, this, method) {
                 throw StructuredRequestException(error)
             }
-            if !Engine.IsSessionLiveLocked(session) {
+            if !Engine.IsSessionRequestVisibleLocked(session, method) {
                 if ownerOnly { throw StructuredRequestException(RequestAdmission.Unhandled(method)) }
                 throw StructuredRequestException(SessionPreparation.UnknownSession(method, session.PublicId))
             }

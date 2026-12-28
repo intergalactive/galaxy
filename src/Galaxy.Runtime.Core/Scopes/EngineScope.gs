@@ -565,6 +565,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindOpenableSessionLocked(publicId) }
     }
 
+    internal func IsSessionRequestVisibleLocked(session SessionScope, method string) bool ->
+        IsSessionLiveLocked(session) && (!SessionQueries.RequiresCommittedSession(method) ||
+            (session.CreateGenerationLocked == CreateGeneration.Committed && !session.AttachmentCloseClaimed))
+
     private func FindOpenableSessionLocked(publicId string) SessionScope? {
         let session = FindSessionLocked(publicId)
         return if session != nil && session.CreateGenerationLocked == CreateGeneration.Committed &&

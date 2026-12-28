@@ -1985,7 +1985,7 @@ public class SessionKernelTests {
     }
 
     @Fact
-    public async func PendingCreateCannotBeResumedOrAttachedBeforeItsReplyFails() Task {
+    public async func PendingCreateCannotBeResumedAttachedOrInspectedBeforeItsReplyFails() Task {
         let beforeReply = CreateSignal()
         let releaseReply = CreateSignal()
         let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
@@ -2011,6 +2011,15 @@ public class SessionKernelTests {
             await StartResume(engine, peer, peerOutput, 2, "{\"sessionId\":\"$name\"}").WaitAsync(watchdog)
             let reply = await ReadCreateFrameAsync(peerFrames)
             let attached = await engine.AttachLiveSessionAsync(name, peer, CancellationToken.None).WaitAsync(watchdog)
+
+            peer.RecordClient(nil, false, true)
+            for method in []string{"session.metadata.snapshot", "session.metadata.isProcessing", "session.metadata.activity"} {
+                let read = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"$method\",\"params\":{\"sessionId\":\"$name\"}}")))
+                await engine.Requests.Start(peer, read, peerOutput).Completion.WaitAsync(watchdog)
+                let error = (await ReadCreateFrameAsync(peerFrames)).GetProperty("error")
+                Assert.Contains("Session not found for sessionId: $name", error.GetProperty("message").GetString())
+            }
 
             releaseReply.SetResult()
             await pending.Completion.WaitAsync(watchdog)
@@ -2436,6 +2445,17 @@ public class SessionKernelTests {
         let message = error.GetProperty("message").GetString()
         Assert.Equal("Session not found: inactive", message)
         Assert.Equal(InterfaceStrings.Format("S02-005", []StringSlot{StringSlot("id", "inactive")}), message)
+
+        connection.RecordClient(nil, false, true)
+        for method in []string{"session.getMetadata", "session.getMessages", "session.setForeground"} {
+            for malformed in []string{"", "invalid/id"} {
+                let invalid = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"$method\",\"params\":{\"sessionId\":\"$malformed\"}}")))
+                await engine.Requests.Start(connection, invalid, writer).Completion.WaitAsync(watchdog)
+                let rejected = (await ReadCreateFrameAsync(frames)).GetProperty("error")
+                Assert.Equal(-32602, rejected.GetProperty("code").GetInt32())
+            }
+        }
     }
 
     @Fact

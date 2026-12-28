@@ -517,7 +517,7 @@ internal class RequestPipeline {
             }
             Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
             Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
-            if !engine.IsSessionLiveLocked(session) {
+            if !engine.IsSessionRequestVisibleLocked(session, method) {
                 if metadata.Access.OwnerOnly {
                     throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
                 }

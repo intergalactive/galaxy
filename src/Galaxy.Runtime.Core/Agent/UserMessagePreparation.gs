@@ -52,6 +52,7 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
 
         let prompts = List[string](items.Length)
         for item in items {
+            token.ThrowIfCancellationRequested()
             if let submit = hooks?.UserPromptSubmitted {
                 let finalPrompt = await submit(identity, item.Options).ConfigureAwait(false)
                 prompts.Add(finalPrompt)
@@ -67,6 +68,7 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
         let delivery = if message?.Delivery == FifoDelivery.Idle { "idle" } else { "queued" }
         let turn = work.Config.FirstTurn.ToString(CultureInfo.InvariantCulture)
         for i in 0 ... items.Length {
+            token.ThrowIfCancellationRequested()
             let item = items[i]
             let primary = i == items.Length - 1
             let record Func[StagedAttachmentAsset, Task] = asset -> writer.EnsureAttachmentAssetAsync(asset, work.AgentId)
@@ -104,7 +106,7 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
             let emission = EventEmission(builder.EventType, Payload(builder, options), AgentId: work.AgentId) with {
                 UserSlot = if primary { RequestSlot.D5 } else { RequestSlot.D1 }
             }
-            let recorded = await writer.EmitAsync(emission).ConfigureAwait(false)
+            let recorded = await writer.EmitCompletionAsync(emission, token).ConfigureAwait(false)
             if recorded == nil { throw EventEmissionException("User message could not be recorded.") }
         }
     }

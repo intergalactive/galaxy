@@ -30,6 +30,106 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Fact
+    public async func RootRunBracketsPrimaryMessageAndCommitsBeforeReleasingHistory() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"))
+        using let run = rig.Cancellation.BeginRun()
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
+        })
+        let pending = rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() }, run)
+        let timeout = TimeSpan.FromSeconds(10)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
+        let during = rig.Events.Read(nil, 100)
+        let start = Assert.Single(during.Where(record -> record.Type == "session.run_started"))
+        let user = Assert.Single(during.Where(record -> record.Type == "user.message"))
+        let interaction = start.Snapshot().Data.GetProperty("interactionId").GetString()
+        Assert.Equal(interaction, user.Snapshot().Data.GetProperty("interactionId").GetString())
+        Assert.Equal(interaction, rig.Events.CurrentRunInteractionId)
+        Assert.Equal("primary", start.Snapshot().Data.GetProperty("originatingMessageId").GetString())
+        Assert.True(start.Ordinal < user.Ordinal)
+        Assert.Empty(rig.Events.ReadPersistedConversation().ChatMessages)
+        let rewrite = rig.Events.RewriteHistoryAsync(history -> {
+            Assert.Equal(MessageRole.User, Assert.Single(history).Role)
+            return history
+        }, CancellationToken.None)
+        Assert.False(rewrite.IsCompleted)
+        rig.Events.BeforeEventCommitForTest = type -> {
+            if type == "session.run_ended" {
+                Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages)
+                Assert.Null(rig.Events.CurrentRunInteractionId)
+            }
+        }
+        rig.Clock.Advance(TimeSpan.FromMinutes(1))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(timeout))
+        await rewrite.WaitAsync(timeout)
+        let end = Assert.Single(rig.Events.Read(nil, 100).Where(record -> record.Type == "session.run_ended"))
+        Assert.Equal("primary", end.Snapshot().Data.GetProperty("originatingMessageId").GetString())
+        Assert.Equal("completed", end.Snapshot().Data.GetProperty("outcome").GetString())
+        Assert.True(end.Ordinal > user.Ordinal)
+    }
+
+    @Fact
+    public async func RootRunRepairsOrphanedToolOnlyInTheOutgoingRequest() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"))
+        let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
+            JsonElement.Parse("{\"messageId\":\"assistant\",\"content\":\"\"," +
+                "\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"call_read\",\"arguments\":{}}]}")), CancellationToken.None)
+        let previous = Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages)
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let work = Work(model) with { Input = PrimaryInput(), FinishAttempt = (context, result) -> {
+            let request = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), context.Conversation,
+                HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false), context.PreparedPrompt?.ModelContent)
+            let messages = request.GetProperty("messages").EnumerateArray().ToArray()
+            let tool = Assert.Single(messages.Where(message -> message.GetProperty("role").GetString() == "tool"))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), tool.GetProperty("content").GetString())
+            Assert.Equal("user", messages.Last().GetProperty("role").GetString())
+            return Task.FromResult(result)
+        } }
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
+        let persisted = rig.Events.ReadPersistedConversation().ChatMessages
+        Assert.Same(previous, persisted[0])
+        Assert.DoesNotContain(persisted, message -> message.Role == MessageRole.Tool)
+    }
+
+    @Fact
+    public async func SetupCancellationEndsTheRunWithoutCallingTheProvider() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> throw InvalidOperationException("Unexpected capture"))
+        let setup = rig.Cancellation.BeginSetup()
+        await rig.Cancellation.AbortAsync()
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{})
+        using let feed = rig.Events.SubscribeBroadcast()
+        let result = await rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() with { SetupToken = setup } }, run)
+        Assert.Equal("user_abort", result.Outcome.TerminalReason)
+        Assert.Empty(model.Calls)
+        Assert.True(feed.TryRead(out let start))
+        Assert.Equal("session.run_started", start.Type)
+        Assert.True(feed.TryRead(out let end))
+        Assert.Equal("session.run_ended", end.Type)
+        Assert.Equal("aborted", end.Snapshot().Data.GetProperty("outcome").GetString())
+        Assert.False(feed.TryRead(out _))
+    }
+
+    @Fact
+    public async func RejectedToolHaltsTheRunAndClearsPendingWork() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.RequestBlocked(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.True(Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs)).Flags.UserHalted)
+        Assert.Single(model.Calls)
+        let end = Assert.Single(rig.Events.Read(nil, 100), record -> record.Type == "session.run_ended")
+        Assert.Equal("halted", end.Snapshot().Data.GetProperty("outcome").GetString())
+    }
+
+    private func PrimaryInput() FifoWork ->
+        FifoWork(FifoItem.Message(1L, "primary", JsonElement.Parse("{\"prompt\":\"Continue\"}"),
+            "Continue", true, FifoDelivery.Idle, nil))
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -830,8 +930,10 @@ public class TurnLoopDriverTests {
         Assert.IsType[FailedRun.InternalRunError](run.Failure)
         Assert.Equal("ok", run.Outcome.Kind)
         Assert.Empty(model.Calls)
-        let records = rig.Events.Read(nil, 100).Where(record -> record.Type != "pending_messages.modified").ToArray()
-        let failure = Assert.Single(records)
+        let records = rig.Events.Read(nil, 100)
+        Assert.Equal("session.run_started", records[0].Type)
+        Assert.Equal("session.run_ended", records.Last().Type)
+        let failure = Assert.Single(records, record -> record.Type == "session.error")
         Assert.Equal("session.error", failure.Type)
         let data = failure.Snapshot().Data
         Assert.Equal(batch.Primary!!.MessageId, data.GetProperty("originatingMessageId").GetString())
@@ -1031,11 +1133,11 @@ public class TurnLoopDriverTests {
         Assert.Equal("Error: Request was aborted.", result.Message)
         Assert.Same(result, settled)
         Assert.Empty(model.Calls)
-        AssertPairs(rig, []string{"0"})
+        AssertPairs(rig, []string{})
         Assert.True(events.TryRead(out let start))
         Assert.True(events.TryRead(out let end))
-        Assert.Equal("assistant.turn_start", start.Type)
-        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.Equal("session.run_started", start.Type)
+        Assert.Equal("session.run_ended", end.Type)
         Assert.False(events.TryRead(out _))
     }
 
@@ -1051,6 +1153,7 @@ public class TurnLoopDriverTests {
         let failure = Assert.IsType[FailedRun.RawApiFailure](result.Failure)
         Assert.Equal("invalid_request", failure.LastAttempt.ResultClass)
         Assert.Single(model.Calls)
+        AssertMarker(events, "session.run_started")
         Assert.True(events.TryRead(out let start))
         Assert.True(events.TryRead(out let failed))
         Assert.True(events.TryRead(out let end))
@@ -1060,6 +1163,7 @@ public class TurnLoopDriverTests {
         Assert.Equal("assistant.turn_end", end.Type)
         Assert.True(events.TryRead(out let terminal))
         Assert.Equal("session.error", terminal.Type)
+        AssertMarker(events, "session.run_ended")
         Assert.False(events.TryRead(out _))
     }
 
@@ -1111,7 +1215,8 @@ public class TurnLoopDriverTests {
         try {
             Assert.False(completion.IsCompleted)
             Assert.True(requestToken.IsCancellationRequested)
-            Assert.Single(rig.Events.Read(nil, 10))
+            Assert.Equal([]string{"session.run_started", "assistant.turn_start"},
+                rig.Events.Read(nil, 10).Select(item -> item.Type).ToArray())
         } finally { finish.SetResult() }
         let result = Assert.IsType[RunResult.Failed](await completion)
         let abort = Assert.IsType[AttemptOutcome.UserAbort](result.Failure.LastAttempt)
@@ -1120,6 +1225,7 @@ public class TurnLoopDriverTests {
         Assert.Equal(TurnCancellationSource.Main, abort.Source)
         Assert.True(run.MainToken.IsCancellationRequested)
         AssertPairs(rig, []string{"0"})
+        AssertMarker(events, "session.run_started")
         Assert.True(events.TryRead(out let start))
         Assert.True(events.TryRead(out let failure))
         Assert.True(events.TryRead(out let end))
@@ -1128,6 +1234,7 @@ public class TurnLoopDriverTests {
         Assert.Equal(result.Message, failure.Snapshot().Data.GetProperty("errorMessage").GetString())
         Assert.Equal("transport", failure.Snapshot().Data.GetProperty("failureKind").GetString())
         Assert.Equal("assistant.turn_end", end.Type)
+        AssertMarker(events, "session.run_ended")
     }
 
     @Fact
@@ -1196,6 +1303,7 @@ public class TurnLoopDriverTests {
         let observed = Assert.IsType[AttemptOutcome.UserAbort](completedWith)
         Assert.Equal(TurnCancellationSource.Main, observed.Source)
         Assert.Same(observed, Assert.IsType[FailedRun.AbortedRun](failed.Failure).LastAttempt)
+        AssertMarker(events, "session.run_started")
         Assert.True(events.TryRead(out let start))
         Assert.Equal("assistant.turn_start", start.Type)
         if dispatched {
@@ -1205,6 +1313,7 @@ public class TurnLoopDriverTests {
         }
         Assert.True(events.TryRead(out let end))
         Assert.Equal("assistant.turn_end", end.Type)
+        AssertMarker(events, "session.run_ended")
         Assert.False(events.TryRead(out _))
     }
 
@@ -1293,7 +1402,7 @@ public class TurnLoopDriverTests {
         }
         Assert.True(route.TurnDriver.TryEnqueue(work))
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await route.TurnDriver.DrainQueueAsync())
-        Assert.IsType[RunResult.Completed](Assert.Single(aborted.Runs))
+        Assert.Single(aborted.Runs)
         await session.CloseCompletion
         AssertPairs(route.Events, []string{"0"}, prepared: true)
     }
@@ -1322,6 +1431,7 @@ public class TurnLoopDriverTests {
         Assert.IsType[AttemptOutcome.UserAbort](failed.Failure.LastAttempt)
         Assert.Single(model.Calls)
         AssertPairs(rig, []string{"0"})
+        AssertMarker(events, "session.run_started")
         Assert.True(events.TryRead(out let start))
         Assert.True(events.TryRead(out let failure))
         Assert.True(events.TryRead(out let end))
@@ -1331,12 +1441,13 @@ public class TurnLoopDriverTests {
         Assert.Equal(failed.Message, data.GetProperty("errorMessage").GetString())
         Assert.False(data.TryGetProperty("failureKind", out _))
         Assert.Equal("assistant.turn_end", end.Type)
+        AssertMarker(events, "session.run_ended")
         Assert.False(events.TryRead(out _))
         Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)
     }
 
     @Fact
-    public async func AbortDuringSettlementStopsTheDrainWithoutChangingTheCompletedRun() Task {
+    public async func AbortDuringSettlementOverridesTheCompletedRun() Task {
         using let rig = Rig()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
@@ -1353,8 +1464,11 @@ public class TurnLoopDriverTests {
         let recorded = await settling.Task
         try { await rig.Cancellation.AbortAsync() } finally { release.SetResult() }
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await drain)
-        let completed = Assert.IsType[RunResult.Completed](Assert.Single(aborted.Runs))
-        Assert.Same(recorded, completed)
+        Assert.IsType[RunResult.Completed](recorded)
+        let result = Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        Assert.Equal("user_abort", result.Outcome.TerminalReason)
+        let marker = Assert.Single(rig.Events.Read(nil, 100), record -> record.Type == "session.run_ended")
+        Assert.Equal("aborted", marker.Snapshot().Data.GetProperty("outcome").GetString())
         Assert.Single(model.Calls)
         AssertPairs(rig, []string{"0"})
         Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)
@@ -1464,6 +1578,7 @@ public class TurnLoopDriverTests {
 
         Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
         Assert.Equal(2, model.Calls.Length)
+        AssertMarker(events, "session.run_started")
         Assert.True(events.TryRead(out let start))
         Assert.True(events.TryRead(out let failure))
         Assert.True(events.TryRead(out let retry))
@@ -1728,9 +1843,15 @@ public class TurnLoopDriverTests {
 
     private func AssertPairs(rig Rig, ids []string) -> AssertPairs(rig.Events, ids)
 
+    private func AssertMarker(feed BroadcastEventSubscription, type string) {
+        Assert.True(feed.TryRead(out let marker))
+        Assert.Equal(type, marker.Type)
+        Assert.False(marker.Ephemeral)
+    }
+
     private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false, terminal bool = false,
                              terminalError bool = false) {
-        let records = events.Read(nil, 1000)
+        let records = events.Read(nil, 1000).Where(record -> record.Type is not ("session.run_started" or "session.run_ended")).ToArray()
         let offset = if prepared { 1 } else { 0 }
         let turnRecords = ids.Length * 2 + offset
         let afterError = turnRecords + (if terminalError { 1 } else { 0 })

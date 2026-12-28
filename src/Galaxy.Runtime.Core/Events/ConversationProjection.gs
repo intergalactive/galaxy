@@ -42,7 +42,9 @@ internal data class ConversationProjection(
     TurnOutput ConversationTurnOutput? = nil,
     PermissionRecoveryRunState JsonElement? = nil,
     RejectedTools ReplayToolIntake? = nil,
-    UserBoundary int64 = 0
+    UserBoundary int64 = 0,
+    LastOriginatingMessageId string? = nil,
+    LastUserInteractionId string? = nil
 ) {
     internal prop RequestRun object? { get; init; }
 
@@ -139,6 +141,8 @@ internal class ConversationReducer {
                         if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
                             message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
                         } else { message }) }
+                case "session.run_started":
+                    state with { LastOriginatingMessageId = ProjectionField.Text(data, "originatingMessageId") }
                 case "user.message": User(state, data, rejectRenderedAttachments, userSlot)
                 case "session.context_message": ContextMessage(state, data)
                 case "system.message": SystemContext(state, data)
@@ -211,6 +215,7 @@ internal class ConversationReducer {
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
                 ChatMessages = state.ChatMessages.Add(state.Attribute(message, slot)),
+                LastUserInteractionId = ProjectionField.Text(data, "interactionId") ?? state.LastUserInteractionId,
                 UserBoundary = state.UserBoundary + (if ModelConversation.HasContent(message.Content) { 1 } else { 0 }),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
                 AutoApprovalHumanUserMessages = if original && human {

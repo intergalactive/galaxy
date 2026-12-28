@@ -3273,6 +3273,8 @@ public class ProviderDispatchTests {
         let failed = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run))
         let error = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
         Assert.Equal("connection", error.LastAttempt.ResultClass)
+        Assert.True(subscription.TryRead(out let runStart))
+        Assert.Equal("session.run_started", runStart.Type)
         Assert.True(subscription.TryRead(out let start))
         Assert.Equal("assistant.turn_start", start.Type)
         Assert.True(subscription.TryRead(out let failure))
@@ -3281,6 +3283,8 @@ public class ProviderDispatchTests {
         Assert.Equal("assistant.turn_end", end.Type)
         Assert.True(subscription.TryRead(out let terminal))
         Assert.Equal("session.error", terminal.Type)
+        Assert.True(subscription.TryRead(out let runEnd))
+        Assert.Equal("session.run_ended", runEnd.Type)
         Assert.False(subscription.TryRead(out _))
     }
 
@@ -3439,6 +3443,8 @@ public class ProviderDispatchTests {
         if preparing { Assert.Null(finished) } else { Assert.Same(abort, finished) }
         Assert.Equal(TurnCancellationSource.Main, abort.Source)
         Assert.Null(abort.ResultClass)
+        Assert.True(subscription.TryRead(out let runStart))
+        Assert.Equal("session.run_started", runStart.Type)
         Assert.True(subscription.TryRead(out let start))
         Assert.Equal("assistant.turn_start", start.Type)
         if dispatched {
@@ -3448,6 +3454,8 @@ public class ProviderDispatchTests {
         }
         Assert.True(subscription.TryRead(out let end))
         Assert.Equal("assistant.turn_end", end.Type)
+        Assert.True(subscription.TryRead(out let runEnd))
+        Assert.Equal("session.run_ended", runEnd.Type)
         Assert.False(subscription.TryRead(out _))
     }
 
@@ -3808,7 +3816,7 @@ public class ProviderDispatchTests {
             Assert.Equal(1, fixture.Target.Disposals)
             let reported = List[string]()
             while delivery.TryRead(out let record) { reported.Add(record.Type) }
-            Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+            Assert.Equal[string]([]string{"session.run_started", "assistant.turn_start", "assistant.turn_end", "session.run_ended"}, reported)
         } finally {
             await cancellation.AbortAsync()
             await fixture.Router.CloseAsync()
@@ -4537,7 +4545,7 @@ public class ProviderDispatchTests {
         Assert.Equal(0, handler.Attempts)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
-        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+        Assert.Equal[string]([]string{"session.run_started", "assistant.turn_start", "assistant.turn_end", "session.run_ended"}, reported)
     }
 
     @Fact
@@ -5001,8 +5009,8 @@ public class ProviderDispatchTests {
         Assert.Empty(events.ReadConversation().ChatMessages)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
-        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.usage", "model.call_failure",
-            "assistant.turn_end", "session.error"}, reported)
+        Assert.Equal[string]([]string{"session.run_started", "assistant.turn_start", "assistant.usage",
+            "model.call_failure", "assistant.turn_end", "session.error", "session.run_ended"}, reported)
     }
 
     @Theory

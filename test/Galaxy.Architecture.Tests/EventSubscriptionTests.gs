@@ -19,10 +19,17 @@ import System.Threading.Tasks
 import Xunit
 
 public class EventSubscriptionTests {
-    private sealed class GoldenRunDriver(driver TurnLoopDriver) : IRunDriver {
+    private sealed class GoldenClock : TimeProvider {
+        public override prop LocalTimeZone TimeZoneInfo -> TimeZoneInfo.Utc
+        public override func GetUtcNow() DateTimeOffset -> DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        public override func GetTimestamp() int64 -> 0L
+    }
+
+    private sealed class GoldenRunDriver(driver TurnLoopDriver, cancellation SessionTurnCancellation, model IModelClient) : IRunDriver {
         public async func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] {
-            let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
-            Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
+            using let run = cancellation.BeginRun()
+            let result = await driver.RunAsync(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), Input: work), run)
+            Assert.IsType[RunResult.Failed](result)
             return DrainStep.TurnCompleted()
         }
     }
@@ -237,7 +244,7 @@ public class EventSubscriptionTests {
 
     @Fact
     public async func RecordedSessionMatchesEventOrderGolden() Task {
-        let clock = ManualTimeProvider()
+        let clock = GoldenClock()
         let stateLock = RecursiveReadWriteLock.CreateSessionLock(clock)
         using let core = SessionEventCore(key, stateLock, clock, () -> true)
         let _ = await EmitAsync(core)
@@ -253,21 +260,31 @@ public class EventSubscriptionTests {
                 ModelScript(AttemptOutcome.ContinuationAdded(nil)),
                 ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))
             })
-            let _ = await core.EmitAsync(key.Id, EventEmission("user.message",
-                JsonElement.Parse("{\"content\":\"example\",\"interactionId\":\"run\"}")), CancellationToken.None)
-            Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), InteractionId: "run")))
             await using let tasks = OwnedTaskScope(clock)
             let queue = SessionQueue(core, stateLock)
-            let _ = await queue.EnqueueResumePendingAsync()
+            let _ = await queue.EnqueueMessageAsync(SendRequests.ReadSingle(
+                JsonElement.Parse("{\"sessionId\":\"subscriptions\",\"prompt\":\"example\",\"mode\":\"enqueue\"}")))
             let drainer = SessionQueueDrainer(queue, core, tasks, () -> true, () -> cancellation.HasActiveRun,
                 () -> "interactive", async (token CancellationToken) -> {
                     let _ = await core.EmitAsync(key.Id, "session.info",
                         JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"publication\"}"), true, nil, token)
-                }, error -> { throw error })
-            drainer.Driver.SetOrThrow(GoldenRunDriver(driver))
+                }, error -> { throw error }, beginSetup: cancellation.BeginSetup)
+            drainer.Driver.SetOrThrow(GoldenRunDriver(driver, cancellation, model))
             Assert.True(await drainer.TryDrainAsync().WaitAsync(timeout))
             await core.DrainAsync()
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
+        for record in actual {
+            let type = record.GetProperty("type").GetString()!!
+            let isEphemeral = record.TryGetProperty("ephemeral", out let value) && value.GetBoolean()
+            let expected = switch type {
+                case "session.info": record.GetProperty("data").GetProperty("message").GetString() == "publication"
+                case "user.message" or "system.message" or "assistant.turn_start" or "assistant.turn_end" or "session.error" or
+                     "session.run_started" or "session.run_ended" or "session.run_settled": false
+                case "assistant.idle" or "session.idle" or "pending_messages.modified" or "model.call_failure": true
+                default: throw InvalidDataException("Unclassified golden event: $type")
+            }
+            Assert.Equal(expected, isEphemeral)
+        }
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "record-and-publish.events.golden.json")
         if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, actual) }
         EventOrderGolden.MatchesFile(path, actual)

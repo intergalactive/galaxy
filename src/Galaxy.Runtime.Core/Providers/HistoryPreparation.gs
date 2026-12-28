@@ -18,7 +18,8 @@ internal data class HistoryPreparationOptions(Wire string, ProviderType string, 
                                               ValidateToolHistory Action[IReadOnlyList[CanonicalMessage]]? = nil,
                                               OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil,
                                               SizeShape RequestHistoryShape? = nil, ResizeImage Func[ImagePart, ImagePart?]? = nil,
-                                              InspectRemovableBinaries Action[int32]? = nil)
+                                              InspectRemovableBinaries Action[int32]? = nil,
+                                              NativeDocuments IReadOnlySet[string]? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
@@ -153,7 +154,7 @@ internal shared class HistoryPreparation {
         let selected = List[CanonicalMessage](placed.Count)
         var imageCount = 0
         for message in placed {
-            let content = ProjectImages(message, options.Vision, ref imageCount)
+            let content = ProjectBinaryContent(message, options, ref imageCount)
             selected.Add(if object.ReferenceEquals(content, message.Content) {
                 message
             } else { message with { Content = content } })
@@ -168,6 +169,50 @@ internal shared class HistoryPreparation {
         let projected = outgoing.Select(message -> ProjectProviderHistory(message, options)).ToArray()
         let style = if options.Wire == ClientKind.Chat { options.IdStyle } else { ToolCallIdStyle.Standard }
         return ToolCallIds.Remap(projected, options.Wire, style)
+    }
+
+    internal func ReshapeForModelSwitch(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions,
+                                       stripReasoning bool, rewriteToolCalls bool) ImmutableList[CanonicalMessage] {
+        let converted = history.ConvertAll(message -> {
+            let portable = if stripReasoning &&
+                (message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil) {
+                message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
+            } else { message }
+            if !rewriteToolCalls || message.ToolCalls == nil { return portable }
+            let calls = message.ToolCalls.Select(call -> ConvertToolInput(call, options.CustomTools)).ToArray()
+            return portable with { ToolCalls = calls }
+        })
+        if !rewriteToolCalls { return converted }
+        let remapped = if options.IdStyle != ToolCallIdStyle.Standard {
+            ToolCallIds.Remap(converted, options.Wire, options.IdStyle)
+        } else { converted }
+        let replacements = Dictionary[ToolCall, ToolCall](ReferenceEqualityComparer.Instance)
+        for index in 0 ... history.Count {
+            if let calls = history[index].ToolCalls {
+                for i in 0 ... calls.Count { replacements[calls[i]] = remapped[index].ToolCalls!![i] }
+            }
+        }
+        let result = ImmutableList.CreateBuilder[CanonicalMessage]()
+        for message in remapped {
+            let paired = message.PairedCall
+            if paired != nil && replacements.TryGetValue(paired, out let replacement) {
+                result.Add(message with { PairedCall = replacement, ToolCallId = replacement.Id })
+            } else { result.Add(message) }
+        }
+        return result.ToImmutable()
+    }
+
+    private func ConvertToolInput(call ToolCall, customTools bool) ToolCall {
+        if !customTools { return FunctionFallback(call) }
+        if call.Input is FunctionInput input && input.Name == "apply_patch" {
+            try {
+                let args = JsonElement.Parse(input.Arguments)
+                if let patch = ProjectionField.Text(args, "input") {
+                    return call with { Input = CustomInput(input.Name, patch) }
+                }
+            } catch (JsonException) { }
+        }
+        return call
     }
 
     private func PlaceInstructions(history IReadOnlyList[CanonicalMessage], options HistoryPreparationOptions)
@@ -244,16 +289,21 @@ internal shared class HistoryPreparation {
         }
     }
 
-    private func ProjectImages(message CanonicalMessage, vision bool, ref imageCount int32) MessageContent? {
+    private func ProjectBinaryContent(message CanonicalMessage, options HistoryPreparationOptions,
+                                       ref imageCount int32) MessageContent? {
         if message.Content is not PartsContent parts { return message.Content }
         var kept List[ContentPart]? = nil
         var omittedForVision = false
         for i in 0 ... parts.Value.Count {
             let part = parts.Value[i]
             if part is not ImagePart image {
-                kept?.Add(part)
+                if part is FilePart file && options.NativeDocuments != nil &&
+                    !SupportsDocument(file.FileData, options.NativeDocuments) {
+                    kept ??= List[ContentPart](parts.Value.Take(i))
+                } else { kept?.Add(part) }
                 continue
             }
+            let vision = options.Vision
             if IsSvg(image.Url) && (vision || message.Role != MessageRole.User) {
                 if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
                 continue
@@ -272,6 +322,12 @@ internal shared class HistoryPreparation {
         if kept == nil { return parts }
         if omittedForVision && message.Role == MessageRole.Tool { AppendImageOmission(kept) }
         return if kept.Count == 0 { TextContent("") } else { PartsContent(kept.AsReadOnly()) }
+    }
+
+    private func SupportsDocument(value string, supported IReadOnlySet[string]) bool {
+        if !value.StartsWith("data:", StringComparison.OrdinalIgnoreCase) { return true }
+        let end = value.IndexOf(';', 5)
+        return end > 5 && supported.Contains(value.Substring(5, end - 5))
     }
 
     private func IsSvg(url string) bool ->

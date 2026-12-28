@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Events
@@ -31,8 +32,34 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
 
     internal func CommitResume(configuration Configuration) -> Volatile.Write(ref current, configuration)
 
+    internal func FinalHistory(initial ModelIdentity?) RunHistoryShape? {
+        let owner = session.Scope
+        let selected = owner.ModelSelection.Identity
+        if selected == initial || selected == nil { return nil }
+        let model = owner.Providers.BindModel(selected)
+        guard let key = model.Provider else { return nil }
+        let provider = owner.Providers.Resolve(key)
+        let config = provider.Configuration
+        let row = provider.FindRow(model)
+        let policy = config.ResolvePolicy(model.BehaviorId, nil, row, owner.FeatureFlags.Snapshot())
+        let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
+        guard let wire = route.ClientKind else { return nil }
+        let oldKey = if initial != nil { owner.Providers.BindModel(initial).Provider } else { nil }
+        return RunHistoryShape(config.HistoryOptions(wire, model, policy, owner.Providers.FindProviderType, row),
+            oldKey != key, () -> owner.ModelSelection.Identity == selected)
+    }
+
     internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil,
                           runStart PromptCapture? = nil) PromptCapture {
+        using let owner = LockOwnerScope.Enter()
+        lock session.Scope.Engine.SessionGate {
+            using let read = session.StateLock.TryAcquireRead() ?? throw InvalidOperationException("Session state is busy.")
+            return CaptureLocked(work, flagSnapshot, runStart)
+        }
+    }
+
+    private func CaptureLocked(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
+                               runStart PromptCapture?) PromptCapture {
         let currentOptions = Volatile.Read(in current)
         let config = currentOptions.SystemMessage
         let requestedTools = currentOptions.RequestedTools

@@ -14,7 +14,9 @@ internal sealed class AttemptOutcome {
 
     private init(resultClass string?) { ResultClass = resultClass }
 
-    internal class ResponseEmitted(resultClass string?) : AttemptOutcome(resultClass) {}
+    internal class ResponseEmitted(resultClass string?, terminalTool bool = false) : AttemptOutcome(resultClass) {
+        internal let TerminalTool bool = terminalTool
+    }
     internal class RequestBlocked(resultClass string?) : AttemptOutcome(resultClass) {}
     internal class ContinuationAdded(resultClass string?) : AttemptOutcome(resultClass) {}
 

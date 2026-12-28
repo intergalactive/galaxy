@@ -497,22 +497,26 @@ cites and other Windows flakes found later:
 
 The acceptance bar was three green full workflow attempts on the same head,
 each with a `win-x64` log that shows two MSBuild test workers. Two of four
-attempts failed, and each failure was a different short wall-clock bound:
+attempts failed, each in a different short wall-clock bound:
 
 - `SdkProcessLaunchTests.StdioLaunchUsesTheSelectedEnvironmentAndPipes` hit
   the 15-second bound of its `dotnet` child-process helper.
-- In [run 52303134353][overlap-fail], three
-  `EmbeddedHostStartTests` cases hit their 5–10 s `WaitAsync` bounds.
+- In [run 52303134353][overlap-fail], three `EmbeddedHostStartTests` cases
+  failed during `Start`. All three hit the suite's default five-second startup
+  watchdog. The reported 5–10 s are elapsed test durations, not separate
+  bounds.
 
 Each fix exposed another bound, so the overlap is not worth the flake risk.
 This change keeps one improvement: the SDK child-process helper now uses the
 shared test watchdog. On timeout, it kills the probe and reports its output,
-so a hang is distinguishable from slow startup.
+so a hang is distinguishable from slow startup. Cleanup is bounded
+separately, and a cleanup failure is added to the original timeout instead of
+replacing it.
 
 Revisit overlap only after the Windows suites no longer use short real-time
 bounds for work completion. Before that, replace the remaining bounds with
 completion signals, using the shared watchdog as a backstop. The remaining
-bounds are in `EmbeddedHostStartTests`, the conformance wire-tier and runner
+bounds are the `EmbeddedHostStartTests` five-second startup default, the conformance wire-tier and runner
 subprocess scenarios, the SDK inherit-all probe, the containment fixture and
 the native regex worker. Use the same three-green acceptance bar.
 

@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core.Agent
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -33,7 +34,8 @@ internal shared class RequestHistoryShaping {
                         inspect Action[int32]?) ImmutableList[CanonicalMessage] {
         var boundary = history.Count - 1
         while boundary >= 0 && (history[boundary].Role != MessageRole.User ||
-            history[boundary].Durability == MessageDurability.RequestOnly) { boundary-- }
+            history[boundary].Durability == MessageDurability.RequestOnly ||
+            ContinuationNudge.IsSource(history[boundary].Source?.Kind)) { boundary-- }
         while boundary > 0 && history[boundary - 1].Role == MessageRole.User { boundary-- }
         let canScale = shape.ScaleImages && resize != nil
         let outgoing = ImmutableList.CreateBuilder[CanonicalMessage]()

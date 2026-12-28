@@ -129,14 +129,7 @@ internal class AnthropicResponse {
             })
             let visible = if text.Length == 0 && calls.Count == 0 && finish == "content_filter" {
                 let fallback = CompletionPostProcessing.FilteredText(refusal)
-                if native {
-                    ordered.Add(Render(writer -> {
-                        writer.WriteStartObject()
-                        writer.WriteString("type", "text")
-                        writer.WriteString("text", fallback)
-                        writer.WriteEndObject()
-                    }))
-                }
+                if native { ordered.Add(TextBlock(fallback)) }
                 fallback
             } else { text.ToString() }
             let assistant = CanonicalMessage(MessageRole.Assistant,
@@ -151,7 +144,8 @@ internal class AnthropicResponse {
             let completion = CanonicalCompletion(StringValue(message, "id") ?? "", StringValue(message, "model") ?? "",
                 Count(message, "created") ?? 0L, []CompletionChoice{CompletionChoice(0, assistant, finish)},
                 normalized, reported)
-            let chunks = SplitReasoningChunks(blocks, ordered, calls, refusal, finish)
+            let needsRefusalText = visible == "" && calls.Count == 0 && !string.IsNullOrEmpty(refusal)
+            let chunks = SplitReasoningChunks(blocks, ordered, calls, refusal, finish, needsRefusalText)
             return AnthropicStreamResult(wire, completion, checks.AsReadOnly(), runnable.AsReadOnly(),
                 failures.AsReadOnly(), metadata.AsReadOnly(), chunks)
         }
@@ -159,8 +153,16 @@ internal class AnthropicResponse {
         internal func StartsReasoningChunk(previous string, next string) bool ->
             next is ("thinking" or "redacted_thinking") && previous is not ("thinking" or "redacted_thinking")
 
+        private func TextBlock(text string) JsonElement -> Render(writer -> {
+            writer.WriteStartObject()
+            writer.WriteString("type", "text")
+            writer.WriteString("text", text)
+            writer.WriteEndObject()
+        })
+
         private func SplitReasoningChunks(blocks IReadOnlyList[AnthropicStreamBlock], ordered List[JsonElement],
-                                          calls List[ToolCall], refusal string?, finish string) IReadOnlyList[CompletionChoice]? {
+                                          calls List[ToolCall], refusal string?, finish string,
+                                          needsRefusalText bool) IReadOnlyList[CompletionChoice]? {
             if blocks.Count < 2 { return nil }
             let boundaries = List[int32]{0}
             for i in 1 ... blocks.Count {
@@ -194,13 +196,19 @@ internal class AnthropicResponse {
                 for j in end ... orderedEnd {
                     let _ = text.Append(StringValue(ordered[j], "text"))
                 }
+                let replay = ordered.GetRange(start, orderedEnd - start)
+                if last && needsRefusalText {
+                    let fallback = CompletionPostProcessing.FilteredText(refusal)
+                    let _ = text.Append(fallback)
+                    replay.Add(TextBlock(fallback))
+                }
                 let choice = CanonicalMessage(MessageRole.Assistant,
                     if text.Length == 0 { nil } else { TextContent(text.ToString()) },
                     ToolCalls: if tools.Count == 0 { nil } else { tools.AsReadOnly() },
                     ReasoningText: if reasoning.Length == 0 { nil } else { reasoning.ToString() },
                     Refusal: if last { refusal } else { nil },
                     ReasoningBlocks: ReasoningEnvelope(ReasoningFamily.AnthropicMessages, thinking.AsReadOnly(),
-                        ordered.GetRange(start, orderedEnd - start).AsReadOnly()))
+                        replay.AsReadOnly()))
                 choices.Add(CompletionChoice(i, choice, if last { finish } else { nil }))
             }
             return choices.AsReadOnly()

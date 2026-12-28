@@ -6,6 +6,9 @@ import System.Text
 import System.Text.Json
 
 internal shared class CompletionPostProcessing {
+    internal func IsTerminalRefusal(choice CompletionChoice) bool ->
+        choice.FinishReason == "content_filter" || !string.IsNullOrEmpty(choice.Message.Refusal)
+
     internal func HasVisibleOutput(message CanonicalMessage) bool ->
         (message.Content as PartsContent)?.Value.Count > 0 ||
         !string.IsNullOrEmpty((message.Content as TextContent)?.Value) || !string.IsNullOrEmpty(message.Refusal)
@@ -27,7 +30,7 @@ internal shared class CompletionPostProcessing {
     internal func ResolveResponse(response AnthropicStreamResult) AnthropicStreamResult {
         let completion = MergeChoices(response.Completion)
         let choice = completion.Choices[0]
-        if choice.FinishReason == "content_filter" &&
+        if IsTerminalRefusal(choice) &&
             (response.Completion.Choices.Count > 1 || response.ToolChecks.Count > 0 || response.Completion.Choices[0].Message.ToolCalls?.Count > 0) {
             return AnthropicStreamResult(default(JsonElement), completion, []CheckedToolCall{}, []ToolCall{},
                 []CanonicalMessage{}, []AnthropicToolMetadata{})
@@ -50,22 +53,17 @@ internal shared class CompletionPostProcessing {
         if completion.Choices.Count == 1 {
             let only = completion.Choices[0]
             let message = only.Message
-            if only.FinishReason == "content_filter" {
+            if IsTerminalRefusal(only) {
                 let content = if VisibleText(message.Content) == "" { TextContent(FilteredText(message.Refusal)) } else { message.Content }
                 let filtered = message with { Content = content, ToolCalls = nil,
                     ReasoningBlocks = if message.ToolCalls?.Count > 0 { nil } else { message.ReasoningBlocks } }
                 return completion with { Choices = []CompletionChoice{only with { Message = filtered }} }
             }
-            if string.IsNullOrEmpty(message.Refusal) || VisibleText(message.Content) != "" {
-                return completion
-            }
-            return completion with { Choices = []CompletionChoice{
-                only with { Message = message with { Content = TextContent(message.Refusal!!) } }
-            } }
+            return completion
         }
         for choice in completion.Choices {
             let refusal = choice.Message.Refusal
-            if choice.FinishReason == "content_filter" || !string.IsNullOrEmpty(refusal) {
+            if IsTerminalRefusal(choice) {
                 let text = VisibleText(choice.Message.Content)
                 let visible = if text != "" { text } else { FilteredText(refusal) }
                 let terminal = CanonicalMessage(MessageRole.Assistant, TextContent(visible), Refusal: refusal)

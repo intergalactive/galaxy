@@ -4367,6 +4367,52 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("tool_use", "tool_calls", false)
+    @InlineData("max_tokens", "length", true)
+    public async func SingleAnthropicRefusalDiscardsValidToolCalls(stopReason string, finishReason string, split bool) Task {
+        let open = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n"
+        let thinking = "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"Checked\",\"signature\":\"sig\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":1}\n\n"
+        let body = open + (if split { thinking } else { "" }) +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"$stopReason\",\"refusal\":\"Refused\"}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent),
+            _ -> JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\"}}}]}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("single-refusal"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) -> {
+                Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+                let response = result.Response!!
+                let choice = Assert.Single(response.Completion.Choices)
+                Assert.Equal(finishReason, choice.FinishReason)
+                Assert.Null(choice.Message.ToolCalls)
+                Assert.Empty(response.RunnableTools)
+                Assert.Empty(response.ToolFailures)
+                return Task.FromResult(result)
+            })
+        Assert.IsType[RunResult.Completed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        Assert.Single(handler.Requests)
+        Assert.Null(Assert.Single(events.ReadConversation().ChatMessages).ToolCalls)
+        let records = events.Read(nil, 100)
+        let published = Assert.Single(records.Where(item -> item.Type == "assistant.message")).Snapshot().Data
+        Assert.Equal("Refused", published.GetProperty("content").GetString())
+        Assert.False(published.TryGetProperty("toolRequests", out _))
+        Assert.False(published.TryGetProperty("toolRequestMetadata", out _))
+        Assert.False(published.TryGetProperty("reasoningBlocks", out _))
+        Assert.DoesNotContain(records, item -> item.Type is ("tool.execution_complete" or "session.context_message"))
+    }
+
+    @Theory
     @InlineData(false, "content_filter", "Filtered text", nil)
     @InlineData(true, "content_filter", "", nil)
     @InlineData(false, "stop", "", "Refused")

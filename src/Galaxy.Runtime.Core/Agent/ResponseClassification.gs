@@ -25,7 +25,8 @@ internal shared class ResponseClassification {
         let interaction = context.Origin?.InteractionId
         let resultClass = result.Outcome.ResultClass
 
-        if message.ToolCalls?.Count > 0 && choice.FinishReason != "content_filter" {
+        if CompletionPostProcessing.IsTerminalRefusal(choice) { return Terminal(result, reset) }
+        if message.ToolCalls?.Count > 0 {
             let ids = ImmutableArray.CreateBuilder[string]()
             for call in response.RunnableTools { ids.Add(call.Id) }
             let outcome = AttemptOutcome.ToolCallsReady(resultClass, ids.ToImmutable(), context.Conversation?.MessageCount ?? 0)
@@ -34,9 +35,6 @@ internal shared class ResponseClassification {
 
         let visible = CompletionPostProcessing.HasVisibleOutput(message)
         let reasoningOnly = !visible && response.HasReasoning && !response.HasServerOutput
-        if choice.FinishReason == "content_filter" || !string.IsNullOrEmpty(message.Refusal) {
-            return Terminal(result, reset)
-        }
         if choice.FinishReason == "length" {
             if repetitionDetected {
                 return Terminal(result, reset with { ConsecutiveTokenExhaustions = incoming.ConsecutiveTokenExhaustions })

@@ -406,7 +406,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let streaming = if context.Config.Streaming {
             AttemptStreaming(writer, context.StreamProgress!!, work.AgentId, work.ParentToolCallId)
         } else { nil }
-        let detector = if streaming != nil && !repetition.Detected { StreamRepetition(repetition) } else { nil }
+        let detector = if !repetition.Detected { StreamRepetition(repetition) } else { nil }
         let current = context with { Streaming = streaming }
         let attempt = await DispatchAsync(work, current, cancellation, writer, detector).ConfigureAwait(false)
         if attempt.Skipped { return attempt }

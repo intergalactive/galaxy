@@ -670,7 +670,9 @@ internal class SessionEventCore : IDisposable {
                 if input.Type == "assistant.usage" {
                     envelope.Data = ModelUsageObservation.RedactPayload(original, redaction!!, matcher)
                 } else {
-                    let redacted = redaction!!.RedactJsonValues(original, matcher, if prompt != nil { "role" } else { nil })
+                    let trusted = if input.Type == "model.call_failure" { "responseOrigin" }
+                        else if prompt != nil { "role" } else { nil }
+                    let redacted = redaction!!.RedactJsonValues(original, matcher, trusted)
                     envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
                 }
             }

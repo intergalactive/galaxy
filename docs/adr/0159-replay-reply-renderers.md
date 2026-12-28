@@ -23,5 +23,6 @@ signature.
 ## Consequences
 
 Replay can exercise the same SSE decoder and Anthropic stream reducer as live
-calls. The renderer does not dispatch requests and is not yet connected to the
-model transport. Other wire leaves can register independently.
+calls. The renderer does not dispatch requests; the transport integration is
+described in [ADR-0165](0165-replay-proxy-in-the-model-transport.md). Other wire
+leaves can register independently.

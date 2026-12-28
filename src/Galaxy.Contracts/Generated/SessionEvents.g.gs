@@ -110,48 +110,58 @@ public partial class AssistantUsageData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Initiator string?
 
-    @JsonPropertyName("phase")
+    @JsonPropertyName("partial")
     @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Partial bool?
+
+    @JsonPropertyName("responseOrigin")
+    @JsonPropertyOrder(20)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponseOrigin string?
+
+    @JsonPropertyName("phase")
+    @JsonPropertyOrder(21)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Phase string?
 
     @JsonPropertyName("reasoningEffort")
-    @JsonPropertyOrder(20)
+    @JsonPropertyOrder(22)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ReasoningEffort string?
 
     @JsonPropertyName("effort")
-    @JsonPropertyOrder(21)
+    @JsonPropertyOrder(23)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Effort string?
 
     @JsonPropertyName("interactionType")
-    @JsonPropertyOrder(22)
+    @JsonPropertyOrder(24)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop InteractionType string?
 
     @JsonPropertyName("seedSent")
-    @JsonPropertyOrder(23)
+    @JsonPropertyOrder(25)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SeedSent bool?
 
     @JsonPropertyName("apiCallId")
-    @JsonPropertyOrder(24)
+    @JsonPropertyOrder(26)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ApiCallId string?
 
     @JsonPropertyName("providerCallId")
-    @JsonPropertyOrder(25)
+    @JsonPropertyOrder(27)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ProviderCallId string?
 
     @JsonPropertyName("apiEndpoint")
-    @JsonPropertyOrder(26)
+    @JsonPropertyOrder(28)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ApiEndpoint string?
 
     @JsonPropertyName("finishReason")
-    @JsonPropertyOrder(27)
+    @JsonPropertyOrder(29)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop FinishReason string?
 
@@ -176,6 +186,8 @@ public partial class AssistantUsageData {
         InterTokenLatencyMs = nil
         Timings = nil
         Initiator = nil
+        Partial = nil
+        ResponseOrigin = nil
         Phase = nil
         ReasoningEffort = nil
         Effort = nil
@@ -5378,6 +5390,17 @@ public partial class AssistantTurnStartData {
     }
 }
 
+public partial class ModelCallFailureData {
+    @JsonPropertyName("responseOrigin")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponseOrigin string?
+
+    public init() {
+        ResponseOrigin = nil
+    }
+}
+
 public partial class SessionPermissionRecoveryData {
     private var _v_EpisodeId string
     internal var _hasEpisodeId bool
@@ -5971,6 +5994,7 @@ public sealed partial class SessionEvent {
             case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
             case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
             case item is AssistantUsageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantUsageData)
+            case item is ModelCallFailureEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ModelCallFailureData)
             case item is PendingMessagesModifiedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
@@ -6022,6 +6046,7 @@ public sealed partial class SessionEvent {
             case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
             case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
             case _ is AssistantUsageEvent: AssistantUsageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantUsageData), cloned)
+            case _ is ModelCallFailureEvent: ModelCallFailureEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ModelCallFailureData), cloned)
             case _ is PendingMessagesModifiedEvent: PendingMessagesModifiedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PendingMessagesModifiedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
@@ -6149,6 +6174,16 @@ public class AssistantUsageEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantUsageData, rawData JsonElement) : base(envelope, "assistant.usage", rawData, true) {
+        Data = data
+    }
+}
+
+public class ModelCallFailureEvent : SessionEvent {
+    public let Data ModelCallFailureData
+    public init(envelope SessionEventEnvelope, data ModelCallFailureData) : base(envelope, "model.call_failure", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ModelCallFailureData, rawData JsonElement) : base(envelope, "model.call_failure", rawData, true) {
         Data = data
     }
 }
@@ -6345,6 +6380,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
             case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
             case "assistant.usage": AssistantUsageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantUsageData), raw)
+            case "model.call_failure": ModelCallFailureEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ModelCallFailureData), raw)
             case "pending_messages.modified": PendingMessagesModifiedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
@@ -6423,6 +6459,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(MessageAttachmentSessionReferenceData))
 @JsonSerializable(typeof(MessageCodeContext))
 @JsonSerializable(typeof(MessageResponsesReasoning))
+@JsonSerializable(typeof(ModelCallFailureData))
 @JsonSerializable(typeof(ModelMetric))
 @JsonSerializable(typeof(ModelMetricRequests))
 @JsonSerializable(typeof(ModelMetricUsage))

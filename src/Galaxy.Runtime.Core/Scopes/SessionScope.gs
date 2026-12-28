@@ -487,6 +487,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         let _ = registration.Unregister()
         let notifyWaiters = PendingRequests.SealForClose()
         TurnCancellation.Dispose()
+        Route?.Model.Replay.Close()
         Tasks.RequestShutdown()
         using let independent = LockOwnerScope.ResetForIndependentWork()
         // A synchronous rollback may be blocking the caller's synchronization context.

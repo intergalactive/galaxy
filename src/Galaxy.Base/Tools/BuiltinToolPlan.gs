@@ -30,8 +30,8 @@ internal shared class BuiltinToolPlan {
     private let rows []BuiltinToolRow = Enum.GetValues[BuiltinToolRow]()
     private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.")
     private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.")
-    private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle("bash")
-    private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle("powershell")
+    private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle(runBash.Name)
+    private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle(runPowerShell.Name)
     private let grep BuiltinToolDefinition = BuiltinToolDefinition("grep", "Search file contents.")
     private let rg BuiltinToolDefinition = grep with { Name = "rg" }
     private let glob BuiltinToolDefinition = BuiltinToolDefinition("glob", "Find files by glob pattern.")
@@ -62,7 +62,7 @@ internal shared class BuiltinToolPlan {
 
     internal func Materialize(row BuiltinToolRow, facts BuiltinToolFacts,
                               applyPatch BuiltinToolDefinition? = nil) IEnumerable[BuiltinToolDefinition] -> switch row {
-        case BuiltinToolRow.Shell: []BuiltinToolDefinition{if facts.IsWindows { runPowerShell } else { runBash }}
+        case BuiltinToolRow.Shell: []BuiltinToolDefinition{RunShell(facts.IsWindows)}
         case BuiltinToolRow.OtherShells: if facts.IsWindows { powerShellLifecycle } else { bashLifecycle }
         case BuiltinToolRow.Search: []BuiltinToolDefinition{if facts.SearchName == "rg" { rg } else { grep }, glob}
         case BuiltinToolRow.Editing: if facts.EditingStyle == "apply-patch" && applyPatch != nil {
@@ -70,6 +70,10 @@ internal shared class BuiltinToolPlan {
         } else { []BuiltinToolDefinition{view, create, edit} }
         default: Array.Empty[BuiltinToolDefinition]()
     }
+
+    internal func ShellName(windows bool) string -> RunShell(windows).Name
+
+    private func RunShell(windows bool) BuiltinToolDefinition -> if windows { runPowerShell } else { runBash }
 
     private func Requested(name string, requested HashSet[string]) bool {
         if requested.Contains(name) || requested.Contains("builtin:" + name) { return true }

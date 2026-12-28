@@ -22,6 +22,7 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
 
     internal func ObserveResponse(value ProviderHttpResponse) {
         response = value
+        if let dispatch = context.DispatchState { dispatch.ResponseOrigin = value.ResponseOrigin }
         if let requestId = value.Metadata.RequestId {
             providerCallId = turn.Redaction?.RedactLogText(requestId) ?? requestId
         }
@@ -48,6 +49,10 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
         let metadata = attempt.Metadata
         let reported = result?.Usage ?? Anthropic?.ReportedUsage()
         let phase = context.Phase
+        let outcome = result?.Outcome
+        let partial = outcome == nil || outcome is AttemptOutcome.ApiError || outcome is AttemptOutcome.NonApiRetry ||
+            outcome is AttemptOutcome.NonRetryableError || outcome is AttemptOutcome.UserAbort ||
+            outcome is AttemptOutcome.SteeringInterrupted
         let builder = AssistantUsageEventBuilder(turn.Model.SelectionId)
             .WithProvider(turn.ProviderName)
             .WithModelDisplayName(turn.ModelDisplayName)
@@ -66,6 +71,8 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
             .WithOutputTtftMs(Elapsed(firstOutputToken))
             .WithInterTokenLatencyMs(InterTokenLatency())
             .WithInitiator(if phase == "subagent" { "sub-agent" } else if phase == "advisor" { "advisor" } else { nil })
+            .WithPartial(if partial { true } else { nil })
+            .WithResponseOrigin(response?.ResponseOrigin)
             .WithPhase(phase)
             .WithReasoningEffort(metadata.ReasoningEffort)
             .WithEffort(metadata.Effort)
@@ -117,7 +124,7 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
 
         internal func RedactPayload(payload JsonElement, filter RedactionFilter, matcher MatcherSnapshot) JsonElement {
             try {
-                let redacted = filter.RedactJsonValues(payload, matcher, nil)
+                let redacted = filter.RedactJsonValues(payload, matcher, "responseOrigin")
                 if SessionEventRecordValidator.ValidatePayload("assistant.usage", redacted).IsValid { return redacted }
             } catch (JsonException) {}
 
@@ -126,8 +133,9 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
             for field in payload.EnumerateObject() {
                 if field.NameEquals("model") { continue }
                 try {
-                    let redacted = RedactField(filter, matcher, field.Name, field.Value)
-                    let candidate = ContractWire.ReplacePropertyRaw(safe, field.Name, redacted.GetProperty(field.Name))
+                    let value = if field.NameEquals("responseOrigin") { field.Value }
+                        else { RedactField(filter, matcher, field.Name, field.Value).GetProperty(field.Name) }
+                    let candidate = ContractWire.ReplacePropertyRaw(safe, field.Name, value)
                     if SessionEventRecordValidator.ValidatePayload("assistant.usage", candidate).IsValid { safe = candidate }
                 } catch (JsonException) {
                     // This optional field cannot be redacted without changing its JSON structure.

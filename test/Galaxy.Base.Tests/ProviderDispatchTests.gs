@@ -475,6 +475,276 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public async func ReplayOfflineStreamsTheRecordingWithoutCredentialsOrNetwork() Task {
+        using let directory = TestTempDirectory()
+        let fixture = CommandFixture()
+        let handler = CaptureHandler()
+        let launch = ReplayLaunch(directory)
+        using let engine = fixture.Process.OpenEngine(LaunchConfiguration(), clock: fixture.Clock)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true, cwd: "C:\\workspace\\example")
+        let route = session.Route!!
+        route.Tools.Policy = SessionToolPolicy(ImmutableArray.Create("builtin:*"), ImmutableArray[string].Empty)
+        route.Tools.Inputs = SessionToolInputs(default(ImmutableArray[string]), ImmutableArray[SessionTool].Empty,
+            SessionToolSelection.Default, ImmutableArray[SessionTool].Empty)
+        let inputs = SessionPromptInputs(route, default(JsonElement), engine.Knobs.ReadExact, windowsFlavor: true)
+        var connections = 0
+        let replayFactory = ReplayRequestSpy()
+        using let fetch = EngineFetch(launch, fixture.Clock, _ -> nil, _ -> {},
+            buildClient: _ -> {
+                connections++
+                return HttpMessageInvoker(handler)
+            }, credentialCommand: fixture.Command, redaction: fixture.Filter,
+            replayFactory: replayFactory)
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("fixture", fixture.Configuration(type: "anthropic"))})
+        let key = Key("anthropic")
+        var tokenCountCalls = 0
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Where should I run the example?\"}]}")
+        using let turn = ReplayAnthropicTurn(fetch, registry, key)
+        let _ = await turn.CountTokensAsync(request, () -> {
+            tokenCountCalls++
+            return Task.FromResult(100L)
+        })
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key), _ -> request)
+        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()))
+        let toolNames = capture.BuildTools!!.Invoke().Tools.Select(tool -> tool.Name)
+        Assert.Contains("powershell", toolNames)
+        Assert.Contains("read_powershell", toolNames)
+        let chunks = List[StreamingChunk]()
+        using let events = SessionEventCore(RegistryKey.Issue("replay-usage"), RecursiveReadWriteLock.CreateSessionLock(fixture.Clock),
+            fixture.Clock, () -> true)
+        using let writer = events.AdmitRun()!!
+        let result = await client.AttemptAsync(ModelContext() with { ReplayEnvironment = capture.Replay, UsageWriter = writer }, chunk -> {
+            chunks.Add(chunk)
+            return ValueTask.CompletedTask
+        }, CancellationToken.None)
+        Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+        Assert.True(chunks.Count > 1)
+        let message = Assert.Single(result.Response!!.Completion.Choices).Message
+        Assert.Equal("Use powershell to run the example from C:\\workspace\\example and read_powershell to read its output.",
+            Assert.IsType[TextContent](message.Content).Value)
+        Assert.True(capture.Replay!!.WindowsPathFlavor)
+        Assert.Equal(0, capture.Replay!!.Session!!.Count)
+        let wire = replayFactory.Request!!.WireRequest
+        Assert.Equal(Uri("https://provider.invalid/v1/messages"), wire.Target)
+        Assert.Equal(HttpMethod.Post, wire.Method)
+        let body = JsonElement.Parse(wire.Body.Span)
+        Assert.Equal("claude-sonnet-4-5", body.GetProperty("model").GetString())
+        Assert.Contains("Where should I run the example?", body.GetProperty("messages").GetRawText())
+        Assert.Equal(0, tokenCountCalls)
+        Assert.Equal(0, connections)
+        Assert.Equal(0, handler.Attempts)
+        Assert.Empty(fixture.Target.Requests)
+        let usage = Assert.Single(events.TailEphemeral(), item -> item.Type == "assistant.usage").Snapshot().Data
+        Assert.Equal("replay", usage.GetProperty("responseOrigin").GetString())
+        Assert.False(usage.TryGetProperty("partial", out _))
+        Assert.DoesNotContain(events.TailEphemeral(), item -> item.Type == "model.call_failure")
+    }
+
+    @Fact
+    public async func ReplayHookOmitsQueryCredentialsWithoutChangingPreparedEndpoint() Task {
+        using let directory = TestTempDirectory()
+        let clock = ManualTimeProvider()
+        let spy = ReplayRequestSpy()
+        using let fetch = EngineFetch(ReplayLaunch(directory), clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."), replayFactory: spy)
+        let key = Key("anthropic")
+        let query = "?key=fixture%2Ftoken&stream=on"
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"),
+            BaseUrl: "https://provider.invalid:8443/example%2Fpath" + query})
+        using let turn = ReplayAnthropicTurn(fetch, registry, key)
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Where should I run the example?\"}]}")
+        let attempt = turn.PrepareAttempt(body, interceptDispatch: true)
+        using let response = await turn.ReplayProxy!!.DispatchAsync(turn, attempt, ModelContext(), CancellationToken.None)
+        Assert.Equal("https://provider.invalid:8443/example%2Fpath/v1/messages", spy.Request!!.WireRequest.Target.OriginalString)
+        Assert.Equal(query, attempt.Url.Query)
+    }
+
+    @Fact
+    public async func ReplayRetainsToolIdsAcrossInteractionsUntilTheSessionCloses() Task {
+        using let directory = TestTempDirectory()
+        let path = directory.ChildPath("tool-reply.galaxy-replay.yaml")
+        File.WriteAllText(path, "format: 1\nruntimeVersion: fixture\nconversations:\n  - messages:\n" +
+            "      - {role: user, content: Run the example}\n" +
+            "      - {role: assistant, finishReason: tool_calls, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}]}\n")
+        let launch = ReplayLaunch(directory, path)
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let inputs = SessionPromptInputs(session.Route!!, default(JsonElement), engine.Knobs.ReadExact)
+        using let fetch = EngineFetch(launch, clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."),
+            replayFactory: ReplayTransportFactory())
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key),
+            _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Run the example\"}]}"))
+        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())).Replay!!
+        let context = ModelContext() with {
+            ReplayEnvironment = capture, Origin = ModelCallOrigin(session.PublicId, "agent", "first")
+        }
+        let first = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let second = await client.AttemptAsync(context with { Origin = ModelCallOrigin(session.PublicId, "agent", "second") },
+            _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let firstId = Assert.Single(Assert.IsType[AttemptOutcome.ToolCallsReady](first.Outcome).CallIds)
+        let secondId = Assert.Single(Assert.IsType[AttemptOutcome.ToolCallsReady](second.Outcome).CallIds)
+        Assert.Equal(firstId, secondId)
+        let state = capture.Session!!
+        Assert.Equal(1, state.Count)
+        await session.DisposeAsync()
+        Assert.Equal(0, state.Count)
+        Assert.Null(state.GetOrAdd("agent", 0, () -> throw InvalidOperationException("Closed replay state must stay closed.")))
+    }
+
+    private sealed class ReplayRequestSpy : IModelReplayFactory {
+        public prop FeatureId string -> "replay"
+        internal var Request ModelReplayRequest? = nil
+
+        public func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]? {
+            let dispatch = ReplayTransportFactory().Create(launch, redaction)!!
+            return request -> {
+                Request = request
+                return dispatch(request)
+            }
+        }
+    }
+
+    @Theory
+    @InlineData("fixture-error", true)
+    @InlineData("script-error", true)
+    @InlineData("script-error", false)
+    public async func ReplayedErrorsMarkFailureAndOnlyPublishUsageForABody(mode string, hasBody bool) Task {
+        using let directory = TestTempDirectory()
+        let path = directory.ChildPath("error.galaxy-replay.yaml")
+        File.WriteAllText(path, "format: 1\nruntimeVersion: fixture\nconversations:\n" +
+            "  - messages: [{role: user, content: Run the example}]\n" +
+            "    error: {status: 500, code: fixture_error, message: Fixture error}\n")
+        let clock = ManualTimeProvider()
+        let redaction = RedactionFilter(clock)
+        using let secret = redaction.Register("replay")
+        let script = mode == "script-error"
+        let factory IModelReplayFactory = if script { ScriptedReplayError(hasBody) } else { ReplayTransportFactory() }
+        using let fetch = EngineFetch(ReplayLaunch(directory, path), clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."), replayFactory: factory)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        using let scriptTurn = if script { ReplayAnthropicTurn(fetch, registry, key) } else { nil }
+        let hooks = if script {
+            ModelRequestHooks(Dispatch: (context TurnAttemptContext, attempt ProviderAttempt, token CancellationToken) ->
+                scriptTurn!!.ReplayProxy!!.DispatchAsync(scriptTurn!!, attempt, context, token))
+        } else { nil }
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key),
+            _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Run the example\"}]}"), nil, hooks)
+        using let events = SessionEventCore(RegistryKey.Issue("replay-failure"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true, redaction: redaction)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false))
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(10))
+        let failure = Assert.IsType[RunResult.Failed](result)
+        Assert.IsType[AttemptOutcome.ApiError](failure.Failure.LastAttempt)
+        let records = events.TailEphemeral()
+        let diagnostic = Assert.Single(records, item -> item.Type == "model.call_failure").Snapshot().Data
+        Assert.Equal("replay", diagnostic.GetProperty("responseOrigin").GetString())
+        Assert.Equal("top_level", diagnostic.GetProperty("source").GetString())
+        if hasBody {
+            let usage = Assert.Single(records, item -> item.Type == "assistant.usage").Snapshot().Data
+            Assert.Equal("replay", usage.GetProperty("responseOrigin").GetString())
+            Assert.True(usage.GetProperty("partial").GetBoolean())
+        } else {
+            Assert.DoesNotContain(records, item -> item.Type == "assistant.usage")
+        }
+        await events.EmitShutdownAsync(clock.GetUtcNow(), "routine", "replay-test")
+        let shutdown = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.shutdown").Snapshot().Data
+        Assert.Empty(shutdown.GetProperty("modelMetrics").EnumerateObject())
+    }
+
+    private sealed class ScriptedReplayError(hasBody bool) : IModelReplayFactory {
+        public prop FeatureId string -> "replay"
+
+        public func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]? ->
+            _ -> ModelReplayReply(500, ImmutableDictionary[string, []string].Empty,
+                if hasBody { Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"Script error\"}}") } else { Array.Empty[uint8]() })
+    }
+
+    @Fact
+    public async func ReplayMissEmitsExactTerminalErrorWithoutRetry() Task {
+        using let directory = TestTempDirectory()
+        let clock = ManualTimeProvider()
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(ReplayLaunch(directory), clock, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler),
+            replayFactory: FeatureRegistrationCatalog.CreateRegistry().ModelReplay.Lookup().Provider)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        var dispatches = 0
+        let hooks = ModelRequestHooks(Observe: (step ModelRequestStep) -> {
+            if step == ModelRequestStep.Dispatch { dispatches++ }
+        })
+        let client = ProviderModelClient((_ TurnAttemptContext) -> ReplayAnthropicTurn(fetch, registry, key),
+            _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"A different request\"}]}"), nil, hooks)
+        using let events = SessionEventCore(RegistryKey.Issue("replay-miss"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        let result = await pending.WaitAsync(TimeSpan.FromSeconds(10))
+        let failure = Assert.IsType[RunResult.Failed](result)
+        let attempt = Assert.IsType[AttemptOutcome.NonRetryableError](failure.Failure.LastAttempt)
+        Assert.Equal(TransportFailureKind.Configuration, attempt.Transport!!.Kind)
+        let records = events.Read(nil, 100)
+        let data = Assert.Single(records, item -> item.Type == "session.error").Snapshot().Data
+        let expected = "Replay miss: no recorded reply matches this model request."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S16_001))
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+        Assert.Equal("replay", data.GetProperty("errorType").GetString())
+        Assert.DoesNotContain(records, item -> item.Type == "assistant.turn_retry")
+        Assert.DoesNotContain(events.TailEphemeral(), item -> item.Type is ("assistant.usage" or "model.call_failure" or "assistant.turn_retry"))
+        Assert.Equal(1, dispatches)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(ReplayMode.Replay)
+    @InlineData(ReplayMode.Record)
+    @InlineData(ReplayMode.Rerecord)
+    public async func ReplayRefusesNonTransportProviderInEveryMode(mode ReplayMode) Task {
+        let clock = ManualTimeProvider()
+        let launch = LaunchConfiguration(replayRecordingPath: "recording.galaxy-replay.yaml", replayMode: mode)
+        using let fetch = EngineFetch(launch, clock, _ -> nil, _ -> {},
+            buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."))
+        let config = ProviderConfiguration.Validate(ProviderConfig{Type: ProviderConfigType("anthropic"),
+            ProviderName: "test-backend", BaseUrl: "https://provider.invalid"}, RedactionFilter(clock), _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("fixture", config, usesModelTransport: false)})
+        let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, Key("anthropic")),
+            _ -> throw InvalidOperationException("Unexpected model request."))
+        using let events = SessionEventCore(RegistryKey.Issue("replay-unsupported"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        Assert.IsType[RunResult.Failed](result)
+        let data = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data
+        Assert.Equal("replay", data.GetProperty("errorType").GetString())
+        let kind = InterfaceStrings.Format(StringKeys.S16_002, 3, []StringSlot{StringSlot("name value", "test-backend")})
+        let expected = "Replay does not support model calls through provider 'test-backend'."
+        Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}))
+        Assert.Equal(expected, data.GetProperty("message").GetString())
+    }
+
+    private func ReplayLaunch(directory TestTempDirectory, recordingPath string? = nil) LaunchConfiguration {
+        let recording = recordingPath ?? Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
+        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir",
+            WrapperArgumentTests.PrivateDataDirectory(directory), "--replay", recording, "--offline"})
+        Assert.Null(error)
+        return launch!!
+    }
+
+    private func ReplayAnthropicTurn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey) ProviderTurn ->
+        fetch.CreateProviderTurn(registry, key, "fixture/claude-sonnet-4-5", "claude-sonnet-4-5", "claude-sonnet-4-5",
+            nil, _ -> AnthropicConverter(_ -> throw NotSupportedException()))
+
+    @Fact
     public async func RecordAllowsLiveProviderAttempt() Task {
         let launch = LaunchConfiguration(replayRecordingPath: "recording.json", replayMode: ReplayMode.Record)
         let handler = CaptureHandler()
@@ -1913,6 +2183,75 @@ public class ProviderDispatchTests {
         Assert.Equal(expected, result.Class)
         Assert.Equal(diagnostic, result.DiagnosticCode)
         Assert.Equal(expected is ("out_of_credits" or "bad_request" or "content_policy"), result.NeverRetry)
+        if expected == "out_of_credits" && diagnostic == "other" { Assert.Null(result.Code) }
+    }
+
+    @Theory
+    @InlineData("Anthropic", "details", "enforced_spend_limit_reached")
+    @InlineData("Anthropic", "code,type", "billing_error")
+    @InlineData("Anthropic", "code,type", "ramp_limit_exceeded")
+    @InlineData("Anthropic", "code,type", "overloaded_error")
+    @InlineData("OpenAi", "code", "credit_balance_exhausted")
+    @InlineData("OpenAi", "code", "organization_spend_limit_exceeded")
+    @InlineData("OpenAi", "code", "project_spend_limit_exceeded")
+    @InlineData("OpenAi", "code", "organization_usage_limit_exceeded")
+    @InlineData("OpenAi", "code,type", "insufficient_quota")
+    @InlineData("OpenAi", "code", "billing_hard_limit_reached")
+    @InlineData("OpenAi", "code", "slow_down")
+    @InlineData("OpenAi", "code", "server_is_overloaded")
+    @InlineData("all", "code,type", "content_filter")
+    @InlineData("all", "code,type", "content_policy_violation")
+    @InlineData("all", "code,type", "cyber_policy")
+    @InlineData("all", "code,type", "invalid_prompt")
+    @InlineData("none", "", "subscription_sharing_usage_limit_exceeded")
+    @InlineData("none", "", "subscription_sharing_user_not_eligible")
+    @InlineData("none", "", "unrecognized_code")
+    @InlineData("none", "", "Billing_error")
+    @InlineData("none", "", "INSUFFICIENT_QUOTA")
+    @InlineData("none", "", "Content_Filter")
+    public func DiagnosticCodeUsesClosedAllowList(providerScope string, allowedFields string, token string) {
+        let fields = allowedFields.Split(',')
+        let value = JsonSerializer.Serialize(token)
+        for field in []string{"code", "type", "details"} {
+            let property = if field == "details" { "\"details\":{\"error_code\":" + value + "}" }
+                else { JsonSerializer.Serialize(field) + ":" + value }
+            let wire = WireError(429, nil, "{\"error\":{" + property + "}}")
+            for provider in Enum.GetValues[ProviderKind]() {
+                let matchesProvider = providerScope == "all" || providerScope == provider.ToString()
+                let expected = if matchesProvider && fields.Contains(field) { token } else { "other" }
+                let result = ProviderErrors.Classify(wire, provider, "https://provider.invalid", "wire", TimeProvider.System,
+                    sanitize: text -> text)
+                Assert.True(result.DiagnosticCode == expected,
+                    "$provider $field for $token: expected $expected, got ${result.DiagnosticCode}")
+            }
+        }
+    }
+
+    @Theory
+    @InlineData(true, "{\"code\":\"billing_error\",\"type\":\"overloaded_error\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}",
+        "enforced_spend_limit_reached", "out_of_credits", "enforced_spend_limit_reached", true)
+    @InlineData(true, "{\"code\":\"ramp_limit_exceeded\",\"type\":\"overloaded_error\"}",
+        "ramp_limit_exceeded", "rate_limit", "ramp_limit_exceeded", false)
+    @InlineData(false, "{\"code\":\"credit_balance_exhausted\",\"type\":\"insufficient_quota\"}",
+        "credit_balance_exhausted", "out_of_credits", "credit_balance_exhausted", true)
+    @InlineData(false, "{\"code\":\"slow_down\",\"type\":\"insufficient_quota\"}",
+        "insufficient_quota", "out_of_credits", "insufficient_quota", true)
+    @InlineData(false, "{\"code\":\"slow_down\",\"type\":\"cyber_policy\"}", "slow_down", "rate_limit", "slow_down", false)
+    @InlineData(false, "{\"code\":\"content_filter\",\"type\":\"cyber_policy\"}", "content_filter", "content_policy", "content_filter", true)
+    @InlineData(true, "{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"type\":\"billing_error\"}",
+        "billing_error", "out_of_credits", "subscription_sharing_usage_limit_exceeded", true)
+    @InlineData(false, "{\"code\":\"subscription_sharing_user_not_eligible\",\"type\":\"insufficient_quota\"}",
+        "insufficient_quota", "authentication", "subscription_sharing_user_not_eligible", true)
+    @InlineData(false, "{\"code\":123,\"type\":{},\"details\":{\"error_code\":true}}", "other", "rate_limit", nil, false)
+    public func DiagnosticPrecedenceDoesNotChangeClassification(anthropic bool, error string, diagnostic string,
+                                                                 classification string, code string?, neverRetry bool) {
+        let provider = if anthropic { ProviderKind.Anthropic } else { ProviderKind.OpenAi }
+        let wire = WireError(429, nil, "{\"error\":" + error + "}")
+        let result = ProviderErrors.Classify(wire, provider, "https://provider.invalid", "wire", TimeProvider.System)
+        Assert.Equal(diagnostic, result.DiagnosticCode)
+        Assert.Equal(classification, result.Class)
+        Assert.Equal(code, result.Code)
+        Assert.Equal(neverRetry, result.NeverRetry)
     }
 
     @Fact
@@ -3640,6 +3979,9 @@ public class ProviderDispatchTests {
         Assert.True(usage.Ephemeral)
         Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "assistant.usage")
         let data = usage.Snapshot().Data
+        Assert.False(data.TryGetProperty("responseOrigin", out _))
+        if failed { Assert.True(data.GetProperty("partial").GetBoolean()) }
+        else { Assert.False(data.TryGetProperty("partial", out _)) }
         Assert.Equal("provider-request", data.GetProperty("providerCallId").GetString())
         Assert.Equal("conversation-user", data.GetProperty("interactionType").GetString())
         if mode == "redacted" {

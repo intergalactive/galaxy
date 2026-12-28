@@ -33,8 +33,10 @@ internal sealed class AnthropicReplyRenderer(freshId Func[string]) : IReplayRepl
             } else { expansion.FunctionArguments(call.Name, call.Payload) }
             calls[i] = call with { Name = expansion.ToolName(call.Name), Payload = payload }
         }
-        let resolved = context.Conversation.ResolveCalls(calls, context.Mappings.Normalization.ToolCallIds,
-            context.IdStyle, "toolu_", freshId)
+        let resolved = if calls.Length == 0 { calls } else {
+            (context.Conversation ?? ReplayReplyConversation()).ResolveCalls(calls, context.Mappings.Normalization.ToolCallIds,
+                context.IdStyle, "toolu_", freshId)
+        }
         let id = "msg_" + freshId()
         let stop = switch reply.FinishReason {
             case RecordedFinishReason.Length: "max_tokens"

@@ -78,7 +78,8 @@ internal shared class SessionResume {
             let bound = if identity != nil && identity.Provider == nil {
                 route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
             } else { identity }
-            let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), narrowed.Policy, route.AgentTree.Depth == 0)
+            let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()),
+                narrowed.Policy, route.AgentTree.Depth == 0)
             let tools = SessionToolConfiguration(narrowed.Policy, inputs, surface, builtins, registrations)
             let applied bool? = if plan.Options.TryGetProperty("permissionMode", out _) {
                 host.AllowsResumePermissionMode(session, plan.Permission)
@@ -224,7 +225,8 @@ internal shared class SessionResume {
         let bound = if identity != nil && identity.Provider == nil {
             route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
         } else { identity }
-        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), previous.Policy, route.AgentTree.Depth == 0)
+        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()),
+            previous.Policy, route.AgentTree.Depth == 0)
         route.Tools.Configuration = SessionToolConfiguration(previous.Policy, inputs, surface, builtins, remaining)
         route.Identity.Metadata = route.Identity.Metadata with {
             Descriptor = SessionCreatePlan.RefreshToolDescriptor(route.Identity.Metadata.Descriptor, route.Tools.Configuration)

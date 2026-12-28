@@ -69,7 +69,7 @@ internal sealed class SessionCreatePlan(
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
                     else { model }
         let toolInputs = readToolInputs()
-        let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound), Tools, route.AgentTree.Depth == 0)
+        let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()), Tools, route.AgentTree.Depth == 0)
         let registrations = if toolInputs.ExternalDefinitions.ValueKind == JsonValueKind.Undefined { nil } else {
             ImmutableSortedDictionary[uint32, JsonElement].Empty.Add(owner?.ConnectionId ?? 0U, toolInputs.ExternalDefinitions)
         }

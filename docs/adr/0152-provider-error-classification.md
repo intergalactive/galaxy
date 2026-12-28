@@ -31,3 +31,11 @@
 - Translate the network gate's typed offline refusal into a terminal
   `session.error`; no model request was sent. Cancellation before dispatch
   is not a provider failure.
+
+## Update — 2026-12-27
+
+Provider-derived diagnostic `errorCode` uses the closed allow-list in
+spec 06 §18.3. It selects the first exact match by active provider and field
+order, or emits `other`. ChatGPT subscription-sharing codes still drive
+classification, retry vetoes, and user-facing messages, but are not
+diagnostic labels and cannot mask an allowed field.

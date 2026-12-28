@@ -57,6 +57,7 @@ internal sealed class SessionModelState(providers ProviderRegistry, session Sess
     // Providers own the runtime-only ProviderCredential, never the incoming JSON.
     internal let Providers ProviderRegistry = providers
     internal prop SelectedModel string? -> session.ModelSelection.Model
+    internal let Replay ModelReplaySession = ModelReplaySession()
     internal var InitialSelection EventModelSelection? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
@@ -85,7 +86,7 @@ internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs Se
         let bound = if model != nil && model.Provider == nil {
             route.Model.Providers.ResolveModel(model.SelectionId)?.Identity
         } else { model }
-        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), Policy,
+        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()), Policy,
             route.AgentTree.Depth == 0, diagnostics: false)
         return this with { Inputs = inputs, Surface = surface, Builtins = builtins }
     }
@@ -350,6 +351,7 @@ internal sealed class LiveSession : IDisposable {
     }
 
     public func Dispose() {
+        Model.Replay.Close()
         try { Events.Dispose() }
         finally { lifecycle.Dispose() }
     }

@@ -131,4 +131,16 @@ public class SessionToolPolicyTests {
             ImmutableArray.Create(mcp), external, policy, SessionToolSelection.Default)
         Assert.Equal(if hasBuiltin { SessionToolSource.Custom } else { SessionToolSource.Mcp }, Assert.Single(surface.Tools).Source)
     }
+
+    @Fact
+    public func AnOverrideExcludedByOneAllowlistDoesNotHideAnAllowedBuiltin() {
+        let original = SessionTool("view", SessionToolSource.Builtin, JsonElement.Parse("{}"))
+        let external = SessionToolComposition.External(JsonElement.Parse(
+            "[{\"name\":\"view\",\"description\":\"external\",\"overridesBuiltInTool\":true}]"))
+        let initial = SessionToolPolicy(ImmutableArray.Create("builtin:*", "custom:*"), ImmutableArray[string].Empty)
+        let narrowed = initial.WarmResume(ImmutableArray.Create("builtin:view"), ImmutableArray[string].Empty).Policy
+        let surface = SessionToolComposition.Compose(ImmutableArray.Create(original), ImmutableArray[SessionTool].Empty,
+            external, narrowed, SessionToolSelection.Default)
+        Assert.Equal(SessionToolSource.Builtin, Assert.Single(surface.Tools).Source)
+    }
 }

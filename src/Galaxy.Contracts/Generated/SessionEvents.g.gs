@@ -5603,10 +5603,15 @@ public partial class ToolExecutionCompleteData {
         }
     }
 
+    @JsonPropertyName("toolCallOccurrence")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallOccurrence string?
+
     private var _v_Success bool
     internal var _hasSuccess bool
     @JsonPropertyName("success")
-    @JsonPropertyOrder(1)
+    @JsonPropertyOrder(2)
     public prop Success bool {
         get -> _v_Success
         set {
@@ -5616,93 +5621,94 @@ public partial class ToolExecutionCompleteData {
     }
 
     @JsonPropertyName("result")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Result ToolExecutionResult?
 
     @JsonPropertyName("error")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Error ToolExecutionError?
 
     @JsonPropertyName("isUserRequested")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IsUserRequested bool?
 
     @JsonPropertyName("model")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Model string?
 
     @JsonPropertyName("interactionId")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(7)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop InteractionId string?
 
     @JsonPropertyName("turnId")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(8)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TurnId string?
 
     @JsonPropertyName("toolUsage")
-    @JsonPropertyOrder(8)
+    @JsonPropertyOrder(9)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ToolUsage JsonElement
 
     @JsonPropertyName("mcpMeta")
-    @JsonPropertyOrder(9)
+    @JsonPropertyOrder(10)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop McpMeta JsonElement
 
     @JsonPropertyName("toolDescription")
-    @JsonPropertyOrder(10)
+    @JsonPropertyOrder(11)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ToolDescription JsonElement
 
     @JsonPropertyName("sandboxed")
-    @JsonPropertyOrder(11)
+    @JsonPropertyOrder(12)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Sandboxed bool?
 
     @JsonPropertyName("shellExecution")
-    @JsonPropertyOrder(12)
+    @JsonPropertyOrder(13)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ShellExecution JsonElement
 
     @JsonPropertyName("fileEdits")
-    @JsonPropertyOrder(13)
+    @JsonPropertyOrder(14)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop FileEdits List[ToolExecutionFileEdit]?
 
     @JsonPropertyName("causalDependencies")
-    @JsonPropertyOrder(14)
+    @JsonPropertyOrder(15)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CausalDependencies List[string]?
 
     @JsonPropertyName("programToolCallId")
-    @JsonPropertyOrder(15)
+    @JsonPropertyOrder(16)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ProgramToolCallId string?
 
     @JsonPropertyName("parentToolCallId")
-    @JsonPropertyOrder(16)
+    @JsonPropertyOrder(17)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ParentToolCallId string?
 
     @JsonPropertyName("verifier")
-    @JsonPropertyOrder(17)
+    @JsonPropertyOrder(18)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Verifier JsonElement
 
     @JsonPropertyName("codeIndex")
-    @JsonPropertyOrder(18)
+    @JsonPropertyOrder(19)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop CodeIndex JsonElement
 
     public init() {
         _v_ToolCallId = ""
         _hasToolCallId = false
+        ToolCallOccurrence = nil
         _v_Success = default(bool)
         _hasSuccess = false
         Result = nil

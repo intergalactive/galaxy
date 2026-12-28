@@ -38,6 +38,25 @@ internal data class ModelCompletionResult(Completion CanonicalCompletion, Assist
                                           HasSplitReasoning bool = false, HasSplitServerOutput bool = false) {
     internal prop HasReasoning bool -> HasSplitReasoning || CompletionPostProcessing.HasReasoning(Completion.Choices[0].Message)
     internal prop HasServerOutput bool -> HasSplitServerOutput || CompletionPostProcessing.HasServerOutput(Completion.Choices[0].Message)
+
+    internal func CallOccurrences() Dictionary[ToolCall, string] {
+        let calls = List[ToolCall]()
+        for choice in Completion.Choices {
+            if let tools = choice.Message.ToolCalls { calls.AddRange(tools) }
+        }
+        let occurrences = Dictionary[ToolCall, string](ReferenceEqualityComparer.Instance)
+        var offset = 0
+        for assistant in AssistantEvents {
+            let id = EventEmissionFields.Text(assistant.Data, "messageId")
+            let requests = ProjectionField.Items(assistant.Data, "toolRequests")
+            for index in 0 ... requests.Count {
+                if offset >= calls.Count { return occurrences }
+                if id != nil { occurrences[calls[offset]] = ToolCompletionMatching.Occurrence(id, index) }
+                offset++
+            }
+        }
+        return occurrences
+    }
 }
 
 internal interface IModelClient {

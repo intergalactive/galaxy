@@ -15,7 +15,10 @@ internal data class ModelRequestHooks(
     Observe Action[ModelRequestStep]? = nil,
     Guard Action[JsonElement, int32]? = nil,
     Dispatch Func[TurnAttemptContext, ProviderAttempt, CancellationToken, Task[ProviderHttpResponse]]? = nil,
-    ObserveStage Action[string]? = nil)
+    ObserveStage Action[string]? = nil,
+    ResizeImage Func[ImagePart, ImagePart?]? = nil,
+    MeasureRequestBytes Func[ProviderAttempt, int32]? = nil,
+    RequestLimitBytes int32? = nil)
 
 internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?, AgentTaskId string? = nil)
 

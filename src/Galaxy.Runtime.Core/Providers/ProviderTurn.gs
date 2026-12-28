@@ -28,7 +28,8 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
                                                 FetchCancellation.Registration?, ModelDispatchState?,
                                                 Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil,
-                                      dispatchState ModelDispatchState? = nil, projectedTools JsonElement = default(JsonElement)) {
+                                      dispatchState ModelDispatchState? = nil, projectedTools JsonElement = default(JsonElement),
+                                      hasBinaryParts bool = false) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -38,6 +39,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal prop BodyLength int32 -> body.Length
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
     internal let ProjectedTools JsonElement = projectedTools
+    internal let HasBinaryParts bool = hasBinaryParts
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
@@ -102,13 +104,18 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?,
                                  reasoning ProviderReasoningOptions?, prompt PreparedPromptContext? = nil,
-                                 omitHistoricalBinaries bool = false, onBinaryRemoval Action[int32]? = nil) JsonElement {
+                                 omitHistoricalBinaries bool = false, onBinaryRemoval Action[int32]? = nil,
+                                 sizeShape RequestHistoryShape? = nil, resizeImage Func[ImagePart, ImagePart?]? = nil,
+                                 inspectRemovableBinaries Action[int32]? = nil) JsonElement {
         let validation = if Route.ClientKind == ClientKind.Anthropic {
             AnthropicRequest.PrepareHistoryValidation(request, WireOptions(reasoning, true, true, nil))
         } else { nil }
-        let options = if validation == nil && !omitHistoricalBinaries { HistoryOptions } else {
+        let options = if validation == nil && !omitHistoricalBinaries && sizeShape == nil && inspectRemovableBinaries == nil {
+            HistoryOptions
+        } else {
             HistoryOptions with { ValidateToolHistory = validation, OmitHistoricalBinaries = omitHistoricalBinaries,
-                OnBinaryRemoval = onBinaryRemoval }
+                OnBinaryRemoval = onBinaryRemoval, SizeShape = sizeShape, ResizeImage = resizeImage,
+                InspectRemovableBinaries = inspectRemovableBinaries }
         }
         return HistoryPreparation.PrepareRequest(request, conversation, options, prompt?.ModelContent,
             SystemMessages, prompt?.Tools ?? default(JsonElement))
@@ -181,7 +188,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)
         return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
-            dispatchState, ProjectionField.Member(wire, "tools"))
+            dispatchState, ProjectionField.Member(wire, "tools"),
+            RequestSizeRecovery.Supports(Route.ClientKind) && RequestSizeRecovery.HasBinaryParts(wire))
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,

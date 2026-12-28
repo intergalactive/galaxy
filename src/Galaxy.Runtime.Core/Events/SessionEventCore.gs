@@ -673,7 +673,11 @@ internal class SessionEventCore : IDisposable {
                     let trusted = if input.Type == "model.call_failure" { "responseOrigin" }
                         else if prompt != nil { "role" } else { nil }
                     let redacted = redaction!!.RedactJsonValues(original, matcher, trusted)
-                    envelope.Data = if input.Type == "assistant.message" { AnthropicResponse.KeepSafeReplay(original, redacted) } else { redacted }
+                    envelope.Data = switch input.Type {
+                        case "assistant.message": AnthropicResponse.KeepSafeReplay(original, redacted)
+                        case "user.message": AttachmentIntake.RenderRedactedPaths(original, redacted, redaction!!, matcher)
+                        default: redacted
+                    }
                 }
             }
             if matcher != nil || prompt != nil { EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data") }

@@ -4,6 +4,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers.Text
@@ -25,7 +26,7 @@ internal data class SendTurnOptions(
     Traceparent string?, Tracestate string?, ClientTurnId string?, Wait bool)
 
 internal data class SendMessageOptions(Prompt string, DisplayPrompt string?, Attachments JsonElement?,
-                                       RequiredTool string?, Source string?, AttachmentShapeVersion int32? = nil) {
+                                       RequiredTool string?, Source string?, AttachmentXmlVersion int32? = nil) {
     internal prop DisplayText string -> DisplayPrompt ?? Prompt
 
     internal func WriteAttachmentData(writer Utf8JsonWriter) {
@@ -33,8 +34,8 @@ internal data class SendMessageOptions(Prompt string, DisplayPrompt string?, Att
             writer.WritePropertyName("attachments")
             writer.WriteRawValue(attachments.GetRawText(), skipInputValidation: true)
         }
-        if let version = AttachmentShapeVersion {
-            writer.WriteNumber(ConversationAttachments.ShapeVersionMember, version)
+        if let version = AttachmentXmlVersion {
+            writer.WriteNumber(ConversationAttachments.XmlVersionMember, version)
         }
     }
 }
@@ -66,7 +67,7 @@ internal shared class SendRequests {
     }
 
     private func ReadSingleCore(args JsonElement, owningHost bool, boundSessionId string?) ValidatedSend {
-        let message = ReadMessage(args)
+        let message = ReadMessage(args, out let stripped)
         CheckFields(args, messageFields, turnFields, if owningHost { "actor" } else { nil })
         let actor = Field(args, "actor")
         if actor.ValueKind != JsonValueKind.Undefined {
@@ -75,7 +76,11 @@ internal shared class SendRequests {
                 throw Invalid("Invalid actor.")
             }
         }
-        return ValidatedSend(message, ReadTurn(args, boundSessionId), args.Clone())
+        let options = ReadTurn(args, boundSessionId)
+        let parameters = if stripped {
+            Rewrite(args, skip: name -> name == "attachments", add: message.WriteAttachmentData)
+        } else { args.Clone() }
+        return ValidatedSend(message, options, parameters)
     }
 
     private func WithoutClientMessageIds(args JsonElement) JsonElement {
@@ -132,7 +137,7 @@ internal shared class SendRequests {
         let options = ReadTurn(args)
         let items = ImmutableArray.CreateBuilder[SendMessageOptions](messages.GetArrayLength())
         for item in messages.EnumerateArray() {
-            let message = ReadMessage(item)
+            let message = ReadMessage(item, out _)
             CheckFields(item, messageFields)
             items.Add(message)
         }
@@ -143,7 +148,7 @@ internal shared class SendRequests {
         let attachments = Field(args, "attachments")
         return SendMessageOptions(Text(args, "prompt") ?? throw Invalid("Missing admitted prompt."), Text(args, "displayPrompt"),
             if attachments.ValueKind == JsonValueKind.Array { attachments } else { nil },
-            Text(args, "requiredTool"), Text(args, "source"), ProjectionField.Int(args, ConversationAttachments.ShapeVersionMember))
+            Text(args, "requiredTool"), Text(args, "source"), ProjectionField.Int(args, ConversationAttachments.XmlVersionMember))
     }
 
     internal func ExperimentalAttachmentField(args JsonElement, batch bool) string? {
@@ -177,14 +182,15 @@ internal shared class SendRequests {
         }
     }
 
-    private func ReadMessage(args JsonElement) SendMessageOptions {
+    private func ReadMessage(args JsonElement, out stripped bool) SendMessageOptions {
+        stripped = false
         let prompt = Field(args, "prompt")
         if prompt.ValueKind != JsonValueKind.String {
             throw Invalid(InterfaceStrings.Format(StringKeys.S05_007))
         }
         let source = Text(args, "source")
         if source != nil && !sourcePattern.IsMatch(source) { throw Invalid("Invalid send source.") }
-        let attachments = Field(args, "attachments")
+        var attachments = Field(args, "attachments")
         if attachments.ValueKind != JsonValueKind.Undefined {
             if attachments.ValueKind != JsonValueKind.Array { throw Invalid("attachments must be an array.") }
             if ContractValidation.HasDuplicateMembers(attachments) {
@@ -195,7 +201,14 @@ internal shared class SendRequests {
                 if kind == nil || !SendAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
                 }
-                ValidateSendAttachmentFields(item, kind)
+                if (kind is "file" or "directory") && item.TryGetProperty("taggedFilesEntry", out let entry) {
+                    if entry.ValueKind != JsonValueKind.String { throw Invalid("Invalid attachment fields.") }
+                    stripped = true
+                }
+            }
+            if stripped { attachments = RewriteAttachments(attachments, nil, "taggedFilesEntry") }
+            for item in attachments.EnumerateArray() {
+                ValidateSendAttachmentFields(item, Text(item, "type")!!)
                 try {
                     let attachment = ContractWire.Read(item, SessionEventsJsonContext.Default.SendAttachment)
                     if attachment.ValidateRequiredAssigned("attachment", HashSet[object](ReferenceEqualityComparer.Instance)) != nil {
@@ -205,21 +218,22 @@ internal shared class SendRequests {
                         case file is SendAttachmentFile {
                             let path = file.Data.Path
                             let lines = file.Data.LineRange
-                            if !AbsoluteAttachmentPath(path) || !SafeRawAttachmentText(path, "") ||
+                            if !PromptXml.IsValidText(path) || !AbsoluteAttachmentPath(path) ||
                                (lines != nil && (lines.Start < 1 || lines.End < lines.Start)) {
                                 throw Invalid("Invalid attachment fields.")
                             }
                         }
                         case directory is SendAttachmentDirectory {
                             let path = directory.Data.Path
-                            if !AbsoluteAttachmentPath(path) || !SafeRawAttachmentText(path, "") {
+                            if !PromptXml.IsValidText(path) || !AbsoluteAttachmentPath(path) {
                                 throw Invalid("Invalid attachment fields.")
                             }
                         }
                         case reference is SendAttachmentGithubReference {
-                            if !SafeRawAttachmentText(reference.Data.ReferenceType, "[]") ||
-                               !SafeRawAttachmentText(reference.Data.State, "[]") ||
-                               !SafeRawAttachmentText(reference.Data.Url, "()") {
+                            if !PromptXml.IsValidText(reference.Data.Title) ||
+                               !PromptXml.IsValidText(reference.Data.ReferenceType) ||
+                               !PromptXml.IsValidText(reference.Data.State) ||
+                               !PromptXml.IsValidText(reference.Data.Url) {
                                 throw Invalid("Invalid attachment fields.")
                             }
                         }
@@ -249,7 +263,8 @@ internal shared class SendRequests {
             }
         }
         return SendMessageOptions(prompt.GetString()!!, Text(args, "displayPrompt"),
-            if attachments.ValueKind == JsonValueKind.Undefined { nil } else { attachments.Clone() },
+            if stripped { attachments }
+            else if attachments.ValueKind == JsonValueKind.Undefined { nil } else { attachments.Clone() },
             Text(args, "requiredTool"), source)
     }
 
@@ -257,10 +272,8 @@ internal shared class SendRequests {
     private func ValidateSendAttachmentFields(item JsonElement, kind string) {
         for field in item.EnumerateObject() {
             let name = field.Name
-            // The stable schema still declares taggedFilesEntry; see intergalactive/galaxy#590.
             let runtimeOwned = switch kind {
-                case "file": name is "taggedFilesEntry" or "assetId" or "mimeType" or "byteLength" or "omittedReason" or "data" or "assetData"
-                case "directory": name == "taggedFilesEntry"
+                case "file": name is "assetId" or "mimeType" or "byteLength" or "omittedReason" or "data" or "assetData"
                 case "blob": name is "byteLength" or "omittedReason"
                 default: false
             }
@@ -280,16 +293,6 @@ internal shared class SendRequests {
             }
             if optionalNonNullable { throw Invalid("Invalid attachment fields.") }
         }
-    }
-
-    // These fields render verbatim; the contract has no encoding for structural delimiters.
-    private func SafeRawAttachmentText(value string, delimiters string) bool {
-        for c in value {
-            if (c is '<' or '>' or '&' or '\u2028' or '\u2029') || char.IsControl(c) || delimiters.Contains(c) {
-                return false
-            }
-        }
-        return true
     }
 
     private func AbsoluteAttachmentPath(path string) bool ->
@@ -320,52 +323,53 @@ internal shared class SendRequests {
     private func WithAttachments(request ValidatedSend, message SendMessageOptions) ValidatedSend {
         if object.ReferenceEquals(message, request.Message) { return request }
         let parameters = Rewrite(request.ParamsJson, skip: name -> name == "attachments" ||
-            name == ConversationAttachments.ShapeVersionMember, add: message.WriteAttachmentData)
+            name == ConversationAttachments.XmlVersionMember, add: message.WriteAttachmentData)
         return ValidatedSend(message, request.Options, parameters)
     }
 
     internal func AdmitAttachments(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
         if let attachments = message.Attachments {
+            if attachments.GetArrayLength() == 0 { return message }
             let labels = Dictionary[int32, string]()
-            var version = message.AttachmentShapeVersion
             for i in 0 ... attachments.GetArrayLength() {
                 let item = attachments[i]
-                let kind = Text(item, "type")
-                if kind is "directory" or "selection" or "extension_context" {
-                    version = ConversationAttachments.CurrentShapeVersion
-                } else if kind == "session_reference" && !item.TryGetProperty("label", out _) {
+                if Text(item, "type") == "session_reference" && !item.TryGetProperty("label", out _) {
                     let id = Text(item, "sessionId")!!
                     let name = nameOf?.Invoke(id)
                     labels.Add(i, if string.IsNullOrEmpty(name) { id } else { name })
                 }
             }
-            if labels.Count != 0 || version != message.AttachmentShapeVersion {
+            if labels.Count != 0 || message.AttachmentXmlVersion != ConversationAttachments.CurrentXmlVersion {
                 return message with {
                     Attachments = if labels.Count == 0 { attachments } else { RewriteAttachments(attachments, labels, "label") },
-                    AttachmentShapeVersion = version
+                    AttachmentXmlVersion = ConversationAttachments.CurrentXmlVersion
                 }
             }
         }
         return message
     }
 
-    private func RewriteAttachments(attachments JsonElement, values Dictionary[int32, string],
+    private func RewriteAttachments(attachments JsonElement, values Dictionary[int32, string]?,
                                     property string) JsonElement {
         using let buffer = MemoryStream()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartArray()
         for i in 0 ... attachments.GetArrayLength() {
             let item = attachments[i]
-            if values.TryGetValue(i, out let value) {
-                let file = property == "taggedFilesEntry" && Text(item, "type") == "file"
+            let kind = Text(item, "type")
+            let value = if values != nil && values.TryGetValue(i, out let replacement) { replacement } else { nil }
+            let strip = values == nil && (kind is "file" or "directory") && item.TryGetProperty(property, out _)
+            if value != nil || strip {
+                let frozen = value != nil && property == "taggedFilesEntry"
                 writer.WriteStartObject()
                 for field in item.EnumerateObject() {
                     if field.NameEquals(property) ||
-                       (file && field.Name is "assetId" or "mimeType" or "byteLength" or "omittedReason") { continue }
+                       (frozen && (field.Name == "assetId" ||
+                           (kind == "file" && field.Name is "mimeType" or "byteLength" or "omittedReason"))) { continue }
                     writer.WritePropertyName(field.Name)
                     writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
                 }
-                writer.WriteString(property, value)
+                if value != nil { writer.WriteString(property, value) }
                 writer.WriteEndObject()
             } else {
                 writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)

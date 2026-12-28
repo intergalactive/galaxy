@@ -29,7 +29,8 @@ internal shared class AnthropicRequest {
         "(?:https?://[^\\s<>\"'`)]+)|[a-zA-Z0-9_./\\[\\]-]+",
         RegexOptions.CultureInvariant)
     private let bindingFieldPath Regex = Regex(
-        "\\A[a-zA-Z_][a-zA-Z0-9_]*(?:\\[[0-9]+\\])*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*(?:\\[[0-9]+\\])*)+\\z",
+        "\\A(?![vV][0-9]+(?:\\.[0-9]+)+\\z)[a-zA-Z_][a-zA-Z0-9_]*(?:\\[[0-9]+\\])*" +
+        "(?:\\.(?:[a-zA-Z_][a-zA-Z0-9_]*(?:\\[[0-9]+\\])*|[0-9]+))+\\z",
         RegexOptions.CultureInvariant)
     private let bindingValueError Regex = Regex("\\b(?:invalid|unknown|unsupported|field) value\\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)

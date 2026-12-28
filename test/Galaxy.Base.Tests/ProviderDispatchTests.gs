@@ -614,7 +614,8 @@ public class ProviderDispatchTests {
     @InlineData("script-error", true)
     @InlineData("script-error", false)
     @InlineData("script-abort", true)
-    public async func ReplayedErrorsMarkFailureAndOnlyPublishUsageForABody(mode string, hasBody bool) Task {
+    @InlineData("script-success-abort", true)
+    public async func ReplayedCallsReportDecodedOutcomeAndOnlyPublishUsageForABody(mode string, hasBody bool) Task {
         using let directory = TestTempDirectory()
         let path = directory.ChildPath("error.galaxy-replay.yaml")
         File.WriteAllText(path, "format: 1\nruntimeVersion: fixture\nconversations:\n" +
@@ -624,7 +625,8 @@ public class ProviderDispatchTests {
         let redaction = RedactionFilter(clock)
         using let secret = redaction.Register("replay")
         let script = mode != "fixture-error"
-        let factory IModelReplayFactory = if script { ScriptedReplayError(hasBody) } else { ReplayTransportFactory() }
+        let succeeded = mode == "script-success-abort"
+        let factory IModelReplayFactory = if script { ScriptedReplayOutcome(hasBody, succeeded) } else { ReplayTransportFactory() }
         using let fetch = EngineFetch(ReplayLaunch(directory, path), clock, _ -> nil, _ -> {},
             buildClient: _ -> throw InvalidOperationException("Unexpected HTTP transport."), replayFactory: factory)
         let key = Key("anthropic")
@@ -640,7 +642,7 @@ public class ProviderDispatchTests {
             clock, () -> true, redaction: redaction)
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
-        let abortOnUsage = mode == "script-abort"
+        let abortOnUsage = succeeded || mode == "script-abort"
         using let listener = events.Listen(record -> {
             if abortOnUsage && record.Type == "assistant.usage" { run.RequestCancellation() }
         })
@@ -650,15 +652,19 @@ public class ProviderDispatchTests {
         if abortOnUsage { Assert.IsType[FailedRun.AbortedRun](failure.Failure) }
         else { Assert.IsType[AttemptOutcome.ApiError](failure.Failure.LastAttempt) }
         let records = events.TailEphemeral()
-        let diagnostic = Assert.Single(records, item -> item.Type == "model.call_failure").Snapshot().Data
-        Assert.Equal("api", diagnostic.GetProperty("failureKind").GetString())
-        Assert.Equal(500, diagnostic.GetProperty("statusCode").GetInt32())
-        Assert.Equal("replay", diagnostic.GetProperty("responseOrigin").GetString())
-        Assert.Equal("top_level", diagnostic.GetProperty("source").GetString())
+        if succeeded {
+            Assert.DoesNotContain(records, item -> item.Type == "model.call_failure")
+        } else {
+            let diagnostic = Assert.Single(records, item -> item.Type == "model.call_failure").Snapshot().Data
+            Assert.Equal("api", diagnostic.GetProperty("failureKind").GetString())
+            Assert.Equal(500, diagnostic.GetProperty("statusCode").GetInt32())
+            Assert.Equal("replay", diagnostic.GetProperty("responseOrigin").GetString())
+            Assert.Equal("top_level", diagnostic.GetProperty("source").GetString())
+        }
         if hasBody {
             let usage = Assert.Single(records, item -> item.Type == "assistant.usage").Snapshot().Data
             Assert.Equal("replay", usage.GetProperty("responseOrigin").GetString())
-            Assert.True(usage.GetProperty("partial").GetBoolean())
+            Assert.Equal(!succeeded, usage.TryGetProperty("partial", out let partial) && partial.GetBoolean())
         } else {
             Assert.DoesNotContain(records, item -> item.Type == "assistant.usage")
         }
@@ -667,12 +673,14 @@ public class ProviderDispatchTests {
         Assert.Empty(shutdown.GetProperty("modelMetrics").EnumerateObject())
     }
 
-    private sealed class ScriptedReplayError(hasBody bool) : IModelReplayFactory {
+    private sealed class ScriptedReplayOutcome(hasBody bool, succeeded bool) : IModelReplayFactory {
         public prop FeatureId string -> "replay"
 
         public func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]? ->
-            _ -> ModelReplayReply(500, ImmutableDictionary[string, []string].Empty,
-                if hasBody { Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"Script error\"}}") } else { Array.Empty[uint8]() })
+            _ -> ModelReplayReply(if succeeded { 200 } else { 500 }, ImmutableDictionary[string, []string].Empty,
+                if succeeded { File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse")) }
+                else if hasBody { Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"Script error\"}}") }
+                else { Array.Empty[uint8]() })
     }
 
     @Fact
@@ -1558,6 +1566,7 @@ public class ProviderDispatchTests {
     @InlineData("suffix")
     @InlineData("param")
     @InlineData("param-version")
+    @InlineData("param-dot-index")
     @InlineData("missing-beta")
     @InlineData("veto")
     @InlineData("exhausted")
@@ -1573,6 +1582,7 @@ public class ProviderDispatchTests {
                 let error = switch mode {
                     case "param": "{\"error\":{\"type\":\"invalid_request_error\",\"param\":\"thinking.block_binding\",\"message\":\"UNSUPPORTED FIELD\"}}"
                     case "param-version": "{\"error\":{\"type\":\"invalid_request_error\",\"param\":\"thinking.block_binding\",\"message\":\"Unsupported field in API version v1.2\"}}"
+                    case "param-dot-index": "{\"error\":{\"type\":\"invalid_request_error\",\"param\":\"thinking.block_binding\",\"message\":\"messages.1.content.0.input: Unsupported field\"}}"
                     case "nested": RenderPlacementError("messages[1].content[0].input.block_binding: Extra inputs are not permitted")
                     case "value": RenderPlacementError("thinking.block_binding.prefix_mismatch_behavior: Invalid value")
                     case "generic": RenderPlacementError("Invalid request")
@@ -1621,7 +1631,7 @@ public class ProviderDispatchTests {
             Assert.Equal(TimeSpan.FromSeconds(1), delay)
             Assert.Equal(1, handler.Attempts)
             clock.Advance(delay)
-        } else if missingBeta {
+        } else if missingBeta || mode == "param-dot-index" {
             let first = await Task.WhenAny(pending, clock.Armed.Reader.WaitToReadAsync().AsTask()).WaitAsync(TestWatchdog.Timeout)
             Assert.Same(pending, first)
         }

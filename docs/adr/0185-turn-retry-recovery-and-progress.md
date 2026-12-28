@@ -26,8 +26,9 @@ failure events. A provider-specific retry loop would bypass those controls.
 - Keep the existing attachment-recovery projection and removal events.
   Failure events describe failed calls, not a pre-dispatch cancellation or
   a request-size guard that ran before sending. Main-run cancellation wins
-  over attempt-only interruption without replacing a known API failure
-  already attributed to that physical call.
+  over attempt-only interruption without changing already-decoded call
+  outcomes. Usage publication can abort the run after a successful live or
+  substituted call without making that call a provider failure.
 - Publish an ephemeral retry reason for each admitted retry and a
   catalog-backed `model_retry` notice only for the root agent. Rate limits
   and oversized requests have no retry notice. Report local request-size

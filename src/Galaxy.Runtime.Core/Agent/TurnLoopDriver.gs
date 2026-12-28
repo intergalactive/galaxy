@@ -481,8 +481,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let completion = classified.Result
         let outcome = if attempt.ProviderDispatched { completion.Outcome }
             else { ApplyAbort(context, cancellation, completion.Outcome) }
-        // Substitutions have no provider write, but publication can still race with an already decoded error.
-        let failure = FailureEvent(work, attempt.CompletedApiFailure ?? (completion.Outcome as AttemptOutcome.ApiError) ?? outcome, attempt)
+        // Publication can race with cancellation after decoding either success or failure.
+        let failure = FailureEvent(work, attempt.CompletedApiFailure ?? completion.Outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
         if classified.Persist && !mainToken.IsCancellationRequested && completion.Response is ModelCompletionResult response {
             try {
@@ -509,7 +509,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             await finish(context, handoff).ConfigureAwait(false)
         } else { handoff }
         return attempt with { Result = result, FailureReported = failure != nil,
-            ProviderSucceeded = outcome is (AttemptOutcome.ResponseEmitted or AttemptOutcome.ToolCallsReady or AttemptOutcome.ContinuationAdded) }
+            ProviderSucceeded = completion.Outcome is (AttemptOutcome.ResponseEmitted or AttemptOutcome.ToolCallsReady or AttemptOutcome.ContinuationAdded) }
     }
 
     private async func StartExternalCallsAsync(result ModelAttemptResult, context TurnAttemptContext, work TurnRunWork,

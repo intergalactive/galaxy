@@ -37,7 +37,7 @@ internal shared class ProtocolV1 {
         "session.hooks", "session.lsp", "session.completions", "session.sandbox", "session.usage",
         "session.agents", "session.tasks", "session.workflows", "session.schedules", "session.rewind",
         "session.branches", "session.snapshots", "session.checkpoints", "session.memory", "session.shell",
-        "session.codeIndex", "session.decisions"
+        "session.codeIndex", "session.decisions", "session.metadata"
     }
 
     public let StableSurfaces Dictionary[(RpcDirection, string), StableSurface] = CreateStableSurfaces()

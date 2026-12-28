@@ -48,6 +48,7 @@ internal sealed class SessionIdentityState(key RegistryKey, nativeId string, sta
         set -> Volatile.Write(ref name, value)
     }
     internal let CreatingClientName string? = creatingClientName
+    internal prop LastClientName string? -> CreatingClientName
 }
 
 internal sealed class SessionModeState {
@@ -242,6 +243,11 @@ internal interface IResolvedSessionWorkspace {
     func TargetForPath(path string) ExecutionTargetDescriptor;
 }
 
+internal interface IWorkspaceListingMetadata {
+    // Resolve repository fields for the member containing this working directory, not the workspace root.
+    func ReadListing(cwd string) (LocalSessionListingContext, SessionListingWorkspace?);
+}
+
 internal interface INativeDocumentWorkspacePolicy {
     // True grants the read, sandbox and exclusion checks; nil means policy is unavailable.
     func AuthorizeDocumentReadAsync(target ExecutionTargetDescriptor, path string, version DocumentFileVersion,
@@ -249,9 +255,21 @@ internal interface INativeDocumentWorkspacePolicy {
 }
 
 internal sealed class SessionWorkingDirectoryState(cwd string?) {
-    internal let Cwd string? = cwd
+    private var currentDirectory string? = cwd
+    internal prop Cwd string? {
+        get -> Volatile.Read(in currentDirectory)
+        set -> Volatile.Write(ref currentDirectory, value)
+    }
     internal var Trusted bool
     internal let Workspace SetOnce[IResolvedSessionWorkspace] = SetOnce[IResolvedSessionWorkspace]()
+
+    internal func ReadListing() (LocalSessionListingContext?, SessionListingWorkspace?) {
+        guard let directory = Cwd else { return (nil, nil) }
+        if Workspace.TryGet(out let workspace) {
+            if let listing = workspace as IWorkspaceListingMetadata { return listing.ReadListing(directory) }
+        }
+        return (LocalSessionListingContext{Cwd: directory}, nil)
+    }
 
     internal func FilesForPath(execution ExecutionRouter, path string) IWorkspaceFiles {
         let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
@@ -274,13 +292,14 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
 
 internal sealed class SessionQueueAndTurnState(session SessionScope, cancellation SessionTurnCancellation,
                                               driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer,
-                                              admission SessionSendAdmission) {
+                                              admission SessionSendAdmission, activity SessionActivity) {
     internal prop Config TurnLoopConfig -> session.TurnLoop
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
     internal let Queue SessionQueue = queue
     internal let Drainer SessionQueueDrainer = drainer
     internal let Admission SessionSendAdmission = admission
+    internal let Activity SessionActivity = activity
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -381,6 +400,7 @@ internal sealed class LiveSession : IDisposable {
         this.lifecycle = lifecycle
         let engine = session.Engine
         let logging = engine.Process.Logging
+        let activity = SessionActivity(engine.Clock, startedAt)
         Model = SessionModelState(session.Providers, session)
         Conversation = SessionEventCore(key, StateLock, engine.Clock, () -> engine.Routes.IsCurrent(key), publisher,
             queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
@@ -393,7 +413,7 @@ internal sealed class LiveSession : IDisposable {
             } else {
                 nil
             }), admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery,
-            streaming: streaming)
+            streaming: streaming, activity: activity)
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
@@ -416,12 +436,13 @@ internal sealed class LiveSession : IDisposable {
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact)
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                PromptInputs.Capture, flags: session.FeatureFlags,
+                PromptInputs.Capture, flags: session.FeatureFlags, activity: activity,
                 userMessages: UserMessagePreparation(engine.Clock, documentStage: NativeDocumentStage(
                     (path string, token CancellationToken) -> WorkingDirectory.AuthorizeDocumentAsync(engine.Execution, path, token))),
                 prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult) ->
                     ExternalToolDispatch.SettleAtCallStart(this, context, result)),
-            queue, drainer, admission)
+            queue, drainer, admission, activity)
+        session.PendingRequests.Activity = activity
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

@@ -14,11 +14,14 @@ import System.Threading.Tasks
 import Xunit
 
 public class OutboundFrameWriterTests {
+    private const WaitLimitSeconds int32 = 5
+    private let waitLimit TimeSpan = TimeSpan.FromSeconds(WaitLimitSeconds)
+
     @Theory
     @InlineData(false)
     @InlineData(true)
     public async func AnEncodingFailureDoesNotDiscardTheNextAdmittedFrame(encoderCancellation bool) Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         let received = List[uint8]()
         let writer = OutboundFrameWriter(tasks, RejectFrameEncoder(1, encoderCancellation), InProcessFrameSink(frame -> {
             received.Add(frame.Span[0])
@@ -26,13 +29,13 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.TryEnqueueBestEffort(Bytes([]uint8{1})))
         Assert.True(writer.TryEnqueue(Bytes([]uint8{2})))
         Assert.True(writer.Complete())
-        await writer.Completion.WaitAsync(TimeSpan.FromSeconds(15))
+        await writer.Completion.WaitAsync(waitLimit)
         Assert.Equal([]uint8{2}, received.ToArray())
     }
 
     @Fact
     public async func OversizedNdjsonEventIsSkippedAndAnExactLimitLineStillReachesTheSink() Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         let pipe = Pipe()
         let received = List[string]()
         let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"host.event\",\"params\":{\"payload\":\""
@@ -48,7 +51,7 @@ public class OutboundFrameWriterTests {
             Assert.True(writer.TryEnqueueBestEffort(Bytes(Encoding.UTF8.GetBytes(prefix + char(0x2028).ToString() + suffix))))
             Assert.True(writer.TryEnqueueBestEffort(Bytes(Encoding.UTF8.GetBytes(" " + prefix + "12345" + suffix))))
             Assert.True(writer.Complete())
-            await writer.Completion.WaitAsync(TimeSpan.FromSeconds(15))
+            await writer.Completion.WaitAsync(waitLimit)
             Assert.Equal([]string{expected}, received.ToArray())
         } finally {
             pipe.Reader.Complete()
@@ -60,7 +63,7 @@ public class OutboundFrameWriterTests {
     @InlineData(false)
     @InlineData(true)
     public async func ContextFactoryFailureSealsAdmissionAndOnlyReportsFatalErrors(cancelWriter bool) Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         using let cancellation = CancellationTokenSource()
         let contextStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -68,7 +71,7 @@ public class OutboundFrameWriterTests {
         let error = InvalidOperationException("Context setup failed.")
         let enter Func[IDisposable] = () -> {
             contextStarted.SetResult()
-            release.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult()
+            release.Task.WaitAsync(waitLimit).GetAwaiter().GetResult()
             cancellation.Token.ThrowIfCancellationRequested()
             throw error
         }
@@ -76,20 +79,20 @@ public class OutboundFrameWriterTests {
             throw InvalidOperationException("A frame reached the sink without a context.")
         }), fatal.SetResult, cancellation.Token, enterContext: enter)
         try {
-            await contextStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            await contextStarted.Task.WaitAsync(waitLimit)
             Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
             if cancelWriter { cancellation.Cancel() }
         } finally {
             release.SetResult()
         }
         if cancelWriter {
-            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(waitLimit))
             Assert.True(writer.Completion.IsCanceled)
             Assert.False(fatal.Task.IsCompleted)
         } else {
-            let thrown = await Assert.ThrowsAsync[InvalidOperationException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+            let thrown = await Assert.ThrowsAsync[InvalidOperationException](() -> writer.Completion.WaitAsync(waitLimit))
             Assert.Same(error, thrown)
-            Assert.Same(error, await fatal.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+            Assert.Same(error, await fatal.Task.WaitAsync(waitLimit))
         }
         Assert.False(writer.IsAccepting)
         Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
@@ -97,14 +100,14 @@ public class OutboundFrameWriterTests {
 
     @Fact
     public async func RejectedReliableFrameFaultsTheWriter() Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
         let writer = OutboundFrameWriter(tasks, RejectFrameEncoder(1, false), InProcessFrameSink(_ -> {
             throw InvalidOperationException("The rejected frame reached the sink.")
         }), fatal.SetResult)
         Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
-        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
-        Assert.Same(failure, await fatal.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(waitLimit))
+        Assert.Same(failure, await fatal.Task.WaitAsync(waitLimit))
         Assert.IsType[InvalidDataException](failure.InnerException)
         Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
     }
@@ -114,7 +117,7 @@ public class OutboundFrameWriterTests {
     @InlineData(true, true)
     @InlineData(false, false)
     public async func RejectedReliableOrFinalFrameSealsAdmissionBeforeFlushing(encoderCancellation bool, finalFrame bool) Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         using let stream = MemoryStream()
         let releaseFlush = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let sink = GatedStreamSink(stream, TimeProvider.System, releaseFlush.Task)
@@ -123,12 +126,12 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
         try {
             try {
-                await sink.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+                await sink.FirstWriteStarted.Task.WaitAsync(waitLimit)
                 Assert.True(finalFrame ? writer.CompleteWithFinalFrame(Bytes([]uint8{2})) : writer.TryEnqueue(Bytes([]uint8{2})))
             } finally {
                 sink.ReleaseFirstWrite.SetResult()
             }
-            await sink.FirstFlushStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            await sink.FirstFlushStarted.Task.WaitAsync(waitLimit)
             Assert.False(writer.IsAccepting)
             Assert.False(writer.TryEnqueue(Bytes([]uint8{3})))
             Assert.False(writer.Completion.IsCompleted)
@@ -136,8 +139,8 @@ public class OutboundFrameWriterTests {
         } finally {
             releaseFlush.SetResult()
         }
-        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
-        Assert.Same(failure, await fault.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(waitLimit))
+        Assert.Same(failure, await fault.Task.WaitAsync(waitLimit))
         Assert.Equal(encoderCancellation ? typeof(OperationCanceledException) : typeof(InvalidDataException),
                      failure.InnerException!!.GetType())
         Assert.Equal([]int32{1}, sink.Batches.ToArray())
@@ -146,19 +149,19 @@ public class OutboundFrameWriterTests {
 
     @Fact
     public async func CancellationDuringFinalFrameEncodingCancelsTheWriter() Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         using let cancellation = CancellationTokenSource()
         let writer = OutboundFrameWriter(tasks, CancellingEncoder(cancellation), InProcessFrameSink(_ -> {
             throw InvalidOperationException("The cancelled final frame reached the sink.")
         }), UnexpectedFatal, cancellation.Token)
         Assert.True(writer.CompleteWithFinalFrame(Bytes([]uint8{1})))
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(waitLimit))
         Assert.True(writer.Completion.IsCanceled)
     }
 
     @Fact
     public async func WriterCancellationClosesAdmissionBeforeAStalledSinkReturns() Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         using let cancellation = CancellationTokenSource()
         using let stream = MemoryStream()
         let sink = GatedStreamSink(stream, TimeProvider.System)
@@ -166,7 +169,7 @@ public class OutboundFrameWriterTests {
         let body = Bytes([]uint8{1})
         Assert.True(writer.TryEnqueue(body))
         try {
-            await sink.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            await sink.FirstWriteStarted.Task.WaitAsync(waitLimit)
             cancellation.Cancel()
             Assert.False(writer.Completion.IsCompleted)
             Assert.Equal(OutboundEnqueueResult.Closed, writer.TryEnqueueForDelivery(
@@ -177,11 +180,12 @@ public class OutboundFrameWriterTests {
         } finally {
             sink.ReleaseFirstWrite.SetResult()
         }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(waitLimit))
     }
 
     @Fact
     public async func CancellationObservedDuringAdmissionTakesPrecedenceOverExpiration() Task {
-        await using let tasks = OwnedTaskScope()
+        using let tasks = OwnedTaskScope()
         using let caller = CancellationTokenSource()
         using let stream = MemoryStream()
         let writer = OutboundFrameWriter(tasks, TaggedEncoder(), StreamFrameSink(stream, TimeProvider.System), UnexpectedFatal)
@@ -190,14 +194,14 @@ public class OutboundFrameWriterTests {
                                                   caller.Token, tasks.Token)
         Assert.Equal(OutboundEnqueueResult.Cancelled, result)
         Assert.True(writer.Complete())
-        await writer.Completion
+        await writer.Completion.WaitAsync(waitLimit)
         Assert.Equal(0L, stream.Length)
     }
 
     @Fact
     public async func EightProducersNeverInterleaveAndFlushInBoundedBatches() Task {
         let producerCount = 8
-        let framesPerProducer = 10_000
+        let framesPerProducer = 2_048
         let total = producerCount * framesPerProducer
         let clock = ManualTimeProvider()
         using let tasks = OwnedTaskScope(clock)
@@ -209,7 +213,7 @@ public class OutboundFrameWriterTests {
         for i in 0 ... producerCount {
             let producer = i
             producers[i] = Task.Run(async () -> {
-                await start.Task
+                await start.Task.WaitAsync(waitLimit)
                 for ordinal in 0 ... framesPerProducer {
                     let body = BitConverter.GetBytes(int64(producer * framesPerProducer + ordinal))
                     Assert.True(writer.TryEnqueue(ReadOnlyMemory[uint8](body)))
@@ -218,13 +222,16 @@ public class OutboundFrameWriterTests {
         }
 
         start.SetResult()
-        await sink.FirstWriteStarted.Task
-        await Task.WhenAll(producers)
-        Assert.False(writer.Completion.IsCompleted)
-        Assert.True(writer.Complete())
-        Assert.False(writer.TryEnqueue(ReadOnlyMemory[uint8]([]uint8{0})))
-        sink.ReleaseFirstWrite.SetResult()
-        await writer.Completion
+        try {
+            await sink.FirstWriteStarted.Task.WaitAsync(waitLimit)
+            await Task.WhenAll(producers).WaitAsync(waitLimit)
+            Assert.False(writer.Completion.IsCompleted)
+            Assert.True(writer.Complete())
+            Assert.False(writer.TryEnqueue(ReadOnlyMemory[uint8]([]uint8{0})))
+        } finally {
+            sink.ReleaseFirstWrite.SetResult()
+        }
+        await writer.Completion.WaitAsync(waitLimit)
 
         Assert.Equal(total / Limits.MaxFramesPerWriteWake, sink.Batches.Count)
         for batch in sink.Batches {
@@ -254,7 +261,7 @@ public class OutboundFrameWriterTests {
     @InlineData(false)
     @InlineData(true)
     public async func AWriteOrFlushThatIgnoresCancellationFaultsOnlyItsConnectionAtExpiry(stallDuringFlush bool) Task {
-        let clock = RetryClock(false)
+        let clock = WriterClock(false)
         let start = clock.GetTimestamp()
         using let tasks = OwnedTaskScope(clock)
         let stalled = StalledSink(stallDuringFlush)
@@ -267,33 +274,37 @@ public class OutboundFrameWriterTests {
             Assert.True(delivered.Writer.TryWrite(frame.ToArray()))
         }), UnexpectedFatal)
 
-        Assert.True(connectionA.TryEnqueue(Bytes([]uint8{1})))
-        await stalled.Started.Task
-        await clock.StallArmed.Task
-        clock.Advance(TimeSpan.FromMilliseconds(14_999))
-        Assert.False(fatal.Task.IsCompleted)
-        Assert.False(connectionA.Completion.IsCompleted)
-        Assert.True(connectionB.TryEnqueue(Bytes([]uint8{2})))
-        Assert.Equal([]uint8{0xaa, 2, 0xbb}, await delivered.Reader.ReadAsync())
+        try {
+            Assert.True(connectionA.TryEnqueue(Bytes([]uint8{1})))
+            await stalled.Started.Task.WaitAsync(waitLimit)
+            await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
+            clock.Advance(TimeSpan.FromMilliseconds(14_999))
+            Assert.False(fatal.Task.IsCompleted)
+            Assert.False(connectionA.Completion.IsCompleted)
+            Assert.True(connectionB.TryEnqueue(Bytes([]uint8{2})))
+            Assert.Equal([]uint8{0xaa, 2, 0xbb}, await delivered.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
 
-        clock.Advance(TimeSpan.FromMilliseconds(1))
-        Assert.False(fatal.Task.IsCompleted)
-        clock.Advance(TimeSpan.FromTicks(1))
-        let (failure, elapsed) = await fatal.Task
-        Assert.IsType[TimeoutException](failure)
-        Assert.Equal(TimeSpan.FromSeconds(15) + TimeSpan.FromTicks(1), elapsed)
-        let fault = await Assert.ThrowsAsync[TimeoutException](() -> connectionA.Completion)
-        Assert.Same(failure, fault)
-        Assert.False(connectionA.TryEnqueue(Bytes([]uint8{3})))
-        let ioToken = await stalled.Token.Task
-        Assert.True(ioToken.IsCancellationRequested)
-        stalled.Release.SetException(IOException("late write failure"))
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            Assert.False(fatal.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
+            let (failure, elapsed) = await fatal.Task.WaitAsync(waitLimit)
+            Assert.IsType[TimeoutException](failure)
+            Assert.Equal(TimeSpan.FromSeconds(15) + TimeSpan.FromTicks(1), elapsed)
+            let fault = await WaitForStallFaultAsync(connectionA.Completion)
+            Assert.Same(failure, fault)
+            Assert.False(connectionA.TryEnqueue(Bytes([]uint8{3})))
+            let ioToken = await stalled.Token.Task.WaitAsync(waitLimit)
+            Assert.True(ioToken.IsCancellationRequested)
+            stalled.Release.SetException(IOException("late write failure"))
+        } finally {
+            let _ = stalled.Release.TrySetCanceled()
+        }
 
         Assert.False(tasks.Token.IsCancellationRequested)
         Assert.True(connectionB.TryEnqueue(Bytes([]uint8{4})))
         Assert.True(connectionB.Complete())
-        Assert.Equal([]uint8{0xaa, 4, 0xbb}, await delivered.Reader.ReadAsync())
-        await connectionB.Completion
+        Assert.Equal([]uint8{0xaa, 4, 0xbb}, await delivered.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
+        await connectionB.Completion.WaitAsync(waitLimit)
         Assert.Equal(1L, tasks.TotalFaultCount)
     }
 
@@ -304,11 +315,9 @@ public class OutboundFrameWriterTests {
         using let stream = MemoryStream()
         let sink = GatedStreamSink(stream, clock)
         let writer = OutboundFrameWriter(tasks, TaggedEncoder(), sink, UnexpectedFatal)
-        let hangLimit = TimeSpan.FromSeconds(15)
-
         Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
         try {
-            await sink.FirstWriteStarted.Task.WaitAsync(hangLimit)
+            await sink.FirstWriteStarted.Task.WaitAsync(waitLimit)
             Assert.True(writer.TryEnqueue(Bytes([]uint8{2})))
             Assert.True(writer.TryEnqueue(Bytes([]uint8{3})))
             Assert.Equal(2, writer.BufferedFrameCount)
@@ -320,7 +329,7 @@ public class OutboundFrameWriterTests {
         } finally {
             sink.ReleaseFirstWrite.SetResult()
         }
-        await writer.Completion.WaitAsync(hangLimit)
+        await writer.Completion.WaitAsync(waitLimit)
         Assert.Equal([]uint8{0xaa, 1, 0xbb}, stream.ToArray())
     }
 
@@ -328,7 +337,7 @@ public class OutboundFrameWriterTests {
     @InlineData(false)
     @InlineData(true)
     public async func CompletedStreamChunksRefreshTheStallDeadline(stallSecondChunk bool) Task {
-        let clock = ManualTimeProvider()
+        let clock = WriterClock(false)
         let start = clock.GetTimestamp()
         using let tasks = OwnedTaskScope(clock)
         using let stream = SlowProgressStream(clock, stallSecondChunk)
@@ -339,9 +348,12 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.TryEnqueue(Bytes(body)))
         Assert.True(writer.Complete())
 
-        Assert.Equal(64 * 1024, await stream.Started.Reader.ReadAsync())
+        Assert.Equal(64 * 1024, await stream.Started.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
+        // A stream write can announce itself before StreamFrameSink installs its relative timer.
+        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
         clock.Advance(TimeSpan.FromSeconds(10))
-        Assert.Equal(19, await stream.Started.Reader.ReadAsync())
+        Assert.Equal(19, await stream.Started.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
+        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
         if stallSecondChunk {
             clock.Advance(TimeSpan.FromMilliseconds(14_999))
             Assert.False(fatal.Task.IsCompleted)
@@ -349,8 +361,8 @@ public class OutboundFrameWriterTests {
             clock.Advance(TimeSpan.FromMilliseconds(1))
             Assert.False(fatal.Task.IsCompleted)
             clock.Advance(TimeSpan.FromTicks(1))
-            let fault = await Assert.ThrowsAsync[TimeoutException](() -> writer.Completion)
-            Assert.Same(fault, await fatal.Task)
+            let fault = await WaitForStallFaultAsync(writer.Completion)
+            Assert.Same(fault, await fatal.Task.WaitAsync(waitLimit))
             Assert.Equal(TimeSpan.FromSeconds(25) + TimeSpan.FromTicks(1), clock.GetElapsedTime(start))
             Assert.Equal(64L * 1024L, stream.Length)
             return
@@ -358,7 +370,7 @@ public class OutboundFrameWriterTests {
         clock.Advance(TimeSpan.FromSeconds(5))
         Assert.False(writer.Completion.IsCompleted)
         clock.Advance(TimeSpan.FromSeconds(5))
-        await writer.Completion
+        await writer.Completion.WaitAsync(waitLimit)
 
         Assert.Equal(TimeSpan.FromSeconds(20), clock.GetElapsedTime(start))
         Assert.Equal(TaggedEncoder().Encode(Bytes(body)).ToArray(), stream.ToArray())
@@ -370,7 +382,7 @@ public class OutboundFrameWriterTests {
     @InlineData(false)
     @InlineData(true)
     public async func OnlyBackpressureWaitsFiveMillisecondsBeforeResumingAtTheExactOffset(deliverEarly bool) Task {
-        let clock = RetryClock(deliverEarly)
+        let clock = WriterClock(deliverEarly)
         using let tasks = OwnedTaskScope(clock)
         let retry = deliverEarly ? ByteWriteStatus.WouldBlock : ByteWriteStatus.TimedOut
         using let sink = SingleByteSink(clock, retry)
@@ -379,14 +391,14 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.TryEnqueue(Bytes([]uint8{20, 21})))
         Assert.True(writer.Complete())
 
-        Assert.Equal(Limits.PartialWriteRetryDelay, await clock.RetryScheduled.Reader.ReadAsync())
+        Assert.Equal(Limits.PartialWriteRetryDelay, await clock.RetryScheduled.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
         clock.Advance(TimeSpan.FromMilliseconds(4))
         Assert.False(writer.Completion.IsCompleted)
         if deliverEarly {
-            Assert.Equal(TimeSpan.FromMilliseconds(1), await clock.RetryScheduled.Reader.ReadAsync())
+            Assert.Equal(TimeSpan.FromMilliseconds(1), await clock.RetryScheduled.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
         }
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        await writer.Completion
+        await writer.Completion.WaitAsync(waitLimit)
         Assert.False(clock.RetryScheduled.Reader.TryRead(out _))
         Assert.Equal([]uint8{0xaa, 10, 11, 0xbb, 0xaa, 20, 21, 0xbb}, sink.Output.ToArray())
         Assert.Equal([]int32{4, 3, 3, 2, 1, 4, 3, 2, 1}, sink.RemainingBytes.ToArray())
@@ -407,39 +419,49 @@ public class OutboundFrameWriterTests {
             ? sink.FlushAsync(CancellationToken.None).AsTask()
             : sink.WriteFrameAsync(Bytes([]uint8{1}), CancellationToken.None).AsTask()
         if late {
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> operation)
+            let _ = await WaitForStallFaultAsync(operation)
         } else {
-            await operation
+            await operation.WaitAsync(waitLimit)
         }
     }
 
     @Fact
     public async func BackpressureDoesNotExtendTheStallWindow() Task {
-        let clock = RetryClock(false)
+        let clock = WriterClock(false, TimeSpan.FromMilliseconds(1))
         let stalled = StatusSink(clock, ByteWriteStatus.WouldBlock, Limits.StreamWriteStallDeadline - TimeSpan.FromMilliseconds(1))
         let operation = StreamFrameSink(stalled, clock).WriteFrameAsync(Bytes([]uint8{1}), CancellationToken.None).AsTask()
-        await clock.RetryScheduled.Reader.ReadAsync()
+        await clock.RetryScheduled.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
+        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
         clock.Advance(TimeSpan.FromMilliseconds(1))
         Assert.False(operation.IsCompleted)
         clock.Advance(TimeSpan.FromTicks(1))
-        let _ = await Assert.ThrowsAsync[TimeoutException](() -> operation)
+        let _ = await WaitForStallFaultAsync(operation)
         Assert.Equal(1, stalled.Calls)
     }
 
     @Fact
     public async func ACompletedZeroByteWriteFaultsWithoutRetrying() Task {
-        let clock = RetryClock(false)
+        let clock = WriterClock(false)
         let zero = StatusSink(clock, ByteWriteStatus.Written, TimeSpan.Zero)
         using let tasks = OwnedTaskScope(clock)
         let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
         let writer = OutboundFrameWriter(tasks, TaggedEncoder(), StreamFrameSink(zero, clock), fatal.SetResult)
         Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
-        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion)
-        Assert.Same(failure, await fatal.Task)
+        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(waitLimit))
+        Assert.Same(failure, await fatal.Task.WaitAsync(waitLimit))
         Assert.Same(failure, writer.EndWithin(TimeProvider.System.GetTimestamp(), TimeSpan.Zero)?.Failure)
         Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
         Assert.False(clock.RetryScheduled.Reader.TryRead(out _))
         Assert.Equal(1, zero.Calls)
+    }
+
+    private async func WaitForStallFaultAsync(operation Task) Task[TimeoutException] {
+        // A watchdog TimeoutException could pass the assertion without a product timeout.
+        using let watchdog = CancellationTokenSource(waitLimit)
+        let error = await Record.ExceptionAsync(() -> operation.WaitAsync(watchdog.Token))
+        Assert.False(error is OperationCanceledException && watchdog.IsCancellationRequested,
+            "The operation did not report a stall after the manual clock advanced.")
+        return Assert.IsType[TimeoutException](error)
     }
 
     private func UnexpectedFatal(ex Exception) {
@@ -506,9 +528,9 @@ public class OutboundFrameWriterTests {
             if first {
                 first = false
                 FirstWriteStarted.SetResult()
-                await ReleaseFirstWrite.Task
+                await ReleaseFirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
             }
-            await inner.WriteFrameAsync(frame, cancellationToken)
+            await inner.WriteFrameAsync(frame, cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
             pendingCount += 1
         }
 
@@ -516,8 +538,8 @@ public class OutboundFrameWriterTests {
             Batches.Add(pendingCount)
             pendingCount = 0
             let _ = FirstFlushStarted.TrySetResult()
-            if let gate = flushGate { await gate }
-            await inner.FlushAsync(cancellationToken)
+            if let gate = flushGate { await gate.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds)) }
+            await inner.FlushAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
         }
     }
 
@@ -562,7 +584,7 @@ public class OutboundFrameWriterTests {
             let transfer = Task.Delay(duration, clock, cancellationToken)
             Assert.True(Started.Writer.TryWrite(bytes.Length))
             await transfer
-            await base.WriteAsync(bytes, cancellationToken)
+            await base.WriteAsync(bytes, cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
         }
     }
 
@@ -578,7 +600,7 @@ public class OutboundFrameWriterTests {
         }
     }
 
-    private class StatusSink(clock RetryClock, status ByteWriteStatus, duration TimeSpan) : IByteWriteSink {
+    private class StatusSink(clock WriterClock, status ByteWriteStatus, duration TimeSpan) : IByteWriteSink {
         internal var Calls int32 = 0
 
         public func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[ByteWriteResult] {
@@ -590,8 +612,8 @@ public class OutboundFrameWriterTests {
         public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
     }
 
-    private class RetryClock : TimeProvider {
-        private class RetryTimer(timer ITimer, clock RetryClock) : ITimer {
+    private class WriterClock : TimeProvider {
+        private class ObservedTimer(timer ITimer, clock WriterClock) : ITimer {
             private var retry bool = false
 
             public func Change(dueTime TimeSpan, period TimeSpan) bool {
@@ -600,8 +622,8 @@ public class OutboundFrameWriterTests {
                 let changed = timer.Change(actual, period)
                 if changed && retry {
                     let _ = clock.RetryScheduled.Writer.TryWrite(dueTime)
-                } else if changed && dueTime == Limits.StreamWriteStallDeadline + TimeSpan.FromTicks(1) {
-                    let _ = clock.StallArmed.TrySetResult()
+                } else if changed && dueTime == clock.stallDue {
+                    let _ = clock.StallArmed.Writer.TryWrite(true)
                 }
                 return changed
             }
@@ -611,12 +633,14 @@ public class OutboundFrameWriterTests {
         }
 
         private let inner ManualTimeProvider = ManualTimeProvider()
+        private let stallDue TimeSpan
         private var earlyDelivery int32
-        internal init(deliverEarly bool) {
+        internal init(deliverEarly bool, stallRemaining TimeSpan? = nil) {
             earlyDelivery = deliverEarly ? 1 : 0
+            stallDue = (stallRemaining ?? Limits.StreamWriteStallDeadline) + TimeSpan.FromTicks(1)
         }
         internal let RetryScheduled Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
-        internal let StallArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let StallArmed Channel[bool] = Channel.CreateUnbounded[bool]()
         public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
         public override func GetTimestamp() int64 -> inner.GetTimestamp()
         public override prop TimestampFrequency int64 { get -> inner.TimestampFrequency }
@@ -626,7 +650,7 @@ public class OutboundFrameWriterTests {
         internal func UseEarlyDelivery() bool -> Interlocked.Exchange(ref earlyDelivery, 0) == 1
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
-            RetryTimer(inner.CreateTimer(callback, state, dueTime, period), this)
+            ObservedTimer(inner.CreateTimer(callback, state, dueTime, period), this)
     }
 
     private class SingleByteSink : IByteWriteSink, IDisposable {

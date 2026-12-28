@@ -216,8 +216,15 @@ internal class EngineHostEvents : IDisposable {
     internal func ReportOutboundFailure(error Exception) ->
         engine.Process.Logging.ReportDeliveryError("Galaxy.Base.Protocol.OutboundFrameWriter", error, engine.Clock)
 
-    internal func WaitForShutdownAsync(clock TimeProvider) Task ->
-        tasks.ShutdownAsync(TimeSpan.FromSeconds(30), clock)
+    internal async func WaitForShutdownAsync(clock TimeProvider) Task {
+        // The scope can drain before the continuation that completes the public pump join.
+        let joined = Task.WhenAll(tasks.ShutdownAsync(), completion)
+        try {
+            await joined.WaitAsync(TimeSpan.FromSeconds(30), clock).ConfigureAwait(false)
+        } catch (OperationCanceledException) when (joined.IsCanceled) {
+            // Normal scope shutdown can cancel either pump while it waits for input.
+        }
+    }
 
     internal func SealForFlush() {
         let _ = queue.Writer.TryComplete()

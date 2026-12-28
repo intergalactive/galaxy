@@ -771,6 +771,7 @@ public class HostEventTests {
             release.SetResult()
         }
         await engine.DisposeAsync(clock)
+        Assert.True(engine.HostEvents.Completion.IsCompleted)
     }
 
     @Fact

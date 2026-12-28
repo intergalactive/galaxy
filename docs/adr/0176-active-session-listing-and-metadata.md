@@ -42,7 +42,9 @@
 ## Later
 
 Disk-backed listing and journal modification times belong to P04.48.
-Production sessions currently supply only `cwd`; filters on `gitRoot`,
-`repository`, or `branch` match nothing until P03.132 (workspace model and
-resolution) supplies repository facts for the current primary member. Listing
+Production sessions currently supply only `cwd`, so filters on `gitRoot`,
+`repository`, or `branch` do not match. The working-directory refresh
+(P03.111) will feed those fields into the listing projection for sessions
+without resolved workspace metadata. P03.132 will supply workspace member
+facts at create; listing uses the current primary member. Listing itself
 does not probe git.

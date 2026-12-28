@@ -53,14 +53,14 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
     internal func WithBuiltinInstructions(instructions ImmutableDictionary[string, string]) SessionToolInputs ->
         SessionToolInputs(requested, external, agent, mcp, instructions)
 
-    internal func ResolveFacts(route LiveSession, model ModelIdentity?) BuiltinToolFacts {
+    internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool) BuiltinToolFacts {
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = if model != nil && model.Provider != nil {
             let provider = route.Model.Providers.Resolve(model.Provider)
             provider.Configuration.ResolvePolicy(model.BehaviorId, nil, provider.FindRow(model)).Policy
         } else { policies.ResolveProfile("default") }
         let variant = policies.ToolVariantFor(policy)
-        return BuiltinToolFacts(OperatingSystem.IsWindows(),
+        return BuiltinToolFacts(windows,
             route.Scope.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
             policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
             requested)

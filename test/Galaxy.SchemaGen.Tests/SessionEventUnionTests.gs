@@ -930,11 +930,14 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(19, branches.Count)
+        Assert.Equal(20, branches.Count)
         let retry = branches["assistant.turn_retry"]
         Assert.Equal("internal", retry.GetProperty("visibility").GetString())
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.turn_retry"))
         Assert.False(SessionEventRecordValidator.IsKnownType("session.binary_removed"))
+        Assert.Equal("experimental", branches["model.call_failure"].GetProperty("stability").GetString())
+        Assert.True(SessionEventRecordValidator.IsKnownType("model.call_failure"))
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("model.call_failure"))
 
         for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified",
                            "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",

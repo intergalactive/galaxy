@@ -17,7 +17,8 @@ internal data class TerminalErrorInput(Message string, Status int32? = nil, Requ
                                       ProviderCode string? = nil, Fields ProviderErrorFields? = nil,
                                       RetryAfterSeconds float64? = nil, ContextLimit bool = false,
                                       BadRequest bool = false, OutOfCredits bool = false, Offline bool = false,
-                                      TlsVersionUnsupported bool = false, Cancelled bool = false, Url string? = nil)
+                                      TlsVersionUnsupported bool = false, Cancelled bool = false, Url string? = nil,
+                                      Replay bool = false)
 
 internal data class TerminalErrorPlan(ErrorType string?, Message string, Outcome RunOutcome, Remediation string? = nil) {
     internal func Event(input TerminalErrorInput, origin string?) SessionErrorEventBuilder? {
@@ -45,13 +46,15 @@ internal shared class TerminalErrorPlanner {
         return TerminalErrorInput(message, Cancelled: attempt is AttemptOutcome.UserAbort,
             Offline: attempt.ResultClass == "offline",
             TlsVersionUnsupported: (attempt as AttemptOutcome.NonRetryableError)?.Transport?.Kind ==
-                TransportFailureKind.TlsVersionUnsupported)
+                TransportFailureKind.TlsVersionUnsupported,
+            Replay: attempt.ResultClass == ModelReplayFailure.ResultClass)
     }
 
     internal func Plan(input TerminalErrorInput) TerminalErrorPlan {
         let failed = RunOutcome(LifecycleFailed: true)
         return switch input {
             case _ when input.Cancelled: TerminalErrorPlan(nil, input.Message, RunOutcome(TerminalReason: "user_abort"))
+            case _ when input.Replay: TerminalErrorPlan(SessionErrorType.Replay, input.Message, failed)
             case _ when input.TlsVersionUnsupported: TerminalErrorPlan(SessionErrorType.Query, input.Message,
                 failed with { ErrorCode = TlsVersionUnsupportedException.ErrorCode })
             case _ when input.ProviderCode == "cyber_policy": TerminalErrorPlan(SessionErrorType.Query,

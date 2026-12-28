@@ -138,12 +138,20 @@ public class SdkProcessLaunchTests {
         let error = probe.StandardError.ReadToEndAsync()
         try {
             if let text = stdin {
-                await probe.StandardInput.WriteLineAsync(text).WaitAsync(TimeSpan.FromSeconds(15))
+                await probe.StandardInput.WriteLineAsync(text).WaitAsync(TestWatchdog.Timeout)
                 probe.StandardInput.Close()
             }
-            await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
-            Assert.True(probe.ExitCode == 0, await error.WaitAsync(TimeSpan.FromSeconds(15)))
-            return await output.WaitAsync(TimeSpan.FromSeconds(15))
+            try {
+                await probe.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
+            } catch (e TimeoutException) {
+                probe.Kill(entireProcessTree: true)
+                await probe.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
+                let stdout = await output.WaitAsync(TestWatchdog.Timeout)
+                let stderr = await error.WaitAsync(TestWatchdog.Timeout)
+                throw TimeoutException("SDK spawn probe '$argument' did not exit. stdout: $stdout stderr: $stderr", e)
+            }
+            Assert.True(probe.ExitCode == 0, await error.WaitAsync(TestWatchdog.Timeout))
+            return await output.WaitAsync(TestWatchdog.Timeout)
         } finally {
             if !probe.HasExited { probe.Kill(entireProcessTree: true) }
         }

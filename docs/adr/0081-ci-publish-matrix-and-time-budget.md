@@ -508,6 +508,12 @@ Some Windows tests still bound real work with short wall-clock limits:
 - the containment fixture and its embedded-host stop check (4–5 s);
 - the native regex worker (5 s).
 
+The first validation run found one more. On the third full attempt,
+`SdkProcessLaunchTests.StdioLaunchUsesTheSelectedEnvironmentAndPipes` hit the
+15-second bound of its `dotnet` child-process helper under overlap. The
+helper now uses the shared watchdog. On timeout it kills the probe and
+reports the probe's output, so a hang is distinguishable from slow startup.
+
 There's no overlapped evidence yet for the two Windows-only cases: the SDK
 inherit-all probe and the Windows paths of the containment fixture. Before
 this change, Windows ran them only serially. The other cases also run on the

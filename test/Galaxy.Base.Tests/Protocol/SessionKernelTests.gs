@@ -2417,13 +2417,12 @@ public class SessionKernelTests {
         await using let session = engine.OpenSession(CancellationToken.None, publicId: "listed")
         using let connection = engine.OpenConnection(authenticated: true)
         let _ = await session.Route!!.Events.EmitAsync("listed", FixtureEmission("public"), CancellationToken.None)
-        let _ = await session.Route!!.Events.EmitAsync("listed",
-            EventEmission("session.idle", JsonElement.Parse("{}")), CancellationToken.None)
-        Assert.Contains(session.Route!!.Events.Read(nil, 20), record -> record.Type == "session.run_settled")
+        let _ = await session.Route!!.Events.EmitAsync("listed", ContinuationNudge.ReasoningOnly(), CancellationToken.None)
+        Assert.Contains(session.Route!!.Events.Read(nil, 20), record -> record.Type == "session.context_message")
         let reply = await SessionQueryAsync(connection, "session.getMessages", "{\"sessionId\":\"listed\"}")
         let types = reply.GetProperty("events").EnumerateArray().Select(element -> element.GetProperty("type").GetString()).ToArray()
         Assert.Contains("session.info", types)
-        Assert.DoesNotContain("session.run_settled", types)
+        Assert.DoesNotContain("session.context_message", types)
 
         let frames = Channel.CreateUnbounded[JsonElement]()
         let writer = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
@@ -2432,7 +2431,9 @@ public class SessionKernelTests {
         await engine.Requests.Start(connection, request, writer).Completion.WaitAsync(watchdog)
         let error = (await ReadCreateFrameAsync(frames)).GetProperty("error")
         Assert.Equal(-32603, error.GetProperty("code").GetInt32())
-        Assert.Equal("Session not found: inactive", error.GetProperty("message").GetString())
+        let message = error.GetProperty("message").GetString()
+        Assert.Equal("Session not found: inactive", message)
+        Assert.Equal(InterfaceStrings.Format("S02-005", []StringSlot{StringSlot("id", "inactive")}), message)
     }
 
     @Fact
@@ -2528,7 +2529,9 @@ public class SessionKernelTests {
         let requestOpened = TaskCompletionSource[Guid](TaskCreationOptions.RunContinuationsAsynchronously)
         let advanceToRetry = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let kind = ExternalToolPendingRequest.Kind
-        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(),
+        let config = ScriptedModelClient.Config()
+        let work = TurnRunWork(config with { RateLimitRetryPolicy = config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 7.0 } },
+            model, ContinuationState(),
             FinishAttempt: async (context TurnAttemptContext, result ModelAttemptResult) -> {
                 if result.Outcome is not AttemptOutcome.ApiError { return result }
                 let _ = await route.Events.EmitAsync("activity", EventEmission("tool.execution_start",

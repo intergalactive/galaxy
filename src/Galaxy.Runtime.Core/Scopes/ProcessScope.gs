@@ -103,6 +103,7 @@ public class ProcessScope {
             SessionQueries.Register(registry)
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
+            ExternalToolRpc.Register(registry)
         }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" &&

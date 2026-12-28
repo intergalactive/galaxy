@@ -97,6 +97,12 @@ public class ServerRpcProxy {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.StatusGetParams)
         return ContractWire.RequestAsync(transport, "status.get", payload, RpcJsonContext.Default.StatusGetResult, token)
     }
+
+    @Experimental("GALAXY0001")
+    public func ToolsListAsync(parameters ToolsListParams, token CancellationToken) Task[ToolsListResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.ToolsListParams)
+        return ContractWire.RequestAsync(transport, "tools.list", payload, RpcJsonContext.Default.ToolsListResult, token)
+    }
 }
 
 internal class InternalServerRpcProxy {
@@ -186,6 +192,20 @@ public class SessionRpcProxy {
         let bound = SessionModelListParams{SessionId: sessionId, SkipCache: parameters.SkipCache}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionModelListParams)
         return ContractWire.RequestAsync(transport, "session.model.list", payload, RpcJsonContext.Default.SessionModelListResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func ToolsGetCurrentMetadataAsync(parameters SessionToolsGetCurrentMetadataParams, token CancellationToken) Task[SessionToolsGetCurrentMetadataResult] {
+        let bound = SessionToolsGetCurrentMetadataParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsGetCurrentMetadataParams)
+        return ContractWire.RequestAsync(transport, "session.tools.getCurrentMetadata", payload, RpcJsonContext.Default.SessionToolsGetCurrentMetadataResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func ToolsSetAsync(parameters SessionToolsSetParams, token CancellationToken) Task[SessionToolsSetResult] {
+        let bound = SessionToolsSetParams{SessionId: sessionId, Tools: parameters.Tools}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsSetParams)
+        return ContractWire.RequestAsync(transport, "session.tools.set", payload, RpcJsonContext.Default.SessionToolsSetResult, token)
     }
 }
 

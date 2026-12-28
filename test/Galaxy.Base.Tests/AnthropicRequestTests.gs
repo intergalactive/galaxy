@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Network
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
@@ -474,6 +475,19 @@ public class AnthropicRequestTests {
         let bytes = ProviderRequestJson.Serialize(body, stream: true, modelVisible: true, messagesWire: true)
         let turn = Assert.Single(JsonElement.Parse(bytes).GetProperty("messages").EnumerateArray())
         Assert.Equal("[$ordered]", turn.GetProperty("content").GetRawText())
+    }
+
+    @Fact
+    public func ExternalParametersKeepTheirWireKeyOrder() {
+        let schema = "{\"required\":[\"z\"],\"properties\":{\"z\":{\"description\":\"first\",\"type\":\"string\"}," +
+            "\"a\":{\"type\":\"integer\"}},\"type\":\"object\",\"additionalProperties\":false}"
+        let definitions = ExternalToolDefinitions.Read(JsonElement.Parse("{\"tools\":[{\"name\":\"ordered\"," +
+            "\"description\":\"Ordered schema\",\"parameters\":$schema}]}"))
+        let tools = SessionToolSurface(definitions.Tools, System.Collections.Immutable.ImmutableArray[string].Empty).Definitions()
+        let request = Convert("", extra: ",\"tools\":$tools")
+        let json = JsonElement.Parse(ProviderRequestJson.Serialize(request, stream: true, modelVisible: true, messagesWire: true))
+        let sent = Assert.Single(json.GetProperty("tools").EnumerateArray())
+        Assert.Equal(schema, sent.GetProperty("input_schema").GetRawText())
     }
 
     private func Convert(messages string, supports string = "{}", cache bool = false,

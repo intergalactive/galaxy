@@ -40,6 +40,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
         let effective = if runStart != nil { runStart.Model } else { owner.Providers.BindRunModel(selected, work.Config.Model) }
+        session.Tools.EffectiveModel = effective
         let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
         let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
         let providerConfig = model?.SystemMessage ?? default(JsonElement)
@@ -81,7 +82,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             row["subagentOnly"] = JsonValue.Create(available.SubagentOnly)
             models.Insert(models.Count, row)
         }
-        let toolConfiguration = session.Tools.Configuration
+        let toolConfiguration = session.Tools.ReadConfiguration(session)
         let externalToolsDigest = if let inputs = toolConfiguration.Inputs {
             Digest(inputs.ExternalDefinitions)
         } else { currentOptions.ExternalToolsDigest }

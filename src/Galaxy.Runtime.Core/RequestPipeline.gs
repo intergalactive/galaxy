@@ -40,6 +40,7 @@ internal class RequestDispatch {
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease IDisposable?
+    internal prop ToolSetSlot ToolSetOrder.Slot?
     internal prop RequestKey string? { get; init; }
     internal prop AbandonedEventGateCleanup Task? { get; private set; }
     internal var ResumeReply Func[JsonElement, IReadOnlyList[ReadOnlyMemory[uint8]], bool]? = nil
@@ -206,6 +207,7 @@ internal class RequestPipeline {
     private let engine EngineScope
     private let hooks RequestPipelineHooks
     private let tasks OwnedTaskScope
+    private let toolSetOrder ToolSetOrder = ToolSetOrder()
 
     internal init(engine EngineScope, hooks RequestPipelineHooks) {
         this.engine = engine
@@ -231,6 +233,11 @@ internal class RequestPipeline {
                 lifetime.Settle()
                 return tasks.Spawn(reject)
             }
+            if own && request.Method == ExternalToolRpc.SetMethod && request.Message.Parameters is JsonElement parameters &&
+                parameters.ValueKind == JsonValueKind.Object && SessionCreate.Text(parameters, "sessionId") is string sessionId &&
+                SessionId.IsValid(sessionId) {
+                dispatch.ToolSetSlot = ReserveToolSet(sessionId)
+            }
             let work Func[CancellationToken, Task] = stop -> RunScopedAsync(connection, request, dispatch, outbound,
                 lifetime, id, own ? connection.Tasks.Token : stop, stop, token, retained)
             if own {
@@ -242,11 +249,14 @@ internal class RequestPipeline {
             }
             return tasks.Spawn(work, token)
         } catch (Exception) {
+            dispatch.ToolSetSlot?.Dispose()
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)
             rethrow
         }
     }
+
+    internal func ReserveToolSet(sessionId string) ToolSetOrder.Slot -> toolSetOrder.Reserve(sessionId)
 
     internal func Stop() Task -> tasks.RequestDisposal()
 
@@ -363,7 +373,7 @@ internal class RequestPipeline {
         }
         try {
             try {
-                result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
+                result = await InvokeOrderedAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
                 let beforeReply = if dispatch.HandshakeReply != nil { hooks.BeforeHandshakeReply } else {
                     if request.Method == SessionCreate.Method { hooks.BeforeCreateReply } else { nil }
                 }
@@ -409,6 +419,14 @@ internal class RequestPipeline {
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)
         }
+    }
+
+    private func InvokeOrderedAsync(connection ConnectionScope, request Request, dispatch RequestDispatch,
+        lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
+        if let slot = dispatch.ToolSetSlot {
+            return slot.InvokeAsync[JsonElement](() -> InvokeAsync(connection, request, dispatch, lifetime, admission, token))
+        }
+        return InvokeAsync(connection, request, dispatch, lifetime, admission, token)
     }
 
     private func InvokeAsync(connection ConnectionScope, request Request, dispatch RequestDispatch, lifetime InboundRequestLifetime,

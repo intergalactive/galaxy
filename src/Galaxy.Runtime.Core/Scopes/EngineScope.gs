@@ -389,6 +389,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func OpenServerProviderRegistry() ProviderRegistry ->
         BuildNamedRegistry(nil, RuntimeSettings, nil, nil, warning -> WriteProviderWarning(warning, nil))
 
+    internal func SelectServerToolModel(providers ProviderRegistry, requested string?) ModelIdentity? ->
+        if requested == nil { providers.BindRunModel(providers.SelectInitial(nil, settingsResolution.NamedModel).Identity, nil) }
+        else { providers.BindRunModel(nil, requested) }
+
     private func BuildNamedRegistry(options JsonElement?, settings SettingsSnapshot, flags SessionFeatureFlags?,
                                     id string?, warning Action[string]) ProviderRegistry {
         let requestWarning = if id == nil { warning } else { Action[string](SessionProviderWarnings(this, id).Write) }
@@ -640,12 +644,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         ValidateLiveProviderOptions(live, settings.Options)
         let route = live.Route!!
         for {
-            let tools = route.Tools.Configuration
+            let tools = route.Tools.ReadConfiguration(route)
             if ceiling != nil && !tools.Policy.IsWithin(ceiling) {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
             }
             let model = live.ModelSelection
-            let refreshed = tools.RefreshMcpSurface(route, model.Identity)
+            let effective = route.Tools.EffectiveModel
+            let refreshed = tools.BuildSurface(route, effective ?? model.Identity, discoverMcp: true)
             lock SessionGate {
                 RequireSessionConstructionLocked(owner, token)
                 let session = FindSessionLocked(id)
@@ -653,15 +658,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 if !object.ReferenceEquals(live, session) {
                     throw InvalidOperationException("The session changed during create validation.")
                 }
-                if !object.ReferenceEquals(tools, route.Tools.Configuration) || !object.ReferenceEquals(model, live.ModelSelection) {
+                if !object.ReferenceEquals(tools, route.Tools.ReadConfiguration(route)) ||
+                    !object.ReferenceEquals(model, live.ModelSelection) || !object.ReferenceEquals(effective, route.Tools.EffectiveModel) {
                     continue
                 }
                 let descriptor = route.Metadata.Descriptor
                 let result = if descriptor.ValueKind == JsonValueKind.Undefined {
                     SessionCreatePlan.Describe(route)
                 } else { descriptor }
-                let response = if object.ReferenceEquals(tools, refreshed) { result }
-                               else { SessionCreatePlan.RefreshToolDescriptor(result, refreshed) }
+                let response = SessionCreatePlan.RefreshToolDescriptor(result, refreshed)
                 if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, settings) }
                 return response
             }

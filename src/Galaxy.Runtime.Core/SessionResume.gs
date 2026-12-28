@@ -7,10 +7,10 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
-import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
+import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
@@ -68,19 +68,29 @@ internal shared class SessionResume {
             if resumed != session || resumed.Route != route || resumed.NativeId != nativeId || resumed.LocalContext != local {
                 throw InvalidOperationException("active session handle changed")
             }
-            let previous = route.Tools.Configuration
+            var previous SessionToolConfiguration
+            var registrations ImmutableArray[ExternalToolRegistration]
+            lock engine.SessionGate {
+                previous = route.Tools.ReadConfiguration(route)
+                registrations = if plan.External.Wire.ValueKind == JsonValueKind.Undefined { previous.Registrations }
+                    else { route.Tools.PlanExternalLocked(previous, connection, plan.External.Tools) }
+            }
             let narrowed = previous.Policy.WarmResume(plan.Available, plan.Excluded)
-            let registrations = PlanRegistrations(session, connection, previous.ExternalByConnection, plan.External)
-            let external = UnionExternal(registrations)
+            let external = if registrations.IsDefaultOrEmpty { default(JsonElement) } else {
+                ExternalToolDefinitions.WireFor(ImmutableArray.CreateRange(registrations.SelectMany(item -> item.Tools)))
+            }
             let readInputs = SessionCreate.PlanToolInputs(engine, nativeId, plan.Options, narrowed.Policy, external, previous.Inputs)
             let inputs = readInputs()
             let identity = model.Identity
             let bound = if identity != nil && identity.Provider == nil {
                 route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
             } else { identity }
-            let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()),
-                narrowed.Policy, route.AgentTree.Depth == 0)
-            let tools = SessionToolConfiguration(narrowed.Policy, inputs, surface, builtins, registrations)
+            let basis = SessionToolConfiguration(narrowed.Policy, inputs)
+            if !plan.External.Tools.IsEmpty {
+                let offered = basis.BuildSurface(route, bound).Surface!!
+                ExternalToolDefinitions.ValidateClashes(plan.External.Tools, offered.Tools)
+            }
+            let tools = basis.WithRegistrations(registrations).BuildSurface(route, bound, diagnostics: true)
             let applied bool? = if plan.Options.TryGetProperty("permissionMode", out _) {
                 host.AllowsResumePermissionMode(session, plan.Permission)
             } else { nil }
@@ -122,7 +132,7 @@ internal shared class SessionResume {
                 if reference == nil && connection.RequiresResumeOwnerLocked(target) {
                     throw InvalidOperationException("Connection ownership changed during warm resume; retry.")
                 }
-                if !Object.ReferenceEquals(route.Tools.Configuration, previous) {
+                if !Object.ReferenceEquals(route.Tools.ReadConfiguration(route), previous) {
                     throw InvalidOperationException("Session tool registrations changed during warm resume; retry.")
                 }
                 if reply != nil {
@@ -133,6 +143,10 @@ internal shared class SessionResume {
                     dispatch!!.ResumeReplyAccepted = true
                 }
                 route.Tools.Configuration = tools
+                if plan.External.Wire.ValueKind != JsonValueKind.Undefined {
+                    connection.TrackDirectExternalToolsLocked(session, !plan.External.Tools.IsEmpty)
+                }
+                if !Object.ReferenceEquals(model, session.ModelSelection) { route.Tools.EffectiveModel = nil }
                 session.ModelSelection = model
                 route.Model.InitialSelection = selection
                 if plan.Options.TryGetProperty("mode", out _) { route.Mode.Current = plan.Mode }
@@ -182,69 +196,6 @@ internal shared class SessionResume {
         }
     }
 
-    private func PlanRegistrations(session SessionScope, connection ConnectionScope,
-                                   prior ImmutableSortedDictionary[uint32, JsonElement]?, external JsonElement)
-                                   ImmutableSortedDictionary[uint32, JsonElement] {
-        let next = (prior ?? ImmutableSortedDictionary[uint32, JsonElement].Empty).ToBuilder()
-        lock session.Engine.SessionGate {
-            let active = HashSet[uint32]()
-            let _ = active.Add(0U)
-            for attached in session.Attachments.Snapshot() { let _ = active.Add(attached.ConnectionId) }
-            for entry in prior ?? ImmutableSortedDictionary[uint32, JsonElement].Empty {
-                if !active.Contains(entry.Key) { let _ = next.Remove(entry.Key) }
-            }
-        }
-        if external.ValueKind == JsonValueKind.Array {
-            let _ = next.Remove(connection.ConnectionId)
-            if external.GetArrayLength() != 0 {
-                let requested = HashSet[string](StringComparer.Ordinal)
-                for tool in SessionToolComposition.External(external) { let _ = requested.Add(tool.Name) }
-                for entry in next {
-                    for tool in SessionToolComposition.External(entry.Value) {
-                        if requested.Contains(tool.Name) {
-                            throw SessionCreate.Invalid("External tool '${tool.Name}' is already owned by another client.")
-                        }
-                    }
-                }
-                next[connection.ConnectionId] = external.Clone()
-            }
-        }
-        return next.ToImmutable()
-    }
-
-    internal func RemoveExternalLocked(session SessionScope, connectionId uint32) {
-        let route = session.Route
-        if route == nil || session.IsClosing { return }
-        let previous = route.Tools.Configuration
-        let registrations = previous.ExternalByConnection
-        let basis = previous.Inputs
-        if registrations == nil || !registrations.ContainsKey(connectionId) || basis == nil { return }
-        let remaining = registrations.Remove(connectionId)
-        let inputs = basis.WithExternalDefinitions(UnionExternal(remaining))
-        let identity = session.ModelSelection.Identity
-        let bound = if identity != nil && identity.Provider == nil {
-            route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
-        } else { identity }
-        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()),
-            previous.Policy, route.AgentTree.Depth == 0)
-        route.Tools.Configuration = SessionToolConfiguration(previous.Policy, inputs, surface, builtins, remaining)
-        route.Identity.Metadata = route.Identity.Metadata with {
-            Descriptor = SessionCreatePlan.RefreshToolDescriptor(route.Identity.Metadata.Descriptor, route.Tools.Configuration)
-        }
-    }
-
-    private func UnionExternal(registrations ImmutableSortedDictionary[uint32, JsonElement]) JsonElement {
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth})
-        writer.WriteStartArray()
-        for entry in registrations {
-            for definition in entry.Value.EnumerateArray() { definition.WriteTo(writer) }
-        }
-        writer.WriteEndArray()
-        writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
-    }
-
     private func ResumeDescriptor(route LiveSession, plan WarmResumeOptions, tools SessionToolConfiguration,
                                   selection EventModelSelection, ambient SessionCreateFeatures, dropped ImmutableArray[string],
                                   applied bool?) (JsonElement, JsonElement) {
@@ -272,7 +223,7 @@ internal sealed class WarmResumeOptions(options JsonElement) {
     internal let Options JsonElement = options
     internal let Available ImmutableArray[string] = SessionCreate.Names(options, "availableTools")
     internal let Excluded ImmutableArray[string] = SessionCreate.Names(options, "excludedTools")
-    internal let External JsonElement = SessionCreate.ExternalTools(options)
+    internal let External ExternalToolDefinitions = ExternalToolDefinitions.Read(options)
     internal let Disable bool = SessionCreate.Flag(options, "disableResume")
     internal let Features SessionCreateFeatures = SessionCreate.ReadFeatures(options)
     internal let Mode SessionMode = SessionCreate.ReadMode(options)

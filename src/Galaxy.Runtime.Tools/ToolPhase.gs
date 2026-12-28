@@ -48,7 +48,9 @@ public data class ToolPhaseFinalization(InjectedMessages IReadOnlyList[JsonEleme
 
 public interface IToolPhaseCallbacks {
     func ResetResponseThrottle();
-    func ConsumeAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[JsonElement?];
+    func PostProcessAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[ToolExecutionEnvelope];
+    // Record or enqueue the accepted result without waiting for post-processing or cancellation.
+    func Deliver(execution ToolExecutionEnvelope) JsonElement?;
     func FinalizeAsync(token CancellationToken) Task[ToolPhaseFinalization];
 }
 
@@ -79,7 +81,9 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
 
     private async func ConsumePrecomputedAsync(batch ToolPhaseBatch, state PhaseState, token CancellationToken) Task {
         for index in 0 ... batch.Precomputed.Count {
-            await state.ConsumeAsync(index, batch.Precomputed[index], token).ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
+            let failure = await state.ProcessAcceptedAsync(index, batch.Precomputed[index], true, token).ConfigureAwait(false)
+            failure?.Throw()
         }
     }
 
@@ -102,27 +106,18 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
                                          invoker SessionToolInvoker, backend IToolDispatchBackend, state PhaseState,
                                          token CancellationToken) Task {
         using let work = CancellationTokenSource()
-        let completed = Channel.CreateUnbounded[Completion]()
-        using let abort = token.Register(() -> Abort(completed.Writer, work))
-        let workers = StartInOrder(offset, prepared, dispatch, invoker, backend, completed.Writer, work.Token)
-        let failure = await ConsumeCompletionsAsync(prepared.Count, completed.Reader, state, token).ConfigureAwait(false)
-        if failure != nil { Abort(completed.Writer, work) }
+        let completed = CompletionQueue(token, work)
+        using let abort = token.Register(() -> completed.Stop())
+        let workers = StartInOrder(offset, prepared, dispatch, invoker, backend, completed, work.Token)
+        let failure = await ConsumeCompletionsAsync(prepared.Count, completed, state, token).ConfigureAwait(false)
         await Task.WhenAll(workers).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
         failure?.Throw()
     }
 
-    private func Abort(completed ChannelWriter[Completion], work CancellationTokenSource) {
-        // Closing the writer records the cutoff before cancellation can complete a worker.
-        let _ = completed.TryComplete()
-        try { work.Cancel() } catch (AggregateException) {
-            // All callbacks ran; preserve the original failure and still join every worker.
-        }
-    }
-
     private func StartInOrder(offset int, prepared IReadOnlyList[PreparedToolCall], dispatch ToolDispatch,
                               invoker SessionToolInvoker, backend IToolDispatchBackend,
-                              completed ChannelWriter[Completion], token CancellationToken) []Task {
+                              completed CompletionQueue, token CancellationToken) []Task {
         let workers = [prepared.Count]Task
         for index in 0 ... prepared.Count {
             workers[index] = RunAsync(offset + index, prepared[index], dispatch, invoker, backend, completed, token)
@@ -130,28 +125,60 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         return workers
     }
 
-    private async func ConsumeCompletionsAsync(count int, completed ChannelReader[Completion], state PhaseState,
+    private async func ConsumeCompletionsAsync(count int, completed CompletionQueue, state PhaseState,
                                                token CancellationToken) Task[System.Runtime.ExceptionServices.ExceptionDispatchInfo?] {
-        try {
-            for _ in 0 ... count {
-                let completion = await completed.ReadAsync().ConfigureAwait(false)
-                if completion.Failure != nil && token.IsCancellationRequested { continue }
-                completion.Failure?.Throw()
-                let result = completion.Execution ?? throw InvalidOperationException("Expected a tool execution result.")
-                // An accepted completion is durable even if the turn is aborted during delivery.
-                await state.ConsumeAsync(completion.Index, result, CancellationToken.None).ConfigureAwait(false)
+        var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
+        let stop Action = () -> completed.Stop()
+        for _ in 0 ... count {
+            guard let completion = await completed.ReadAsync().ConfigureAwait(false) else { break }
+            if let executionFailure = completion.Failure {
+                if !token.IsCancellationRequested && failure == nil {
+                    failure = executionFailure
+                    completed.Stop()
+                }
+                continue
             }
-            return nil
-        } catch (failure Exception) {
-            return System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure)
+            let result = completion.Execution ?? throw InvalidOperationException("Expected a tool execution result.")
+            let processingFailure = await state.ProcessAcceptedAsync(completion.Index, result,
+                failure == nil && !token.IsCancellationRequested, completed.WorkToken, stop).ConfigureAwait(false)
+            failure ??= processingFailure
         }
+        return failure
     }
 
     private data class Completion(Index int, Execution ToolExecutionEnvelope?,
                                   Failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil)
 
+    private class CompletionQueue(turn CancellationToken, work CancellationTokenSource) {
+        private let admission object = Object()
+        private let channel Channel[Completion] = Channel.CreateUnbounded[Completion]()
+        internal prop WorkToken CancellationToken -> work.Token
+
+        internal async func ReadAsync() Task[Completion?] {
+            try { return await channel.Reader.ReadAsync().ConfigureAwait(false) }
+            catch (ChannelClosedException) { return nil }
+        }
+
+        internal func Publish(completion Completion) {
+            lock admission {
+                // The turn token may be canceled even while an earlier cancellation callback is blocked.
+                if !turn.IsCancellationRequested { let _ = channel.Writer.TryWrite(completion) }
+            }
+        }
+
+        internal func Stop() {
+            var sealedQueue bool
+            lock admission { sealedQueue = channel.Writer.TryComplete() }
+            if sealedQueue {
+                try { work.Cancel() } catch (AggregateException) {
+                    // All callbacks ran; preserve the original failure and still join every worker.
+                }
+            }
+        }
+    }
+
     private async func RunAsync(index int, call PreparedToolCall, dispatch ToolDispatch, invoker SessionToolInvoker,
-                               backend IToolDispatchBackend, completed ChannelWriter[Completion],
+                               backend IToolDispatchBackend, completed CompletionQueue,
                                token CancellationToken) Task {
         var completion Completion
         try {
@@ -160,7 +187,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         } catch (failure Exception) {
             completion = Completion(index, nil, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure))
         }
-        let _ = completed.TryWrite(completion)
+        completed.Publish(completion)
     }
 
     private async func ExecuteAsync(call PreparedToolCall, dispatch ToolDispatch, invoker SessionToolInvoker,
@@ -270,11 +297,28 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
     private var userHalted bool = false
     private var responseEmitted bool = false
 
-    internal async func ConsumeAsync(index int, result ToolExecutionEnvelope, token CancellationToken) Task {
-        token.ThrowIfCancellationRequested()
-        if let observer = callbacks {
-            messages[index] = await observer.ConsumeAsync(result, token).ConfigureAwait(false)
+    internal async func ProcessAcceptedAsync(index int, result ToolExecutionEnvelope, process bool,
+                                             token CancellationToken, stop Action? = nil)
+        Task[System.Runtime.ExceptionServices.ExceptionDispatchInfo?] {
+        var effective = result
+        var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
+        if process && callbacks is IToolPhaseCallbacks observer {
+            try { effective = await observer.PostProcessAsync(result, token).ConfigureAwait(false) }
+            catch (error Exception) {
+                stop?.Invoke()
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
+            }
         }
+        try { Deliver(index, effective) }
+        catch (error Exception) {
+            stop?.Invoke()
+            failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
+        }
+        return failure
+    }
+
+    private func Deliver(index int, result ToolExecutionEnvelope) {
+        messages[index] = callbacks?.Deliver(result)
         Results.Add(result)
         if result.ToolResult.ResultType == ToolResultType.Rejected { userHalted = true }
         if result.ToolResult.ResultType == ToolResultType.Success && result.OriginalCall.Input.Name is string name &&

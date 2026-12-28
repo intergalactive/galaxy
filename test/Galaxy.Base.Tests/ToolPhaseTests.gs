@@ -170,12 +170,13 @@ public class ToolPhaseTests {
     }
 
     @Fact
-    public async func AbortDrainsAlreadyPublishedWritesInCompletionOrder() Task {
+    public async func AbortCancelsBlockedPostProcessingAndDrainsAlreadyPublishedWritesInOrder() Task {
         using let stop = CancellationTokenSource()
         let backend = PhaseFixture(inlineCompletions: true)
-        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let callbacks = PhaseCallbacks(pause: (id string, token CancellationToken) -> if id == "anchor" {
-            release.Task.WaitAsync(token)
+            entered.SetResult()
+            Task.Delay(Timeout.InfiniteTimeSpan, token)
         } else { Task.CompletedTask })
         let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
             []ToolCall{Create("anchor", "a"), Create("first", "b"), Create("second", "c"), Create("late", "d")},
@@ -186,22 +187,85 @@ public class ToolPhaseTests {
             Assert.Equal(id, (await backend.NextAsync()).Call.Id)
         }
         backend.Finish("anchor")
-        Assert.Equal("anchor", await callbacks.NextAsync())
-        // Complete on the default scheduler so worker continuations publish inline, outside xUnit's context.
-        await Task.Run(() -> {
-            backend.Finish("second")
-            backend.Finish("first")
-        }).WaitAsync(TestLiveness.Watchdog)
+        await entered.Task.WaitAsync(TestLiveness.Watchdog)
+        await PublishAsync(backend, []string{"second", "first"})
         stop.Cancel()
         Assert.True(backend.OperationToken("late").IsCancellationRequested)
         backend.Finish("late")
-        release.SetResult()
+        Assert.Equal("anchor", await callbacks.NextAsync())
         Assert.Equal("second", await callbacks.NextAsync())
         Assert.Equal("first", await callbacks.NextAsync())
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
         Assert.False(callbacks.HasConsumed())
         Assert.False(callbacks.Finalized)
     }
+
+    @Fact
+    public async func PublicationRejectsCompletionWhileAnEarlierAbortCallbackIsPaused() Task {
+        using let stop = CancellationTokenSource()
+        let backend = PhaseFixture(inlineCompletions: true)
+        let callbacks = PhaseCallbacks()
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{}, []ToolCall{Create("late", "a")}, Offered([]string{"create"}))
+        let pending = ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(batch,
+            SessionToolInvoker(AllowAllFixtureGate()), backend, stop.Token, callbacks)
+        Assert.Equal("late", (await backend.NextAsync()).Call.Id)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        // Registered last, so this callback runs before the phase can seal the queue.
+        using let pause = stop.Token.Register(() -> {
+            entered.SetResult()
+            let _ = release.Wait(TestLiveness.Watchdog)
+        })
+        let cancel = Task.Run(() -> stop.Cancel())
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.True(stop.IsCancellationRequested)
+            Assert.False(backend.OperationToken("late").IsCancellationRequested)
+            await PublishAsync(backend, []string{"late"})
+        } finally { release.Set() }
+        await cancel.WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.False(callbacks.HasConsumed())
+        Assert.False(callbacks.Finalized)
+    }
+
+    @Fact
+    public async func PostProcessingFailureDeliversQueuedSiblingBeforeRethrowing() Task {
+        let backend = PhaseFixture(inlineCompletions: true)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let failure = InvalidOperationException("post-processing failed")
+        var processedSibling = false
+        let callbacks = PhaseCallbacks(pause: (id string, _ CancellationToken) -> if id == "throw" {
+            entered.SetResult()
+            release.Task
+        } else {
+            processedSibling = true
+            Task.CompletedTask
+        })
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
+            []ToolCall{Create("throw", "a"), Create("sibling", "b")}, Offered([]string{"create"}))
+        let pending = Run(batch, backend, callbacks)
+        Assert.Equal("throw", (await backend.NextAsync()).Call.Id)
+        Assert.Equal("sibling", (await backend.NextAsync()).Call.Id)
+        backend.Finish("throw")
+        await entered.Task.WaitAsync(TestLiveness.Watchdog)
+        await PublishAsync(backend, []string{"sibling"})
+        release.SetException(failure)
+        let reported = await Assert.ThrowsAsync[InvalidOperationException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.Same(failure, reported)
+        Assert.Equal("throw", await callbacks.NextAsync())
+        Assert.Equal("sibling", await callbacks.NextAsync())
+        Assert.False(processedSibling)
+        Assert.False(callbacks.HasConsumed())
+        Assert.False(callbacks.Finalized)
+    }
+
+    private func PublishAsync(backend PhaseFixture, ids []string) Task ->
+        // Default scheduler and inline fixture completions make this a publication signal.
+        Task.Run(() -> {
+            for id in ids { backend.Finish(id) }
+        }).WaitAsync(TestLiveness.Watchdog)
 
     @Theory
     @InlineData("list_bash")
@@ -343,10 +407,14 @@ internal class PhaseCallbacks(onReset Action? = nil, pause Func[string, Cancella
         onReset?.Invoke()
     }
 
-    public async func ConsumeAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[JsonElement?] {
+    public async func PostProcessAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[ToolExecutionEnvelope] {
+        if let wait = pause { await wait(execution.OriginalCall.Id, token).ConfigureAwait(false) }
+        return execution
+    }
+
+    public func Deliver(execution ToolExecutionEnvelope) JsonElement? {
         let id = execution.OriginalCall.Id
         Assert.True(consumed.Writer.TryWrite(id))
-        if let wait = pause { await wait(id, token).ConfigureAwait(false) }
         return JsonSerializer.SerializeToElement(id)
     }
 

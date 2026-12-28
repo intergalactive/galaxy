@@ -11,8 +11,9 @@ per-response throttle for root batches, and prepares the entire executable
 batch before first-polling calls in model order. The offered inventory is
 resolved once, using the existing dispatch precedence. `rg` and `grep` only
 alias to a built-in search route. The phase boundary reads `TOOL_CALL_REPAIR`
-from the resolved flag snapshot; it defaults off. Repair applies only to
-Claude and uses the advertised schema. Dispatch uses the
+from the resolved flag snapshot; it defaults off. P03.87 supplies that snapshot
+when it connects the phase to the production turn loop. Repair applies only
+to Claude and uses the advertised schema. Dispatch uses the
 prepared name and arguments; the result envelope and assistant history retain
 the original call. Alias and repair notes are appended in that order only
 when dispatch occurred.
@@ -22,11 +23,15 @@ time. History order is independent and uses occurrence positions, not tool-call
 IDs. The caller supplies the assistant's occurrence order if it interleaves
 precomputed and executable calls. Post-processing can return a message for an
 occurrence; finalization appends queued messages after tool messages and
-returns refreshes. Abort seals the completion queue before canceling workers,
-then drains published results in order before propagating cancellation.
-Abort and consumer failure both skip finalization and join outstanding
-dispatches. Event emission, conversation
-repair and refresh producers are owned by subsequent slices.
+returns refreshes. Publication checks the turn token under the same admission
+lock used to seal the queue, so a delayed cancellation callback cannot admit a
+late result. Abort or the first processing failure seals the queue and cancels
+workers and post-processing. The phase still delivers accepted results in
+order using bounded callbacks, preserving the original envelope when
+post-processing did not finish. It then joins outstanding dispatches and
+propagates the abort or failure without finalizing. P03.86 owns event delivery
+and how a post-processing error is rendered; later slices own conversation
+repair and refresh producers.
 
 File drivers supply the complete canonical write set, using the same path
 resolution as the write, including symlinks, patch move destinations and

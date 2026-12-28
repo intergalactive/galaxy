@@ -145,7 +145,7 @@ public class ToolPlanningTests {
     private func AllowedSequencing(target CallTarget) bool {
         let method = target.MethodName
         return switch target.DeclaringType {
-            case "System.Action": method == ".ctor"
+            case "System.Action": method is ".ctor" or "Invoke"
             case "System.Threading.CancellationToken":
                 method is "ThrowIfCancellationRequested" or "Register" or "get_IsCancellationRequested" or "get_None"
             case "System.Threading.CancellationTokenRegistration": method == "Dispose"

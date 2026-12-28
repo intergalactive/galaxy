@@ -18,6 +18,7 @@ import System.Text.Json
 
 internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
                                           Variables JsonElement, Blocks SegmentedSystemContent? = nil,
+                                          Surface SessionToolSurface? = nil,
                                           BuiltinToolNames IReadOnlySet[string]? = nil) {
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
@@ -87,7 +88,7 @@ internal sealed class PreparedPromptCache {
                     .ToImmutableHashSet(StringComparer.Ordinal)
             } else { nil }
             let next = PreparedPromptContext(fingerprint, content, tools,
-                inputs.GetProperty("variables").Clone(), blocks, builtinNames)
+                inputs.GetProperty("variables").Clone(), blocks, surface, builtinNames)
             prepared = next
             return next
         }

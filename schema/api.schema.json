@@ -322,6 +322,16 @@
         }
       }
     },
+    "tools": {
+      "list": {
+        "rpcMethod": "tools.list",
+        "description": "List built-in tools for the selected or default model.",
+        "stability": "experimental",
+        "feature": "tools",
+        "params": { "type": "object", "properties": { "model": { "type": "string" } } },
+        "result": { "$ref": "#/definitions/ToolMetadataList" }
+      }
+    },
     "models": {
       "list": {
         "rpcMethod": "models.list",
@@ -527,6 +537,35 @@
           }
         },
         "result": { "$ref": "#/definitions/FeatureFlagState" }
+      }
+    },
+    "tools": {
+      "set": {
+        "rpcMethod": "session.tools.set",
+        "description": "Atomically replace this connection's external tool definitions.",
+        "stability": "experimental",
+        "feature": "session.tools",
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "tools"],
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } }
+          }
+        },
+        "result": { "type": "object", "additionalProperties": false }
+      },
+      "getCurrentMetadata": {
+        "rpcMethod": "session.tools.getCurrentMetadata",
+        "description": "Read the session's current initialized tool metadata.",
+        "stability": "experimental",
+        "feature": "session.tools",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
+        },
+        "result": { "$ref": "#/definitions/ToolMetadataList" }
       }
     },
     "model": {
@@ -788,6 +827,13 @@
     }
   },
   "definitions": {
+    "ToolMetadataList": {
+      "type": "object",
+      "required": ["tools"],
+      "properties": {
+        "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } }
+      }
+    },
     "SessionCloseResult": {
       "type": "object",
       "required": ["success"],

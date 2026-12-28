@@ -268,6 +268,7 @@ internal class ConversationReducer {
             var phases = turn?.ToolPhases
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
+                let messageId = ProjectionField.Text(data, "messageId")
                 var phase = if requests.Count > 1 { Object() } else { nil }
                 let apiCall = ProjectionField.Text(data, "apiCallId")
                 let chunkIndex = ProjectionField.Int(data, "chunkIndex") ?? -1
@@ -289,10 +290,11 @@ internal class ConversationReducer {
                     }
                     let details = if calls.Count < metadata.Count { metadata[calls.Count] } else { default(JsonElement) }
                     let call = ReadCall(request, details, id)
+                    let callOccurrence = if messageId == nil { nil } else { ToolCompletionMatching.Occurrence(messageId, calls.Count) }
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     index = ToolCompletionMatching.Issue(index, call, correlation.TurnId, correlation.InteractionId, phase, occurrence,
-                        state.UserBoundary)
+                        state.UserBoundary, callOccurrence)
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
                     let refusal = ProjectionField.Text(data, "refusal")
@@ -392,7 +394,8 @@ internal class ConversationReducer {
                     ToolCallId: id, Caller: caller))
                 let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
                     correlation.TurnId, ProjectionField.Flag(data, "success") == true, state.ChatMessages,
-                    correlation.InteractionId, strict: rejected?.HasRejected(key) == true, userBoundary: state.UserBoundary)
+                    correlation.InteractionId, strict: rejected?.HasRejected(key) == true, userBoundary: state.UserBoundary,
+                    occurrence: ProjectionField.Text(data, "toolCallOccurrence"))
                 if object.ReferenceEquals(remaining, pending) { return state }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
                 let index = if remaining.Groups.IsEmpty && remaining.SuppressedTurns.IsEmpty { state.PendingToolCalls.Remove(key) }

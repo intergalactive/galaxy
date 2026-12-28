@@ -10939,8 +10939,7 @@
       "slots": {},
       "parts": [
         {
-          "targetWordCount": 63,
-          "tokens": []
+          "text": "Your previous response used up its output-token budget while reasoning, before you could reply or call a tool. That reasoning was dropped from the conversation because of its length. You must reason briefly this time. Then act on that reasoning by making the next tool call or writing the answer. Please continue from where you left off."
         }
       ]
     },

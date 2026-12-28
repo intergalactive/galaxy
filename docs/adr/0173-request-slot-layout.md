@@ -24,4 +24,6 @@ retry loops; provider history preparation already performs wire adaptation.
   run sees them as C. An empty continuation contributes no D messages.
 - Keep slot attribution out of durable events and provider JSON. Keep the
   existing emission order, Anthropic continuation check, and outgoing
-  tool-pair repair. Repaired results take the slot of the owning call.
+  tool-pair repair. Tool results take the owning call's slot only in the
+  outgoing copy. Projection preserves the result instances that the
+  completion matcher uses to replace provisional matches.

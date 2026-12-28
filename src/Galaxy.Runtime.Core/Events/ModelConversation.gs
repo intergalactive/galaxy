@@ -43,7 +43,7 @@ internal class ModelConversation {
 
         internal func RepairToolPairs(history ImmutableList[CanonicalMessage], synthesize bool = true,
                                       interruptionText Func[ToolCall, string?]? = nil,
-                                      replayPlaceholders bool = false) ToolPairRepair {
+                                      replayPlaceholders bool = false, assignRequestSlots bool = false) ToolPairRepair {
             let pending = Dictionary[ToolPairKey, Queue[ToolPairSlot]]()
             let assistants = Dictionary[int32, List[ToolPairSlot]]()
             let issued = Dictionary[ToolCall, ToolPairSlot](ReferenceEqualityComparer.Instance)
@@ -143,21 +143,21 @@ internal class ModelConversation {
                         if index != adjacent { moved++ }
                         adjacent++
                         let result = history[index]
-                        repaired.Add(if Nullable.Equals[RequestSlot](result.Slot, message.Slot) &&
-                            object.ReferenceEquals(result.RequestRun, message.RequestRun) {
-                            result
-                        } else { result with { Slot = message.Slot, RequestRun = message.RequestRun } })
+                        // The projection's pending matcher retains these exact result instances.
+                        repaired.Add(if assignRequestSlots && !Nullable.Equals[RequestSlot](result.Slot, message.Slot) {
+                            result with { Slot = message.Slot }
+                        } else { result })
                     } else if let failure = call.PrecomputedFailure {
                         repaired.Add(CanonicalMessage(MessageRole.Tool, TextContent(failure),
                             ToolCallId: call.Id, Caller: call.Caller, PairedCall: call, PrecomputedPlaceholder: true) with {
-                            Slot = message.Slot, RequestRun = message.RequestRun
+                            Slot = if assignRequestSlots { message.Slot } else { nil }
                         })
                     } else if synthesize {
                         let text = interruptionText?.Invoke(call) ?? InterfaceStrings.Format(StringKeys.S18_019)
                         repaired.Add(CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id,
                             Durability: if replayPlaceholders { MessageDurability.Durable } else { MessageDurability.RequestOnly },
                             Caller: call.Caller, Synthetic: true, ReplayPlaceholder: replayPlaceholders, PairedCall: call) with {
-                            Slot = message.Slot, RequestRun = message.RequestRun
+                            Slot = if assignRequestSlots { message.Slot } else { nil }
                         })
                         synthetic++
                     }
@@ -220,10 +220,7 @@ internal class ModelConversation {
                     if preparedPrefix == nil { layout.Add(RequestSlot.A, entry.Value.Message) }
                 } else { layout.Add(RequestSlot.C, entry.Value.Message) }
             }
-            let chat = state.ChatMessages.ToLookup(message ->
-                if state.RequestRun != nil && object.ReferenceEquals(message.RequestRun, state.RequestRun) {
-                    message.Slot ?? RequestSlot.E
-                } else { RequestSlot.C })
+            let chat = RequestChatBySlot(state)
             for slot in RequestSlotLayout.Slots {
                 for message in chat[slot] { layout.Add(slot, message) }
                 if slot == RequestSlot.P && requestOnly != nil {
@@ -233,6 +230,22 @@ internal class ModelConversation {
                 }
             }
             return layout.Build()
+        }
+
+        private func RequestChatBySlot(state ConversationProjection) ILookup[RequestSlot, CanonicalMessage] {
+            let callSlots = Dictionary[ToolCall, RequestSlot](ReferenceEqualityComparer.Instance)
+            return state.ChatMessages.ToLookup(message -> {
+                if let owner = message.PairedCall {
+                    if callSlots.TryGetValue(owner, out let ownerSlot) { return ownerSlot }
+                }
+                let slot = if state.RequestRun != nil && object.ReferenceEquals(message.RequestRun, state.RequestRun) {
+                    message.Slot ?? RequestSlot.E
+                } else { RequestSlot.C }
+                if let calls = message.ToolCalls {
+                    for call in calls { callSlots[call] = slot }
+                }
+                return slot
+            })
         }
 
         private func OrderedSystemContext(state ConversationProjection)

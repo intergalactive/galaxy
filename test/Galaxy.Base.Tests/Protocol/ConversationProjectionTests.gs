@@ -6,6 +6,7 @@ import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Agent
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -819,6 +820,34 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func CrossRunReusedIdKeepsProvisionalIdentityUntilExactCompletion() {
+        let older = ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}")
+        let newer = ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"second\"}]}")
+        let untagged = ReplayEvent("tool.execution_complete",
+            "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"untagged output\"}}")
+        let exact = ReplayEvent("tool.execution_complete",
+            "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"exact output\"}}")
+        let first = ConversationReducer.Apply(ConversationProjection.Empty with { RequestRun = Object() }, older)
+        let second = ConversationReducer.Apply(first with { RequestRun = Object() }, newer)
+        let provisional = ConversationReducer.Apply(second, untagged)
+        let pending = provisional.PendingToolCalls[ToolPairKey("x", nil)]
+        let published = Assert.Single(pending.Groups.Values.SelectMany(group -> group.Published))
+        Assert.Same(published, provisional.ChatMessages[1])
+        let preview = ModelConversation.BuildRequestMessages(provisional, nil)
+        Assert.Equal("C", Assert.Single(preview.Where(message -> message.Role == MessageRole.Tool)).Slot?.ToString())
+        Assert.Equal("E", published.Slot?.ToString())
+        let final = ConversationReducer.Apply(provisional, exact)
+        let slotted = ModelConversation.BuildRequestMessages(final, nil)
+        let outgoing = HistoryPreparation.Prepare(slotted, HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "test", true))
+        let results = outgoing.Where(message -> message.Role == MessageRole.Tool).ToArray()
+        Assert.Equal([]string{"exact output", "untagged output"},
+            results.Select(message -> Assert.IsType[TextContent](message.Content).Value).ToArray())
+        Assert.Equal([]string{"C", "E"}, results.Select(message -> message.Slot?.ToString() ?? "").ToArray())
+    }
+
+    @Fact
     public func SettledReusedIdsKeepMatchingWorkLinear() {
         let events = List[SessionEventEnvelope]()
         var live = ConversationProjection.Empty
@@ -1514,20 +1543,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func ExhaustedReasoningReplacementRemovesOnlyTheTriggeringCall() {
-        let nudge = ContinuationNudge.ReplaceExhaustedReasoning()
+    public func ExhaustedReasoningReplacementReplaysHistoricalTextAndRemovesOnlyTheTriggeringCall() {
+        let historical = "  Earlier replacement wording.\n"
+        Assert.NotEqual(InterfaceStrings.Format(StringKeys.S18_025), historical)
         let events = []SessionEventEnvelope{
             ReplayEvent("assistant.message", "{\"messageId\":\"earlier\",\"content\":\"Earlier reply\",\"apiCallId\":\"previous\"}"),
             ReplayEvent("assistant.message", "{\"messageId\":\"a\",\"content\":\"\",\"reasoningText\":\"think\",\"apiCallId\":\"exhausted\"}"),
             ReplayEvent("assistant.message", "{\"messageId\":\"b\",\"content\":\"\",\"reasoningText\":\"more\",\"apiCallId\":\"exhausted\"}"),
-            SessionEventEnvelope{Type: nudge.Type, Data: nudge.Data}
+            ReplayEvent("session.context_message",
+                "{\"kind\":\"continuationNudge\",\"role\":\"user\",\"source\":\"thinking-exhausted-continuation\"," +
+                "\"replacesLastAssistant\":true,\"content\":" + JsonSerializer.Serialize(historical) + "}")
         }
         let result = ConversationReducer.Replay(events)
         Assert.Equal(2, result.ChatMessages.Count)
         Assert.Equal("Earlier reply", Assert.IsType[TextContent](result.ChatMessages[0].Content).Value)
         let prompt = result.ChatMessages[1]
         Assert.Equal(MessageRole.User, prompt.Role)
-        Assert.Equal(nudge.Data.GetProperty("content").GetString(), Assert.IsType[TextContent](prompt.Content).Value)
+        Assert.Equal(historical, Assert.IsType[TextContent](prompt.Content).Value)
     }
 
     @Fact

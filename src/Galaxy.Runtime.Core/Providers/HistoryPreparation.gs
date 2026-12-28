@@ -168,7 +168,7 @@ internal shared class HistoryPreparation {
     internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
         IReadOnlyList[CanonicalMessage] {
         let chunks = AssistantChunkCoalescer.Coalesce(history, options.Wire)
-        let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList()).Messages
+        let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList(), assignRequestSlots: true).Messages
         let placed = PlaceInstructions(repaired, options)
         let projected = List[CanonicalMessage](placed.Count)
         var imageCount = 0

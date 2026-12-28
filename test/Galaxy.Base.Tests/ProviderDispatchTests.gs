@@ -4180,7 +4180,7 @@ public class ProviderDispatchTests {
     }
 
     @Fact
-    public async func EmptyResponseIsTerminalEvenWhenInterruptionRecoveryIsEnabled() Task {
+    public async func EmptyResponseIsTerminalWhenTheRetryBudgetIsSpent() Task {
         let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
             "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n" +
             "event: message_stop\ndata: {}\n\n"
@@ -4198,10 +4198,12 @@ public class ProviderDispatchTests {
         let seen = List[string]()
         using let listener = events.Listen(record -> seen.Add(record.Type))
         let result = await TurnLoopDriver(events, cancellation, clock, flags: flags).RunAsync(
-            TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState()), run).WaitAsync(TestLiveness.Watchdog)
+            TurnRunWork(ScriptedModelClient.Config() with { MaxRetries = 0U }, model, ContinuationState()), run)
+            .WaitAsync(TestLiveness.Watchdog)
         Assert.IsType[RunResult.Completed](result)
         Assert.Single(handler.Requests)
         Assert.Contains("assistant.message", seen)
+        Assert.DoesNotContain("assistant.turn_retry", seen)
         Assert.DoesNotContain("model.call_failure", seen)
     }
 

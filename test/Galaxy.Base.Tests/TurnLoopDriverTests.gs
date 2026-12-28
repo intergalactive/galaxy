@@ -183,7 +183,10 @@ public class TurnLoopDriverTests {
         var chunksSeen = 0
         let work = Work(model)
         let pending = rig.Driver.RunAsync(work with { Config = work.Config with { Streaming = true },
-            OnChunk = _ -> { chunksSeen++; return ValueTask.CompletedTask } }, run)
+            OnChunk = _ -> {
+                chunksSeen++
+                return ValueTask.CompletedTask
+            } }, run)
         if cancelled {
             let token = await delay.NextArmingAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
             Assert.False(token.IsCancellationRequested)

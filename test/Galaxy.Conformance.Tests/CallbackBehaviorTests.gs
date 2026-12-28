@@ -3,6 +3,7 @@ package Galaxy.Conformance.Tests
 import Galaxy.Base.Time
 import Galaxy.Conformance
 import Galaxy.Conformance.Dotnet
+import Galaxy.Testing.Common
 import System
 import System.IO
 import System.Text.Json
@@ -37,7 +38,7 @@ public class CallbackBehaviorTests {
         clock.Advance(TimeSpan.FromMilliseconds(24))
         Assert.False(first.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        let returned = await first
+        let returned = await first.WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(int64.MaxValue, returned.Value.GetProperty("n").GetInt64())
         let lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
         Assert.Equal(4, lines.Length)

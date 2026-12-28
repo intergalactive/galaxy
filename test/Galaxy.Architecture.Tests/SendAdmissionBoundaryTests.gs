@@ -5,6 +5,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Reflection.Metadata
@@ -38,7 +39,7 @@ public class SendAdmissionBoundaryTests {
         drainer.Driver.SetOrThrow(driver)
         let admission = SessionSendAdmission(key, queue, drainer, () -> true, () -> SessionMode.Interactive, clock)
         let id = await admission.SendAsync(JsonElement.Parse(
-            "{\"prompt\":\"hello\",\"wait\":true}"))
+            "{\"prompt\":\"hello\",\"wait\":true}")).WaitAsync(TestWatchdog.Timeout)
         let consumed = Assert.Single(driver.Handled)
         Assert.Equal(id, consumed.MessageId)
         Assert.Equal('4', id[14])

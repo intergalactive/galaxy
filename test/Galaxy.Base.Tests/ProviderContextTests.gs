@@ -237,13 +237,9 @@ public class ProviderContextTests {
                 let process = Process()
                 let (launch, diagnostic, _) = LaunchArguments.Parse([]string{"--data-dir=$data"})
                 Assert.Null(diagnostic)
-                let id = if standalone {
-                    StandaloneRuntime(process, TimeProvider.System, errors).HostStartParsed(launch!!, false)
-                } else {
-                    // Containment-helper startup is tested separately; this audit needs no child.
-                    EmbeddedHostStart.StartValidated(process, launch!!, Dictionary[string, string](), 0U,
-                        errors, EnvironmentKnobRegistry.Process, TimeProvider.System, OperatingSystem.IsWindows(), false, nil, nil)
-                }
+                // Audit initialization without a containment child or a wrapper that converts exceptions to zero.
+                let id = EmbeddedHostStart.StartValidated(process, launch!!, Dictionary[string, string](), 0U,
+                    errors, EnvironmentKnobRegistry.Process, TimeProvider.System, OperatingSystem.IsWindows(), standalone, nil, nil)
                 Assert.True(id != 0U, "Provider environment startup (standalone=$standalone) returned server ID $id. Stderr: $errors")
                 using let engine = process.FindServer(id)!!
                 Assert.False(engine.Environment.Value.TryGet(name, out _))

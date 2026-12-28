@@ -68,6 +68,12 @@ internal sealed class FileEffectText {
             let size = Encoding.UTF8.GetByteCount(normalized)
             CheckRemaining(output, size)
             let encoded = Encoding.UTF8.GetBytes(normalized)
+            let textStart = if bomLength != 0 && change.Start == 0 && end > 0 { 1 } else { change.Start }
+            let textLength = Math.Max(0, change.Start + change.Length - textStart)
+            if InvalidSpans.Count != 0 && !bytes.AsSpan(start, end - start).SequenceEqual(encoded.AsSpan()) &&
+                Text.AsSpan(textStart, textLength).SequenceEqual(Encoding.UTF8.GetString(encoded).AsSpan()) {
+                throw FileEffectFailure(StringKeys.S08_175)
+            }
             output.Write(encoded, 0, size)
             cursor = end
             textEnd = change.Start + change.Length

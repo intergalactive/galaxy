@@ -9,7 +9,7 @@ import System.Security.Cryptography
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles, IWorkspaceLocalPaths {
+internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles, IWorkspaceLocalPaths, IWorkspaceNoFollowReads {
     shared {
         internal let Instance LocalWorkspaceFiles = LocalWorkspaceFiles()
 
@@ -41,6 +41,24 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
         token.ThrowIfCancellationRequested()
         return ValueTask[Stream](OpenRead(ResolveEntry(path, token)))
+    }
+
+    public func OpenRegularReadNoFollowAsync(path string, token CancellationToken) ValueTask[Stream?] {
+        token.ThrowIfCancellationRequested()
+        let absolute = Absolute(path)
+        let windows = OperatingSystem.IsWindows()
+        if windows && WindowsWorkspacePath.IsNetworkOrDevice(absolute) { throw WorkspaceNetworkPathException() }
+        let name = Path.GetFileName(absolute)
+        if name.Length == 0 || name is "." or ".." { return default(ValueTask[Stream?]) }
+        try {
+            let parent = RealPath(Path.GetDirectoryName(absolute)!!, token, rejectNetwork: windows)
+            let entry = Path.Join(parent, name)
+            if !windows && Stat(entry)?.Kind != WorkspaceEntryKind.File { return default(ValueTask[Stream?]) }
+            let input = if windows { WindowsAtomicFile.OpenWorkspaceReadNoFollow(parent, name) }
+                        else { UnixAtomicFile.OpenWorkspaceFile(entry, FileAccess.Read, noFollow: true) }
+            return ValueTask[Stream?](input)
+        } catch (FileNotFoundException) { return default(ValueTask[Stream?]) }
+          catch (DirectoryNotFoundException) { return default(ValueTask[Stream?]) }
     }
 
     public func InspectAsync(path string, token CancellationToken) ValueTask[DocumentFileVersion?] {

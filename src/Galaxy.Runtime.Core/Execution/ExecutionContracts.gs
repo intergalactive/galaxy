@@ -138,6 +138,7 @@ public sealed class WorkspaceStat {
 public interface IWorkspaceFiles {
     func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?];
     func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream];
+    // Overwrite truncates an existing entry in place; without overwrite, creation is exclusive.
     func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream];
     // Returns direct child names, not host paths.
     func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]];
@@ -154,6 +155,11 @@ public interface IWorkspaceFiles {
 public interface IWorkspaceLocalPaths {
     // Nil means network or device syntax was rejected before traversing it. Missing entries still throw.
     func RealPathWithoutNetworkAsync(path string, token CancellationToken) ValueTask[string?];
+}
+
+public interface IWorkspaceNoFollowReads {
+    // Nil for absent, linked or nonregular entries. Never fall back to a following open.
+    func OpenRegularReadNoFollowAsync(path string, token CancellationToken) ValueTask[Stream?];
 }
 
 internal sealed class WorkspaceNetworkPathException : IOException {}

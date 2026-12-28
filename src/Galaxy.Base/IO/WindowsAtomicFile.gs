@@ -430,6 +430,20 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    internal func OpenWorkspaceReadNoFollow(parentPath string, name string) FileStream? {
+        using let parent = PinLogDirectory(parentPath)
+        let handle = OpenLogEntry(parent, name, 1, 0x81, 7) // FILE_READ_DATA | FILE_READ_ATTRIBUTES
+        if handle == nil { return nil }
+        try {
+            if (Attributes(handle, name) & 0x450) == 0 { return FileStream(handle, FileAccess.Read) }
+        } catch (Exception) {
+            handle.Dispose()
+            rethrow
+        }
+        handle.Dispose()
+        return nil
+    }
+
     internal func CheckLogEntry(handle SafeFileHandle, name string) {
         if (Attributes(handle, name) & 0x450) != 0 { throw IOException("A log file must be a regular file.") }
     }

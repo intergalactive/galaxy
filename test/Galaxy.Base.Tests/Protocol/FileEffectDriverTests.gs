@@ -30,10 +30,9 @@ public class FileEffectDriverTests {
         let path = Path.Join(root, "file")
         let alias = Path.Join(root, "alias")
         var writes = 0
-        var published = false
         let fake = RecordingExecutionTarget(
             resolve: (_ string) -> path,
-            read: (_ string) -> MemoryStream(if published { firstOutput.ToArray() } else { Encoding.UTF8.GetBytes("original") }),
+            read: (_ string) -> MemoryStream(if writes > 0 { firstOutput.ToArray() } else { Encoding.UTF8.GetBytes("original") }),
             openWrite: (_ string, _ bool, _ CancellationToken) -> {
                 writes++
                 if writes == 1 {
@@ -41,24 +40,27 @@ public class FileEffectDriverTests {
                     return ValueTask[Stream](permitFirst.Task)
                 }
                 return ValueTask.FromResult[Stream](secondOutput)
-            }, rename: (_ string, _ string, _ bool, _ CancellationToken) -> {
-                published = true
-                return ValueTask.CompletedTask
             })
-        let driver = Driver(fake, root)
+        let aliasTarget = RecordingExecutionTarget(resolve: (_ string) -> path)
+        let paths = LocalFileEffectPaths(() -> root, candidate ->
+            if candidate == alias { FileEffectTarget(aliasTarget, "alias-provider") }
+            else { FileEffectTarget(fake, root) }, () -> root)
+        let driver = FileEffectDriver(paths, ApprovingInvoker(), ManualTimeProvider(),
+            onLockContended: () -> secondWaiting.SetResult())
         let first = driver.WriteAsync(Call("edit"), path, "replace", text -> Plan(0, text!!.Text.Length, "first"),
             CancellationToken.None)
         try {
             await firstWriting.Task.WaitAsync(TestWatchdog.Timeout)
-            let second = Driver(fake, root, onLockContended: () -> secondWaiting.SetResult()).WriteAsync(Call("edit"), alias, "append",
+            let second = driver.WriteAsync(Call("edit"), alias, "append",
                 text -> Plan(text!!.Text.Length, 0, " second"), CancellationToken.None)
             await secondWaiting.Task.WaitAsync(TestWatchdog.Timeout)
             permitFirst.SetResult(firstOutput)
             Assert.Equal(ToolResultType.Success, (await first.WaitAsync(TestWatchdog.Timeout)).ToolResult.ResultType)
             Assert.Equal(ToolResultType.Success, (await second.WaitAsync(TestWatchdog.Timeout)).ToolResult.ResultType)
             Assert.Equal("first second", Encoding.UTF8.GetString(secondOutput.ToArray()))
-            Assert.Equal([]string{"realpath:$path", "read:$path", "stage", "realpath:$alias", "publish", "read:$path",
-                "stage", "publish"}, Effects(fake))
+            Assert.Equal([]string{"realpath:$path", "read:$path", "write:$path:True", "read:$path",
+                "write:$path:True"}, fake.Calls)
+            Assert.Equal("realpath:$alias", Assert.Single(aliasTarget.Calls))
         } finally { let _ = permitFirst.TrySetResult(firstOutput) }
     }
 
@@ -136,9 +138,7 @@ public class FileEffectDriverTests {
         Assert.Contains("-a\n+b\n", result.ToolResult.SessionLog)
         Assert.Single(result.CommittedFileEdits!!)
         Assert.Equal([]string{"plan", "permission", "write", "record", "rewind"}, observed)
-        Assert.Equal([]string{"realpath:$path", "read:$path", "stage", "publish"}, Effects(fake))
-        Assert.Contains(fake.Calls, entry -> entry.StartsWith("rename:" + Path.Join(Path.GetDirectoryName(path)!!, ".galaxy-write-")) &&
-            entry.EndsWith(":$path:True"))
+        Assert.Equal([]string{"realpath:$path", "read:$path", "write:$path:True"}, fake.Calls)
         Assert.Single(fake.Descriptors)
         Assert.Equal([]uint8{0x93, 0x0a, 0x62, 0x0a, 0x96, 0x0a}, output.ToArray())
     }
@@ -173,7 +173,7 @@ public class FileEffectDriverTests {
             return p
         }, stat: (p string, _ CancellationToken) -> ValueTask.FromResult[WorkspaceStat?](
             if p == marker { WorkspaceStat(WorkspaceEntryKind.File, nil, DateTimeOffset.UnixEpoch) } else { nil }),
-            read: (p string) -> {
+            read: (_ string) -> throw FileNotFoundException(), readNoFollow: (p string) -> {
                 if p == attr { return MemoryStream(Encoding.UTF8.GetBytes("*.txt eol=lf\n")) }
                 if p == childAttr { return MemoryStream(Encoding.UTF8.GetBytes("*.txt eol=crlf\n/no-match.txt eol=lf\n")) }
                 throw FileNotFoundException()
@@ -191,7 +191,7 @@ public class FileEffectDriverTests {
         Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
         Assert.Equal("one\r\ntwo\r\n", Encoding.UTF8.GetString(output.ToArray()))
         Assert.Equal([]string{"realpath:$path", "realpath:$sub", "read:$path", "stat:$childMarker", "stat:$marker",
-            "read:$attr", "read:$childAttr", "stage", "publish"}, Effects(fake))
+            "read-no-follow:$attr", "read-no-follow:$childAttr", "write:$path:False"}, fake.Calls)
     }
 
     @Fact
@@ -227,8 +227,7 @@ public class FileEffectDriverTests {
         let edited = await custom.WriteAsync(Call("edit"), "file", "edit", _ -> Plan(0, 5, "new"), token)
             .WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(ToolResultType.Success, edited.ToolResult.ResultType)
-        Assert.Equal([]string{"read:volume::file", "write:volume::stage:False", "rename:volume::stage:volume::file:True"},
-            right.Calls.TakeLast(3))
+        Assert.Equal([]string{"read:volume::file", "write:volume::file:True"}, right.Calls.TakeLast(2))
     }
 
     @Fact
@@ -264,12 +263,75 @@ public class FileEffectDriverTests {
         let _ = Directory.CreateSymbolicLink(dir.ChildPath("link"), child)
         File.WriteAllText(dir.ChildPath("actual/file"), "physical")
         File.WriteAllText(dir.ChildPath("file"), "lexical")
-        let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers())
-        let resolver = LocalFileEffectPaths(() -> dir.Path,
-            _ -> FileEffectTarget(router.Bind(ExecutionPlacement.Workspace).Files(), "local"), () -> dir.Path)
-        let driver = FileEffectDriver(resolver, SessionToolInvoker(), ManualTimeProvider())
+        let driver = LocalDriver(dir.Path)
         let text = await driver.ReadAsync("view", "link/../file", CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("physical", text!!.Text)
+    }
+
+    @Theory
+    @InlineData(0x1c0)
+    @InlineData(0x180)
+    public async func OverwritePreservesUnixMode(mode int32) Task {
+        if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() { return }
+        using let dir = TestTempDirectory("file-effect-mode")
+        let path = dir.ChildPath("file")
+        File.WriteAllText(path, "original")
+        File.SetUnixFileMode(path, UnixFileMode(mode))
+        let result = await LocalDriver(dir.Path).WriteAsync(Call("edit"), path, "edit",
+            _ -> Plan(0, 8, "new"), CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
+        Assert.Equal("new", File.ReadAllText(path))
+        Assert.Equal(UnixFileMode(mode), File.GetUnixFileMode(path))
+    }
+
+    @Fact
+    public async func WorktreeAttributeSymlinkIsNotRead() Task {
+        if OperatingSystem.IsWindows() { return }
+        using let dir = TestTempDirectory("file-effect-attribute-link")
+        let nested = dir.ChildPath("work")
+        let _ = Directory.CreateDirectory(dir.ChildPath(".git"))
+        let _ = Directory.CreateDirectory(nested)
+        File.WriteAllText(dir.ChildPath(".gitattributes"), "*.txt eol=lf\n")
+        let outside = dir.ChildPath("rules")
+        File.WriteAllText(outside, "*.txt eol=crlf\n")
+        let _ = File.CreateSymbolicLink(Path.Join(nested, ".gitattributes"), outside)
+        let path = Path.Join(nested, "file.txt")
+        let result = await LocalDriver(dir.Path).WriteAsync(Call("create"), path, "create",
+            _ -> Plan(0, 0, "one\ntwo\n"), CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
+        Assert.Equal("one\ntwo\n", File.ReadAllText(path))
+    }
+
+    @Fact
+    public async func ResolvedDestinationSelectsProviderAndRepositoryAcrossRoots() Task {
+        let left = Root()
+        let right = Root()
+        let alias = Path.Join(left, "linked")
+        let lexical = Path.Join(alias, "new.txt")
+        let physical = Path.Join(right, "new.txt")
+        let attrs = Path.Join(right, ".gitattributes")
+        let initial = RecordingExecutionTarget(resolve: (path string) -> {
+            if path == lexical { throw FileNotFoundException() }
+            Assert.Equal(alias, path)
+            return right
+        })
+        using let output = MemoryStream()
+        let final = RecordingExecutionTarget(read: (_ string) -> throw FileNotFoundException(),
+            readNoFollow: (path string) -> {
+                Assert.Equal(attrs, path)
+                return MemoryStream(Encoding.UTF8.GetBytes("*.txt eol=crlf\n"))
+            }, openWrite: (_ string, _ bool, _ CancellationToken) -> ValueTask.FromResult[Stream](output))
+        let paths = LocalFileEffectPaths(() -> left, path ->
+            if path.StartsWith(left, StringComparison.Ordinal) { FileEffectTarget(initial, "left", left) }
+            else { FileEffectTarget(final, "right", right) }, () -> left)
+        let driver = FileEffectDriver(paths, ApprovingInvoker(), ManualTimeProvider())
+        let result = await driver.WriteAsync(Call("create"), lexical, "create", _ -> Plan(0, 0, "hello\n"),
+            CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
+        Assert.Contains("+++ b/new.txt\n", result.ToolResult.SessionLog)
+        Assert.Equal("hello\r\n", Encoding.UTF8.GetString(output.ToArray()))
+        Assert.Equal([]string{"realpath:$lexical", "realpath:$alias"}, initial.Calls)
+        Assert.Equal([]string{"read:$physical", "read-no-follow:$attrs", "write:$physical:False"}, final.Calls)
     }
 
     @Fact
@@ -289,6 +351,20 @@ public class FileEffectDriverTests {
     }
 
     @Fact
+    public async func VisibleHunkDoesNotAuthorizeAnInvisibleSpan() Task {
+        let root = Root()
+        let path = Path.Join(root, "file")
+        let fake = RecordingExecutionTarget(resolve: Identity,
+            read: (_ string) -> MemoryStream([]uint8{0x61, 0x0a, 0x93}))
+        let result = await Driver(fake, root, FileGate((_ ToolPermissionRequest) -> throw InvalidOperationException()))
+            .WriteAsync(Call("edit"), path, "edit",
+                _ -> FileEffectPlan([]FileTextChange{FileTextChange(0, 1, "b"), FileTextChange(2, 1, "\ufffd")}, "done"),
+                CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_175), result.ToolResult.Error)
+        Assert.Equal([]string{"realpath:$path", "read:$path"}, fake.Calls)
+    }
+
+    @Fact
     public func AttributeEolUsesGitWildmatchRatherThanGalaxyGlobs() {
         let rules = "* eol=lf\n*.{txt,md} eol=crlf\npre**post eol=crlf\n**/nested.txt eol=crlf\n"
         Assert.Equal("\n", FileEffectEndings.ApplyAttributes(rules, "file.txt", nil))
@@ -298,61 +374,69 @@ public class FileEffectDriverTests {
     }
 
     @Fact
-    public async func CancellationDuringStagingDoesNotPublishOrRecord() Task {
-        let staged = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let released = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let cleaned = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    public async func CancellationBeforeWriteOpenDoesNotModifyOrRecord() Task {
         let root = Root()
         let path = Path.Join(root, "file")
         using let cancellation = CancellationTokenSource()
-        let fake = RecordingExecutionTarget(resolve: Identity,
-            read: (_ string) -> MemoryStream(Encoding.UTF8.GetBytes("original")),
-            openWrite: (stage string, overwrite bool, token CancellationToken) -> {
-                Assert.NotEqual(path, stage)
-                Assert.False(overwrite)
-                return ValueTask.FromResult[Stream](GatedStage(staged, released, cleaned))
-            })
-        let result = Driver(fake, root).WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 8, "replacement"),
-            cancellation.Token, recordEdit: _ -> throw InvalidOperationException())
-        try {
-            await staged.Task.WaitAsync(TestWatchdog.Timeout)
+        let fake = RecordingExecutionTarget(resolve: Identity, openWrite: (_ string, _ bool, _ CancellationToken) ->
+            throw InvalidOperationException())
+        let gate = FileGate((_ ToolPermissionRequest) -> {
             cancellation.Cancel()
-            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
-                let _ = await result.WaitAsync(TestWatchdog.Timeout)
-            })
-        } finally { let _ = released.TrySetResult() }
-        await cleaned.Task.WaitAsync(TestWatchdog.Timeout)
-        let settled = await Driver(fake, root).WriteAsync(Call("edit"), path, "observe", _ -> Plan(0, 0, ""),
-            CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
-        Assert.Null(settled.CommittedFileEdits)
-        Assert.DoesNotContain("publish", Effects(fake))
-        Assert.Contains(fake.Calls, call -> call.StartsWith("delete:"))
+            return ToolPermissionDecision.Approve()
+        })
+        let result = Driver(fake, root, gate).WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 0, "new"),
+            cancellation.Token, recordEdit: _ -> throw InvalidOperationException())
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+            let _ = await result.WaitAsync(TestWatchdog.Timeout)
+        })
+        Assert.Equal([]string{"realpath:$path", "read:$path"}, fake.Calls)
     }
 
-    @Fact
-    public async func CancellationAfterPublicationStartsStillRecordsTheCommit() Task {
-        let publishing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func StartedWriteWaitsForDefinitiveOutcome(deadline bool, fail bool) Task {
+        let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let released = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let interrupted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let root = Root()
         let path = Path.Join(root, "file")
+        let clock = FileTimerObservation()
         using let cancellation = CancellationTokenSource()
+        using let output = GatedWrite(writing, released)
         let fake = RecordingExecutionTarget(resolve: Identity,
-            rename: (_ string, destination string, _ bool, token CancellationToken) -> {
+            openWrite: (destination string, overwrite bool, token CancellationToken) -> {
                 Assert.Equal(path, destination)
+                Assert.True(overwrite)
                 Assert.False(token.CanBeCanceled)
-                publishing.SetResult()
-                return ValueTask(released.Task)
+                return ValueTask.FromResult[Stream](output)
             })
         let recorded = List[ToolFileEdit]()
-        let result = Driver(fake, root).WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 0, "new"),
+        let result = Driver(fake, root, clock: clock, onWriteWaitInterrupted: () -> interrupted.SetResult())
+            .WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 0, "new"),
             cancellation.Token, recordEdit: edit -> recorded.Add(edit))
         try {
-            await publishing.Task.WaitAsync(TestWatchdog.Timeout)
-            cancellation.Cancel()
-            released.SetResult()
+            await writing.Task.WaitAsync(TestWatchdog.Timeout)
+            if deadline {
+                clock.Advance(TimeSpan.FromSeconds(30))
+                Assert.Equal(1, clock.Firings)
+            } else { cancellation.Cancel() }
+            await interrupted.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.False(result.IsCompleted)
+            Assert.Empty(recorded)
+            if fail { released.SetException(IOException()) }
+            else { released.SetResult() }
             let outcome = await result.WaitAsync(TestWatchdog.Timeout)
-            Assert.Equal(ToolResultType.Success, outcome.ToolResult.ResultType)
-            Assert.Same(Assert.Single(recorded), Assert.Single(outcome.CommittedFileEdits!!))
+            if fail {
+                Assert.Equal(InterfaceStrings.Format(StringKeys.S08_174), outcome.ToolResult.Error)
+                Assert.Null(outcome.CommittedFileEdits)
+                Assert.Empty(recorded)
+            } else {
+                Assert.Equal(ToolResultType.Success, outcome.ToolResult.ResultType)
+                Assert.Same(Assert.Single(recorded), Assert.Single(outcome.CommittedFileEdits!!))
+                Assert.Equal("new", Encoding.UTF8.GetString(output.ToArray()))
+            }
         } finally { let _ = released.TrySetResult() }
     }
 
@@ -401,7 +485,8 @@ public class FileEffectDriverTests {
     }
 
     private func Driver(target RecordingExecutionTarget, root string, gate IToolPermissionGate? = nil,
-                        clock TimeProvider? = nil, onLockContended Action? = nil) FileEffectDriver {
+                        clock TimeProvider? = nil,
+                        onWriteWaitInterrupted Action? = nil) FileEffectDriver {
         let registry = SeamRegistry()
         let hooks = ExecutionSessionHooks()
         registry.SessionConstruction.Register(hooks)
@@ -418,20 +503,26 @@ public class FileEffectDriverTests {
             router.Bind(ExecutionPlacement.Workspace, descriptor).Files(), root), () -> root)
         return FileEffectDriver(resolver, SessionToolInvoker(gate ?? FileGate((_ ToolPermissionRequest) ->
             ToolPermissionDecision.Approve())),
-            clock ?? ManualTimeProvider(), onLockContended)
+            clock ?? ManualTimeProvider(), onWriteWaitInterrupted: onWriteWaitInterrupted)
     }
 
     private func Call(name string) EffectCall -> EffectCall("edit-id", EffectInput(name, "{}"))
+
+    private func LocalDriver(root string) FileEffectDriver {
+        let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers())
+        let resolver = LocalFileEffectPaths(() -> root,
+            _ -> FileEffectTarget(router.Bind(ExecutionPlacement.Workspace).Files(), "local"), () -> root)
+        return FileEffectDriver(resolver, ApprovingInvoker(), ManualTimeProvider())
+    }
+
+    private func ApprovingInvoker() SessionToolInvoker ->
+        SessionToolInvoker(FileGate((_ ToolPermissionRequest) -> ToolPermissionDecision.Approve()))
 
     private func Plan(start int32, length int32, replacement string) FileEffectPlan ->
         FileEffectPlan([]FileTextChange{FileTextChange(start, length, replacement)}, "done")
 
     private func Root() string ->
         Path.Join(if OperatingSystem.IsWindows() { "C:\\" } else { "/" }, "file-effect-tests", Guid.NewGuid().ToString("N"))
-
-    private func Effects(target RecordingExecutionTarget) []string ->
-        target.Calls.Select(entry -> if entry.StartsWith("write:") { "stage" }
-            else if entry.StartsWith("rename:") { "publish" } else { entry }).ToArray()
 
     private func Identity(path string) string -> path
 
@@ -443,7 +534,7 @@ public class FileEffectDriverTests {
         public func ResolveAsync(toolName string?, path string, io FileEffectIo, token CancellationToken) Task[ResolvedFileEffectPath] {
             let full = "volume::$path"
             return Task.FromResult(ResolvedFileEffectPath(full, full, FileEffectTarget(files, "fixture-provider"), path, false,
-                false, Array.Empty[FileAttributeSource](), "volume::stage"))
+                false, Array.Empty[FileAttributeSource]()))
         }
     }
 
@@ -462,17 +553,12 @@ public class FileEffectDriverTests {
             }, state, dueTime, period)
     }
 
-    private class GatedStage(staged TaskCompletionSource, released TaskCompletionSource,
-                            cleaned TaskCompletionSource) : MemoryStream {
+    private class GatedWrite(writing TaskCompletionSource, released TaskCompletionSource) : MemoryStream {
         public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
-            WriteByte(buffer.Span[0])
-            staged.SetResult()
+            Assert.False(token.CanBeCanceled)
+            Write(buffer.Span)
+            writing.SetResult()
             return ValueTask(released.Task)
-        }
-
-        protected override func Dispose(disposing bool) {
-            base.Dispose(disposing)
-            let _ = cleaned.TrySetResult()
         }
     }
 

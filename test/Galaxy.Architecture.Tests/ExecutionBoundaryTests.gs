@@ -165,8 +165,13 @@ public class ExecutionBoundaryTests {
             }
             if call.DeclaringType == "Galaxy.Base.IO.UnixAtomicFile" {
                 return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" &&
-                    (((method is "OpenRead" or "OpenWriteAsync") && call.MethodName == "OpenWorkspaceFile") ||
+                    (((method is "OpenRead" or "OpenWriteAsync" or "OpenRegularReadNoFollowAsync") &&
+                        call.MethodName == "OpenWorkspaceFile") ||
                      (method == "RenameAsync" && call.MethodName == "RenameWorkspaceEntry"))
+            }
+            if call.DeclaringType == "Galaxy.Base.IO.WindowsAtomicFile" {
+                return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && method == "OpenRegularReadNoFollowAsync" &&
+                    call.MethodName == "OpenWorkspaceReadNoFollow"
             }
             if call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" {
                 return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" &&

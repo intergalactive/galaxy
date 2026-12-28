@@ -13,10 +13,9 @@ internal data class FileAttributeSource(Path string, RelativePath string, GitMar
 internal data class FileEffectTarget(Files IWorkspaceFiles, LockDomain string, GitRoot string? = nil)
 
 internal data class ResolvedFileEffectPath(Path string, LockPath string, Target FileEffectTarget,
-    DiffPath string, NeedsExistenceCheck bool, WindowsLineEndings bool, Attributes IReadOnlyList[FileAttributeSource],
-    StagingPath string)
+    DiffPath string, NeedsExistenceCheck bool, WindowsLineEndings bool, Attributes IReadOnlyList[FileAttributeSource])
 
-// A provider of nonlocal paths supplies its own spelling, identity and execution-bound files.
+// Nonlocal paths supply their own spelling, identity and execution-bound files.
 internal interface IFileEffectPaths {
     func ResolveAsync(toolName string?, path string, io FileEffectIo, token CancellationToken) Task[ResolvedFileEffectPath];
 }
@@ -31,27 +30,26 @@ internal sealed class LocalFileEffectPaths(workingDirectory Func[string], target
         CheckLocal(expanded, windows)
         let absolute = Path.IsPathFullyQualified(expanded)
         let needsExistence = !absolute && toolName is not ("view" or "create" or "apply_patch")
-        let input = MakeAbsolute(expanded, cwd)
+        let input = MakeAbsolute(if windows { expanded.Replace('/', '\\') } else { expanded }, cwd)
         CheckLocal(input, windows)
-        let target = targetForPath(input)
-        let full = await ResolveDestinationAsync(target.Files, input, needsExistence, io, token).ConfigureAwait(false)
+        let initial = targetForPath(input)
+        let full = await ResolveDestinationAsync(initial.Files, input, needsExistence, io, token).ConfigureAwait(false)
         CheckLocal(full, windows)
         if needsExistence {
-            let physicalCwd = await io.RunAsync(cancellation -> ProviderPathAsync(target.Files, cwd, cancellation),
+            let physicalCwd = await io.RunAsync(cancellation -> ProviderPathAsync(initial.Files, cwd, cancellation),
                 token).ConfigureAwait(false)
             if !IsWithin(Path.GetRelativePath(Comparable(physicalCwd, windows), Comparable(full, windows))) {
                 throw FileEffectFailure(StringKeys.S08_170)
             }
         }
+        let target = if full == input { initial } else { targetForPath(full) }
         let root = target.GitRoot
         let relative = if root == nil { full } else { Path.GetRelativePath(Comparable(root, windows), Comparable(full, windows)) }
         let inRepository = root != nil && IsWithin(relative)
         let attributes = AttributeSources(if inRepository { root } else { nil }, full, windows)
         let identity = Comparable(full, windows)
-        let parent = Path.GetDirectoryName(full)
-        let staging = if parent != nil { Path.Join(parent, ".galaxy-write-${Guid.NewGuid():N}") } else { "" }
         return ResolvedFileEffectPath(full, windows || OperatingSystem.IsMacOS() ? identity.ToLowerInvariant() : identity,
-            target, SlashPath(if inRepository { relative } else { full }, windows), needsExistence, windows, attributes, staging)
+            target, SlashPath(if inRepository { relative } else { full }, windows), needsExistence, windows, attributes)
     }
 
     private func ExpandTemp(path string, windows bool) string {

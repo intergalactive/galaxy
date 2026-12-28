@@ -13,6 +13,7 @@ import System.Collections.Immutable
 import System.IO
 import System.Text.Json
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class PreparedPromptContextTests {
@@ -55,10 +56,10 @@ public class PreparedPromptContextTests {
     @InlineData("sources", "configSources")
     @InlineData("path", "environment.PATH")
     @InlineData("home", "environment.home")
-    public func CapturingAChangedRuntimeInputInvalidatesTheCache(input string, field string) {
+    public async func CapturingAChangedRuntimeInputInvalidatesTheCache(input string, field string) Task {
         let cache = PreparedPromptCache()
-        let baseline = Capture("")
-        let changed = Capture(input)
+        let baseline = await CaptureAsync("")
+        let changed = await CaptureAsync(input)
         let property = if field == "environment.home" {
             "environment." + (if OperatingSystem.IsWindows() { "USERPROFILE" } else { "HOME" })
         } else { field }
@@ -72,7 +73,7 @@ public class PreparedPromptContextTests {
     }
 
     @Fact
-    public func CapturesOptionsAtWireDepthAndOmitsAnUnvalidatedCoauthor() {
+    public async func CapturesOptionsAtWireDepthAndOmitsAnUnvalidatedCoauthor() Task {
         let clock = ManualTimeProvider()
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
@@ -82,7 +83,8 @@ public class PreparedPromptContextTests {
         let nested = String('[', depth) + "0" + String(']', depth)
         let options = JsonElement.Parse("{\"coauthor\":{\"login\":\"invalid login\",\"email\":\"not-an-email\"}," +
             "\"systemMessage\":{\"content\":\"text\",\"extra\":$nested}}", JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
-        let capture = SessionPromptInputs(session.Route!!, options, knobs.ReadExact).Capture(Work(clock))
+        let capture = await SessionPromptInputs(session.Route!!, options, knobs.ReadExact)
+            .CaptureAsync(Work(clock), nil, nil, CancellationToken.None)
         Assert.Equal(nested, Value(capture, "systemMessageConfig.extra"))
         let prepared = PreparedPromptCache().Prepare(capture)
         Assert.EndsWith("text", prepared.SystemMessage)
@@ -101,7 +103,7 @@ public class PreparedPromptContextTests {
         Assert.Same(first, second)
     }
 
-    private func Capture(input string) PromptCapture {
+    private async func CaptureAsync(input string) Task[PromptCapture] {
         let clock = ManualTimeProvider()
         let env = Dictionary[string, string?]()
         if input == "path" { env["PATH"] = "/different/bin" }
@@ -145,7 +147,7 @@ public class PreparedPromptContextTests {
         if input == "skip" { route.Settings.SkipCustomInstructions = false }
         if input == "allow" { route.Tools.Policy = SessionToolPolicy(ImmutableArray.Create("allowed"), ImmutableArray[string].Empty) }
         if input == "deny" { route.Tools.Policy = SessionToolPolicy(ImmutableArray[string].Empty, ImmutableArray.Create("denied")) }
-        return SessionPromptInputs(route, options, knobs.ReadExact).Capture(Work(clock))
+        return await SessionPromptInputs(route, options, knobs.ReadExact).CaptureAsync(Work(clock), nil, nil, CancellationToken.None)
     }
 
     private func Work(clock TimeProvider) TurnRunWork ->

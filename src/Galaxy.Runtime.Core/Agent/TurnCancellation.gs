@@ -84,11 +84,11 @@ internal sealed class SessionTurnCancellation : IDisposable {
         }
     }
 
-    internal func FinishQueuedRun(run RunCancellation) bool {
-        // An abort either targets this run before the handoff or sees no active run.
+    internal func FinishRun(run RunCancellation, setupToken CancellationToken) bool {
+        // The end receipt calls this at its commit boundary. Later aborts target setup, not this run.
         lock gate {
             if object.ReferenceEquals(active, run) { active = nil }
-            return run.MainToken.IsCancellationRequested
+            return run.MainToken.IsCancellationRequested || setupToken.IsCancellationRequested
         }
     }
 

@@ -606,7 +606,7 @@ internal sealed class SessionQueueDrainer {
                 break
             }
             var step DrainStep
-            try { step = await ProcessReservedAsync(work, hooks, token).ConfigureAwait(false) }
+            try { step = await ProcessReservedAsync(work, hooks, token, abortPause).ConfigureAwait(false) }
             catch (error Exception) {
                 work.Waiter?.Finish(ActiveReservationResult())
                 token.ThrowIfCancellationRequested()
@@ -627,10 +627,11 @@ internal sealed class SessionQueueDrainer {
         return PopResult(DrainStop.None, salvage, false)
     }
 
-    private async func ProcessReservedAsync(work FifoWork, hooks DrainHooks, token CancellationToken) Task[DrainStep] {
+    private async func ProcessReservedAsync(work FifoWork, hooks DrainHooks, token CancellationToken,
+                                            setup CancellationToken) Task[DrainStep] {
         MarkActivity(SessionProcessingState.RunActive)
         try {
-            let processing = ProcessItemAsync(work, hooks, token)
+            let processing = ProcessItemAsync(work, hooks, token, setup)
             return await processing.ConfigureAwait(false)
         } finally {
             let finishing = queue.FinishFifoItemAsync(work.Item.Order)
@@ -639,7 +640,8 @@ internal sealed class SessionQueueDrainer {
         }
     }
 
-    private async func ProcessItemAsync(work FifoWork, hooks DrainHooks, token CancellationToken) Task[DrainStep] {
+    private async func ProcessItemAsync(work FifoWork, hooks DrainHooks, token CancellationToken,
+                                        setup CancellationToken) Task[DrainStep] {
         var run = true
         let notification = hooks.NotificationStart
         if notification != nil && hooks.IsNotification?.Invoke(work) == true {
@@ -648,7 +650,7 @@ internal sealed class SessionQueueDrainer {
         var step DrainStep = DrainStep.Continue()
         if run {
             try {
-                let pending = Driver.Value.RunAsync(work, token)
+                let pending = Driver.Value.RunAsync(work with { SetupToken = setup }, token)
                 lock gate { steeringRun = pending }
                 step = await pending.ConfigureAwait(false)
             } finally {

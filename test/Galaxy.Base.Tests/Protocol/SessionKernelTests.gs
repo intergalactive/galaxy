@@ -390,25 +390,28 @@ public class SessionKernelTests {
         let parent = engine.FindSession("mcp-conjunction")!!
         let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
         let cache = PreparedPromptCache()
-        let offered Func[SessionScope, []string] = session -> cache.Prepare(session.Route!!.PromptInputs.Capture(work))
-            .Tools.GetValueOrDefault().EnumerateArray().Select(tool -> tool.GetProperty("function").GetProperty("name").GetString()!!).ToArray()
         let token = CancellationToken.None
+        let offered Func[SessionScope, Task[[]string]] = async (session) -> {
+            let capture = await session.Route!!.PromptInputs.CaptureAsync(work, nil, nil, token)
+            return cache.Prepare(capture).Tools.GetValueOrDefault().EnumerateArray()
+                .Select(tool -> tool.GetProperty("function").GetProperty("name").GetString()!!).ToArray()
+        }
         let resume Func[string, Task[JsonElement]] = tail -> SessionResume.ResumeAsync(second,
             JsonElement.Parse("{\"sessionId\":\"mcp-conjunction\",\"disableResume\":true" + tail + "}"), token)
 
         let firstResume = (await resume(",\"availableTools\":[\"display/*\",\"team/tools/read\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[]", firstResume.GetProperty("availableTools").GetRawText())
         Assert.False(firstResume.TryGetProperty("droppedAvailableTools", out _))
-        Assert.Empty(offered(parent))
-        let prompt = cache.Prepare(parent.Route!!.PromptInputs.Capture(work))
+        Assert.Empty(await offered(parent))
+        let prompt = cache.Prepare(await parent.Route!!.PromptInputs.CaptureAsync(work, nil, nil, token))
         let _ = await resume(",\"availableTools\":[\"team/tools/read\",\"display/*\"]")
-        Assert.Same(prompt, cache.Prepare(parent.Route!!.PromptInputs.Capture(work)))
+        Assert.Same(prompt, cache.Prepare(await parent.Route!!.PromptInputs.CaptureAsync(work, nil, nil, token)))
 
         tools.Discover()
         let adopt = "{\"sessionId\":\"mcp-conjunction\",\"availableTools\":[]}"
         let discovered = (await CreateAsync(first, adopt)).GetProperty("sessionConfiguration")
         Assert.Equal("[\"alias_match\",\"correct_split\"]", discovered.GetProperty("activeTools").GetRawText())
-        Assert.Equal([]string{"alias_match", "correct_split"}, offered(parent))
+        Assert.Equal([]string{"alias_match", "correct_split"}, await offered(parent))
         let repeated = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[]", repeated.GetProperty("availableTools").GetRawText())
         Assert.False(repeated.TryGetProperty("droppedAvailableTools", out _))
@@ -418,19 +421,19 @@ public class SessionKernelTests {
             JsonElement.Parse("{\"sessionId\":\"mcp-child\",\"availableTools\":[\"mcp:*\"],\"excludedTools\":[\"display/*\"]}"),
             token, creator: parent)
         Assert.Equal("[\"correct_split\"]", child.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
-        Assert.Equal([]string{"correct_split"}, offered(engine.FindSession("mcp-child")!!))
+        Assert.Equal([]string{"correct_split"}, await offered(engine.FindSession("mcp-child")!!))
 
         tools.RemoveAll()
         let removed = (await CreateAsync(first, adopt)).GetProperty("sessionConfiguration")
         Assert.Equal("[]", removed.GetProperty("activeTools").GetRawText())
-        Assert.Empty(offered(parent))
+        Assert.Empty(await offered(parent))
         tools.Discover()
         let _ = await resume(",\"excludedTools\":[\"server/*\"]")
-        Assert.Equal([]string{"correct_split"}, offered(parent))
+        Assert.Equal([]string{"correct_split"}, await offered(parent))
         let _ = await resume(",\"availableTools\":[]")
         let wider = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[\"mcp:*\"]", wider.GetProperty("droppedAvailableTools").GetRawText())
-        Assert.Empty(offered(parent))
+        Assert.Empty(await offered(parent))
     }
 
     @Theory
@@ -463,18 +466,107 @@ public class SessionKernelTests {
         let route = engine.FindSession("stable-policy")!!.Route!!
         let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
         let cache = PreparedPromptCache()
-        let baseline = cache.Prepare(route.PromptInputs.Capture(work))
+        let baseline = cache.Prepare(await route.PromptInputs.CaptureAsync(work, nil, nil, CancellationToken.None))
 
         for i in 0 ... 1000 {
             route.Tools.Policy = route.Tools.Policy.Narrow(ImmutableArray.Create("builtin:view", "custom:added-$i"),
                 ImmutableArray[string].Empty)
         }
         Assert.Equal("builtin:view", Assert.Single(Assert.Single(route.Tools.Policy.AllowLists)))
-        Assert.Same(baseline, cache.Prepare(route.PromptInputs.Capture(work)))
+        Assert.Same(baseline, cache.Prepare(await route.PromptInputs.CaptureAsync(work, nil, nil, CancellationToken.None)))
+    }
+
+    @Fact
+    public async func PromptMcpDiscoveryReleasesBothLocksAndUsesTheLatestPolicy() Task {
+        let tools = DiscoverableMcpTools()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(first, "{\"sessionId\":\"gated-discovery\",\"availableTools\":[]}")
+        let route = engine.FindSession("gated-discovery")!!.Route!!
+        let token = CancellationToken.None
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var calls = 0
+        tools.Discovering = id -> {
+            if id == "gated-discovery" && Interlocked.Increment(ref calls) == 1 {
+                entered.SetResult()
+                release.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+            }
+        }
+        let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
+        let capture = Task.Run[PromptCapture](() -> route.PromptInputs.CaptureAsync(work, nil, nil, token))
+        try {
+            await entered.Task.WaitAsync(TestWatchdog.Timeout)
+            let unrelated = Task.Run[JsonElement](() ->
+                CreateAsync(second, "{\"sessionId\":\"unrelated-discovery\",\"availableTools\":[]}"))
+            let _ = await unrelated.WaitAsync(TestWatchdog.Timeout)
+            let changed = Task.Run(async () -> {
+                using let owner = LockOwnerScope.Enter()
+                using let write = await route.StateLock.AcquireWriteAsync("update tool policy during discovery", token)
+                lock engine.SessionGate {
+                    route.Tools.Policy = route.Tools.Policy.Narrow(default(ImmutableArray[string]), ImmutableArray.Create("mcp:server/*"))
+                }
+            })
+            await changed.WaitAsync(TestWatchdog.Timeout)
+            Assert.False(capture.IsCompleted)
+        } finally { release.TrySetResult() }
+        let result = await capture.WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(1, calls)
+        Assert.Equal("mcp:server/*", Assert.Single(result.Document.GetProperty("denyTools").EnumerateArray()).GetString())
+    }
+
+    @Theory
+    @InlineData("identical", 2)
+    @InlineData("changes-once", 3)
+    @InlineData("setup-churn", 3)
+    @InlineData("refresh-churn", 4)
+    public async func PromptMcpDiscoveryMakesProgressWhenHostRepublishesTools(scenario string, expectedCalls int32) Task {
+        let tools = DiscoverableMcpTools()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"republished-discovery\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("republished-discovery")!!
+        let route = session.Route!!
+        let definition Func[string, string] = description ->
+            "{\"tools\":[{\"name\":\"lookup\",\"description\":\"$description\"}]}"
+        let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, definition("original"))
+        var calls = 0
+        tools.Discovering = id -> {
+            Assert.Equal(session.PublicId, id)
+            let attempt = Interlocked.Increment(ref calls)
+            Assert.True(attempt <= expectedCalls, "Unexpected extra MCP discovery attempt.")
+            let description = switch scenario {
+                case "changes-once": "updated"
+                case "setup-churn": "updated-$attempt"
+                case "refresh-churn" when attempt > 1: "updated-$attempt"
+                default: "original"
+            }
+            let _ = ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, definition(description))
+                .WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+        }
+        let model = ScriptedModelClient(engine.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let result = await Task.Run[RunResult](() -> route.TurnDriver.RunAsync(work, run)).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(expectedCalls, calls)
+        if scenario is ("setup-churn" or "refresh-churn") {
+            let failed = Assert.IsType[RunResult.Failed](result)
+            Assert.Contains("External tool definitions kept changing during MCP discovery", failed.Message)
+            Assert.Empty(model.Calls)
+        } else {
+            Assert.IsType[RunResult.Completed](result)
+            Assert.Single(model.Calls)
+        }
     }
 
     private class DiscoverableMcpTools : IToolHandlers {
         private var candidates JsonElement = JsonElement.Parse("[]")
+        internal var Discovering Action[string]? = nil
         public prop FeatureId string -> "discoverable-mcp-fixture"
         public func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement) {}
 
@@ -482,6 +574,7 @@ public class SessionKernelTests {
                                             external JsonElement) JsonElement {
             Assert.Equal("mcp:*", Assert.Single(available))
             Assert.Empty(excluded)
+            Discovering?.Invoke(sessionId)
             return candidates
         }
 
@@ -819,7 +912,8 @@ public class SessionKernelTests {
         let route = engine.FindSession("tool-policy")!!.Route!!
         let clock = engine.Clock
         let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(clock, []ModelScript{}), ContinuationState())
-        let captured = SessionPromptInputs(route, JsonElement.Parse(options), _ -> nil).Capture(work)
+        let captured = await SessionPromptInputs(route, JsonElement.Parse(options), _ -> nil)
+            .CaptureAsync(work, nil, nil, CancellationToken.None)
         let offered = PreparedPromptCache().Prepare(captured).Tools.GetValueOrDefault()
         let active = result.GetProperty("sessionConfiguration").GetProperty("activeTools")
         Assert.Equal(JsonValueKind.Array, offered.ValueKind)
@@ -2201,6 +2295,9 @@ public class SessionKernelTests {
 
         AssertSessionEvent(await ReadCreateFrameAsync(replies), name, "user.message")
         AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
+        let started = Assert.Single(route.Events.Read(nil, 100), record -> record.Type == "session.run_started")
+        let startedUpdate = AssertLifecycle(await ReadCreateFrameAsync(replies), name, "session.updated")
+        Assert.Equal(started.Timestamp, startedUpdate.GetProperty("modifiedTime").GetString())
         let prompt = await ReadCreateFrameAsync(replies)
         AssertSessionEvent(prompt, name, "system.message")
         let recorded = prompt.GetProperty("params").GetProperty("event")

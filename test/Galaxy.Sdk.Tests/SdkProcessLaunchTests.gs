@@ -125,6 +125,16 @@ public class SdkProcessLaunchTests {
         }
     }
 
+    private let probeCleanupTimeout TimeSpan = TimeSpan.FromSeconds(5)
+
+    private async func DrainProbeAsync(stream Task[string]) Task[string] {
+        try {
+            return await stream.WaitAsync(probeCleanupTimeout)
+        } catch (e Exception) {
+            return "<unavailable: ${e.GetType().Name}>"
+        }
+    }
+
     private async func RunSpawnProbeAsync(argument string, stdin string? = nil, keepStdinOpen bool = false) Task[string] {
         let start = ProcessStartInfo{
             FileName: Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
@@ -138,12 +148,30 @@ public class SdkProcessLaunchTests {
         let error = probe.StandardError.ReadToEndAsync()
         try {
             if let text = stdin {
-                await probe.StandardInput.WriteLineAsync(text).WaitAsync(TimeSpan.FromSeconds(15))
+                await probe.StandardInput.WriteLineAsync(text).WaitAsync(TestWatchdog.Timeout)
                 probe.StandardInput.Close()
             }
-            await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
-            Assert.True(probe.ExitCode == 0, await error.WaitAsync(TimeSpan.FromSeconds(15)))
-            return await output.WaitAsync(TimeSpan.FromSeconds(15))
+            try {
+                await probe.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
+            } catch (e TimeoutException) {
+                var cleanup = ""
+                try {
+                    probe.Kill(entireProcessTree: true)
+                    await probe.WaitForExitAsync().WaitAsync(probeCleanupTimeout)
+                } catch (cleanupError Exception) {
+                    cleanup = " cleanup failed: ${cleanupError.GetType().Name}: ${cleanupError.Message}"
+                }
+                let stdout = await DrainProbeAsync(output)
+                let stderr = await DrainProbeAsync(error)
+                throw TimeoutException("SDK spawn probe '$argument' did not exit.$cleanup stdout: $stdout stderr: $stderr", e)
+            }
+            let stderr = await DrainProbeAsync(error)
+            Assert.True(probe.ExitCode == 0, stderr)
+            try {
+                return await output.WaitAsync(TestWatchdog.Timeout)
+            } catch (e TimeoutException) {
+                throw TimeoutException("SDK spawn probe '$argument' exited but its stdout did not close. stderr: $stderr", e)
+            }
         } finally {
             if !probe.HasExited { probe.Kill(entireProcessTree: true) }
         }

@@ -22,7 +22,6 @@ public class ToolDispatchTests {
         let args = request.Arguments.Value
         Assert.Equal("�p� 😀 \\uD800", args.GetProperty("path").GetString())
         Assert.True(args.GetProperty("�").GetBoolean())
-        Assert.Same(pending, backend.Pending.Task)
         Assert.False(pending.IsCompleted)
         backend.Complete()
         let result = await pending.ConfigureAwait(false)
@@ -107,6 +106,30 @@ public class ToolDispatchTests {
         Assert.Null(backend.PermissionRequest)
     }
 
+    @Fact
+    public async func ReportIntentWithoutHostIsUnknown() Task {
+        let backend = DispatchFixture()
+        let result = await SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(
+            Call("report_intent", "{\"intent\":\"Reading files\"}"), ToolDispatchInventory(nil, nil, nil),
+            backend, CancellationToken.None).ConfigureAwait(false)
+        Assert.Equal(ToolResultType.Failure, result.ToolResult.ResultType)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_001, []StringSlot{
+            StringSlot("name value", "report_intent"), StringSlot("joined names", "")
+        }), result.ToolResult.TextResultForLlm)
+        Assert.Null(backend.PermissionRequest)
+    }
+
+    @Fact
+    public async func MissingNameIsAnInvalidInputBeforePermission() Task {
+        let backend = DispatchFixture()
+        let result = await SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(
+            ToolCall("call", FunctionInput(nil, "malformed input")), Offered("view"),
+            backend, CancellationToken.None).ConfigureAwait(false)
+        Assert.Equal(ToolResultType.Failure, result.ToolResult.ResultType)
+        Assert.Equal("Invalid input: " + InterfaceStrings.Format("SX-027"), result.ToolResult.TextResultForLlm)
+        Assert.Null(backend.PermissionRequest)
+    }
+
     @Theory
     @InlineData("view", "{\"parameters\":{\"type\":\"object\"},\"overridesBuiltInTool\":true}", "{\"path\":5}", ToolDispatchRoute.External, nil)
     @InlineData("client", "{}", "{\"path\":5}", ToolDispatchRoute.External, nil)
@@ -185,6 +208,40 @@ public class ToolDispatchTests {
         let _ = await pending.ConfigureAwait(false)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func BuildsEnvelopeFromBackendFacts(programChild bool) Task {
+        let call = ToolCall("edit-1", FunctionInput("create", "{\"path\":\"doc\",\"file_text\":\"after\"}"),
+            if programChild { ProgramCaller("program") } else { nil })
+        let edits = []ToolFileEdit{ToolFileEdit(nil, ToolFileSnapshot("doc", "after"))}
+        let usage = JsonElement.Parse("{\"requestId\":\"metered\"}")
+        let raw = ToolResult("model text", ToolResultType.Success, SessionLog: "client text",
+            StructuredContent: JsonElement.Parse("{\"preserved\":true}"))
+        let backend = DispatchFixture()
+        let pending = SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(call, Offered("create"),
+            backend, CancellationToken.None)
+        backend.Pending.SetResult(ToolBackendResult(19, raw, edits, usage))
+        let envelope = await pending.ConfigureAwait(false)
+        Assert.Same(call, envelope.OriginalCall)
+        Assert.Same(raw, envelope.ToolResult)
+        Assert.Equal(19L, envelope.DurationMs)
+        Assert.Equal("after", Assert.Single(envelope.CommittedFileEdits!!).After!!.Content)
+        Assert.Equal("metered", envelope.ToolUsage.Value.GetProperty("requestId").GetString())
+    }
+
+    @Fact
+    public async func AbortDiscardsInflightCompletionEvenIfBackendReturns() Task {
+        using let cancel = CancellationTokenSource()
+        let backend = DispatchFixture()
+        let pending = SessionToolInvoker(AllowAllFixtureGate()).InvokeAsync(Call("view", "{\"path\":\"doc\"}"),
+            Offered("view"), backend, cancel.Token)
+        Assert.NotNull(backend.Request)
+        cancel.Cancel()
+        backend.Complete()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending).ConfigureAwait(false)
+    }
+
     @Fact
     public func CatalogRowsIdentifyTheirEmittingSlices() {
         using let catalogMap = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "strings", "strings.map.json")))
@@ -206,8 +263,8 @@ public class ToolDispatchTests {
 }
 
 internal class DispatchFixture : IToolDispatchBackend {
-    internal let Pending TaskCompletionSource[ToolExecutionEnvelope] =
-        TaskCompletionSource[ToolExecutionEnvelope](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let Pending TaskCompletionSource[ToolBackendResult] =
+        TaskCompletionSource[ToolBackendResult](TaskCreationOptions.RunContinuationsAsynchronously)
     internal var Request ToolDispatchRequest? = nil
     internal var PermissionRequest ToolDispatchRequest? = nil
 
@@ -216,12 +273,12 @@ internal class DispatchFixture : IToolDispatchBackend {
         return CustomToolPermissionRequest(request.Call.Input.Name!!, "", Args: request.Arguments, ToolCallId: request.Call.Id)
     }
 
-    public func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolExecutionEnvelope] {
+    public func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult] {
         Request = request
         return Pending.Task
     }
 
     internal func Complete() {
-        Pending.SetResult(ToolExecutionEnvelope(0, Request!!.Call, ToolResult("", ToolResultType.Success)))
+        Pending.SetResult(ToolBackendResult(0, ToolResult("", ToolResultType.Success)))
     }
 }

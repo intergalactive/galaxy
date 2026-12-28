@@ -20,13 +20,16 @@ public data class ToolDispatchRequest(Call ToolCall, Route ToolDispatchRoute,
 
 public interface IToolDispatchBackend {
     func PreparePermission(request ToolDispatchRequest) ToolPermissionRequest;
-    func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolExecutionEnvelope];
+    func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult];
 }
 
 internal shared class ToolDispatch {
     internal func Prepare(call ToolCall, inventory ToolDispatchInventory) (ToolDispatchRequest?, ToolResult?) {
         let name = call.Input.Name
-        if string.IsNullOrWhiteSpace(name) { return (nil, SessionToolPlanning.MissingName()) }
+        if string.IsNullOrWhiteSpace(name) {
+            let failure = SessionToolPlanning.MissingName()
+            return (nil, failure with { TextResultForLlm = "Invalid input: " + failure.TextResultForLlm })
+        }
         let entries = Dictionary[string, ToolMetadataEntry](StringComparer.Ordinal)
         let names = List[string]()
         let seen = HashSet[string](StringComparer.Ordinal)

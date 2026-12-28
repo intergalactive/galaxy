@@ -17,8 +17,21 @@ public data class ToolFileSnapshot(Path string, Content string)
 
 public data class ToolFileEdit(Before ToolFileSnapshot?, After ToolFileSnapshot?)
 
+public data class ToolBackendResult(DurationMs long, Result ToolResult, FileEdits IReadOnlyList[ToolFileEdit]? = nil,
+                                    ToolUsage JsonElement? = nil)
+
 public data class ToolExecutionEnvelope(DurationMs long, OriginalCall ToolCall, ToolResult ToolResult,
                                         CommittedFileEdits IReadOnlyList[ToolFileEdit]? = nil, ToolUsage JsonElement? = nil)
+
+internal shared class ToolResultShaping {
+    internal func Shape(call ToolCall, backend ToolBackendResult) ToolExecutionEnvelope {
+        let result = if call.Caller != nil { backend.Result } else { ProcessOutput(backend.Result) }
+        return ToolExecutionEnvelope(backend.DurationMs, call, result, backend.FileEdits, backend.ToolUsage)
+    }
+
+    // Large-output processing and spill attribution attach here, never on the raw program-child path.
+    private func ProcessOutput(result ToolResult) ToolResult -> result
+}
 
 public shared class ToolResultNormalization {
     public func Read(value JsonElement) ToolResult {

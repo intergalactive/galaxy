@@ -912,6 +912,7 @@ public class SessionEventUnionTests {
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("session.idle"))
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.idle"))
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.usage"))
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.intent"))
         Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.run_settled"))
         Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.holder_registered"))
         Assert.False(SessionEventPersistence.IsAlwaysEphemeral("session.start"))
@@ -930,7 +931,7 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(21, branches.Count)
+        Assert.Equal(22, branches.Count)
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("conversation.repetition.detected"))
         let retry = branches["assistant.turn_retry"]
         Assert.Equal("internal", retry.GetProperty("visibility").GetString())
@@ -940,11 +941,11 @@ public class SessionEventUnionTests {
         Assert.True(SessionEventRecordValidator.IsKnownType("model.call_failure"))
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("model.call_failure"))
 
-        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "pending_messages.modified",
+        for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "assistant.intent", "pending_messages.modified",
                            "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",
                            "assistant.tool_call_delta", "assistant.streaming_delta", "session.tools_updated"} {
             let branch = branches[tag]
-            Assert.Equal(if tag is ("pending_messages.modified" or "assistant.tool_call_delta" or
+            Assert.Equal(if tag is ("assistant.intent" or "pending_messages.modified" or "assistant.tool_call_delta" or
                 "assistant.streaming_delta" or "session.tools_updated") { "experimental" } else { "stable" },
                 branch.GetProperty("stability").GetString())
             Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))

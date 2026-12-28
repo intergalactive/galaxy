@@ -53,7 +53,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                                     flags SessionFeatureFlags? = nil, userMessages UserMessagePreparation? = nil,
                                     activity SessionActivity? = nil,
-                                    prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, ModelAttemptResult]? = nil) {
+                                    prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, SessionEventCore.RunWriter,
+                                                         string?, CancellationToken, Task[ModelAttemptResult]]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
@@ -496,15 +497,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if token.IsCancellationRequested { return result }
         guard let dispatch = prepareDispatch else { return result }
         guard let previous = result.Response else { return result }
-        let started = dispatch(context, result)
-        if Object.ReferenceEquals(started, result) { return result }
-        if let response = started.Response {
-            try {
+        var started = result
+        try {
+            started = await dispatch(context, result, writer, work.AgentId, token).ConfigureAwait(false)
+            if Object.ReferenceEquals(started, result) { return result }
+            if let response = started.Response {
                 await PersistToolFailuresAsync(response, previous.ToolFailures.Count, context, work, writer, token)
                     .ConfigureAwait(false)
-            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
-                // The handoff observes the same cancellation.
             }
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            // The handoff observes the same cancellation.
         }
         return started
     }

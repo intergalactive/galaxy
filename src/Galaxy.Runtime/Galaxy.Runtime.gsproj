@@ -11,7 +11,6 @@
     <ProjectReference Include="..\Galaxy.Base\Galaxy.Base.gsproj" />
     <ProjectReference Include="..\Galaxy.Runtime.Core\Galaxy.Runtime.Core.gsproj" />
     <ProjectReference Include="..\Galaxy.Runtime.Replay\Galaxy.Runtime.Replay.gsproj" />
-    <ProjectReference Include="..\Galaxy.Runtime.Tools\Galaxy.Runtime.Tools.gsproj" />
   </ItemGroup>
 
 </Project>

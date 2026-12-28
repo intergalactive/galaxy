@@ -2,10 +2,7 @@ package Galaxy.Runtime
 
 import Galaxy.Base.IO
 import Galaxy.Base.Strings
-import IWorkspaceFiles = Galaxy.Runtime.Core.IWorkspaceFiles
-import IWorkspaceNoFollowReads = Galaxy.Runtime.Core.IWorkspaceNoFollowReads
-import WorkspaceEntryKind = Galaxy.Runtime.Core.WorkspaceEntryKind
-import Galaxy.Runtime.Tools
+import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
 import System.IO
@@ -13,15 +10,16 @@ import System.Text
 import System.Threading
 import System.Threading.Tasks
 
-internal class FileEffectFailure(id string, kind ToolResultType = ToolResultType.Failure)
+internal class FileEffectFailure(id string, timedOut bool = false)
     : IOException(InterfaceStrings.Format(id)) {
-    internal let Kind ToolResultType = kind
+    internal let TimedOut bool = timedOut
 }
 
 internal data class FileEffectPlan(Changes IReadOnlyList[FileTextChange], SuccessText string)
 
-internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions SessionToolInvoker, clock TimeProvider,
-                                      onLockContended Action? = nil, onWriteWaitInterrupted Action? = nil) {
+internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths IFileEffectPaths,
+    invocation IFileEffectInvocation[TCall, TEdit, TResult], clock TimeProvider,
+    onLockContended Action? = nil, onWriteWaitInterrupted Action? = nil) {
     internal async func ReadAsync(toolName string?, path string, token CancellationToken) Task[FileEffectText?] {
         token.ThrowIfCancellationRequested()
         using let io = FileEffectIo(clock)
@@ -32,15 +30,15 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
         return result
     }
 
-    internal async func WriteAsync(call ToolCall, path string, intention string,
+    internal async func WriteAsync(call TCall, path string, intention string,
         plan Func[FileEffectText?, FileEffectPlan], token CancellationToken,
-        recordEdit Action[ToolFileEdit]? = nil, rewindPostimage Action[string]? = nil,
-        canOfferSessionApproval bool = false) Task[ToolExecutionEnvelope] {
+        recordEdit Action[TEdit]? = nil, rewindPostimage Action[string]? = nil,
+        canOfferSessionApproval bool = false) Task[TResult] {
         let started = clock.GetTimestamp()
         try {
             token.ThrowIfCancellationRequested()
             using let resolverIo = FileEffectIo(clock)
-            let resolved = await paths.ResolveAsync(call.Input.Name, path, resolverIo, token).ConfigureAwait(false)
+            let resolved = await paths.ResolveAsync(invocation.ToolName(call), path, resolverIo, token).ConfigureAwait(false)
             using let lease = FileEffectLocks.Reserve(resolved.Target.LockDomain, resolved.LockPath)
             using let io = FileEffectIo(clock, lease)
             await io.RunAsync(cancellation -> lease.EnterAsync(cancellation, onLockContended), token).ConfigureAwait(false)
@@ -50,49 +48,35 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
             let proposed = await PlanBytesAsync(resolved, original, planned, io, token).ConfigureAwait(false)
             token.ThrowIfCancellationRequested()
             if original != nil && original.HasBytes(proposed) {
-                return ToolResultShaping.Shape(call, ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds),
-                    ToolResult(planned.SuccessText, ToolResultType.Success)))
+                return invocation.Success(call, ElapsedMs(started), planned.SuccessText, nil, nil)
             }
             let edited = FileEffectText(proposed)
             let diff = UnifiedDiff.Create(resolved.DiffPath, original?.Text, edited.Text)
             let patch = diff.Patch ?? throw FileEffectFailure(StringKeys.S08_171)
             if patch.Length == 0 { throw FileEffectFailure(StringKeys.S08_175) }
-            let after = ToolFileSnapshot(resolved.Path, edited.Text)
-            let before = if original == nil { nil } else { ToolFileSnapshot(resolved.Path, original.Text) }
-            let fact = ToolFileEdit(before, after)
-            let preview = ToolFileEdit(if original != nil && original.InvalidSpans.Count == 0 { before } else { nil },
-                if edited.InvalidSpans.Count == 0 { after } else { nil })
-            let request = WritePermissionRequest(resolved.Path, patch, intention, canOfferSessionApproval,
-                call.Id, preview.After?.Content, []ToolFileEdit{preview})
+            let previewBefore = if original != nil && original.InvalidSpans.Count == 0 { original.Text } else { nil }
+            let previewAfter = if edited.InvalidSpans.Count == 0 { edited.Text } else { nil }
+            let preview = invocation.CreateEdit(resolved.Path, previewBefore, previewAfter)
             token.ThrowIfCancellationRequested()
-            if let denied = permissions.Denial(call, request) { return denied }
-            let result = await CommitAsync(resolved, original != nil, proposed, patch, planned.SuccessText, fact,
-                recordEdit, rewindPostimage, started, io, token).ConfigureAwait(false)
-            return ToolResultShaping.Shape(call, result)
+            if let denied = invocation.Denial(call, resolved.Path, patch, intention, canOfferSessionApproval,
+                previewAfter, preview) { return denied }
+            let fact = invocation.CreateEdit(resolved.Path, original?.Text, edited.Text)
+            let boundary = FileEffectWriteBoundary(onWriteWaitInterrupted)
+            await io.RunAsync(cancellation -> WriteBytesAsync(resolved, original != nil, proposed, boundary, cancellation),
+                token, boundary).ConfigureAwait(false)
+            recordEdit?.Invoke(fact)
+            rewindPostimage?.Invoke(resolved.Path)
+            return invocation.Success(call, ElapsedMs(started), planned.SuccessText, patch, fact)
         } catch (failure FileEffectFailure) {
-            return Failure(call, started, failure.Message, failure.Kind)
+            return invocation.Failure(call, ElapsedMs(started), failure.Message, failure.TimedOut)
         } catch (IOException) {
-            return Failure(call, started, InterfaceStrings.Format(StringKeys.S08_174), ToolResultType.Failure)
+            return invocation.Failure(call, ElapsedMs(started), InterfaceStrings.Format(StringKeys.S08_174), false)
         } catch (UnauthorizedAccessException) {
-            return Failure(call, started, InterfaceStrings.Format(StringKeys.S08_174), ToolResultType.Failure)
+            return invocation.Failure(call, ElapsedMs(started), InterfaceStrings.Format(StringKeys.S08_174), false)
         }
     }
 
-    private func Failure(call ToolCall, started int64, text string, kind ToolResultType) ToolExecutionEnvelope ->
-        ToolExecutionEnvelope(int64(clock.GetElapsedTime(started).TotalMilliseconds), call,
-            ToolResult(text, kind, SessionLog: text, Error: text))
-
-    private async func CommitAsync(resolved ResolvedFileEffectPath, overwrite bool, bytes []uint8, patch string,
-        successText string, fact ToolFileEdit, recordEdit Action[ToolFileEdit]?, rewindPostimage Action[string]?,
-        started int64, io FileEffectIo, token CancellationToken) Task[ToolBackendResult] {
-        let boundary = FileEffectWriteBoundary(onWriteWaitInterrupted)
-        await io.RunAsync(cancellation -> WriteBytesAsync(resolved, overwrite, bytes, boundary, cancellation),
-            token, boundary).ConfigureAwait(false)
-        recordEdit?.Invoke(fact)
-        rewindPostimage?.Invoke(resolved.Path)
-        return ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds),
-            ToolResult(successText, ToolResultType.Success, SessionLog: patch), []ToolFileEdit{fact})
-    }
+    private func ElapsedMs(started int64) int64 -> int64(clock.GetElapsedTime(started).TotalMilliseconds)
 
     private async func PlanBytesAsync(path ResolvedFileEffectPath, original FileEffectText?, plan FileEffectPlan,
                                     io FileEffectIo, token CancellationToken) Task[[]uint8] {
@@ -220,7 +204,7 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
             }
             pending = Task.WhenAll(work, provider.CancelAsync())
             if deadline.IsCancellationRequested {
-                throw FileEffectFailure(StringKeys.S08_173, ToolResultType.Timeout)
+                throw FileEffectFailure(StringKeys.S08_173, timedOut: true)
             }
             rethrow
         }
@@ -234,7 +218,7 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
             return await work.WaitAsync(deadline).ConfigureAwait(false)
         } catch (OperationCanceledException) when deadline.IsCancellationRequested {
             // Leave the worker pending so disposal transfers the lease to its settlement observer.
-            throw FileEffectFailure(StringKeys.S08_176, ToolResultType.Timeout)
+            throw FileEffectFailure(StringKeys.S08_176, timedOut: true)
         }
     }
 

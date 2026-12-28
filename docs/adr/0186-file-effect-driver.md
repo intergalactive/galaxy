@@ -10,6 +10,16 @@ preservation. The planning component cannot depend on runtime effects.
 
 ## Decision
 
+- Keep the effect driver in `Galaxy.Runtime` and tool permissions and result
+  shaping in `Galaxy.Runtime.Tools`, following
+  [ADR-0005](0005-layering-exposure-and-seam-registry.md) and
+  [ADR-0092](0092-tool-vocabulary-and-component-boundaries.md).
+  Pass the tool-specific behavior into the driver through Core's
+  `IFileEffectInvocation` contract. The driver controls when to ask for
+  approval and report a committed edit, but does not own tool call, edit or
+  result types. Tests compose the contract with the session invoker and
+  result shaper. Model-facing tool registration will supply that adapter when
+  it wires the driver.
 - The runtime driver takes a path resolver, not a repository root. Join
   relative paths to the current cwd without folding parent navigation. The
   execution target resolves the physical destination (or the parent of a

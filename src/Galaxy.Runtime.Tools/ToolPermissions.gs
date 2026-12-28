@@ -7,8 +7,6 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Runtime")
-
 public abstract class ToolPermissionRequest(Kind string, ToolCallId string?) {}
 
 public data class ShellPermissionCommand(Identifier string, ReadOnly bool, AllowMatchIdentifier string? = nil)

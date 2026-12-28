@@ -45,7 +45,7 @@ public class FileEffectDriverTests {
         let paths = LocalFileEffectPaths(() -> root, candidate ->
             if candidate == alias { FileEffectTarget(aliasTarget, "alias-provider") }
             else { FileEffectTarget(fake, root) }, () -> root)
-        let driver = FileEffectDriver(paths, ApprovingInvoker(), ManualTimeProvider(),
+        let driver = CreateDriver(paths, ApprovingInvoker(), ManualTimeProvider(),
             onLockContended: () -> secondWaiting.SetResult())
         let first = driver.WriteAsync(Call("edit"), path, "replace", text -> Plan(0, text!!.Text.Length, "first"),
             CancellationToken.None)
@@ -107,10 +107,14 @@ public class FileEffectDriverTests {
         using let output = MemoryStream()
         let path = Path.Join(Root(), "file")
         let observed = List[string]()
+        let call = Call("edit")
         let gate = FileGate((request ToolPermissionRequest) -> {
             let write = Assert.IsType[WritePermissionRequest](request)
+            Assert.Equal(call.Id, write.ToolCallId)
             Assert.Equal(path, write.FileName)
             Assert.Contains("-a\n+b\n", write.Diff)
+            Assert.True(write.CanOfferSessionApproval)
+            Assert.Null(write.NewFileContents)
             Assert.Null(Assert.Single(write.FileEdits!!).Before)
             Assert.Null(Assert.Single(write.FileEdits!!).After)
             observed.Add("permission")
@@ -121,7 +125,7 @@ public class FileEffectDriverTests {
                 observed.Add("write")
                 return ValueTask.FromResult[Stream](output)
             })
-        let result = await Driver(fake, Path.GetDirectoryName(path)!!, gate).WriteAsync(Call("edit"), path, "edit",
+        let result = await Driver(fake, Path.GetDirectoryName(path)!!, gate).WriteAsync(call, path, "edit",
             text -> {
                 let original = text!!
                 Assert.Equal(2, original.InvalidSpans.Count)
@@ -133,8 +137,9 @@ public class FileEffectDriverTests {
                 Assert.Equal(path, fact.After!!.Path)
                 observed.Add("record")
             },
-            rewindPostimage: _ -> observed.Add("rewind")).WaitAsync(TestWatchdog.Timeout)
+            rewindPostimage: _ -> observed.Add("rewind"), canOfferSessionApproval: true).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
+        Assert.Same(call, result.OriginalCall)
         Assert.Contains("-a\n+b\n", result.ToolResult.SessionLog)
         Assert.Single(result.CommittedFileEdits!!)
         Assert.Equal([]string{"plan", "permission", "write", "record", "rewind"}, observed)
@@ -206,7 +211,7 @@ public class FileEffectDriverTests {
             let files = if path.StartsWith(first, StringComparison.Ordinal) { left } else { right }
             return FileEffectTarget(files, "fixture")
         }, () -> temporary)
-        let driver = FileEffectDriver(paths, SessionToolInvoker(), ManualTimeProvider())
+        let driver = CreateDriver(paths, SessionToolInvoker(), ManualTimeProvider())
         let token = CancellationToken.None
         Assert.Equal("left", (await driver.ReadAsync("view", "file", token).WaitAsync(TestWatchdog.Timeout))!!.Text)
         Assert.Equal("right", (await driver.ReadAsync("view", Path.Join(second, "file"), token)
@@ -220,7 +225,7 @@ public class FileEffectDriverTests {
             "read:" + Path.Join(temporary, "temp"), "read:" + Path.Join(temporary, "temp2")},
             right.Calls.Where(entry -> entry.StartsWith("read:")))
 
-        let custom = FileEffectDriver(ProviderPath(right), SessionToolInvoker(FileGate((_ ToolPermissionRequest) ->
+        let custom = CreateDriver(ProviderPath(right), SessionToolInvoker(FileGate((_ ToolPermissionRequest) ->
             ToolPermissionDecision.Approve())), ManualTimeProvider())
         Assert.Equal("right", (await custom.ReadAsync("view", "file", token).WaitAsync(TestWatchdog.Timeout))!!.Text)
         Assert.Equal("read:volume::file", right.Calls[right.Calls.Count - 1])
@@ -324,7 +329,7 @@ public class FileEffectDriverTests {
         let paths = LocalFileEffectPaths(() -> left, path ->
             if path.StartsWith(left, StringComparison.Ordinal) { FileEffectTarget(initial, "left", left) }
             else { FileEffectTarget(final, "right", right) }, () -> left)
-        let driver = FileEffectDriver(paths, ApprovingInvoker(), ManualTimeProvider())
+        let driver = CreateDriver(paths, ApprovingInvoker(), ManualTimeProvider())
         let result = await driver.WriteAsync(Call("create"), lexical, "create", _ -> Plan(0, 0, "hello\n"),
             CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
@@ -539,7 +544,7 @@ public class FileEffectDriverTests {
 
     private func Driver(target RecordingExecutionTarget, root string, gate IToolPermissionGate? = nil,
                         clock TimeProvider? = nil, onLockContended Action? = nil,
-                        onWriteWaitInterrupted Action? = nil) FileEffectDriver {
+                        onWriteWaitInterrupted Action? = nil) FileEffectDriver[EffectCall, ToolFileEdit, ToolExecutionEnvelope] {
         let registry = SeamRegistry()
         let hooks = ExecutionSessionHooks()
         registry.SessionConstruction.Register(hooks)
@@ -554,18 +559,48 @@ public class FileEffectDriverTests {
         let descriptor = ExecutionTargetDescriptor("container", "fixture", "file-effects", workdir: root)
         let resolver = LocalFileEffectPaths(() -> root, _ -> FileEffectTarget(
             router.Bind(ExecutionPlacement.Workspace, descriptor).Files(), root), () -> root)
-        return FileEffectDriver(resolver, SessionToolInvoker(gate ?? FileGate((_ ToolPermissionRequest) ->
+        return CreateDriver(resolver, SessionToolInvoker(gate ?? FileGate((_ ToolPermissionRequest) ->
             ToolPermissionDecision.Approve())),
             clock ?? ManualTimeProvider(), onLockContended, onWriteWaitInterrupted)
     }
 
     private func Call(name string) EffectCall -> EffectCall("edit-id", EffectInput(name, "{}"))
 
-    private func LocalDriver(root string) FileEffectDriver {
+    private func LocalDriver(root string) FileEffectDriver[EffectCall, ToolFileEdit, ToolExecutionEnvelope] {
         let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers())
         let resolver = LocalFileEffectPaths(() -> root,
             _ -> FileEffectTarget(router.Bind(ExecutionPlacement.Workspace).Files(), "local"), () -> root)
-        return FileEffectDriver(resolver, ApprovingInvoker(), ManualTimeProvider())
+        return CreateDriver(resolver, ApprovingInvoker(), ManualTimeProvider())
+    }
+
+    private func CreateDriver(paths IFileEffectPaths, invoker SessionToolInvoker, clock TimeProvider,
+                              onLockContended Action? = nil, onWriteWaitInterrupted Action? = nil)
+        FileEffectDriver[EffectCall, ToolFileEdit, ToolExecutionEnvelope] ->
+        FileEffectDriver[EffectCall, ToolFileEdit, ToolExecutionEnvelope](paths, FileInvocation(invoker), clock,
+            onLockContended, onWriteWaitInterrupted)
+
+    private class FileInvocation(invoker SessionToolInvoker)
+        : IFileEffectInvocation[EffectCall, ToolFileEdit, ToolExecutionEnvelope] {
+        public func ToolName(call EffectCall) string? -> call.Input.Name
+
+        public func CreateEdit(path string, before string?, after string?) ToolFileEdit ->
+            ToolFileEdit(if before != nil { ToolFileSnapshot(path, before) } else { nil },
+                if after != nil { ToolFileSnapshot(path, after) } else { nil })
+
+        public func Denial(call EffectCall, path string, diff string, intention string, canOfferSessionApproval bool,
+                           newFileContents string?, preview ToolFileEdit) ToolExecutionEnvelope? ->
+            invoker.Denial(call, WritePermissionRequest(path, diff, intention, canOfferSessionApproval,
+                call.Id, newFileContents, []ToolFileEdit{preview}))
+
+        public func Success(call EffectCall, durationMs long, text string, diff string?,
+                            edit ToolFileEdit?) ToolExecutionEnvelope ->
+            ToolResultShaping.Shape(call, ToolBackendResult(durationMs,
+                ToolResult(text, ToolResultType.Success, SessionLog: diff), if edit != nil { []ToolFileEdit{edit} } else { nil }))
+
+        public func Failure(call EffectCall, durationMs long, text string, timedOut bool) ToolExecutionEnvelope ->
+            ToolExecutionEnvelope(durationMs, call,
+                ToolResult(text, if timedOut { ToolResultType.Timeout } else { ToolResultType.Failure },
+                    SessionLog: text, Error: text))
     }
 
     private func ApprovingInvoker() SessionToolInvoker ->

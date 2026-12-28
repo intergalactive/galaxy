@@ -218,7 +218,7 @@ public class ExecutionBoundaryTests {
             if owner == "Galaxy.Runtime.FileEffectEndings" && method == "ApplyAttributes" {
                 return call.DeclaringType == "Galaxy.Base.IO.GitWildMatch" && call.MethodName == "Matches"
             }
-            if owner == "Galaxy.Runtime.FileEffectDriver" && method == "WriteAsync" {
+            if owner == "Galaxy.Runtime.FileEffectDriver`3" && method == "WriteAsync" {
                 return (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiff" && call.MethodName == "Create") ||
                     (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiffResult" && call.MethodName == "get_Patch")
             }

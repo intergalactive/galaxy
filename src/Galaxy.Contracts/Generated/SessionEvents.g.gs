@@ -5939,6 +5939,11 @@ public partial class UserMessageData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop GalaxyAttachmentShapes int64?
 
+    @JsonPropertyName("attachmentXmlVersion")
+    @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AttachmentXmlVersion int64?
+
     public init() {
         _v_Content = ""
         _hasContent = false
@@ -5960,6 +5965,7 @@ public partial class UserMessageData {
         ResponsesReasoning = nil
         CodeContext = nil
         GalaxyAttachmentShapes = nil
+        AttachmentXmlVersion = nil
     }
 }
 

@@ -961,14 +961,19 @@ func ForbiddenRequiredMembers(node JsonElement) List[string]? {
 
 internal data class StringMemberCondition(Discriminator string, Tag string, Member string)
 
-internal data class EventArrayVersion(Member string, ArrayName string, VersionSchema JsonElement, LegacyArray JsonElement) {
+internal data class EventArrayVersion(Member string, ArrayName string, VersionSchema JsonElement, LegacyArray JsonElement,
+                                     AdditionalMember string? = nil) {
     internal prop MarkerSchema JsonElement -> Field(Field(VersionSchema, "properties"), Member)
     internal prop CurrentArray JsonElement -> Field(Field(VersionSchema, "properties"), ArrayName)
 }
 
 func VersionedEventArray(node JsonElement) EventArrayVersion? {
     let condition = Field(node, "if")
-    let required = Field(condition, "required")
+    let alternatives = Field(condition, "anyOf")
+    let twoMarkers = alternatives.ValueKind == JsonValueKind.Array && alternatives.GetArrayLength() == 2 &&
+        JsonElement.DeepEquals(alternatives[0], JsonElement.Parse("{\"required\":[\"__galaxyAttachmentShapes\"]}")) &&
+        JsonElement.DeepEquals(alternatives[1], JsonElement.Parse("{\"required\":[\"attachmentXmlVersion\"]}"))
+    let required = Field(if twoMarkers { alternatives[0] } else { condition }, "required")
     if condition.ValueKind != JsonValueKind.Object || condition.GetPropertyCount() != 1 ||
        required.ValueKind != JsonValueKind.Array || required.GetArrayLength() != 1 ||
        required[0].ValueKind != JsonValueKind.String { return nil }
@@ -979,14 +984,15 @@ func VersionedEventArray(node JsonElement) EventArrayVersion? {
     let versionedRequired = Field(versioned, "required")
     let scopedProperties = Field(versioned, "properties")
     let version = Field(scopedProperties, member)
-    let minimum = Field(version, "minimum")
-    let maximum = Field(version, "maximum")
-    if Text(versioned, "type") != "object" || versioned.GetPropertyCount() != 3 ||
-       versionedRequired.ValueKind != JsonValueKind.Array || !JsonElement.DeepEquals(required, versionedRequired) ||
-       scopedProperties.ValueKind != JsonValueKind.Object || scopedProperties.GetPropertyCount() is not (1 or 2) ||
-       Text(version, "type") != "integer" || version.GetPropertyCount() != 3 ||
-       minimum.ValueKind != JsonValueKind.Number || !minimum.TryGetInt32(out _) ||
-       maximum.ValueKind != JsonValueKind.Number || !JsonElement.DeepEquals(minimum, maximum) { return nil }
+    if Text(versioned, "type") != "object" || scopedProperties.ValueKind != JsonValueKind.Object ||
+       !ExactEventVersion(version) { return nil }
+    if twoMarkers {
+        let xml = Field(scopedProperties, "attachmentXmlVersion")
+        if versioned.GetPropertyCount() != 2 || versionedRequired.ValueKind != JsonValueKind.Undefined ||
+           scopedProperties.GetPropertyCount() != 3 || !ExactEventVersion(xml) ||
+           Field(xml, "minimum").GetInt32() != 2 { return nil }
+    } else if versioned.GetPropertyCount() != 3 || !JsonElement.DeepEquals(required, versionedRequired) ||
+              scopedProperties.GetPropertyCount() is not (1 or 2) { return nil }
 
     let unversioned = Field(node, "else")
     let legacyProperties = Field(unversioned, "properties")
@@ -997,12 +1003,20 @@ func VersionedEventArray(node JsonElement) EventArrayVersion? {
     if Text(legacy.Value, "type") != "array" || legacy.Value.GetPropertyCount() != 2 ||
        !RefArm(Field(legacy.Value, "items")) || Text(array, "type") != "array" ||
        !RefArm(Field(array, "items")) { return nil }
-    if scopedProperties.GetPropertyCount() == 2 {
+    if twoMarkers || scopedProperties.GetPropertyCount() == 2 {
         let current = Field(scopedProperties, legacy.Name)
         if Text(current, "type") != "array" || current.GetPropertyCount() != 2 ||
            !RefArm(Field(current, "items")) { return nil }
     }
-    return EventArrayVersion(member, legacy.Name, versioned, legacy.Value)
+    return EventArrayVersion(member, legacy.Name, versioned, legacy.Value, if twoMarkers { "attachmentXmlVersion" } else { nil })
+}
+
+func ExactEventVersion(schema JsonElement) bool {
+    let minimum = Field(schema, "minimum")
+    let maximum = Field(schema, "maximum")
+    return Text(schema, "type") == "integer" && schema.GetPropertyCount() == 3 &&
+        minimum.ValueKind == JsonValueKind.Number && minimum.TryGetInt32(out _) &&
+        maximum.ValueKind == JsonValueKind.Number && JsonElement.DeepEquals(minimum, maximum)
 }
 
 func ConditionalStringMember(node JsonElement) StringMemberCondition? {

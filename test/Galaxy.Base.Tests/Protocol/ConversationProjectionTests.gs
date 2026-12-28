@@ -103,6 +103,21 @@ public class ConversationProjectionTests {
     }
 
     @Theory
+    @InlineData("", "* /a&(b)", "#7 - A[&amp;amp;] [is]sue] [o[pen] (https://example.test/(a)?a=1&b=2)")
+    @InlineData(",\"attachmentXmlVersion\":2", "* /a&amp;&#40;b&#41;",
+        "#7 - A&#91;&amp;amp;&#93; [is&#93;sue] [o&#91;pen] (https://example.test/&#40;a&#41;?a=1&amp;b=2)")
+    public func RenderingVersionControlsUnfrozenPathsAndReferencesButNotFrozenLines(
+        marker string, expectedPath string, expectedReference string) {
+        let data = "{\"content\":\"\"$marker,\"nativeDocumentPathFallbackPaths\":[\"/a&(b)\"],\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"/frozen\",\"taggedFilesEntry\":\"* /frozen&amp;\"}," +
+            "{\"type\":\"file\",\"path\":\"/a&(b)\",\"assetId\":\"document\"}," +
+            "{\"type\":\"github_reference\",\"number\":7,\"title\":\"A[&amp;]\",\"referenceType\":\"is]sue\",\"state\":\"o[pen\"," +
+            "\"url\":\"https://example.test/(a)?a=1&b=2\"}]}"
+        Assert.Equal("\n\n<tagged_files>\n* /frozen&amp;\n$expectedPath\n</tagged_files>\n\n" +
+            "<github_references>\n$expectedReference\n</github_references>", AttachmentText(data))
+    }
+
+    @Theory
     @InlineData("", false, "\n\n<tagged_files>\n* /a\n</tagged_files>")
     @InlineData("base", false, "base\n\n\n\n<tagged_files>\n* /a\n</tagged_files>")
     @InlineData("", true, "\n\n<tagged_files>\n* /a\n</tagged_files>\n\n<github_urls>\nu\n</github_urls>")

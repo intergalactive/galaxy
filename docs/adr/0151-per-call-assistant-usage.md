@@ -22,3 +22,14 @@ At publication, omit optional fields that cannot be safely redacted and
 still meet the contract. If usage creation or publication fails, record a
 fixed diagnostic and continue with the original call outcome. Omit an
 undecodable provider finish reason without discarding reported counts.
+
+## Update (2026-12-27): response provenance
+
+Hook-supplied responses are `synthetic` unless a replay response already carries
+`replay`. Forwarding the request to the live provider leaves `responseOrigin`
+absent. The runtime uses the same optional, experimental field on
+`assistant.usage` and `model.call_failure`, independently of `source` and
+`initiator`. A started body produces usage, marked partial if the attempt fails
+or is cancelled. A bodyless rejection produces only a failure event, and
+cancellation before substitution produces neither. Substitution does not set
+the provider-write marker, and non-live usage does not enter shutdown metrics.

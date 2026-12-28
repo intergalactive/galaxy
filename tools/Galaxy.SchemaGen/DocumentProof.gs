@@ -229,6 +229,9 @@ internal class DocumentProof {
                                            next EventArrayVersion, path string) bool {
         let oldArray = Field(Field(before, "properties"), next.ArrayName)
         if prior != nil && (prior.Member != next.Member || prior.ArrayName != next.ArrayName) { return false }
+        if prior?.AdditionalMember != next.AdditionalMember &&
+           !(file == "session-events.schema.json" && path == "/events/user.message" && prior != nil &&
+             prior.AdditionalMember == nil && next.AdditionalMember == "attachmentXmlVersion") { return false }
         if prior == nil && (SchemaDiffEngine.OpaqueShape(before) || HasReference(before)) { return false }
         let oldMarker = prior?.MarkerSchema ?? DirectPropertyRule(before, next.Member)
         if oldMarker.ValueKind != JsonValueKind.False {

@@ -76,6 +76,8 @@ public class SystemPromptPurityTests {
                 "System.Text.StringRuneEnumerator" or "System.Text.Json.JsonElement" or
                 "System.Text.Json.JsonElement+ArrayEnumerator" or "System.Text.Json.JsonException" or
                 "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler") ||
+            (owner == "System.Char" && target.MethodName is "IsHighSurrogate" or "IsLowSurrogate") ||
+            (owner == "System.Xml.XmlConvert" && target.MethodName == "IsXmlChar") ||
             (owner == "System.Type" && target.MethodName is "GetTypeFromHandle" or "op_Equality" or "op_Inequality")
     }
 }

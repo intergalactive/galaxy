@@ -24,6 +24,24 @@ public class SessionToolPolicyTests {
     }
 
     @Fact
+    public func EquivalentResumesReuseExactClausesButReportRequestedOrder() {
+        let first = ImmutableArray.Create("builtin:*", "mcp:*", "custom:*")
+        let equivalent = ImmutableArray.Create("custom:*", "mcp:*", "builtin:*", "mcp:*")
+        let live = SessionToolPolicy(first, ImmutableArray[string].Empty)
+        var policy = live
+        for i in 0 ... 1000 {
+            policy = policy.Narrow(equivalent, ImmutableArray[string].Empty)
+        }
+        Assert.Equal(live.AllowLists, policy.AllowLists)
+        Assert.Equal[string]([]string{"custom:*", "mcp:*", "builtin:*"}, policy.Available)
+
+        let empty = policy.Narrow(ImmutableArray[string].Empty, ImmutableArray[string].Empty)
+        let resumed = empty.Narrow(first, ImmutableArray[string].Empty)
+        Assert.Empty(Assert.Single(resumed.AllowLists))
+        Assert.Empty(resumed.Available)
+    }
+
+    @Fact
     public func ReportUsesWholeEntriesInRequestThenRetainedOrder() {
         let live = SessionToolPolicy(ImmutableArray.Create("builtin:view", "builtin:glob", "grep"), ImmutableArray[string].Empty)
         let resumed = live.WarmResume(ImmutableArray.Create("builtin:*", "rg", "rg"), ImmutableArray[string].Empty)

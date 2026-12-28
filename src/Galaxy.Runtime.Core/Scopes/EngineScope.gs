@@ -615,20 +615,33 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             return nil
         }
         ValidateLiveProviderOptions(live, settings.Options)
-        lock SessionGate {
-            RequireSessionConstructionLocked(owner, token)
-            let session = FindSessionLocked(id)
-            if session == nil { return nil }
-            if !object.ReferenceEquals(live, session) {
-                throw InvalidOperationException("The session changed during create validation.")
-            }
-            let route = session.Route!!
-            if ceiling != nil && !route.Tools.Policy.IsWithin(ceiling) {
+        let route = live.Route!!
+        for {
+            let tools = route.Tools.Configuration
+            if ceiling != nil && !tools.Policy.IsWithin(ceiling) {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
             }
-            let descriptor = route.Metadata.Descriptor
-            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, settings) }
-            return if descriptor.ValueKind == JsonValueKind.Undefined { SessionCreatePlan.Describe(route) } else { descriptor }
+            let model = live.ModelSelection
+            let refreshed = tools.RefreshMcpSurface(route, model.Identity)
+            lock SessionGate {
+                RequireSessionConstructionLocked(owner, token)
+                let session = FindSessionLocked(id)
+                if session == nil { return nil }
+                if !object.ReferenceEquals(live, session) {
+                    throw InvalidOperationException("The session changed during create validation.")
+                }
+                if !object.ReferenceEquals(tools, route.Tools.Configuration) || !object.ReferenceEquals(model, live.ModelSelection) {
+                    continue
+                }
+                let descriptor = route.Metadata.Descriptor
+                let result = if descriptor.ValueKind == JsonValueKind.Undefined {
+                    SessionCreatePlan.Describe(route)
+                } else { descriptor }
+                let response = if object.ReferenceEquals(tools, refreshed) { result }
+                               else { SessionCreatePlan.RefreshToolDescriptor(result, refreshed) }
+                if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, settings) }
+                return response
+            }
         }
     }
 

@@ -130,7 +130,7 @@ internal sealed class SessionToolPolicy {
     internal init(available ImmutableArray[string], excluded ImmutableArray[string]) {
         Available = ImmutableArray.CreateRange(available.Distinct(StringComparer.Ordinal))
         Excluded = excluded
-        AllowLists = ImmutableArray.Create[ImmutableArray[string]](available)
+        AllowLists = ImmutableArray.Create[ImmutableArray[string]](Available)
     }
 
     private init(available ImmutableArray[string], excluded ImmutableArray[string], lists ImmutableArray[ImmutableArray[string]]) {
@@ -146,10 +146,15 @@ internal sealed class SessionToolPolicy {
         if available.IsDefault {
             return WarmToolPolicy(SessionToolPolicy(Available, exclusions, AllowLists), ImmutableArray[string].Empty)
         }
-        let lists = AllowLists.Insert(0, available)
-        let clauses = lists.Select(list -> list.Select(ToolSelector.Parse).ToArray()).ToArray()
+        let added = Parse(available)
+        let current = AllowLists.Select(Parse).ToArray()
+        let unchanged = current.Any(clause -> IsCovered(added, clause) && IsCovered(clause, added))
+        let lists = if unchanged { AllowLists } else {
+            AllowLists.Add(ImmutableArray.CreateRange(available.Distinct(StringComparer.Ordinal)))
+        }
+        let clauses = if unchanged { current } else { lists.Select(Parse).ToArray() }
         let denied = exclusions.Select(ToolSelector.Parse).ToArray()
-        let kept = ImmutableArray.CreateRange(lists.SelectMany(list -> list).Distinct(StringComparer.Ordinal).Where(entry -> {
+        let kept = ImmutableArray.CreateRange(available.Concat(Available).Distinct(StringComparer.Ordinal).Where(entry -> {
             let candidate = ToolSelector.Parse(entry)
             return !candidate.CoveredByUnion(denied) && clauses.All(clause -> candidate.CoveredByUnion(clause))
         }))
@@ -157,8 +162,14 @@ internal sealed class SessionToolPolicy {
             let candidate = ToolSelector.Parse(entry)
             return !ToolSelector.Sources.Any(source -> MayOverlap(candidate, source, clauses, denied))
         }))
-        return WarmToolPolicy(SessionToolPolicy(kept, exclusions, lists), dropped)
+        let possible = ToolSelector.Sources.Any(source -> MayOverlap(ToolSelector(source, "*"), source, clauses, denied))
+        return WarmToolPolicy(SessionToolPolicy(kept, exclusions, if possible { lists } else { Empty.AllowLists }), dropped)
     }
+
+    private func Parse(entries ImmutableArray[string]) []ToolSelector -> entries.Select(ToolSelector.Parse).ToArray()
+
+    private func IsCovered(entries []ToolSelector, limits []ToolSelector) bool ->
+        entries.All(entry -> entry.CoveredByUnion(limits))
 
     private func MayOverlap(candidate ToolSelector, source SessionToolSource, clauses [][]ToolSelector, denied []ToolSelector) bool {
         if !candidate.CanMatchSource(source) || candidate.CoveredAtSource(denied, source) { return false }
@@ -179,12 +190,12 @@ internal sealed class SessionToolPolicy {
         WarmResume(available, excluded).Policy
 
     internal func IsWithin(ceiling SessionToolPolicy) bool {
-        if !HashSet[string](Excluded, StringComparer.Ordinal).IsSupersetOf(ceiling.Excluded) { return false }
-        // Prove each ceiling clause from one of our clauses. If containment is unclear, refuse adoption.
-        return ceiling.AllowLists.All(list -> {
-            let limits = list.Select(ToolSelector.Parse).ToArray()
-            return AllowLists.Any(clause -> clause.All(entry -> ToolSelector.Parse(entry).CoveredByUnion(limits)))
-        })
+        let clauses = AllowLists.Select(Parse).ToArray()
+        let denied = Parse(Excluded)
+        // A candidate outside a ceiling clause is a counterexample unless the full intersection rules it out.
+        return ceiling.AllowLists.All(list -> ToolSelector.Sources.All(source ->
+            !MayOverlap(ToolSelector(source, "*"), source, clauses, denied.Concat(Parse(list)).ToArray()))) &&
+            Parse(ceiling.Excluded).All(entry -> ToolSelector.Sources.All(source -> !MayOverlap(entry, source, clauses, denied)))
     }
 
     internal func Allows(tool SessionTool) bool ->

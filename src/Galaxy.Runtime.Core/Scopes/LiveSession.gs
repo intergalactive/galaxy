@@ -76,7 +76,20 @@ internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved 
 
 internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs SessionToolInputs? = nil,
                                              Surface SessionToolSurface? = nil, Builtins SessionBuiltinTools? = nil,
-                                             ExternalByConnection ImmutableSortedDictionary[uint32, JsonElement]? = nil)
+                                             ExternalByConnection ImmutableSortedDictionary[uint32, JsonElement]? = nil) {
+    internal func RefreshMcpSurface(route LiveSession, model ModelIdentity?) SessionToolConfiguration {
+        let original = Inputs
+        if original == nil { return this }
+        let inputs = original.RefreshMcp()
+        if inputs.Fingerprint == original.Fingerprint { return this }
+        let bound = if model != nil && model.Provider == nil {
+            route.Model.Providers.ResolveModel(model.SelectionId)?.Identity
+        } else { model }
+        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound), Policy,
+            route.AgentTree.Depth == 0, diagnostics: false)
+        return this with { Inputs = inputs, Surface = surface, Builtins = builtins }
+    }
+}
 
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()

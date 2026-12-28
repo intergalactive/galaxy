@@ -397,8 +397,14 @@ public class SessionKernelTests {
         Assert.Equal("[]", firstResume.GetProperty("availableTools").GetRawText())
         Assert.False(firstResume.TryGetProperty("droppedAvailableTools", out _))
         Assert.Empty(offered(parent))
+        let prompt = cache.Prepare(parent.Route!!.PromptInputs.Capture(work))
+        let _ = await resume(",\"availableTools\":[\"team/tools/read\",\"display/*\"]")
+        Assert.Same(prompt, cache.Prepare(parent.Route!!.PromptInputs.Capture(work)))
 
         tools.Discover()
+        let adopt = "{\"sessionId\":\"mcp-conjunction\",\"availableTools\":[]}"
+        let discovered = (await CreateAsync(first, adopt)).GetProperty("sessionConfiguration")
+        Assert.Equal("[\"alias_match\",\"correct_split\"]", discovered.GetProperty("activeTools").GetRawText())
         Assert.Equal([]string{"alias_match", "correct_split"}, offered(parent))
         let repeated = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[]", repeated.GetProperty("availableTools").GetRawText())
@@ -411,12 +417,37 @@ public class SessionKernelTests {
         Assert.Equal("[\"correct_split\"]", child.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
         Assert.Equal([]string{"correct_split"}, offered(engine.FindSession("mcp-child")!!))
 
+        tools.RemoveAll()
+        let removed = (await CreateAsync(first, adopt)).GetProperty("sessionConfiguration")
+        Assert.Equal("[]", removed.GetProperty("activeTools").GetRawText())
+        Assert.Empty(offered(parent))
+        tools.Discover()
         let _ = await resume(",\"excludedTools\":[\"server/*\"]")
         Assert.Equal([]string{"correct_split"}, offered(parent))
         let _ = await resume(",\"availableTools\":[]")
         let wider = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[\"mcp:*\"]", wider.GetProperty("droppedAvailableTools").GetRawText())
         Assert.Empty(offered(parent))
+    }
+
+    @Fact
+    public async func ChildAdoptionProvesContainmentAcrossAllClauses() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let peer = engine.OpenConnection(authenticated: true)
+        let token = CancellationToken.None
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"policy-parent\",\"availableTools\":[\"builtin:view\",\"builtin:grep\",\"builtin:glob\"]}")
+        let parent = engine.FindSession("policy-parent")!!
+        let child = JsonElement.Parse("{\"sessionId\":\"policy-child\",\"availableTools\":[\"builtin:view\",\"builtin:grep\"]}")
+        let _ = await SessionCreate.CreateAsync(owner, child, token, creator: parent)
+        let before = engine.FindSession("policy-child")!!
+        let _ = await SessionResume.ResumeAsync(owner, JsonElement.Parse(
+            "{\"sessionId\":\"policy-child\",\"disableResume\":true,\"availableTools\":[\"builtin:view\",\"builtin:glob\"]}"), token)
+        let _ = await SessionResume.ResumeAsync(owner, JsonElement.Parse(
+            "{\"sessionId\":\"policy-parent\",\"disableResume\":true,\"availableTools\":[\"builtin:view\"]}"), token)
+        let result = await SessionCreate.CreateAsync(peer, child, token, creator: parent)
+        Assert.Equal("[\"view\"]", result.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
+        Assert.Same(before, engine.FindSession("policy-child"))
     }
 
     private class DiscoverableMcpTools : IToolHandlers {
@@ -439,6 +470,8 @@ public class SessionKernelTests {
                 Candidate("wrong_split", "team/tools", "team/tools", "read")
             }) + "]")
         }
+
+        internal func RemoveAll() { candidates = JsonElement.Parse("[]") }
 
         private func Candidate(name string, server string, display string, tool string) string ->
             "{\"name\":\"$name\",\"server\":\"$server\",\"serverDisplayName\":\"$display\"," +
@@ -962,8 +995,8 @@ public class SessionKernelTests {
     }
 
     @Fact
-    public async func CreateAdoptsLiveDescriptorWithoutRebuildingToolSurface() Task {
-        let tools = BuildOnceToolHandlers()
+    public async func CreateAdoptsLiveDescriptorWhenDiscoveryIsUnchanged() Task {
+        let tools = CountedToolHandlers()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(
             RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
         await using let engine = process.OpenEngine(LaunchConfiguration())
@@ -974,10 +1007,10 @@ public class SessionKernelTests {
         let adopted = await CreateAsync(second, options)
         Assert.Equal(created.GetRawText(), adopted.GetRawText())
         Assert.Equal(2, tools.Validations)
-        Assert.Equal(1, tools.Builds)
+        Assert.Equal(2, tools.Builds)
     }
 
-    private class BuildOnceToolHandlers : IToolHandlers {
+    private class CountedToolHandlers : IToolHandlers {
         public prop FeatureId string -> "fixture-tools"
         internal prop Validations int32 { get; private set; }
         internal prop Builds int32 { get; private set; }
@@ -989,7 +1022,6 @@ public class SessionKernelTests {
         public func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
                                             external JsonElement) JsonElement {
             Builds++
-            if Builds > 1 { throw InvalidOperationException("An adopted session must not rebuild its tools.") }
             return JsonElement.Parse("[]")
         }
     }

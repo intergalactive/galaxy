@@ -8,7 +8,8 @@ import System.Globalization
 import System.Text.Json
 
 internal shared class ToolInvocationInput {
-    internal func Prepare(call ToolCall, name string, route ToolDispatchRoute, entry ToolMetadataEntry?)
+    internal func Prepare(call ToolCall, name string, route ToolDispatchRoute, entry ToolMetadataEntry?,
+                          repaired JsonElement? = nil, fixture bool = false)
         (ToolDispatchRequest?, ToolResult?) {
         if call.Input is CustomInput custom {
             if route != ToolDispatchRoute.External && name != "apply_patch" {
@@ -21,7 +22,7 @@ internal shared class ToolInvocationInput {
         let barePatch = route == ToolDispatchRoute.External && name == "apply_patch" && entry != nil &&
             Text(Field(entry.Value, "input_schema"), "type") == "string"
         var parsed JsonElement = default(JsonElement)
-        try { parsed = ToolArgumentJson.Parse(raw, barePatch) }
+        try { parsed = repaired ?? ToolArgumentJson.Parse(raw, barePatch) }
         catch (JsonException) { return Invalid("Invalid JSON") }
         if barePatch && parsed.ValueKind == JsonValueKind.String {
             return (ToolDispatchRequest(call, route, nil, parsed.GetString()), nil)
@@ -29,7 +30,7 @@ internal shared class ToolInvocationInput {
         if parsed.ValueKind != JsonValueKind.Object {
             return Invalid(InterfaceStrings.Format("SX-028", []StringSlot{StringSlot("kind", Kind(parsed))}))
         }
-        if route == ToolDispatchRoute.External {
+        if route == ToolDispatchRoute.External || fixture {
             if barePatch {
                 let key = PatchField(parsed)
                 if let error = Check(parsed, key, "string", true) { return Invalid(error) }

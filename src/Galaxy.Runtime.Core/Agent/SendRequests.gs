@@ -58,12 +58,16 @@ internal shared class SendRequests {
 
     internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool, experimental bool = false) ValidatedSend {
         if !experimental { RejectExperimentalAttachments(args, "session.send", batch: false) }
+        CheckAdmissionMode(args)
+        return ReadSingleCore(WithoutClientMessageIds(args), owningHost, sessionId)
+    }
+
+    private func CheckAdmissionMode(args JsonElement) {
         let mode = Field(args, "mode")
         if mode.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&
            (mode.ValueKind != JsonValueKind.String || Array.IndexOf(admissionModes, mode.GetString()!!) < 0) {
             throw StructuredRequestException(RequestErrorFinalization.InvalidEnumValue("send mode", mode, admissionModes))
         }
-        return ReadSingleCore(WithoutClientMessageIds(args), owningHost, sessionId)
     }
 
     private func ReadSingleCore(args JsonElement, owningHost bool, boundSessionId string?) ValidatedSend {
@@ -129,12 +133,13 @@ internal shared class SendRequests {
         return JsonElement.Parse(buffer.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
-    internal func ReadBatch(args JsonElement, experimental bool = false) ValidatedSendBatch {
+    internal func ReadBatch(args JsonElement, experimental bool = false, boundSessionId string? = nil) ValidatedSendBatch {
         if !experimental { RejectExperimentalAttachments(args, "session.sendMessages", batch: true) }
+        if boundSessionId != nil { CheckAdmissionMode(args) }
         CheckFields(args, turnFields, extra: "messages")
         let messages = Field(args, "messages")
         if messages.ValueKind != JsonValueKind.Array { throw Invalid("sendMessages requires an array 'messages'.") }
-        let options = ReadTurn(args)
+        let options = ReadTurn(args, boundSessionId)
         let items = ImmutableArray.CreateBuilder[SendMessageOptions](messages.GetArrayLength())
         for item in messages.EnumerateArray() {
             let message = ReadMessage(item, out _)

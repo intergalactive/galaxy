@@ -9,11 +9,11 @@ import System.Threading.Tasks
 
 internal data class SendAdmissionOptions(MessageId string? = nil, Visible bool = true, OwningHost bool = false,
                                           DeferInitialProcessing bool = false, BackgroundCompletion bool = false,
-                                          Experimental bool = false)
+                                          Experimental bool = false, CompletionWaiter SendDrainWait? = nil)
 internal data class SendSubmission(StartedTimestamp int64)
 internal data class SendDrainReceipt(Reservation Task[Exception?]?, Failure Exception? = nil)
 
-internal sealed class SendDrainWait {
+internal sealed class SendDrainWait(onRemoved Action? = nil) {
     private let completion TaskCompletionSource[SendDrainReceipt] =
         TaskCompletionSource[SendDrainReceipt](TaskCreationOptions.RunContinuationsAsynchronously)
     internal func WaitUntilConsumedAsync(token CancellationToken) Task[SendDrainReceipt] ->
@@ -23,7 +23,10 @@ internal sealed class SendDrainWait {
         let _ = completion.TrySetResult(SendDrainReceipt(reservation, failure))
     }
 
-    internal func Clear() -> Finish(nil, SessionSendAdmission.QueueCleared())
+    internal func Clear() {
+        onRemoved?.Invoke()
+        Finish(nil, SessionSendAdmission.QueueCleared())
+    }
 }
 
 internal enum SendRoute { Deferred, Background, Steering, Queued, Start }
@@ -35,12 +38,13 @@ internal sealed class SendDecision(route SendRoute, order int64, retryAfter Task
 }
 
 internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, drainer SessionQueueDrainer,
-    isCurrent Func[bool], mode Func[SessionMode], clock TimeProvider) {
+    isCurrent Func[bool], mode Func[SessionMode], clock TimeProvider, supportsSteering bool = true) {
     internal async func SendAsync(args JsonElement, token CancellationToken = default(CancellationToken),
                                  options SendAdmissionOptions? = nil) Task[string] {
         let context = options ?? SendAdmissionOptions()
         let position = queue.ReserveFifoPosition(key.Generation)
         var waiter SendDrainWait? = nil
+        var wait = false
         var messageId = ""
         var decision SendDecision
         try {
@@ -49,7 +53,8 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
             let submission = if context.Visible && (request.Message.Source == nil || request.Message.Source == "user") {
                 SendSubmission(clock.GetTimestamp())
             } else { nil }
-            waiter = if request.Options.Wait { SendDrainWait() } else { nil }
+            wait = request.Options.Wait && context.CompletionWaiter == nil
+            waiter = context.CompletionWaiter ?? (if wait { SendDrainWait() } else { nil })
             let prepared = await queue.PrepareSendAsync(request, token).ConfigureAwait(false)
             while true {
                 decision = await queue.AdmitSendAsync(position, generation -> generation == key.Generation && isCurrent(),
@@ -66,11 +71,11 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
             queue.FinishPreparation(position)
         }
         if decision.Route == SendRoute.Background { drainer.WakeAfterBackground(decision.Order) }
-        else if decision.Route == SendRoute.Start && waiter != nil { drainer.StartSendInline(decision.Order) }
+        else if decision.Route == SendRoute.Start && wait { drainer.StartSendInline(decision.Order) }
         else if decision.Route is SendRoute.Start or SendRoute.Queued {
             queue.WakeDrainer.Value.Invoke(QueueWake.Admission, decision.Order)
         }
-        if waiter != nil { await drainer.WaitForSendAsync(waiter, token).ConfigureAwait(false) }
+        if wait { await drainer.WaitForSendAsync(waiter!!, token).ConfigureAwait(false) }
         return messageId
     }
 
@@ -82,7 +87,7 @@ internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, 
         if context.DeferInitialProcessing || status.Compacting { return SendPlan(SendRoute.Deferred, request) }
         let busy = status.Reserved || drainer.IsProcessing || status.QueuedOrPaused
         let route = if busy { SendRoute.Queued } else { SendRoute.Start }
-        if request.Options.Mode == SendMode.Immediate {
+        if supportsSteering && request.Options.Mode == SendMode.Immediate {
             if let consumer = drainer.SteeringConsumer { return SendPlan(SendRoute.Queued, request, SteeringConsumer: consumer) }
         }
         return SendPlan(route, request)

@@ -6,16 +6,21 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal class MessageCompletionException(message string) : Exception(message) {}
+internal class MessageCompletionException(message string, eventId string) : Exception(message) {
+    internal let EventId string = eventId
+}
+
+internal data class MessageCompletion(Terminal RecordedSessionEvent?, Response RecordedSessionEvent?)
 
 internal class MessageCompletionTracker : IDisposable {
     private const CompletedCapacity int32 = 128
 
     private class Request {
-        internal let Completion TaskCompletionSource[RecordedSessionEvent] =
-            TaskCompletionSource[RecordedSessionEvent](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Completion TaskCompletionSource[MessageCompletion] =
+            TaskCompletionSource[MessageCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Started bool
         internal var Finished bool
+        internal var Response RecordedSessionEvent?
     }
 
     private let gate object = Object()
@@ -34,11 +39,31 @@ internal class MessageCompletionTracker : IDisposable {
     internal func WaitAsync(messageId string, token CancellationToken) Task[RecordedSessionEvent] {
         ArgumentException.ThrowIfNullOrEmpty(messageId)
         token.ThrowIfCancellationRequested()
-        let result = Find(messageId)
-        return result.WaitAsync(token)
+        return TerminalAsync(Find(messageId).WaitAsync(token))
     }
 
-    private func Find(messageId string) Task[RecordedSessionEvent] {
+    private async func TerminalAsync(result Task[MessageCompletion]) Task[RecordedSessionEvent] {
+        let completed = await result.ConfigureAwait(false)
+        return completed.Terminal!!
+    }
+
+    internal func Watch(messageId string) Task[MessageCompletion] {
+        lock gate {
+            if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
+            return GetOrAccept(messageId).Completion.Task
+        }
+    }
+
+    internal func Remove(messageId string) {
+        lock gate {
+            if requests.TryGetValue(messageId, out let entry) && !entry.Finished {
+                let _ = requests.Remove(messageId)
+                entry.Completion.SetResult(MessageCompletion(nil, nil))
+            }
+        }
+    }
+
+    private func Find(messageId string) Task[MessageCompletion] {
         lock gate {
             if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
             if !requests.TryGetValue(messageId, out let request) { throw KeyNotFoundException("No retained message completion.") }
@@ -66,7 +91,10 @@ internal class MessageCompletionTracker : IDisposable {
                     (record.Type == "session.warning" && EventEmissionFields.Text(data, "warningType") == "policy_blocked") {
                     origin
                 } else { nil }
-            if startId != nil && requests.TryGetValue(startId, out let started) { started.Started = true }
+            if startId != nil && requests.TryGetValue(startId, out let started) && !started.Finished {
+                started.Started = true
+                if record.Type == "assistant.message" { started.Response = record }
+            }
             let idle = record.Type == "session.idle" && EventEmissionFields.Text(data, "mode") != "autopilot"
             if !idle && record.Type != "session.error" && request == nil { return }
             for entry in requests {
@@ -75,11 +103,11 @@ internal class MessageCompletionTracker : IDisposable {
                 if entry.Value.Finished { continue }
                 if record.Type == "session.error" && (origin == nil || origin == id) {
                     outcome.SetException(MessageCompletionException(
-                        EventEmissionFields.Text(record.Snapshot().Data, "message") ?? "Session request failed."))
+                        EventEmissionFields.Text(record.Snapshot().Data, "message") ?? "Session request failed.", record.Id))
                     // Acceptance does not imply a waiter will attach.
                     let _ = outcome.Task.Exception
                 } else if (idle && entry.Value.Started && (origin == nil || origin == id)) || request == id {
-                    outcome.SetResult(record)
+                    outcome.SetResult(MessageCompletion(record, entry.Value.Response))
                 } else { continue }
                 entry.Value.Finished = true
                 completed.Enqueue(id)

@@ -707,7 +707,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                               work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
         var index = 0
         for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
-            let pending = writer.EmitCompletionAsync(assistant with { AgentId = work.AgentId }, token)
+            let pending = writer.EmitCompletionAsync(AttributeAssistant(assistant, work), token)
             await pending.ConfigureAwait(false)
             if let reasoning = EventEmissionFields.Text(assistant.Data, "reasoningText") {
                 if reasoning != "" {
@@ -718,6 +718,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             index++
         }
         await PersistToolFailuresAsync(response, 0, context, work, writer, token).ConfigureAwait(false)
+    }
+
+    private func AttributeAssistant(assistant EventEmission, work TurnRunWork) EventEmission {
+        let emission = assistant with { AgentId = work.AgentId }
+        guard let origin = work.OriginatingMessageId else { return emission }
+        if work.AgentId != nil { return emission }
+        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        for property in emission.Data.EnumerateObject() { fields[property.Name] = property.Value }
+        fields["originatingMessageId"] = EventEmissionFields.StringValue(origin)
+        return emission with { Data = EventEmissionFields.Payload(fields) }
     }
 
     private async func PersistToolFailuresAsync(response ModelCompletionResult, first int32, context TurnAttemptContext,

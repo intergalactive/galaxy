@@ -72,6 +72,11 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
+    internal func OpenEngineForReplayTest(launch LaunchConfiguration, replay IModelReplayFactory,
+        buildClient Func[FetchClientKey, System.Net.Http.HttpMessageInvoker]) EngineScope ->
+        OpenEngine(launch, replayOverride: replay, httpClientOverride: buildClient)
+
+    @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
                              contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
                              requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
@@ -80,7 +85,9 @@ public class ProcessScope {
                              connectionToken ConnectionToken? = nil, captureProviderProxy Func[FetchProxyEnvironment]? = nil,
                              startupProxy FetchProxyEnvironment? = nil, knobs EnvironmentKnobRegistry? = nil,
                              openPersistentSecrets Func[SecretStoreKind, ISecretStore]? = nil,
-                             executionLaunchers ExecutionLaunchers? = nil) EngineScope {
+                             executionLaunchers ExecutionLaunchers? = nil,
+                             replayOverride IModelReplayFactory? = nil,
+                             httpClientOverride Func[FetchClientKey, System.Net.Http.HttpMessageInvoker]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let secrets = RuntimeSecrets.Open(launch, Redaction, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
@@ -101,6 +108,7 @@ public class ProcessScope {
             SessionResume.Register(registry)
             SessionClose.Register(registry)
             SessionQueries.Register(registry)
+            SessionSendRpc.Register(registry)
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
             ExternalToolRpc.Register(registry)
@@ -121,7 +129,8 @@ public class ProcessScope {
         let replay = FeatureHooks.ModelReplay.Lookup()
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
             startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock),
-            replayFactory: if replay.IsCompiledOut { nil } else { replay.Provider })
+            buildClient: httpClientOverride,
+            replayFactory: replayOverride ?? (if replay.IsCompiledOut { nil } else { replay.Provider }))
         var engine EngineScope
         try {
             lock gate {

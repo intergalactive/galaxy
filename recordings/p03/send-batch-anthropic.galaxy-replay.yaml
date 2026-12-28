@@ -1,0 +1,19 @@
+format: 1
+runtimeVersion: fixture
+conversations:
+  - messages:
+      - {role: system, content: Stable system block}
+      - {role: system, content: Session system block}
+      - {role: user, content: first}
+      - {role: user, content: second}
+      - {role: user, content: third}
+    error: {status: 400, code: invalid_request_error, message: Fixture rejects the first run.}
+  - messages:
+      - {role: system, content: Stable system block}
+      - {role: system, content: Session system block}
+      - {role: user, content: first}
+      - {role: user, content: second}
+      - {role: user, content: third}
+      - {role: assistant, content: Batch continuation complete.}
+      - {role: user, content: later}
+      - {role: assistant, content: Follow-up complete.}

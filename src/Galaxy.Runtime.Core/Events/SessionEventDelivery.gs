@@ -135,7 +135,10 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     // Unrelated recipients with no writer must not delay a create reply.
-    internal func DrainForCreateAsync() Task {
+    internal func DrainForCreateAsync() Task -> DrainDispatchedAsync()
+
+    // Waiting for local callbacks must not wait for unrelated transport recipients.
+    internal func DrainDispatchedAsync() Task {
         let barrier = NewSignal()
         lock session.Engine.SessionGate {
             if stopped || worker == nil || !queue.Writer.TryWrite(Entry(nil, 0, barrier, EvaluationOnly: true)) {

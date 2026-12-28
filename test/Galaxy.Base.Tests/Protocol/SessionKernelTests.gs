@@ -1196,10 +1196,13 @@ public class SessionKernelTests {
             requests++
             Assert.Equal("client override", offered.GetProperty("description").GetString())
             let call = ToolCall("removed", FunctionInput(if registeredAfterRequest { "lookup" } else { "view" }, "{}"))
-            let response = ModelCompletionResult(CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{}, nil,
-                ProviderReportedUsage()), []EventEmission{}, []ToolCall{call}, []CanonicalMessage{})
-            return Task.FromResult(ModelAttemptResult(AttemptOutcome.ToolCallsReady(nil, ImmutableArray.Create(call.Id), 0),
-                context.Continuation, Response: response))
+            let calls = []ToolCall{call}
+            let choice = CompletionChoice(0, CanonicalMessage(MessageRole.Assistant, NullContent(), ToolCalls: calls), "tool_calls")
+            let completion = CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{choice}, nil, ProviderReportedUsage())
+            let buffered = AnthropicStreamResult(default(JsonElement), completion,
+                []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, call)}, calls, []CanonicalMessage{},
+                []AnthropicToolMetadata{AnthropicToolMetadata(call.Input.Name, nil, false)})
+            return Task.FromResult(ProviderModelClient.CompleteResponse(buffered, context, context.CallId!!))
         }
     }
 

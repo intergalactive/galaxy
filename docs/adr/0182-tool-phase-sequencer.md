@@ -1,7 +1,7 @@
-# ADR 0182: Tool-phase sequencer
+# ADR-0182: Tool-phase sequencer
 
-- Status: Accepted
-- Date: 2026-12-28
+- **Status:** Accepted
+- **Date:** 2026-12-28
 - Slice: P03.85
 
 ## Decision

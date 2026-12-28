@@ -16,7 +16,7 @@ internal shared class ToolBatchPreparation {
         if planned.InvalidInput != nil {
             return PreparedToolCall(original, original, nil, nil, nil, planned.InvalidInput)
         }
-        let name = original.Input.Name!!
+        let name = original.Input.Name ?? throw InvalidOperationException("Expected a prepared tool name.")
         let alias = dispatch.SearchAlias(name)
         let effective = alias ?? name
         let aliasNote = if alias == nil { nil } else {
@@ -27,7 +27,8 @@ internal shared class ToolBatchPreparation {
                 (default(JsonElement?), default(string?))
             }
             let call = if alias != nil || note != nil {
-                original with { Input = FunctionInput(effective, if note != nil { args!!.GetRawText() } else { input.Arguments }) }
+                let raw = if note != nil { args?.GetRawText() ?? input.Arguments } else { input.Arguments }
+                original with { Input = FunctionInput(effective, raw) }
             } else { original }
             return PreparedToolCall(original, call, args, aliasNote, note, nil)
         }
@@ -56,7 +57,7 @@ internal shared class ToolBatchPreparation {
                 member.WriteTo(writer)
                 continue
             }
-            let text = member.Value.GetString()!!
+            let text = member.Value.GetString() ?? ""
             let array = type == "array"
             let (converted, trimmed) = ReadContainer(text, if array { JsonValueKind.Array } else { JsonValueKind.Object })
             var how = if array { if trimmed { 5 } else { 2 } } else { if trimmed { 6 } else { 4 } }

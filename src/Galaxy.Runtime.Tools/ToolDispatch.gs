@@ -51,10 +51,12 @@ internal class ToolDispatch {
     internal func SearchAlias(name string) string? {
         if !known || seen.Contains(name) || name is not ("rg" or "grep") { return nil }
         let alternative = if name == "rg" { "grep" } else { "rg" }
-        return if seen.Contains(alternative) &&
-            Route(alternative, Metadata(alternative)) is ToolDispatchRoute.Search {
-            alternative
-        } else { nil }
+        if seen.Contains(alternative) {
+            if let route = Route(alternative, Metadata(alternative)) {
+                if route == ToolDispatchRoute.Search { return alternative }
+            }
+        }
+        return nil
     }
 
     internal func Prepare(call ToolCall, fixture IToolFixtureRoute? = nil, repaired JsonElement? = nil)

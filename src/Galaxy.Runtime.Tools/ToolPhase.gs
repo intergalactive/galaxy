@@ -70,10 +70,21 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
                                   token CancellationToken, callbacks IToolPhaseCallbacks? = nil) Task[ToolPhaseOutcome] {
         let dispatch = ToolDispatch(batch.Inventory)
         let state = PhaseState(batch, dispatch, callbacks)
+        await ConsumePrecomputedAsync(batch, state, token).ConfigureAwait(false)
+        let prepared = PrepareBatch(batch, dispatch, callbacks, token)
+        await ExecuteBatchAsync(batch.Precomputed.Count, prepared, dispatch, invoker, backend, state, token).ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
+        return await state.FinalizeAsync(token).ConfigureAwait(false)
+    }
+
+    private async func ConsumePrecomputedAsync(batch ToolPhaseBatch, state PhaseState, token CancellationToken) Task {
         for index in 0 ... batch.Precomputed.Count {
             await state.ConsumeAsync(index, batch.Precomputed[index], token).ConfigureAwait(false)
         }
+    }
 
+    private func PrepareBatch(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?,
+                              token CancellationToken) IReadOnlyList[PreparedToolCall] {
         token.ThrowIfCancellationRequested()
         if !OnlyProgramChildren(batch) { callbacks?.ResetResponseThrottle() }
         let prepared = List[PreparedToolCall](batch.Executable.Count)
@@ -82,31 +93,49 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
             prepared.Add(ToolBatchPreparation.Prepare(planned, dispatch, batch.IsClaude && batch.ToolCallRepairEnabled))
         }
         token.ThrowIfCancellationRequested()
+        return prepared
+    }
 
+    private async func ExecuteBatchAsync(offset int, prepared IReadOnlyList[PreparedToolCall], dispatch ToolDispatch,
+                                         invoker SessionToolInvoker, backend IToolDispatchBackend, state PhaseState,
+                                         token CancellationToken) Task {
         using let work = CancellationTokenSource.CreateLinkedTokenSource(token)
         let completed = Channel.CreateUnbounded[Completion]()
-        let workers = List[Task](prepared.Count)
-        try {
-            for index in 0 ... prepared.Count {
-                work.Token.ThrowIfCancellationRequested()
-                workers.Add(RunAsync(index + batch.Precomputed.Count, prepared[index], dispatch, invoker,
-                    backend, completed.Writer, work.Token))
-            }
-            for _ in 0 ... workers.Count {
-                let completion = await completed.Reader.ReadAsync(token).ConfigureAwait(false)
-                token.ThrowIfCancellationRequested()
-                completion.Failure?.Throw()
-                await state.ConsumeAsync(completion.Index, completion.Execution!!, token).ConfigureAwait(false)
-            }
-        } finally {
-            try {
-                if state.Results.Count != batch.Precomputed.Count + prepared.Count { work.Cancel() }
-            } finally {
-                await Task.WhenAll(workers).ConfigureAwait(false)
+        let workers = StartInOrder(offset, prepared, dispatch, invoker, backend, completed.Writer, work.Token)
+        let failure = await ConsumeCompletionsAsync(prepared.Count, completed.Reader, state, token).ConfigureAwait(false)
+        if failure != nil {
+            try { work.Cancel() } catch (AggregateException) {
+                // Cancellation ran all callbacks; keep the original failure and still join every worker.
             }
         }
-        token.ThrowIfCancellationRequested()
-        return await state.FinalizeAsync(token).ConfigureAwait(false)
+        await Task.WhenAll(workers).ConfigureAwait(false)
+        failure?.Throw()
+    }
+
+    private func StartInOrder(offset int, prepared IReadOnlyList[PreparedToolCall], dispatch ToolDispatch,
+                              invoker SessionToolInvoker, backend IToolDispatchBackend,
+                              completed ChannelWriter[Completion], token CancellationToken) []Task {
+        let workers = [prepared.Count]Task
+        for index in 0 ... prepared.Count {
+            workers[index] = RunAsync(offset + index, prepared[index], dispatch, invoker, backend, completed, token)
+        }
+        return workers
+    }
+
+    private async func ConsumeCompletionsAsync(count int, completed ChannelReader[Completion], state PhaseState,
+                                               token CancellationToken) Task[System.Runtime.ExceptionServices.ExceptionDispatchInfo?] {
+        try {
+            for _ in 0 ... count {
+                let completion = await completed.ReadAsync(token).ConfigureAwait(false)
+                token.ThrowIfCancellationRequested()
+                completion.Failure?.Throw()
+                let result = completion.Execution ?? throw InvalidOperationException("Expected a tool execution result.")
+                await state.ConsumeAsync(completion.Index, result, token).ConfigureAwait(false)
+            }
+            return nil
+        } catch (failure Exception) {
+            return System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure)
+        }
     }
 
     private data class Completion(Index int, Execution ToolExecutionEnvelope?,
@@ -127,40 +156,71 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
 
     private async func ExecuteAsync(call PreparedToolCall, dispatch ToolDispatch, invoker SessionToolInvoker,
                                    backend IToolDispatchBackend, token CancellationToken) Task[ToolExecutionEnvelope] {
+        token.ThrowIfCancellationRequested()
         if let invalid = call.InvalidInput { return ToolExecutionEnvelope(0, call.Original, invalid) }
         let (prepared, failure) = dispatch.Prepare(call.Dispatch, backend as IToolFixtureRoute, call.Arguments)
         if let invalid = failure { return ToolExecutionEnvelope(0, call.Original, invalid) }
-        let request = prepared!!
+        let request = prepared ?? throw InvalidOperationException("Dispatch preparation did not produce a request.")
         let original = call.Original
-        let name = request.Call.Input.Name!!
+        let name = request.Call.Input.Name ?? throw InvalidOperationException("Expected a dispatch tool name.")
         let shellId = ShellId(request)
-        let startsShell = shellId != nil && name is ("bash" or "powershell")
-        using let command = if startsShell { shellCommands.TryAcquire(shellId!!) } else { nil }
-        if startsShell && command == nil {
+        if shellId != nil {
+            if name is ("bash" or "powershell") {
+                return await StartShellAsync(original, request, name, shellId, invoker, backend, token).ConfigureAwait(false)
+            }
+            if name is ("write_bash" or "write_powershell") {
+                return await WithLocksAsync(shellWrites, []string{shellId}, original, request, invoker, backend, token).ConfigureAwait(false)
+            }
+        }
+        if request.Route == ToolDispatchRoute.File && name != "view" {
+            let provider = (backend as IToolMutationPaths) ??
+                throw InvalidOperationException("The file backend must provide canonical write paths.")
+            return await WithLocksAsync(paths, provider.CanonicalWritePaths(request), original, request,
+                invoker, backend, token).ConfigureAwait(false)
+        }
+        return await DispatchPreparedAsync(original, request, invoker, backend, token).ConfigureAwait(false)
+    }
+
+    private async func StartShellAsync(original ToolCall, request ToolDispatchRequest, name string, shellId string,
+                                      invoker SessionToolInvoker, backend IToolDispatchBackend,
+                                      token CancellationToken) Task[ToolExecutionEnvelope] {
+        using let command = shellCommands.TryAcquire(shellId)
+        if command == nil {
             let text = "<command with shellId: $shellId is already running, wait for output with read_$name, stop it with stop_$name tool>"
             return ToolExecutionEnvelope(0, original, ToolResult(text, ToolResultType.Failure))
         }
-        using let write = if shellId != nil && name is ("write_bash" or "write_powershell") {
-            await shellWrites.AcquireAsync([]string{shellId}, token).ConfigureAwait(false)
-        } else { nil }
-        using let path = if request.Route == ToolDispatchRoute.File && name != "view" {
-            let provider = (backend as IToolMutationPaths) ??
-                throw InvalidOperationException("The file backend must provide canonical write paths.")
-            await paths.AcquireAsync(provider.CanonicalWritePaths(request), token).ConfigureAwait(false)
-        } else { nil }
+        return await DispatchPreparedAsync(original, request, invoker, backend, token).ConfigureAwait(false)
+    }
+
+    private async func WithLocksAsync(locks ToolPhaseLocks, keys IReadOnlyList[string], original ToolCall,
+                                      request ToolDispatchRequest, invoker SessionToolInvoker, backend IToolDispatchBackend,
+                                      token CancellationToken) Task[ToolExecutionEnvelope] {
+        using let lease = await locks.AcquireAsync(keys, token).ConfigureAwait(false)
+        return await DispatchPreparedAsync(original, request, invoker, backend, token).ConfigureAwait(false)
+    }
+
+    private async func DispatchPreparedAsync(original ToolCall, request ToolDispatchRequest, invoker SessionToolInvoker,
+                                             backend IToolDispatchBackend, token CancellationToken) Task[ToolExecutionEnvelope] {
         token.ThrowIfCancellationRequested()
         if let denied = invoker.Denial(original, backend.PreparePermission(request)) { return denied }
+        let name = request.Call.Input.Name
         let genericDeadline = (request.Route == ToolDispatchRoute.Native && name != "tool_search_tool") ||
             (request.Route == ToolDispatchRoute.Shell && name is ("list_bash" or "list_powershell"))
         if !genericDeadline {
             // External tools have no deadline; operation-specific budgets belong to their drivers.
             return await invoker.DispatchAsync(original, request, backend, token).ConfigureAwait(false)
         }
+        return await WithDeadlineAsync(original, request, invoker, backend, token).ConfigureAwait(false)
+    }
+
+    private async func WithDeadlineAsync(original ToolCall, request ToolDispatchRequest, invoker SessionToolInvoker,
+                                         backend IToolDispatchBackend, token CancellationToken) Task[ToolExecutionEnvelope] {
         using let timeout = CancellationTokenSource(TimeSpan.FromMilliseconds(GenericTimeoutMs), clock)
         using let operation = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token)
         try {
             return await invoker.DispatchAsync(original, request, backend, operation.Token).ConfigureAwait(false)
-        } catch (OperationCanceledException) when timeout.IsCancellationRequested {
+        } catch (OperationCanceledException) {
+            if !timeout.IsCancellationRequested { rethrow }
             token.ThrowIfCancellationRequested()
             return ToolExecutionEnvelope(GenericTimeoutMs, original,
                 ToolResult("Tool execution timed out after $GenericTimeoutMs ms.", ToolResultType.Timeout))

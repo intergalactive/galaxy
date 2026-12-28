@@ -29,6 +29,7 @@ public shared class StringKeys {
     public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
     public let S06_088 string = "S06-088"
+    public let S06_089 string = "S06-089"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
     public let S06_093 string = "S06-093"
@@ -241,6 +242,14 @@ public shared class InterfaceStrings {
             "Resource not found at <url> (HTTP 404).",
             "Provider error: <message>"
         }, "", []SlotBinding{SlotBinding("message", "message value"), SlotBinding("model", "model"), SlotBinding("url", "url")}),
+        StringEntry(StringKeys.S06_089, []string{
+            "The request was <size> MB, over the <limit> MB limit; <action> so it fits.",
+            "an oversized tool output was replaced",
+            "program output was omitted",
+            "an oversized image was scaled down",
+            "attachments were removed",
+            "reasoning from earlier turns was removed"
+        }, "", []SlotBinding{SlotBinding("size", "size"), SlotBinding("limit", "limit"), SlotBinding("action", "action")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
         StringEntry.Literal(StringKeys.S06_091, "Stream event exceeded the 4 MiB limit."),
         StringEntry.Literal(StringKeys.S06_093, "The selected model and available tools cannot satisfy the required tool choice."),

@@ -1,0 +1,18 @@
+{
+  "testCoverage": {
+    "06-1-U078": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SizeLimitFollowsProviderAndWireWithoutGuessingForCustomHosts"
+    ],
+    "06-1-U079": [
+      "xunit:Galaxy.Base.Tests.HistoryPreparationTests.RequestShapePreservesSignedReplayCurrentInputsAndDurableHistory",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OversizedTextOnlyChatIsSentUnchanged",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SizeGuardRetriesAfterOneSecondWithExactImageNotice"
+    ],
+    "06-1-U080": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.PayloadTooLargeRetriesAtThirtyThenTwentyMegabytes"
+    ],
+    "S06-089": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SizeGuardRetriesAfterOneSecondWithExactImageNotice"
+    ]
+  }
+}

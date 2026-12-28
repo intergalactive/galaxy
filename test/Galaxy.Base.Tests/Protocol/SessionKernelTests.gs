@@ -1178,6 +1178,54 @@ public class SessionKernelTests {
         Assert.Equal(message, data.GetProperty("error").GetProperty("message").GetString())
     }
 
+    @Theory
+    @InlineData("report_intent", "{\"intent\":\"Reading files\"}", "Reading files")
+    @InlineData("report_intent", "{\"intent\":\"\"}", "")
+    @InlineData("report_intent", "{\"intent\":123}", nil)
+    @InlineData("other_tool", "{\"intent\":\"Reading files\"}", nil)
+    public async func RegisteredExternalIntentIsEphemeralAndPrecedesDispatch(tool string, arguments string, expected string?) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"intent-test\",\"availableTools\":[\"custom:*\"]," +
+            "\"tools\":[{\"name\":\"$tool\",\"description\":\"client fixture\"}]}")
+        let route = engine.FindSession("intent-test")!!.Route!!
+        let model = IntentReportModel(tool, arguments)
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let completed = await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog)
+        Assert.IsType[RunResult.Completed](completed)
+        let durable = route.Events.Read(nil, 100)
+        let completion = Assert.Single(durable.Where(item -> item.Type == "tool.execution_complete"))
+        Assert.Equal("External tool '$tool' has no available handler.",
+            completion.Snapshot().Data.GetProperty("error").GetProperty("message").GetString())
+        Assert.DoesNotContain(durable, item -> item.Type == "assistant.intent")
+        let intents = route.Events.TailEphemeral().Where(item -> item.Type == "assistant.intent")
+        if expected == nil { Assert.Empty(intents) }
+        else {
+            let intent = Assert.Single(intents)
+            let envelope = intent.Snapshot()
+            Assert.True(envelope.Ephemeral)
+            Assert.Equal(expected, envelope.Data.GetProperty("intent").GetString())
+            Assert.True(intent.Ordinal < completion.Ordinal)
+        }
+    }
+
+    private sealed class IntentReportModel(tool string, arguments string) : IModelClient {
+        private var sent bool
+
+        public func AttemptAsync(context TurnAttemptContext, _ Func[StreamingChunk, ValueTask],
+                                 token CancellationToken) Task[ModelAttemptResult] {
+            token.ThrowIfCancellationRequested()
+            if sent { return Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation)) }
+            sent = true
+            let call = ToolCall("intent-call", FunctionInput(tool, arguments))
+            let response = ModelCompletionResult(CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{}, nil,
+                ProviderReportedUsage()), []EventEmission{}, []ToolCall{call}, []CanonicalMessage{})
+            return Task.FromResult(ModelAttemptResult(AttemptOutcome.ToolCallsReady(nil, ImmutableArray.Create(call.Id), 0),
+                context.Continuation, Response: response))
+        }
+    }
+
     private sealed class ExternalOverrideModel(nextOwner string?, registeredAfterRequest bool) : IModelClient {
         private var requests int32
 

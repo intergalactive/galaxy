@@ -5,6 +5,7 @@
     ],
     "08b-U031": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.AssistantIntentHasNoDurableOrModelProjection",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.RegisteredExternalIntentIsEphemeralAndPrecedesDispatch",
       "xunit:Galaxy.Base.Tests.ToolDispatchTests.ReportIntentWithoutHostIsUnknown"
     ],
     "08c-U043": [

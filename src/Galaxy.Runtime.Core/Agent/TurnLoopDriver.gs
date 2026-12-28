@@ -24,7 +24,8 @@ internal data class TurnRunWork(Config TurnLoopConfig, Model IModelClient, Conti
                                 InteractionId string? = nil, AgentMode string? = nil, Effort string? = nil,
                                 AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false,
                                 OriginatingMessageId string? = nil, Input FifoWork? = nil,
-                                Kind RunKind? = nil, ClaimAutopilot Func[bool]? = nil)
+                                Kind RunKind? = nil, ClaimAutopilot Func[bool]? = nil,
+                                ShellStartHints Func[TurnAttemptContext, JsonElement, ToolExecutionShellInfo?]? = nil)
 
 internal enum RunKind { Message, Messages, Notification, Continuation, ResumePending, Recovery }
 
@@ -785,6 +786,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 .WithProgramToolCallId(ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId"))
             let arguments = ProjectionField.Member(request, "arguments")
             if arguments.ValueKind != JsonValueKind.Undefined { start.WithArguments(arguments) }
+            if name is ("bash" or "powershell" or "write_bash" or "write_powershell") {
+                if let hints = work.ShellStartHints?.Invoke(context, request) { start.WithShellToolInfo(hints) }
+            }
             let description = ProjectionField.Member(metadata, "toolDescription")
             if description.ValueKind == JsonValueKind.Object { start.WithToolDescription(description) }
             events.Add(EventEmission(start.EventType, start.BuildRawData(), AgentId: work.AgentId))

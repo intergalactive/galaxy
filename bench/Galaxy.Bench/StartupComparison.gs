@@ -97,6 +97,9 @@ internal shared class StartupComparison {
         if enforce && previousImages != nil && images == nil {
             throw InvalidDataException("Candidate report is missing the measured image_stage benchmark.")
         }
+        if enforce && previousToolResults != nil && toolResults == nil {
+            throw InvalidDataException("Candidate report is missing the measured post_tool_use_result_ownership benchmark.")
+        }
         for field in []string{"form", "warmup"} {
             if previous.GetProperty(field).GetRawText() != candidate.GetProperty(field).GetRawText() {
                 let message = "The startup baseline and candidate differ in '$field'."
@@ -133,10 +136,7 @@ internal shared class StartupComparison {
         regressed = CheckHotPath(RequestMetrics, previousRequest, request, setup, os, rid, tail, notConfigured, output) || regressed
         regressed = CheckHotPath(SizeMetrics, previousSize, size, setup, os, rid, tail, notConfigured, output) || regressed
         regressed = CheckHotPath(ImageMetrics, previousImages, images, setup, os, rid, tail, notConfigured, output) || regressed
-        if previousToolResults != nil || toolResults != nil {
-            output.WriteLine("Tool result ownership is report only pending a reviewed pinned baseline.")
-            let _ = CheckHotPath(ToolResultMetrics, previousToolResults, toolResults, setup, os, rid, tail, "", output)
-        }
+        regressed = CheckHotPath(ToolResultMetrics, previousToolResults, toolResults, setup, os, rid, tail, notConfigured, output) || regressed
         output.WriteLine()
         if regressed {
             output.WriteLine(enforce ? "REGRESSION (enforced)." : "REGRESSION (report only).")

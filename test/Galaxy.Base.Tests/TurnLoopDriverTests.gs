@@ -115,6 +115,48 @@ public class TurnLoopDriverTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    public async func ShellStartHintsAreSuppliedPerInvocationOrOmitted(supplyHints bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{
+                ToolCall("first", FunctionInput("bash", "{\"command\":\"echo > first\"}")),
+                ToolCall("second", FunctionInput("bash", "{\"command\":\"cat second\"}")),
+                ToolCall("other", FunctionInput("view", "{\"path\":\"third\"}"))
+            }, useToolNames: true),
+            Response("stop", "done")
+        })
+        let hints Func[TurnAttemptContext, JsonElement, ToolExecutionShellInfo?] = (_, request) -> {
+            let command = request.GetProperty("arguments").GetProperty("command").GetString()
+            return switch command {
+                case "echo > first": ToolExecutionShellInfoBuilder(List[string]{"first"}, true).WithDisplayCommand(command).Build()
+                case "cat second": ToolExecutionShellInfoBuilder(List[string]{"second"}, false).Build()
+                default: throw InvalidOperationException("Unexpected shell invocation.")
+            }
+        }
+        let work = Work(model) with {
+            ShellStartHints = if supplyHints { hints } else { nil },
+            FinishAttempt = (_, attempt) -> Task.FromResult(attempt)
+        }
+        let completed = await rig.Driver.RunAsync(work, run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[RunResult.Completed](completed)
+        let starts = rig.Events.Read(nil, 100).Where(row -> row.Type == "tool.execution_start").ToArray()
+        Assert.Equal(3, starts.Length)
+        for i in 0 ... starts.Length {
+            let data = starts[i].Snapshot().Data
+            Assert.Equal(supplyHints && i < 2, data.TryGetProperty("shellToolInfo", out let info))
+            if supplyHints && i < 2 {
+                let path = if i == 0 { "first" } else { "second" }
+                Assert.Equal(path, data.GetProperty("toolCallId").GetString())
+                Assert.Equal(path, info.GetProperty("possiblePaths")[0].GetString())
+                Assert.Equal(i == 0, info.GetProperty("hasWriteFileRedirection").GetBoolean())
+            }
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
     public async func AssistantAndStartsCommitAllOrNoneWhenAbortedAtTheBoundary(afterCommit bool) Task {
         using let rig = Rig()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
@@ -365,7 +407,7 @@ public class TurnLoopDriverTests {
     }
 
     private func Response(finish string, text string? = nil, reasoning string? = nil, refusal string? = nil,
-                          calls ([]ToolCall)? = nil) ModelScript {
+                          calls ([]ToolCall)? = nil, useToolNames bool = false) ModelScript {
         let message = CanonicalMessage(MessageRole.Assistant, if text != nil { TextContent(text) } else { nil },
             ToolCalls: calls, ReasoningText: reasoning, Refusal: refusal)
         let completion = CanonicalCompletion("id", "fixture", 0L, []CompletionChoice{CompletionChoice(0, message, finish)},
@@ -373,7 +415,8 @@ public class TurnLoopDriverTests {
         let tools = calls ?? []ToolCall{}
         let buffered = AnthropicStreamResult(default(JsonElement), completion,
             tools.Select(call -> CheckedToolCall(ToolArgumentStatus.Ready, call)).ToArray(), tools, []CanonicalMessage{},
-            tools.Select(_ -> AnthropicToolMetadata("read", nil, false)).ToArray())
+            tools.Select(call -> AnthropicToolMetadata(
+                if useToolNames { (call.Input as FunctionInput)!!.Name } else { "read" }, nil, false)).ToArray())
         let context = TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(), "turnStart")
         let result = ProviderModelClient.CompleteResponse(buffered, context, Guid.NewGuid().ToString("N"))
         return ModelScript(result.Outcome, Response: result.Response)

@@ -232,6 +232,15 @@ public class BenchmarkTests {
         let json = File.ReadAllText(report)
         Assert.True(ValidateSchema(json), json)
         StartupComparison.Record(report, baselines, TextWriter.Null)
+        let legacyBaselines = temp.ChildPath("legacy")
+        let legacyReport = temp.ChildPath("legacy.json")
+        let legacy = JsonNode.Parse(json)!!
+        for id in []string{"post_tool_use_result_ownership", "post_tool_use_result_ownership.allocated_bytes",
+            "post_tool_use_result_ownership.cold_start"} {
+            Assert.True(legacy["hotPath"]!!.AsObject().Remove(id))
+        }
+        File.WriteAllText(legacyReport, legacy.ToJsonString())
+        StartupComparison.Record(legacyReport, legacyBaselines, TextWriter.Null)
         let node = JsonNode.Parse(json)!!
         let hot = node["hotPath"]!!
         for id in []string{"diff", "diff.allocated_bytes", "diff.cold_start",
@@ -255,17 +264,14 @@ public class BenchmarkTests {
             }
         }
         File.WriteAllText(report, node.ToJsonString())
+        using let missing = StringWriter()
         using let advisory = StringWriter()
         using let enforced = StringWriter()
-        Assert.Equal(0, StartupComparison.Compare(report, baselines, tolerances, true, advisory))
-        Assert.Contains("Tool result ownership is report only", advisory.ToString())
+        Assert.Equal(0, StartupComparison.Compare(report, legacyBaselines, tolerances, true, missing))
+        Assert.Contains("No recorded post_tool_use_result_ownership baseline", missing.ToString())
+        Assert.Equal(0, StartupComparison.Compare(report, baselines, tolerances, false, advisory))
+        Assert.Contains("REGRESSION (report only)", advisory.ToString())
         Assert.Contains("post_tool_use_result_ownership.allocated_bytes p50:", advisory.ToString())
-        let image = hot["image_stage.allocated_bytes"]!!.AsObject()
-        let samples = image["samples"]!!.AsArray()
-        let worse = samples[0]!!.GetValue[float64]() * 1.2
-        samples[0] = JsonValue.Create(worse)
-        for field in []string{"min", "median", "p95"} { image[field] = JsonValue.Create(worse) }
-        File.WriteAllText(report, node.ToJsonString())
         Assert.Equal(1, StartupComparison.Compare(report, baselines, tolerances, true, enforced))
         Assert.Contains("request_build.allocated_bytes p50:", enforced.ToString())
         Assert.Contains("request_build.cold_start p95:", enforced.ToString())

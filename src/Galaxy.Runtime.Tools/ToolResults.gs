@@ -89,10 +89,10 @@ public shared class ToolResultNormalization {
         if field?.ValueKind != JsonValueKind.Array { return nil }
         let names = List[string]()
         for item in field!!.EnumerateArray() {
-            if item.ValueKind != JsonValueKind.String { return nil }
-            if let name = JsonStringCodeUnits.Read(item) { names.Add(name) } else { return nil }
+            if item.ValueKind == JsonValueKind.String && JsonStringCodeUnits.Read(item) is string name &&
+                ToolNames.Validate(name) == ToolNameValidation.Valid { names.Add(name) }
         }
-        return names.AsReadOnly()
+        return if names.Count != 0 { names.AsReadOnly() } else { nil }
     }
 
     private func FindMember(value JsonElement, name string) JsonElement? {

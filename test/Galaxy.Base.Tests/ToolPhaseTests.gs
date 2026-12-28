@@ -132,23 +132,53 @@ public class ToolPhaseTests {
         Assert.True(JsonElement.DeepEquals(binary, result.ToolResult.BinaryResultsForLlm.Value))
     }
 
-    @Fact
-    public async func OversizedToolImagesUseTheResizePolicyAndLogTheDecision() Task {
+    @Theory
+    @InlineData("none")
+    @InlineData("fits")
+    @InlineData("oversized")
+    @InlineData("invalid")
+    public async func OversizedToolImagesUseTheOptionalResizePolicyInBothInlineForms(mode string) Task {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC"
         let smaller = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
         let size = Convert.FromBase64String(smaller).Length
-        let binary = Json("[{\"mimeType\":\"image/png\",\"data\":\"$png\"},{\"mimeType\":\"image/png\",\"data\":\"Zm9v\"}]")
-        let shrunk = Json("{\"mimeType\":\"image/png\",\"data\":\"$smaller\"}")
-        let resize Func[JsonElement, JsonElement?] = _ -> shrunk
+        let remote = "https://images.invalid/tool.png"
+        let binary = Json("[{\"mimeType\":\"image/png\",\"data\":\"$png\"}," +
+            "{\"mimeType\":\"image/png\",\"url\":\"data:image/png;base64,$png\"}," +
+            "{\"mimeType\":\"image/png\",\"data\":\"Zm9v\"},{\"mimeType\":\"image/png\",\"url\":\"$remote\"}]")
+        let forms = List[string]()
+        let resize Func[JsonElement, JsonElement?] = entry -> {
+            let field = if entry.TryGetProperty("url", out _) { "url" } else { "data" }
+            forms.Add(field)
+            let body = if mode == "fits" { smaller } else if mode == "oversized" { png } else { "Zm9v" }
+            let value = if field == "url" { "data:image/png;base64,$body" } else { body }
+            return Json("{\"mimeType\":\"image/png\",\"$field\":\"$value\"}")
+        }
         let events = List[ToolPhaseEvent]()
+        let receipts = List[ToolPhasePublication]()
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil,
-            ToolResultImagePolicy(true, size, Resize: resize), _ -> {}, events.Add)
+            ToolResultImagePolicy(true, size, Resize: if mode != "none" { resize } else { nil }), receipts.Add, events.Add)
         let original = ToolResult("image", ToolResultType.Success, BinaryResultsForLlm: binary)
         let result = await callbacks.PostProcessAsync(ToolExecutionEnvelope(0, Call("one", "view"), original), CancellationToken.None)
-        let processed = result.ToolResult.BinaryResultsForLlm.Value
-        Assert.True(JsonElement.DeepEquals(shrunk, processed[0]))
-        Assert.Equal("invalid_data", processed[1].GetProperty("omittedReason").GetString())
-        Assert.Equal(2, events.Count)
+        let message = callbacks.Deliver(result).Value.GetProperty("content")
+        let processed = Assert.Single(receipts).Receipt.Data.GetProperty("result").GetProperty("binaryResultsForLlm")
+        if mode == "none" { Assert.Empty(forms) } else { Assert.Equal[string]([]string{"data", "url"}, forms) }
+        if mode == "fits" {
+            Assert.Equal(smaller, processed[0].GetProperty("data").GetString())
+            Assert.Equal("data:image/png;base64,$smaller", processed[1].GetProperty("url").GetString())
+            Assert.Equal(4, message.GetArrayLength())
+            for i in 1 ... 3 {
+                Assert.Equal("data:image/png;base64,$smaller", message[i].GetProperty("image_url").GetProperty("url").GetString())
+            }
+        } else {
+            Assert.Equal("too_large", processed[0].GetProperty("omittedReason").GetString())
+            Assert.Equal("too_large", processed[1].GetProperty("omittedReason").GetString())
+            Assert.False(processed[0].TryGetProperty("data", out _))
+            Assert.False(processed[1].TryGetProperty("url", out _))
+            Assert.Equal(2, message.GetArrayLength())
+        }
+        Assert.Equal("invalid_data", processed[2].GetProperty("omittedReason").GetString())
+        Assert.Equal(remote, message[message.GetArrayLength() - 1].GetProperty("image_url").GetProperty("url").GetString())
+        Assert.Equal(3, events.Count)
         Assert.All(events, emission -> Assert.Equal("model.log", emission.Type))
     }
 

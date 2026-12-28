@@ -48,10 +48,20 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
     public func Deliver(execution ToolExecutionEnvelope) JsonElement? -> Publish(Project(execution))
 
     internal func Project(execution ToolExecutionEnvelope) ToolPhasePublication {
-        let message = ToolPhaseMessage(turnId, callId, ToolPhaseProjection.Message(execution))
+        let references = UsableReferences(execution.ToolResult.ToolReferences)
+        let message = ToolPhaseMessage(turnId, callId, ToolPhaseProjection.Message(execution, references))
         let match = occurrence?.Invoke(execution.OriginalCall)
-        let complete = ToolPhaseProjection.Complete(execution, model, interactionId, turnId, match)
+        let complete = ToolPhaseProjection.Complete(execution, model, interactionId, turnId, match, references)
         return ToolPhasePublication(message, ToolPhaseEvent("tool.execution_complete", complete))
+    }
+
+    private func UsableReferences(names IReadOnlyList[string]?) IReadOnlyList[string]? {
+        if names == nil || names.Count == 0 { return nil }
+        let valid = List[string](names.Count)
+        for name in names {
+            if ToolNames.Validate(name) == ToolNameValidation.Valid { valid.Add(name) }
+        }
+        return if valid.Count == 0 { nil } else { valid }
     }
 
     internal func Publish(batch ToolPhasePublication) JsonElement {
@@ -132,7 +142,9 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         if reason == nil { return nil }
         if reason == "too_large" && length <= ImageIntakeLimit && images.Resize is Func[JsonElement, JsonElement?] resize {
             let resized = resize(entry)
-            if resized is JsonElement candidate && ToolPhaseProjection.Text(candidate, "mimeType") == mime &&
+            if resized is JsonElement candidate &&
+                string.Equals(ToolPhaseProjection.Text(candidate, "mimeType"), mime, StringComparison.OrdinalIgnoreCase) &&
+                ToolPhaseProjection.Text(candidate, "omittedReason") == nil &&
                 ImageIssue(candidate, mediaType, limit, out let size) == nil && size > 0 {
                 LogImage(toolCallId, "Tool result image resized to the model limit.")
                 return resized
@@ -284,7 +296,7 @@ internal shared class ToolPhaseProjection {
     private const InlineBinaryLimit int32 = 10 * 1024 * 1024
 
     internal func Complete(execution ToolExecutionEnvelope, model string?, interactionId string?,
-                           turnId string, occurrence string?) JsonElement -> Build(writer -> {
+                           turnId string, occurrence string?, references IReadOnlyList[string]?) JsonElement -> Build(writer -> {
         let result = execution.ToolResult
         let success = result.ResultType == ToolResultType.Success
         let error = result.Error ?? result.TextResultForLlm
@@ -305,7 +317,7 @@ internal shared class ToolPhaseProjection {
             writer.WriteEndObject()
         }
         if success || result.TextResultForLlm != error || result.Contents != nil ||
-            result.StructuredContent != nil || result.McpResultMeta != nil || result.ToolReferences?.Count > 0 {
+            result.StructuredContent != nil || result.McpResultMeta != nil || references != nil {
             writer.WriteStartObject("result")
             WriteBackendText(writer, "content", result.TextResultForLlm)
             if success {
@@ -316,7 +328,7 @@ internal shared class ToolPhaseProjection {
             Write(writer, "contents", result.Contents)
             Write(writer, "structuredContent", result.StructuredContent)
             Write(writer, "mcpResultMeta", result.McpResultMeta)
-            if let references = result.ToolReferences {
+            if references != nil {
                 writer.WriteStartArray("toolReferences")
                 for name in references { WriteBackendText(writer, nil, name) }
                 writer.WriteEndArray()
@@ -329,7 +341,7 @@ internal shared class ToolPhaseProjection {
         writer.WriteEndObject()
     })
 
-    internal func Message(execution ToolExecutionEnvelope) JsonElement -> Build(writer -> {
+    internal func Message(execution ToolExecutionEnvelope, references IReadOnlyList[string]?) JsonElement -> Build(writer -> {
         let call = execution.OriginalCall
         let result = execution.ToolResult
         writer.WriteStartObject()
@@ -341,7 +353,7 @@ internal shared class ToolPhaseProjection {
             writer.WriteString("callerId", caller.CallerId)
             writer.WriteEndObject()
         }
-        if result.ToolReferences is IReadOnlyList[string] references && references.Count != 0 {
+        if references != nil {
             writer.WriteStartArray("content")
             for name in references {
                 writer.WriteStartObject()

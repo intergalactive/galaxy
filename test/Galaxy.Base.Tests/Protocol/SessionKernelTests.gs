@@ -3032,10 +3032,10 @@ public class SessionKernelTests {
             clock.Advance(TimeSpan.FromSeconds(7))
             let _ = await draining.WaitAsync(watchdog)
             var observedIdle = false
-            while recorded.Reader.TryRead(out let item) {
+            while !observedIdle {
+                let item = await recorded.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
                 if item.Type == "session.idle" { observedIdle = true }
             }
-            Assert.True(observedIdle)
             await AssertActivityAsync(connection, session, "idle", clock.GetUtcNow())
             Assert.False((await SessionQueryAsync(connection, "session.metadata.isProcessing", "{}", session)).GetProperty("isProcessing").GetBoolean())
         } finally {

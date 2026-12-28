@@ -32,7 +32,7 @@ internal shared class ApiRetryPolicy {
         if status == 401 && api.CredentialRefreshed {
             return if WithinDelayCap(config, headers, clock) { TurnRetryPlan(TimeSpan.Zero, reason) } else { nil }
         }
-        if directive == true || api.RejectedInlineIndices != nil || status == nil ||
+        if directive == true || api.IsMessagesShapeRecovery || status == nil ||
             status is (408 or 409 or 429 or 499) || status >= 500 || config.AllowsExtraStatus(status.Value) {
             let fallback = if status == 429 {
                 policy.DefaultRetryAfterSeconds + policy.InitialRetryAfterBackoffExtraSeconds *

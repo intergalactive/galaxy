@@ -115,12 +115,31 @@ public class TurnLoopDriverTests {
             Assert.Equal(i + 1, model.Calls.Length)
             rig.Clock.Advance(delay)
         }
-        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestWatchdog.Timeout))
         Assert.Equal(retries + 1, model.Calls.Length)
         Assert.All(model.Calls, call -> Assert.Equal("0", call.TurnId))
-        let observed = AssertLoopPersistence(rig.Events, stream).Where(record -> record.Type == "assistant.turn_retry").ToArray()
-        Assert.Equal(retries, observed.Length)
-        Assert.All(observed, record -> Assert.Equal("empty_response", record.Snapshot().Data.GetProperty("reason").GetString()))
+        var observed = 0
+        var notices = 0
+        var failures = 0
+        for record in AssertLoopPersistence(rig.Events, stream) {
+            let data = record.Snapshot().Data
+            if record.Type == "assistant.turn_retry" {
+                Assert.Equal("empty_response", data.GetProperty("reason").GetString())
+                observed++
+            } else if record.Type == "session.info" {
+                Assert.True(record.Ephemeral)
+                Assert.Equal("model_retry", data.GetProperty("infoType").GetString())
+                Assert.Equal(InterfaceStrings.Format(StringKeys.S05_011, []StringSlot{StringSlot("reason", "empty_response")}),
+                    data.GetProperty("message").GetString())
+                notices++
+            } else if record.Type == "model.call_failure" {
+                Assert.Equal("transport", data.GetProperty("failureKind").GetString())
+                failures++
+            }
+        }
+        Assert.Equal(retries, observed)
+        Assert.Equal(retries, notices)
+        Assert.Equal(retries, failures)
         let final = Assert.Single(rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.message"))
         Assert.Equal("", final.Snapshot().Data.GetProperty("content").GetString())
     }
@@ -1254,7 +1273,7 @@ public class TurnLoopDriverTests {
         let abort = Assert.IsType[AttemptOutcome.UserAbort](failure.LastAttempt)
         Assert.Equal(TurnCancellationSource.Main, abort.Source)
         Assert.Null(abort.ResultClass)
-        Assert.Equal("Error: Request was aborted.", result.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S05_006, 1), result.Message)
         Assert.Same(result, settled)
         Assert.Empty(model.Calls)
         AssertPairs(rig, []string{})
@@ -1556,13 +1575,8 @@ public class TurnLoopDriverTests {
         AssertPairs(rig, []string{"0"})
         AssertMarker(events, "session.run_started")
         Assert.True(events.TryRead(out let start))
-        Assert.True(events.TryRead(out let failure))
         Assert.True(events.TryRead(out let end))
         Assert.Equal("assistant.turn_start", start.Type)
-        Assert.Equal("model.call_failure", failure.Type)
-        let data = failure.Snapshot().Data
-        Assert.Equal(failed.Message, data.GetProperty("errorMessage").GetString())
-        Assert.False(data.TryGetProperty("failureKind", out _))
         Assert.Equal("assistant.turn_end", end.Type)
         AssertMarker(events, "session.run_ended")
         Assert.False(events.TryRead(out _))
@@ -1762,6 +1776,58 @@ public class TurnLoopDriverTests {
         }
         Assert.Equal(5, retries)
         Assert.DoesNotContain(observed, record -> record.Type == "session.info")
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NonApiRetriesUseTheSharedBudgetAndInjectedClock(program bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let clock = RetryClock(rig.Clock)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
+        let error = AttemptOutcome.NonApiRetry("connection", 2.0,
+            if program { "program_endpoint_unavailable" } else { "connect-stage" }, "Provider unavailable.")
+        let delays = if program { []int32{2} } else { []int32{1, 2, 4, 8, 8} }
+        let model = ScriptedModelClient(rig.Clock, Enumerable.Repeat(ModelScript(error), delays.Length + 1))
+        let work = Work(model)
+        let pending = driver.RunAsync(work with { Config = work.Config with { MaxRetries = if program { 0U } else { 5U } } }, run)
+        for i in 0 ... delays.Length {
+            let delay = await clock.NextDelayAsync()
+            Assert.Equal(TimeSpan.FromSeconds(delays[i]), delay)
+            Assert.Equal(i + 1, model.Calls.Length)
+            rig.Clock.Advance(delay)
+        }
+        let result = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal(uint32(delays.Length), Assert.IsType[FailedRun.RetriesExhausted](result.Failure).RetryCount)
+        Assert.Equal(delays.Length + 1, model.Calls.Length)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+        let failures = rig.Events.TailEphemeral().Where(item -> item.Type == "model.call_failure").ToArray()
+        Assert.Equal(delays.Length + 1, failures.Length)
+        Assert.All(failures, item -> Assert.Equal("transport", item.Snapshot().Data.GetProperty("failureKind").GetString()))
+    }
+
+    @Fact
+    public async func FirstSlowStreamAtTheThresholdUsesTheSingularLimitMessage() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let clock = RetryClock(rig.Clock)
+        let delay = ModelStep.Delay(TimeSpan.FromSeconds(300))
+        let error = AttemptOutcome.NonApiRetry("incomplete_stream", 1.0, "streaming_error", "Stream ended early.")
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(error, []ModelStep{delay})})
+        let work = Work(model)
+        let pending = TurnLoopDriver(rig.Events, rig.Cancellation, clock).RunAsync(
+            work with { Config = work.Config with { MaxSlowStreamRetries = 0U } }, run)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestWatchdog.Timeout)
+        rig.Clock.Advance(TimeSpan.FromSeconds(300))
+        let failure = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestWatchdog.Timeout))
+        let message = InterfaceStrings.Format(StringKeys.S05_005, []StringSlot{
+            StringSlot("attempts", "1"), StringSlot("seconds", "300"), StringSlot("last error", error.LastErrorMessage)
+        })
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", message)}),
+            failure.Message)
+        Assert.Single(model.Calls)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
     }
 
     @Theory

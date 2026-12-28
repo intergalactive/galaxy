@@ -563,6 +563,12 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "ProviderErrorRewritesUseExactCatalogText"
   },
+  "S06-089": {
+    "sliceId": "P03.96",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "SizeGuardRetriesAfterOneSecondWithExactImageNotice"
+  },
   "S06-090": {
     "sliceId": "P03.22",
     "testAssembly": "Galaxy.Base.Tests",

@@ -21,6 +21,64 @@ internal shared class AnthropicRequest {
     private let instructionLocation Regex = Regex(
         "\\G(?<![\\w.$/\\\\\\]])messages(?:\\[([0-9]+)\\]|\\.([0-9]+))(?:\\.role)?(?![\\w$\\]-]|\\s*[/\\\\\\[]|\\s*\\.(?=\\S|\\s*[0-9]))",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+    internal const BindingBeta string = "thinking-binding-controls-2026-08-01"
+    private let bindingSuffix Regex = Regex(
+        "(?:^|[\\s\"'])(?<path>(?:[a-zA-Z0-9_./\\[\\]-]+\\.)?block_binding): Extra inputs are not permitted\\z",
+        RegexOptions.CultureInvariant)
+    private let bindingLocation Regex = Regex(
+        "(?:https?://[^\\s<>\"'`)]+)|[a-zA-Z0-9_./\\[\\]-]+",
+        RegexOptions.CultureInvariant)
+    private let bindingValueError Regex = Regex("\\b(?:invalid|unknown|unsupported|field) value\\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
+
+    internal func SendsThinkingBinding(wire JsonElement, headers []FetchHeader) bool {
+        let thinking = ProjectionField.Member(wire, "thinking")
+        if ProjectionField.Text(thinking, "type") is not ("enabled" or "adaptive") ||
+            ProjectionField.Member(thinking, "block_binding").ValueKind != JsonValueKind.Object { return false }
+        for header in headers {
+            if !string.Equals(header.Name, "anthropic-beta", StringComparison.OrdinalIgnoreCase) { continue }
+            for beta in header.Value.Split(',') {
+                if beta.Trim() == BindingBeta { return true }
+            }
+        }
+        return false
+    }
+
+    internal func RejectsThinkingBinding(error WireError) bool {
+        if !IsInvalidRequest(error) { return false }
+        guard let diagnostic = error.EnvelopeMessage else { return false }
+        if Mentions(diagnostic, "signature") || Mentions(diagnostic, "prefix mismatch") ||
+            Mentions(diagnostic, "prefix check") || Mentions(diagnostic, "prefix_mismatch") ||
+            Mentions(diagnostic, "bound to a different conversation") || bindingValueError.IsMatch(diagnostic) {
+            return false
+        }
+        let param = ProjectionField.Text(error.Error ?? default(JsonElement), "param")
+        if error.Param != nil && error.Param != param { return false }
+        for location in bindingLocation.Matches(diagnostic) {
+            let token = location.Value.TrimEnd('.')
+            if token.StartsWith("https://", StringComparison.Ordinal) || token.StartsWith("http://", StringComparison.Ordinal) {
+                continue
+            }
+            let dotted = token.Length > 0 && (char.IsAsciiLetter(token[0]) || token[0] == '_') &&
+                token.IndexOf('.') >= 0 && token.IndexOf('-') < 0
+            if (token.Contains("block_binding", StringComparison.Ordinal) || dotted ||
+                token.IndexOf('[') >= 0 || token.StartsWith("/", StringComparison.Ordinal)) &&
+                !IsBindingLocation(token) { return false }
+        }
+        let suffix = bindingSuffix.Match(diagnostic)
+        if suffix.Success {
+            let path = suffix.Groups["path"].Value
+            return IsBindingLocation(path) && (param == nil || param == path || param == "thinking.block_binding")
+        }
+        return param == "thinking.block_binding" && (Mentions(diagnostic, "unknown field") ||
+            Mentions(diagnostic, "unsupported field") || Mentions(diagnostic, "extra inputs are not permitted"))
+    }
+
+    private func IsBindingLocation(path string) bool ->
+        path is ("block_binding" or "thinking.block_binding" or "thinking.enabled.block_binding" or "thinking.adaptive.block_binding")
+
+    private func IsInvalidRequest(error WireError) bool ->
+        error.Status == 400 && ProjectionField.Text(error.Error ?? default(JsonElement), "type") == "invalid_request_error"
 
     internal func PrepareHistoryValidation(request JsonElement, options ProviderWireOptions)
         Action[IReadOnlyList[CanonicalMessage]]? {
@@ -337,7 +395,7 @@ internal shared class AnthropicRequest {
     }
 
     internal func RejectsInlineSystem(error WireError, systemIndices ([]int32)?) bool {
-        if systemIndices == nil || systemIndices.Length == 0 || error.Status != 400 || error.Type != "invalid_request_error" { return false }
+        if systemIndices == nil || systemIndices.Length == 0 || !IsInvalidRequest(error) { return false }
         guard let message = error.EnvelopeMessage else { return false }
         let explicitRejection = Mentions(message, "system messages are not allowed in the messages array") ||
             Mentions(message, "system messages in the messages array are not supported")

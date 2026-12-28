@@ -289,6 +289,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let turnStarted = clock.GetTimestamp()
         let repetition = TurnRepetition()
         var slowFailures = 0U
+        var unfinalizable = false
         for {
             // Keep the run's model and flag bindings; capture tool edits before each request.
             if current.RepeatUpload == nil && refreshPrompt?.Invoke() is PreparedPromptContext refreshed {
@@ -305,18 +306,28 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             current = current with { Continuation = attempt.Result.Continuation }
             var outcome = ApplyAbort(current, cancellation, attempt.Result.Outcome)
             // Completion can fail or be cancelled after an otherwise successful call.
-            if !attempt.Skipped && !attempt.FailureReported {
+            if !attempt.Skipped && !attempt.FailureReported &&
+                !(attempt.ProviderSucceeded && outcome is AttemptOutcome.UserAbort) {
                 if let failure = FailureEvent(work, outcome, attempt) {
                     await writer.EmitAsync(failure).ConfigureAwait(false)
                     outcome = ApplyAbort(current, cancellation, outcome)
                 }
             }
             let api = outcome as AttemptOutcome.ApiError
-            if attempt.OutputObserved {
+            // An incomplete decoded stream has its own turn-level recovery; don't replay a transport failure after output.
+            if attempt.OutputObserved && !(outcome is AttemptOutcome.NonApiRetry stream && stream.ResultClass == "incomplete_stream") {
                 if let failed = outcome as AttemptOutcome.NonApiRetry {
                     outcome = AttemptOutcome.NonRetryableError(failed.ResultClass, failed.LastErrorMessage)
                 }
                 return FinishRetry(outcome, attempt.Result.Continuation, budget, waited)
+            }
+            if outcome is AttemptOutcome.NonApiRetry failed && failed.DoneUnfinalizable {
+                if unfinalizable {
+                    let terminal = AttemptOutcome.NonRetryableError(failed.ResultClass,
+                        "The response stopped before completing. Try again or choose another model.")
+                    return FinishRetry(terminal, attempt.Result.Continuation, budget, waited)
+                }
+                unfinalizable = true
             }
             if let limit = current.Config.MaxSlowStreamRetries {
                 if outcome is AttemptOutcome.NonApiRetry slow &&
@@ -329,9 +340,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 }
             }
             if PlanRetry(current, budget, outcome) is TurnRetryPlan plan {
-                let next = if api != nil && api.RejectedInlineIndices == nil {
+                let next = if api != nil && !api.IsMessagesShapeRecovery {
                     budget.TryApiRetry(current.Config, plan.Delay.TotalSeconds, api)
-                } else { budget.TryRetry(current.Config, plan.Delay.TotalSeconds, processorRecovery: false) }
+                } else {
+                    budget.TryRetry(current.Config, plan.Delay.TotalSeconds,
+                        processorRecovery: api == nil && plan.Reason == "program_endpoint_unavailable")
+                }
                 if current.Continuation.RetryBudgetRemaining && next != nil && !cancellation.MainToken.IsCancellationRequested {
                     let recovery = outcome.UploadRecovery()
                     let upload = recovery?.Invoke()
@@ -384,7 +398,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private func ApplyAbort(context TurnAttemptContext, cancellation RunCancellation, outcome AttemptOutcome) AttemptOutcome ->
-        if cancellation.MainToken.IsCancellationRequested && !(outcome is AttemptOutcome.UserAbort) {
+        if cancellation.MainToken.IsCancellationRequested && (outcome as AttemptOutcome.UserAbort)?.Source != TurnCancellationSource.Main {
             Abort(context).Outcome
         } else { outcome }
 
@@ -428,9 +442,17 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if let model = context.Config.Model { fields.Add("model", EventEmissionFields.StringValue(model)) }
         let emission = writer.EmitAsync(EventEmission("assistant.turn_retry", EventEmissionFields.Payload(fields), true, work.AgentId))
         await emission.ConfigureAwait(false)
-        if work.AgentId == nil && (recoveryNotice != nil || reason is ("api_error" or "transient_auth_error" or "streaming_error")) {
-            let message = recoveryNotice ??
-                InterfaceStrings.Format(if reason == "streaming_error" { StringKeys.S05_008 } else { StringKeys.S05_009 })
+        if work.AgentId != nil { return }
+        if recoveryNotice != nil {
+            let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), recoveryNotice)
+            await writer.EmitAsync(EventEmission(notice.EventType, notice.BuildRawData(), true)).ConfigureAwait(false)
+        }
+        if reason is not ("rate_limit" or "request_too_large") {
+            let message = switch reason {
+                case "streaming_error": InterfaceStrings.Format(StringKeys.S05_008)
+                case "api_error" or "transient_auth_error": InterfaceStrings.Format(StringKeys.S05_009)
+                default: InterfaceStrings.Format(StringKeys.S05_011, []StringSlot{StringSlot("reason", reason)})
+            }
             let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.ModelRetry), message)
             let reporting = writer.EmitAsync(EventEmission(notice.EventType, notice.BuildRawData(), true))
             await reporting.ConfigureAwait(false)
@@ -482,13 +504,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         } else if !Object.ReferenceEquals(outcome, completion.Outcome) {
             completion with { Outcome = outcome }
         } else { started }
-        let source = if cancelled && interrupted && attempt.TransportSource == TurnCancellationSource.Interrupt {
-            TurnCancellationSource.Main
-        } else { attempt.TransportSource }
         let result = if let finish = work.FinishAttempt {
             await finish(context, handoff).ConfigureAwait(false)
         } else { handoff }
-        return attempt with { Result = result, TransportSource = source, FailureReported = failure != nil }
+        return attempt with { Result = result, FailureReported = failure != nil,
+            ProviderSucceeded = outcome is (AttemptOutcome.ResponseEmitted or AttemptOutcome.ToolCallsReady or AttemptOutcome.ContinuationAdded) }
     }
 
     private async func StartExternalCallsAsync(result ModelAttemptResult, context TurnAttemptContext, work TurnRunWork,
@@ -556,7 +576,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 chunk -> ForwardChunkAsync(context, work, chunk, writer, detector), attempt.HttpToken)
             let result = await pending.ConfigureAwait(false)
             return AttemptResult(result, Elapsed: clock.GetElapsedTime(started), ProviderDispatched: dispatch.Written.IsDispatched,
-                OutputObserved: dispatch.OutputObserved, ResponseOrigin: dispatch.ResponseOrigin)
+                OutputObserved: dispatch.OutputObserved, ResponseOrigin: dispatch.ResponseOrigin,
+                ProviderAttemptStarted: !dispatch.PreparingToDispatch)
         } catch (OperationCanceledException) {
             let source = dispatch.Source
             if source == TurnCancellationSource.None && !attempt.HttpToken.IsCancellationRequested { rethrow }
@@ -564,9 +585,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let result = if origin == TurnCancellationSource.Main {
                 Abort(context)
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
-            return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
+            return AttemptResult(result, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
                 ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved,
-                ResponseOrigin: dispatch.ResponseOrigin, CompletedApiFailure: dispatch.CompletedApiFailure)
+                ResponseOrigin: dispatch.ResponseOrigin, CompletedApiFailure: dispatch.CompletedApiFailure,
+                ProviderAttemptStarted: !dispatch.PreparingToDispatch)
         }
     }
 
@@ -615,17 +637,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private func FailureEvent(work TurnRunWork, outcome AttemptOutcome, attempt AttemptResult) EventEmission? {
         if outcome.ResultClass == "offline" || outcome.ResultClass == ModelReplayFailure.ResultClass { return nil }
-        if outcome.ResultClass == ResponseClassification.ExhaustedReasoning ||
-            (outcome as AttemptOutcome.NonApiRetry)?.Reason == ResponseClassification.EmptyResponse { return nil }
-        if (outcome as AttemptOutcome.ApiError)?.SizeRecovery?.Notice != nil { return nil }
+        if outcome.ResultClass == ResponseClassification.ExhaustedReasoning { return nil }
+        if !attempt.ProviderAttemptStarted && attempt.ResponseOrigin == nil { return nil }
         if outcome is AttemptOutcome.UserAbort && !attempt.ProviderDispatched && attempt.ResponseOrigin == nil { return nil }
         let (message, kind) = switch outcome {
             case api is AttemptOutcome.ApiError: (api.Message, "api")
             case retry is AttemptOutcome.NonApiRetry: (retry.LastErrorMessage, "transport")
-            case abort is AttemptOutcome.UserAbort: (AbortMessage(abort),
-                if attempt.TransportSource == TurnCancellationSource.Main { "transport" } else { nil })
-            case error is AttemptOutcome.NonRetryableError:
-                (error.Message, if error.Transport != nil { "transport" } else { nil })
+            case abort is AttemptOutcome.UserAbort: (AbortMessage(abort), "transport")
+            case error is AttemptOutcome.NonRetryableError: (error.Message, "transport")
             default: (nil, nil)
         }
         if message == nil { return nil }
@@ -643,10 +662,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return EventEmission("model.call_failure", EventEmissionFields.Payload(fields), true, work.AgentId)
     }
 
-    private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
+    private data class AttemptResult(Result ModelAttemptResult,
                                      Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false,
                                      ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil,
-                                     CompletedApiFailure AttemptOutcome.ApiError? = nil)
+                                     CompletedApiFailure AttemptOutcome.ApiError? = nil, ProviderSucceeded bool = false,
+                                     ProviderAttemptStarted bool = false)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

@@ -491,6 +491,12 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "InlineSystemRejectionUsesTurnRetryPolicy"
   },
+  "S05-011": {
+    "sliceId": "P03.98",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.TurnLoopDriverTests",
+    "testMethod": "EmptyResponsesRetryOnlyWithFlagAndBudget"
+  },
   "S05-012": {
     "sliceId": "P03.59",
     "testAssembly": "Galaxy.Base.Tests",

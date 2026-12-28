@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Network
+import Galaxy.Base.Strings
 import Galaxy.Base.Tokens
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
@@ -210,8 +211,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if let state = context.DispatchState {
                 if state.Source != TurnCancellationSource.None { rethrow }
             }
-            let abort = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
-            return ModelAttemptResult(AttemptOutcome.UserAbort(abort.Category, abort.Message), context.Continuation)
+            return Failure(context, TransportFailure.Classify("", cancelled: true))
         }
     }
 
@@ -303,10 +303,16 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             }
             let pendingError = response.ReadWireErrorAsync(httpToken)
             let error = await pendingError.ConfigureAwait(false)
+            let rejectedBinding = response.ResponseOrigin == nil && turn.Route.ClientKind == ClientKind.Anthropic &&
+                attempt.SentThinkingBinding && AnthropicRequest.RejectsThinkingBinding(error)
+            if rejectedBinding { turn.RecordThinkingBindingRejection() }
             // A repeated rejection can still refer to the indexes of the original inline request.
             let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
-            let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
-            let recovery = if response.ResponseOrigin == nil && placement == nil && RequestSizeRecovery.Supports(turn.Route.ClientKind) {
+            let placement = if turn.Route.ClientKind == ClientKind.Anthropic && AnthropicRequest.RejectsInlineSystem(error, indices) {
+                indices
+            } else { nil }
+            let recovery = if response.ResponseOrigin == nil && !rejectedBinding && placement == nil &&
+                RequestSizeRecovery.Supports(turn.Route.ClientKind) {
                 if RequestSizeRecovery.IsCorruptImage(response.Status, error) {
                     RequestSizeRecovery.CorruptImages(SizeState(context), attempt.ImageParts, probe)
                 } else {
@@ -330,7 +336,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                 }
             }
             return ModelAttemptResult(BuildApiFailure(error, turn, attempt, response, failure, placement, recovery,
-                if upload { UploadRecovery(attempt, context, probe) } else { nil }, refreshed), context.Continuation)
+                if upload { UploadRecovery(attempt, context, probe) } else { nil }, refreshed, rejectedBinding), context.Continuation)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
         var result ModelAttemptResult
@@ -405,19 +411,25 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             attempt.ProjectedTools, context.PreparedPrompt?.BuiltinToolNames)
         observation.Anthropic = reducer
         let chunks = AnthropicChunks(response, reducer)
-        await ReadChunksAsync(chunks, observation, token).ConfigureAwait(false)
-        if let error = chunks.Error {
-            return ModelAttemptResult(BuildApiFailure(error, turn, attempt, response,
-                ClassifyApiFailure(error, turn, response)), context.Continuation)
+        try {
+            await ReadChunksAsync(chunks, observation, token).ConfigureAwait(false)
+            if let error = chunks.Error {
+                return ModelAttemptResult(BuildApiFailure(error, turn, attempt, response,
+                    ClassifyApiFailure(error, turn, response)), context.Continuation)
+            }
+            token.ThrowIfCancellationRequested()
+            if !reducer.IsStopped {
+                return ModelAttemptResult(AttemptOutcome.NonApiRetry("incomplete_stream", 1.0, "streaming_error",
+                    "Anthropic stream produced no assistant message: missing message_stop.",
+                    doneUnfinalizable: chunks.DoneReceived), context.Continuation)
+            }
+            let completion = FinishResponse(reducer)
+            hooks?.Observe?.Invoke(ModelRequestStep.PostProcess)
+            return CompleteResponse(completion, context, attempt.Metadata.CallId)
+        } catch (error InvalidProviderStreamException) when (chunks.DoneReceived) {
+            return ModelAttemptResult(AttemptOutcome.NonApiRetry("incomplete_stream", 1.0, "streaming_error",
+                error.Message, doneUnfinalizable: true), context.Continuation)
         }
-        token.ThrowIfCancellationRequested()
-        if !reducer.IsStopped {
-            return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream",
-                "Anthropic stream produced no assistant message: missing message_stop."), context.Continuation)
-        }
-        let completion = FinishResponse(reducer)
-        hooks?.Observe?.Invoke(ModelRequestStep.PostProcess)
-        return CompleteResponse(completion, context, attempt.Metadata.CallId)
     }
 
     shared {
@@ -477,7 +489,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     private func BuildApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt,
                                  response ProviderHttpResponse, failure ProviderFailure,
                                  placement ([]int32)? = nil, recovery SizeRecoveryDecision? = nil,
-                                 upload Func[UploadRetry?]? = nil, refreshed bool = false) AttemptOutcome.ApiError {
+                                 upload Func[UploadRetry?]? = nil, refreshed bool = false,
+                                 rejectedBinding bool = false) AttemptOutcome.ApiError {
         let sanitize Func[string, string] = text -> response.SanitizeError(text, turn.ErrorRedaction)
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         if let effectiveStatus = failure.Status { fields.Add("status", JsonElement.Parse(effectiveStatus.ToString(CultureInfo.InvariantCulture))) }
@@ -492,7 +505,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             refreshed, recovery != nil, (recovery?.RemovedBinaries ?? 0) > 0,
             if requestId == nil { nil } else { sanitize(requestId) }, failure.Message, wire: error, rejectedInlineIndices: placement,
             providerFailure: failure, responseStatus: response.Status,
-            recognizedUploadTimeout: upload != nil, sizeRecovery: recovery, uploadRecovery: upload)
+            recognizedUploadTimeout: upload != nil, sizeRecovery: recovery, uploadRecovery: upload,
+            rejectedThinkingBinding: rejectedBinding)
     }
 
     private func SafeRequestId(value string?) string? {
@@ -507,6 +521,12 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         Failure(context, error.Data[typeof(TransportFailure)] as TransportFailure ?? TransportFailure.Classify(fallback), turn)
 
     private func Failure(context TurnAttemptContext, error TransportFailure, turn ProviderTurn? = nil) ModelAttemptResult {
+        if error.Kind == TransportFailureKind.Cancelled {
+            let dispatched = context.DispatchState == nil || context.DispatchState.Written.IsDispatched ||
+                context.DispatchState.ResponseOrigin != nil
+            return ModelAttemptResult(AttemptOutcome.UserAbort(if dispatched { "user_abort" } else { nil },
+                InterfaceStrings.Format(StringKeys.S05_006)), context.Continuation)
+        }
         if error.Kind == TransportFailureKind.TlsVersionUnsupported {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError(TlsVersionUnsupportedException.ErrorCode,
                 error.Message, transport: error), context.Continuation)

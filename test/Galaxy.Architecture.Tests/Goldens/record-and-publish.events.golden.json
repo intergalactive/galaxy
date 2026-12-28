@@ -83,6 +83,7 @@
   {
     "data": {
       "errorMessage": "scripted failure",
+      "failureKind": "transport",
       "source": "top_level"
     },
     "ephemeral": true,

@@ -32,7 +32,8 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       dispatchState ModelDispatchState? = nil, projectedTools JsonElement = default(JsonElement),
                                       hasBinaryParts bool = false, originalInput JsonElement = default(JsonElement),
                                       freshConnection bool = false, imageParts int32 = 0,
-                                      preparedCredential FetchHeader? = nil, originalMessages ImmutableList[CanonicalMessage]? = nil) {
+                                      preparedCredential FetchHeader? = nil, originalMessages ImmutableList[CanonicalMessage]? = nil,
+                                      sentBinding bool = false) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -46,6 +47,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let ImageParts int32 = imageParts
     internal let Input JsonElement = originalInput
     internal let Messages ImmutableList[CanonicalMessage]? = originalMessages
+    internal let SentThinkingBinding bool = sentBinding
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
@@ -61,7 +63,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
         return ProviderAttempt(Metadata with { RequestId = requestId, CorrelationId = Guid.NewGuid().ToString("N") },
             Url, Method, repeatedHeaders, body, CanonicalBody, send, InlineSystemIndices, state, ProjectedTools,
             HasBinaryParts, Input, freshConnection: true, imageParts: ImageParts, preparedCredential: credential,
-            originalMessages: Messages)
+            originalMessages: Messages, sentBinding: SentThinkingBinding)
     }
 }
 
@@ -232,7 +234,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         } else { (false, 0) }
         return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
             dispatchState, ProjectionField.Member(wire, "tools"), hasBinaries, originalInput, freshConnection, images,
-            refreshedCredential, originalMessages)
+            refreshedCredential, originalMessages, messages && AnthropicRequest.SendsThinkingBinding(wire, headers))
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,

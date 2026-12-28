@@ -508,10 +508,13 @@ Some Windows tests still bound real work with short wall-clock limits:
 - the containment fixture and its embedded-host stop check (4–5 s);
 - the native regex worker (5 s).
 
-These ran with overlap on Linux, musl and macOS without failures in the
-sampled runs. They remain the most likely contention failures on Windows.
-Track any that fail as P1 flakes, and convert them to completion signals
-with the shared watchdog as a backstop.
+There's no overlapped evidence yet for the two Windows-only cases: the SDK
+inherit-all probe and the Windows paths of the containment fixture. Before
+this change, Windows ran them only serially. The other cases also run on the
+Linux and musl legs, which overlap test projects. The macOS leg reported one
+worker in the sampled run. These tests are the most likely contention
+failures on Windows. Track any that fail as P1 flakes, and convert them to
+completion signals with the shared watchdog as a backstop.
 
 Keep overlap only after three green same-head `win-x64` runs whose logs show
 two MSBuild test workers. Validate with full workflow reruns, because the

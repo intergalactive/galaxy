@@ -210,6 +210,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             replay.DispatchAsync(turn, attempt, context, httpToken)
         } else { attempt.OpenAsync(httpToken) }
         using let response = await pendingResponse.ConfigureAwait(false)
+        if response.ResponseOrigin != nil { CheckBeforeDispatch(context, httpToken) }
         observation.ObserveResponse(response)
         if response.Status < 200 || response.Status >= 300 {
             let pendingError = response.ReadWireErrorAsync(httpToken)

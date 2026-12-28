@@ -4271,6 +4271,69 @@ public class ProviderDispatchTests {
         Assert.Equal("Hello world!", Assert.IsType[TextContent](content).Value)
     }
 
+    @Theory
+    @InlineData("success")
+    @InlineData("error-with-body")
+    @InlineData("bodyless-error")
+    @InlineData("cancelled")
+    @InlineData("forwarded")
+    public async func DispatchHookReportsOnlyObservedResponsesWithTheirOrigin(mode string) Task {
+        let clock = ManualTimeProvider()
+        let forwarded = mode == "forwarded"
+        let cancelled = mode == "cancelled"
+        let failed = mode is ("error-with-body" or "bodyless-error")
+        let hasBody = mode != "bodyless-error"
+        let fixture = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        let handler = CaptureHandler(responseContent: () -> StreamContent(MemoryStream(fixture)))
+        var clients = 0
+        using let fetch = EngineFetch(LaunchConfiguration(), clock, _ -> nil, _ -> {}, buildClient: _ -> {
+            clients++
+            return HttpMessageInvoker(handler)
+        })
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let events = SessionEventCore(RegistryKey.Issue("hook-usage"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        var observedDispatch ModelDispatchState? = nil
+        let hooks = ModelRequestHooks(Dispatch: (context TurnAttemptContext, attempt ProviderAttempt, token CancellationToken) -> {
+            observedDispatch = context.DispatchState!!
+            if forwarded { return attempt.OpenAsync(token) }
+            if cancelled { run.RequestCancellation() }
+            let status = if failed { HttpStatusCode.InternalServerError } else { HttpStatusCode.OK }
+            let body = if !hasBody { Array.Empty[uint8]() }
+                else if failed { Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"Fixture error\"}}") } else { fixture }
+            return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, status,
+                []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, MemoryStream(body)))
+        })
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), nil, hooks)
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false))
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(if forwarded { 1 } else { 0 }, clients)
+        Assert.Equal(forwarded, observedDispatch!!.Written.IsDispatched)
+        let records = events.TailEphemeral()
+        if failed || cancelled { Assert.IsType[RunResult.Failed](result) }
+        else { Assert.IsType[RunResult.Completed](result) }
+        if hasBody && !cancelled {
+            let usage = Assert.Single(records, item -> item.Type == "assistant.usage").Snapshot().Data
+            if forwarded { Assert.False(usage.TryGetProperty("responseOrigin", out _)) }
+            else { Assert.Equal("synthetic", usage.GetProperty("responseOrigin").GetString()) }
+            if failed { Assert.True(usage.GetProperty("partial").GetBoolean()) }
+            else { Assert.False(usage.TryGetProperty("partial", out _)) }
+        } else { Assert.DoesNotContain(records, item -> item.Type == "assistant.usage") }
+        if failed {
+            let failure = Assert.Single(records, item -> item.Type == "model.call_failure").Snapshot().Data
+            Assert.Equal("synthetic", failure.GetProperty("responseOrigin").GetString())
+            Assert.Equal("top_level", failure.GetProperty("source").GetString())
+        } else { Assert.DoesNotContain(records, item -> item.Type == "model.call_failure") }
+        await events.EmitShutdownAsync(clock.GetUtcNow(), "routine", "hook-test")
+        let shutdown = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.shutdown").Snapshot().Data
+        let metrics = shutdown.GetProperty("modelMetrics").EnumerateObject()
+        if forwarded { Assert.Single(metrics) }
+        else { Assert.Empty(metrics) }
+    }
+
     @Fact
     public func CompletionJoinsChoicesAndPromotesReasoningAliases() {
         let left = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"assistant\",\"content\":\"one\",\"reasoning_content\":\"first \"}"))

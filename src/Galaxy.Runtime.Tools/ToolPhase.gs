@@ -26,7 +26,7 @@ public shared class SessionToolPlanning {
     }
 
     internal func MissingName() ToolResult ->
-        ToolResult("Invalid input: " + InterfaceStrings.Format("SX-027"), ToolResultType.Failure)
+        ToolResult(InterfaceStrings.Format("SX-027"), ToolResultType.Failure)
 }
 
 public shared class ToolPhaseSequencer {

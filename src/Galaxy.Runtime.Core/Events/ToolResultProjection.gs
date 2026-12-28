@@ -2,6 +2,8 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
+import ToolNames = Galaxy.Runtime.Tools.ToolNames
+import ToolNameValidation = Galaxy.Runtime.Tools.ToolNameValidation
 import System
 import System.Buffers.Text
 import System.Collections.Generic
@@ -68,7 +70,7 @@ internal class ToolResultProjection {
             let parts = ImmutableList.CreateBuilder[ContentPart]()
             for entry in value.EnumerateArray() {
                 if let name = ProjectionField.DecodeString(entry) {
-                    if !string.IsNullOrWhiteSpace(name) { parts.Add(ToolReferencePart(name)) }
+                    if ToolNames.Validate(name) == ToolNameValidation.Valid { parts.Add(ToolReferencePart(name)) }
                 }
             }
             return if parts.Count == 0 { nil } else { PartsContent(parts.ToImmutable()) }

@@ -400,9 +400,10 @@ public class ConversationProjectionTests {
     @InlineData(",\"toolReferences\":[\"view\",\"grep\"]",
         "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
     @InlineData(",\"toolReferences\":[]", "\"model text\"")
-    @InlineData(",\"toolReferences\":[\"view\",false,\"\",null,\"grep\"]",
+    @InlineData(",\"toolReferences\":[\"view\",false,\"\",null,\"bad name\",\"grep\"]",
         "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
-    @InlineData(",\"toolReferences\":[false,null,\"\"]", "\"model text\"")
+    @InlineData(",\"toolReferences\":[false,null,\"\",\"bad name\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]",
+        "\"model text\"")
     @InlineData(",\"toolReferences\":\"view\"", "\"model text\"")
     public func ToolResultEnvelopeContentMatchesGolden(references string, expected string) {
         let result = DurableRecord("tool.execution_complete",
@@ -473,10 +474,28 @@ public class ConversationProjectionTests {
     @InlineData("container cannot use pty", "failure", "A pseudo-terminal is not available here (commands run in a container). Run the command without pty.")
     public func ReplaysPipelineOutcome(row string, kind string, expected string) {
         if kind == "abort" {
-            let aborted = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall()})
+            let transcript = []SessionEventEnvelope{
+                DurableRecord("user.message", "{\"messageId\":\"u\",\"content\":\"Read the file\"}"),
+                DurableRecord("session.run_started", "{\"originatingMessageId\":\"u\",\"interactionId\":\"i\",\"kind\":\"message\"}"),
+                DurableRecord("assistant.turn_start", "{\"turnId\":\"t\"}"),
+                DurableRecord("assistant.message", "{\"messageId\":\"m\",\"turnId\":\"t\",\"content\":\"\"," +
+                    "\"toolRequests\":[{\"toolCallId\":\"c\",\"name\":\"view\",\"arguments\":{\"path\":\"file.txt\"}}]}"),
+                DurableRecord("tool.execution_start", "{\"toolCallId\":\"c\",\"toolName\":\"view\",\"arguments\":{\"path\":\"file.txt\"}}"),
+                DurableRecord("assistant.turn_end", "{\"turnId\":\"t\"}"),
+                DurableRecord("session.run_ended", "{\"originatingMessageId\":\"u\",\"outcome\":\"aborted\"}")
+            }
+            Assert.DoesNotContain(transcript, record -> record.Type == "tool.execution_complete")
+            let aborted = ConversationReducer.Replay(transcript)
             Assert.DoesNotContain(aborted.ChatMessages, message -> message.Role == MessageRole.Tool)
-            let model = JsonElement.Parse(ModelBytes(aborted))
-            Assert.Equal(expected, model[1].GetProperty("content").GetString())
+            let records = transcript.Append(DurableRecord("session.resume",
+                "{\"resumeTime\":\"2026-12-22T00:00:01.000Z\",\"eventCount\":7,\"sessionWasActive\":false,\"continuePendingWork\":false}"))
+            let repaired = ConversationReducer.Replay(records)
+            let tool = Assert.Single(repaired.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+            Assert.Equal("c", tool.ToolCallId)
+            Assert.True(tool.Synthetic)
+            Assert.True(tool.ReplayPlaceholder)
+            let model = JsonElement.Parse(ModelBytes(repaired))
+            Assert.Equal(expected, model[2].GetProperty("content").GetString())
             return
         }
         if kind == "warning" {

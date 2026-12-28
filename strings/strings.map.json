@@ -923,6 +923,18 @@
     "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
     "testMethod": "ImagesFollowTextAndOmissionNotes"
   },
+  "S18-011": {
+    "sliceId": "P03.101",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
+  },
+  "S18-012": {
+    "sliceId": "P03.101",
+    "testAssembly": "Galaxy.StringCatalog.Tests",
+    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
+    "testMethod": "OmissionProseIsLiteral"
+  },
   "S18-013": {
     "sliceId": "P03.43",
     "testAssembly": "Galaxy.StringCatalog.Tests",

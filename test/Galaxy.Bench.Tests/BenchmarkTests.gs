@@ -225,7 +225,8 @@ public class BenchmarkTests {
         let report = temp.ChildPath("report.json")
         let baselines = temp.ChildPath("baselines")
         let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
-        let measured = await RunBench([]string{"startup", runtime, report, "--diff", "true", "--request-build", "true", "--size-recovery", "true",
+        let measured = await RunBench([]string{"startup", runtime, report, "--diff", "true", "--request-build", "true", "--image-stage", "true",
+            "--size-recovery", "true",
             "--runner-label", "galaxy-bench-pinned", "--warmup", "0", "--n", "1"})
         Assert.True(measured.ExitCode == 0, measured.StdoutUtf8 + measured.StderrUtf8)
         let json = File.ReadAllText(report)
@@ -235,6 +236,7 @@ public class BenchmarkTests {
         let hot = node["hotPath"]!!
         for id in []string{"diff", "diff.allocated_bytes", "diff.cold_start",
             "request_build", "request_build.allocated_bytes", "request_build.cold_start",
+            "image_stage", "image_stage.allocated_bytes", "image_stage.cold_start",
             "oversized_request_recovery", "oversized_request_recovery.allocated_bytes", "oversized_request_recovery.cold_start"} {
             let metric = hot[id]!!.AsObject()
             let samples = metric["samples"]!!.AsArray()
@@ -242,7 +244,7 @@ public class BenchmarkTests {
             let value = samples[0]!!.GetValue[float64]()
             Assert.True(value > 0, id)
             // Use a deterministic regression instead of assuming timings from two runs are comparable.
-            if id == "oversized_request_recovery.allocated_bytes" {
+            if id is ("image_stage.allocated_bytes" or "oversized_request_recovery.allocated_bytes") {
                 let worse = value * 1.2
                 samples[0] = JsonValue.Create(worse)
                 for field in []string{"min", "median", "p95"} {
@@ -260,6 +262,8 @@ public class BenchmarkTests {
         Assert.Contains("request_build.cold_start p95:", enforced.ToString())
         Assert.Contains("oversized_request_recovery.allocated_bytes p50:", enforced.ToString())
         Assert.Contains("oversized_request_recovery.cold_start p95:", enforced.ToString())
+        Assert.Contains("image_stage.allocated_bytes p50:", enforced.ToString())
+        Assert.Contains("image_stage.cold_start p95:", enforced.ToString())
         Assert.Contains("REGRESSION (enforced)", enforced.ToString())
     }
 

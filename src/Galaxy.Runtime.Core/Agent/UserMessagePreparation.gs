@@ -12,9 +12,10 @@ import System.Collections.Immutable
 import System.Globalization
 import System.Text
 import System.Text.Json
+import System.Threading
 import System.Threading.Tasks
 
-internal data class UserMessageModel(Route ProviderRoute, CatalogMimeTypes ImmutableArray[string])
+internal data class UserMessageModel(Route ProviderRoute, CatalogMimeTypes ImmutableArray[string], Vision bool? = nil)
 
 internal data class UserMessageRunIdentity(InteractionId string, AgentTaskId string)
 
@@ -30,12 +31,16 @@ internal sealed class UserMessagePreamble {
 }
 
 internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessagePreparationHooks? = nil,
-    producers ImmutableArray[Func[UserMessagePreamble, Task]] = default(ImmutableArray[Func[UserMessagePreamble, Task]])) {
+    producers ImmutableArray[Func[UserMessagePreamble, Task]] = default(ImmutableArray[Func[UserMessagePreamble, Task]]),
+    authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
+    documentStage NativeDocumentStage? = nil) {
     private var previousCwd string?
     private var previousModel string?
+    private let documents NativeDocumentStage = documentStage ?? NativeDocumentStage()
 
     internal async func EmitUsersAsync(work TurnRunWork, identity UserMessageRunIdentity, cwd string?, model string?,
-                                     documents UserMessageModel?, writer SessionEventCore.RunWriter) Task {
+                                     userModel UserMessageModel?, writer SessionEventCore.RunWriter,
+                                     token CancellationToken) Task {
         if work.ContinuationRun { return }
         let batch = work.Input?.Item as FifoItem.Messages
         let message = work.Input?.Item as FifoItem.Message
@@ -63,10 +68,27 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
         for i in 0 ... items.Length {
             let item = items[i]
             let primary = i == items.Length - 1
-            let route = NativeDocumentRouting.Plan(item.Options.Attachments, documents)
+            let record Func[StagedAttachmentAsset, Task] = asset -> writer.EnsureAttachmentAssetAsync(asset, work.AgentId)
+            let supported = NativeDocumentRouting.Supported(userModel)
+            let native = await documents.PrepareAsync(item.Options.Attachments, supported, record, token).ConfigureAwait(false)
+            let staged = if let files = authorizedImageFiles, let attachments = native.Attachments {
+                await AttachmentImageStage.PrepareAsync(attachments,
+                    path -> if native.FallbackPaths.Contains(path) { nil } else { files(path) },
+                    record, token).ConfigureAwait(false)
+            } else { nil }
+            let options = item.Options with { Attachments = staged?.Attachments ?? native.Attachments }
+            let reminders = preamble.Reminders with {
+                Image = if userModel?.Vision == true &&
+                    ConversationAttachments.HasImage(options.Attachments, writer.AttachmentAssets, native.FallbackPaths) {
+                    "The images the user referred to accompany this message, in the order the user named them."
+                } else { nil },
+                NativeDocument = if supported.Count != 0 {
+                    "Read any attached documents directly before answering. Do not call tools merely to read an attached document; its contents are already available in this message."
+                } else { preamble.Reminders.NativeDocument }
+            }
             var transformed = if primary {
                 UserMessageTemplate.Primary(prompts[i], item.Options.Attachments, preamble.Cwd, clock,
-                    preamble.Notices, preamble.Reminders)
+                    preamble.Notices, reminders)
             } else { UserMessageTemplate.PrecedingBatch(prompts[i], item.Options.Attachments, preamble.Cwd, i == 0) }
             if primary {
                 if let transform = hooks?.UserPromptTransformed {
@@ -77,8 +99,8 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
                 .WithMessageId(item.MessageId).WithTransformedContent(transformed).WithSource(item.Options.Source)
                 .WithClientTurnId(clientTurnId).WithInteractionId(identity.InteractionId).WithTurnId(turn)
                 .WithAgentMode(work.AgentMode).WithDelivery(delivery)
-                .WithSupportedNativeDocumentMimeTypes(route.Supported).WithNativeDocumentPathFallbackPaths(route.FallbackPaths)
-            let recorded = await writer.EmitAsync(EventEmission(builder.EventType, Payload(builder, item.Options),
+                .WithSupportedNativeDocumentMimeTypes(supported).WithNativeDocumentPathFallbackPaths(native.FallbackPaths)
+            let recorded = await writer.EmitAsync(EventEmission(builder.EventType, Payload(builder, options),
                 AgentId: work.AgentId)).ConfigureAwait(false)
             if recorded == nil { throw EventEmissionException("User message could not be recorded.") }
         }
@@ -137,7 +159,7 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
     }
 
     private func Payload(builder UserMessageEventBuilder, message SendMessageOptions) JsonElement {
-        // Preserve the admitted attachment bytes and runtime-owned shape marker, without re-reading paths.
+        // Preserve attachment metadata and the runtime-owned shape marker without re-reading paths.
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting})
         writer.WriteStartObject()
@@ -149,10 +171,8 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
     }
 }
 
-internal data class NativeDocumentPlan(Supported List[string], FallbackPaths List[string])
-
 internal shared class NativeDocumentRouting {
-    internal func Plan(attachments JsonElement?, model UserMessageModel?) NativeDocumentPlan {
+    internal func Supported(model UserMessageModel?) List[string] {
         let catalog = HashSet[string](StringComparer.OrdinalIgnoreCase)
         if model != nil && !model.CatalogMimeTypes.IsDefaultOrEmpty { catalog.UnionWith(model.CatalogMimeTypes) }
         let supported = List[string]()
@@ -162,24 +182,6 @@ internal shared class NativeDocumentRouting {
             }
             supported.Sort(StringComparer.Ordinal)
         }
-        let native = HashSet[string](supported, StringComparer.OrdinalIgnoreCase)
-        let fallback = List[string]()
-        let seen = HashSet[string](StringComparer.Ordinal)
-        if let items = attachments {
-            for item in items.EnumerateArray() {
-                if ProjectionField.Text(item, "type") != "file" { continue }
-                let path = ProjectionField.Text(item, "path")
-                if string.IsNullOrEmpty(path) { continue }
-                let mime = ProjectionField.Text(item, "mimeType")
-                // An extension flags a possible PDF for fallback reporting; it cannot establish its MIME type.
-                let document = if mime != nil { !mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) }
-                               else { path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) }
-                let frozen = ProjectionField.Text(item, "taggedFilesEntry")
-                let asset = ProjectionField.Text(item, "assetId")
-                if document && (mime == nil || !native.Contains(mime) || string.IsNullOrEmpty(asset) ||
-                    !string.IsNullOrEmpty(frozen)) && seen.Add(path) { fallback.Add(path) }
-            }
-        }
-        return NativeDocumentPlan(supported, fallback)
+        return supported
     }
 }

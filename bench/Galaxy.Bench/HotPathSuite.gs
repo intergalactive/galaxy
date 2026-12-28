@@ -13,7 +13,7 @@ public class HotPathSuite : IDisposable {
         private let Allowed HashSet[string] = HashSet[string](StringComparer.Ordinal){
             RedactionId, SharedPrefixId,
             "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
-            "resume_hydrate", "resume_orphan_scan", DiffWorkload.Id, "image_stage",
+            "resume_hydrate", "resume_orphan_scan", DiffWorkload.Id, ImageStageWorkload.Id,
             SizeRecoveryWorkload.Id, "hook_start_retained_projection", "post_tool_use_result_ownership"
         }
     }
@@ -22,6 +22,7 @@ public class HotPathSuite : IDisposable {
     private var measureDiffDetails bool
     private var requestBuild RequestBuildWorkload?
     private var sizeRecovery SizeRecoveryWorkload?
+    private var measureImageStageDetails bool
 
     public func Register(id string, benchmark Action) {
         if !HotPathSuite.Allowed.Contains(id) {
@@ -73,6 +74,12 @@ public class HotPathSuite : IDisposable {
         sizeRecovery = workload
     }
 
+    internal func RegisterImageStage() {
+        let workload = ImageStageWorkload()
+        Register(ImageStageWorkload.Id, workload.Run)
+        measureImageStageDetails = true
+    }
+
     public func Dispose() {
         requestBuild?.Dispose()
         sizeRecovery?.Dispose()
@@ -110,6 +117,7 @@ public class HotPathSuite : IDisposable {
             let allocationId = if measureDiffDetails && item.Key == DiffWorkload.Id { DiffWorkload.AllocatedId }
                 else if requestBuild != nil && item.Key == RequestBuildWorkload.Id { RequestBuildWorkload.AllocatedId }
                 else if sizeRecovery != nil && item.Key == SizeRecoveryWorkload.Id { SizeRecoveryWorkload.AllocatedId }
+                else if measureImageStageDetails && item.Key == ImageStageWorkload.Id { ImageStageWorkload.AllocatedId }
                 else { nil }
             let allocated = allocationId != nil ? [options.N]float64 : nil
             for i in 0 ... options.N {
@@ -134,6 +142,9 @@ public class HotPathSuite : IDisposable {
         }
         if sizeRecovery != nil {
             results.Add(SizeRecoveryWorkload.ColdId, DiffWorkload.MeasureCold(options, SizeRecoveryWorkload.WorkerCommand))
+        }
+        if measureImageStageDetails {
+            results.Add(ImageStageWorkload.ColdId, DiffWorkload.MeasureCold(options, ImageStageWorkload.WorkerCommand))
         }
         return results
     }

@@ -22,6 +22,57 @@ import Xunit
 
 public class ConversationProjectionTests {
     @Theory
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached image\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC\"}}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"omittedReason\":\"unsupported_format\",\"displayName\":\"photo\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"photo\\n[image/png omitted: the model reads PNG, JPEG, WebP and GIF images only]\"}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/tiff\",\"data\":\"YQ==\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached image\\n[image/tiff omitted: the model reads PNG, JPEG, WebP and GIF images only]\"}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"assetId\":\"missing\"}", "\"read\"")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"text/plain\",\"displayName\":\"x\\\"\",\"data\":\"PCY+\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"<attachment mimeType=\\\"text/plain\\\" name=\\\"x&quot;\\\">\\n&lt;&amp;&gt;\\n</attachment>\"}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"text/plain\",\"displayName\":\"invalid UTF-8\",\"data\":\"/w==\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"invalid UTF-8\"}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"application/pdf\",\"data\":\"YQ==\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached file\\n[application/pdf omitted: this model cannot receive this document type; select a model that supports it or attach a file path instead]\"}]")
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\" APPLICATION/ZIP;example=value \",\"data\":\"YQ==\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached file\\n[application/zip omitted: this file type cannot be sent to the model]\"}]")
+    @InlineData("{\"type\":\"blob\"}",
+        "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached file\\n[attachment omitted: this file type cannot be sent to the model]\"}]")
+    public func BlobPartsMatchGolden(attachment string, expected string) {
+        let state = Apply(ConversationProjection.Empty, "user.message", "{\"content\":\"read\",\"attachments\":[$attachment]}")
+        let content = JsonElement.Parse(CanonicalText(Assert.Single(state.ChatMessages))).GetProperty("content")
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), content), content.GetRawText())
+    }
+
+    @Fact
+    public func InlineTextOneByteOverRenderedBudgetKeepsOnlyTheLabel() {
+        let framing = "<attachment mimeType=\"text/plain\" name=\"Document\">\n\n</attachment>"
+        let bytes = [4 * 1024 * 1024 - framing.Length + 1]uint8
+        Array.Fill[uint8](bytes, 120)
+        using let buffer = MemoryStream()
+        using let json = Utf8JsonWriter(buffer)
+        json.WriteStartObject()
+        json.WriteString("content", "read")
+        json.WriteStartArray("attachments")
+        json.WriteStartObject()
+        json.WriteString("type", "blob")
+        json.WriteString("mimeType", "text/plain")
+        json.WriteString("displayName", "Document")
+        json.WriteBase64String("data", bytes)
+        json.WriteEndObject()
+        json.WriteEndArray()
+        json.WriteEndObject()
+        json.Flush()
+        let content = ConversationAttachments.Compose(ImmutableDictionary[string, JsonElement].Empty,
+            JsonElement.Parse(buffer.GetBuffer().AsSpan(0, int32(buffer.Length))), "read", false)
+        let parts = Assert.IsType[PartsContent](content).Value
+        Assert.Equal(2, parts.Count)
+        Assert.Equal("read", Assert.IsType[TextPart](parts[0]).Text)
+        Assert.Equal("Document", Assert.IsType[TextPart](parts[1]).Text)
+    }
+
+    @Theory
     @InlineData("\"type\":\"file\",\"path\":\"/a&b\",\"taggedFilesEntry\":\"* /a&b (line 4)\"",
         "<tagged_files>\n* /a&b (line 4)\n</tagged_files>")
     @InlineData("\"type\":\"github_reference\",\"number\":2,\"title\":\"a<&>\",\"referenceType\":\"issue\",\"state\":\"open\",\"url\":\"u?a&b\"",
@@ -1655,11 +1706,20 @@ public class ConversationProjectionTests {
         let assets = Apply(ConversationProjection.Empty, "session.binary_asset",
             "{\"assetId\":\"pdf\",\"type\":\"resource\",\"mimeType\":\"application/pdf\",\"byteLength\":1,\"data\":\"YQ==\"}")
         let state = Apply(assets, "user.message", "{\"content\":\"read\",\"supportedNativeDocumentMimeTypes\":[\"APPLICATION/PDF\"]," +
-            "\"nativeDocumentPathFallbackPaths\":[\"doc.pdf\"],\"attachments\":[{\"type\":\"file\",\"path\":\"Doc.pdf\",\"assetId\":\"pdf\"}]}")
-        let parts = Assert.IsType[PartsContent](Assert.Single(state.ChatMessages).Content).Value
-        let file = Assert.IsType[FilePart](parts[2])
-        Assert.Equal("Doc.pdf", file.Filename)
-        Assert.Equal("data:application/pdf;base64,YQ==", file.FileData)
+            "\"nativeDocumentPathFallbackPaths\":[\"doc.pdf\"],\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"Doc.pdf\",\"assetId\":\"pdf\",\"displayName\":\"Summary\"}," +
+            "{\"type\":\"file\",\"path\":\"Other.pdf\",\"assetId\":\"pdf\"}," +
+            "{\"type\":\"blob\",\"mimeType\":\"application/pdf\",\"assetId\":\"pdf\",\"displayName\":\" \"}]}")
+        let url = "data:application/pdf;base64,YQ=="
+        let expected = "[{\"type\":\"text\",\"text\":\"read\"}," +
+            "{\"type\":\"text\",\"text\":\"Document file \\\"Summary\\\" at path \\\"Doc.pdf\\\"\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"Doc.pdf\",\"file_data\":\"$url\"}}," +
+            "{\"type\":\"text\",\"text\":\"Document at path \\\"Other.pdf\\\"\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"Other.pdf\",\"file_data\":\"$url\"}}," +
+            "{\"type\":\"text\",\"text\":\"attached-3.pdf\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"attached-3.pdf\",\"file_data\":\"$url\"}}]"
+        let content = JsonElement.Parse(CanonicalText(Assert.Single(state.ChatMessages))).GetProperty("content")
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), content), content.GetRawText())
     }
 
     @Fact

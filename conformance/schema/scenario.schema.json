@@ -24,16 +24,20 @@
       ]
     },
     "recording": { "$ref": "#/$defs/name", "not": { "pattern": "[/\\\\:]" } },
-    "golden": {
-      "type": "object", "required": ["file", "through"], "additionalProperties": false,
+    "golden": { "$ref": "#/$defs/strings" },
+    "eventGolden": {
+      "type": "object", "required": ["file", "through", "afterStep", "sessionFrom"], "additionalProperties": false,
       "properties": {
         "file": { "type": "string", "pattern": "^[a-z0-9-]+\\.events\\.golden\\.json$" },
-        "through": { "$ref": "#/$defs/name" }
+        "through": { "$ref": "#/$defs/name" },
+        "occurrence": { "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1 },
+        "afterStep": { "$ref": "#/$defs/name" },
+        "sessionFrom": { "$ref": "#/$defs/name" }
       }
     }
   },
   "if": { "properties": { "tier": { "const": "wire" } } },
-  "then": { "properties": { "recording": false, "golden": false } },
+  "then": { "properties": { "recording": false, "golden": false, "eventGolden": false } },
   "else": { "properties": { "peer": false } },
   "$defs": {
     "name": { "type": "string", "pattern": "\\S" },

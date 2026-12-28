@@ -261,15 +261,27 @@ public class SuiteTests {
     }
 
     @Fact
+    public func RuntimeGoldenAcceptsTheSpecEventTypeArray() {
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"client.new\"}", ",\"golden\":[\"user.message\",\"session.idle\"]")
+        fixture.Replace("\"wire\"", "\"runtime\"")
+        let _ = ConformanceSuite(fixture.Root)
+    }
+
+    @Fact
     public func RuntimeGoldenMustBeAFileInTheGoldensDirectory() {
         using let fixture = SuiteFixture()
-        fixture.Scenario("{\"op\":\"client.new\"}",
-            ",\"golden\":{\"file\":\"turn.events.golden.json\",\"through\":\"session.run_settled\"}")
+        fixture.Scenario("{\"op\":\"rpc\",\"id\":\"create\",\"args\":{\"method\":\"session.create\",\"params\":{}}}," +
+            "{\"op\":\"rpc\",\"id\":\"send\",\"args\":{\"method\":\"session.send\",\"params\":{}}}",
+            ",\"eventGolden\":{\"file\":\"turn.events.golden.json\",\"through\":\"session.run_settled\"," +
+            "\"afterStep\":\"send\",\"sessionFrom\":\"create\"}")
         fixture.Replace("\"wire\"", "\"runtime\"")
-        fixture.Reject("golden must name an existing file under goldens/")
+        fixture.Reject("eventGolden must name an existing file under goldens/")
         let _ = Directory.CreateDirectory(Path.Combine(fixture.Root, "goldens"))
         fixture.Write("goldens/turn.events.golden.json", "[]")
         let _ = ConformanceSuite(fixture.Root)
+        fixture.Replace("\"afterStep\":\"send\"", "\"afterStep\":\"unknown\"")
+        fixture.Reject("eventGolden.afterStep must name a scenario step")
         fixture.Replace("turn.events.golden.json", "../turn.events.golden.json")
         fixture.Reject("schema validation")
     }

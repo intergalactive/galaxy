@@ -5,6 +5,7 @@ import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -239,9 +240,9 @@ internal class Execution {
     private let stepTimeout TimeSpan?
     private let runtime RuntimeLaunchOptions?
     private let events List[JsonElement] = List[JsonElement]()
-    private var goldenEnd string? = nil
-    private var goldenComplete bool
-    internal prop RuntimeEvents IReadOnlyList[JsonElement]? -> if goldenEnd != nil { events } else { nil }
+    private var eventTypes List[string]? = nil
+    private var eventWindow EventWindow? = nil
+    internal prop RuntimeEvents IReadOnlyList[JsonElement]? -> if eventWindow != nil { events } else { nil }
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -261,9 +262,44 @@ internal class Execution {
 
     private func OperationBudget() TimeSpan -> stepTimeout ?? Budget()
 
+    private sealed class EventWindow {
+        internal let End string
+        internal let AfterStep string
+        internal let SessionFrom string
+        internal let Filename string
+        internal var Remaining int32 = 1
+        internal var Session string? = nil
+        internal let Recipients HashSet[string] = HashSet[string](StringComparer.Ordinal)
+
+        internal init(config JsonElement, names HashSet[string]) {
+            End = SuiteJson.Text(config, "through")
+            AfterStep = SuiteJson.Text(config, "afterStep")
+            SessionFrom = SuiteJson.Text(config, "sessionFrom")
+            Filename = SuiteJson.Text(config, "file")
+            if !names.Contains(AfterStep) || !names.Contains(SessionFrom) {
+                throw InvalidDataException("eventGolden.afterStep and eventGolden.sessionFrom must name scenario steps")
+            }
+            if config.TryGetProperty("occurrence", out let value) {
+                if !ExactJsonNumber.TryGetNonNegativeInt32(value, out let count) || count == 0 {
+                    throw InvalidDataException("eventGolden.occurrence must be a positive integer")
+                }
+                Remaining = count
+            }
+        }
+
+        internal func CheckRouting() {
+            let expected = Session ?? throw InvalidDataException("eventGolden.sessionFrom '$SessionFrom' did not return a sessionId")
+            for recipient in Recipients {
+                if recipient != expected {
+                    throw InvalidDataException("expected event for session '$expected', got '$recipient'")
+                }
+            }
+        }
+    }
+
     internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        if scenario.TryGetProperty("golden", out let golden) { goldenEnd = SuiteJson.Text(golden, "through") }
+        let hasTypes = scenario.TryGetProperty("golden", out let golden)
         let steps = scenario.GetProperty("steps")
         let names = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -271,12 +307,11 @@ internal class Execution {
                 throw InvalidDataException("duplicate step id")
             }
         }
+        if scenario.TryGetProperty("eventGolden", out let config) { eventWindow = EventWindow(config, names) }
+        if hasTypes { eventTypes = List[string]() }
         for i in 0 ... steps.GetArrayLength() {
             let step = steps[i]
             let op = SuiteJson.Text(step, "op")
-            if op == "client.stop" || op == "client.forceStop" {
-                await AwaitGoldenWindowAsync(cancellation)
-            }
             var id = "#${i + 1}"
             if step.TryGetProperty("id", out let field) {
                 id = field.GetString()!!
@@ -286,6 +321,12 @@ internal class Execution {
                 }
             }
             await StepAsync(scenario, step, id, op, cancellation)
+            if let window = eventWindow {
+                if id == window.AfterStep && window.Remaining > 0 {
+                    Current = "event golden after '$id'"
+                    await WithDeadlineAsync(OperationBudget(), cancellation, token -> ReadGoldenWindowAsync(window, token))
+                }
+            }
         }
         // An unawaited operation still has to meet its own expectation.
         let unfinished = List[string](pending.Keys)
@@ -295,26 +336,27 @@ internal class Execution {
             Current = "$id (${SuiteJson.Text(step, "op")})"
             await FinishWithBudgetAsync(id, step, cancellation)
         }
-        await AwaitGoldenWindowAsync(cancellation)
         await ShutdownAsync(cancellation)
-        if goldenEnd != nil {
+        if let window = eventWindow {
             Current = "event golden"
+            window.CheckRouting()
             let launch = runtime ?? throw InvalidOperationException("Runtime launch options are required for an event golden.")
-            EventOrderGolden.MatchesFile(Path.Combine(launch.GoldensDirectory, SuiteJson.Text(golden, "file")), events, runtime: true)
+            EventOrderGolden.MatchesFile(Path.Combine(launch.GoldensDirectory, window.Filename), events, runtime: true)
+        }
+        if let observed = eventTypes {
+            Current = "event golden"
+            let expected = golden.EnumerateArray().Select(value -> value.GetString()!!).ToArray()
+            if !expected.SequenceEqual(observed, StringComparer.Ordinal) {
+                throw InvalidDataException("Event-order mismatch: expected [${string.Join(", ", expected)}], got [${string.Join(", ", observed)}]")
+            }
         }
     }
 
-    private func AwaitGoldenWindowAsync(cancellation CancellationToken) Task {
-        if goldenEnd == nil || goldenComplete { return Task.CompletedTask }
-        Current = "event golden"
-        return WithDeadlineAsync(OperationBudget(), cancellation, ReadGoldenWindowAsync)
-    }
-
-    private async func ReadGoldenWindowAsync(token CancellationToken) Task {
-        while !goldenComplete {
+    private async func ReadGoldenWindowAsync(window EventWindow, token CancellationToken) Task {
+        while window.Remaining > 0 {
             if !await ReceiveAsync(token) {
                 token.ThrowIfCancellationRequested()
-                throw EndOfStreamException("EOF waiting for event '$goldenEnd'")
+                throw EndOfStreamException("EOF waiting for event '${window.End}' (${window.Remaining} remaining)")
             }
         }
     }
@@ -596,6 +638,11 @@ internal class Execution {
         let preferred = if SuiteJson.Text(check, "op") == "await" { Expectation(check) } else { JsonElement() }
         let expected = if preferred.ValueKind == JsonValueKind.Undefined { Expectation(original) } else { preferred }
         CheckOutcome(expected, outcome)
+        if let window = eventWindow {
+            if id == window.SessionFrom {
+                window.Session = DriverText(DriverField(outcome, "value"), "sessionId")
+            }
+        }
     }
 
     private func Expectation(step JsonElement) JsonElement {
@@ -713,14 +760,18 @@ internal class Execution {
                 return true
             }
             case "event" {
-                let _ = DriverText(item, "session")
+                let session = DriverText(item, "session")
                 let event = DriverField(item, "event")
                 if event.ValueKind != JsonValueKind.Object {
                     throw InvalidDataException("event must be an object")
                 }
-                if goldenEnd != nil && !goldenComplete {
-                    events.Add(event)
-                    goldenComplete = DriverText(event, "type") == goldenEnd
+                if let observed = eventTypes { observed.Add(DriverText(event, "type")) }
+                if let window = eventWindow {
+                    if window.Remaining > 0 {
+                        events.Add(event)
+                        let _ = window.Recipients.Add(session)
+                        if DriverText(event, "type") == window.End { window.Remaining-- }
+                    }
                 }
             }
             case "callback" {

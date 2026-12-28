@@ -151,10 +151,17 @@ public class ConformanceSuite {
             if scenario.TryGetProperty("recording", out let recording) {
                 CheckFixture("recording", RecordingsDirectory, recording.GetString()!!)
             }
-            if scenario.TryGetProperty("golden", out let golden) {
-                CheckFixture("golden", GoldensDirectory, SuiteJson.Text(golden, "file"))
+            let steps = scenario.GetProperty("steps")
+            CheckSteps(id, steps, tables)
+            if scenario.TryGetProperty("eventGolden", out let golden) {
+                CheckFixture("eventGolden", GoldensDirectory, SuiteJson.Text(golden, "file"))
+                for field in []string{"afterStep", "sessionFrom"} {
+                    let name = SuiteJson.Text(golden, field)
+                    if !steps.EnumerateArray().Any(step -> step.TryGetProperty("id", out let key) && key.ValueEquals(name)) {
+                        throw InvalidDataException("$id: eventGolden.$field must name a scenario step: '$name'")
+                    }
+                }
             }
-            CheckSteps(id, scenario.GetProperty("steps"), tables)
             for item in scenario.GetProperty("covers").EnumerateArray() {
                 Cover(id, item.GetString()!!)
             }

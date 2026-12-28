@@ -17,7 +17,11 @@ driver contract (spec 16 §12.6f item 2). The tap only enqueues notifications;
 it does not replace event delivery or run callbacks on the SDK reader. The
 subprocess and both test-build paths compare the complete notification window
 from session creation through the settled turn against one canonical
-event/correlation golden (spec 00 §8 item 2).
+event/correlation golden (spec 00 §8 item 2). The scenario's `eventGolden`
+waits explicitly after the send for the first `session.run_settled`; stop
+operations do not wait implicitly. Both paths verify notification routing
+against the create result. The separate `golden` event-type array remains
+available as defined by spec 16 §12.6.
 
 The test-build companion asserts the existing request golden and zero provider
 dials in replay. The live-path companion starts an ephemeral IPv4 loopback

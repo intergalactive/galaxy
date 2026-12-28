@@ -211,8 +211,7 @@ public class ExecutionBoundaryTests {
         if assembly == "Galaxy.Runtime" {
             // These helpers transform supplied strings; the driver still opens files through the target.
             if owner == "Galaxy.Runtime.FileEffectEndings" && method == "ApplyAttributes" {
-                return call.DeclaringType == "Galaxy.Base.IO.GlobPattern" &&
-                    (call.MethodName is "Compile" or "IsMatch" or "IsPathMatch")
+                return call.DeclaringType == "Galaxy.Base.IO.GitWildMatch" && call.MethodName == "Matches"
             }
             if owner == "Galaxy.Runtime.FileEffectDriver" && method == "WriteAsync" {
                 return (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiff" && call.MethodName == "Create") ||

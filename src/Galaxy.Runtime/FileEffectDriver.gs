@@ -19,13 +19,16 @@ internal class FileEffectFailure(id string, kind ToolResultType = ToolResultType
 
 internal data class FileEffectPlan(Changes IReadOnlyList[FileTextChange], SuccessText string)
 
-internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions SessionToolInvoker, clock TimeProvider) {
+internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions SessionToolInvoker, clock TimeProvider,
+                                      onLockContended Action? = nil) {
     internal async func ReadAsync(toolName string?, path string, token CancellationToken) Task[FileEffectText?] {
         token.ThrowIfCancellationRequested()
-        let resolved = paths.Resolve(toolName, path)
         using let io = FileEffectIo(clock)
-        await RequireRelativeEntryAsync(resolved, io, token).ConfigureAwait(false)
-        return await ReadTextAsync(resolved.Target.Files, resolved.Path, io, token).ConfigureAwait(false)
+        let resolved = await paths.ResolveAsync(toolName, path, io, token).ConfigureAwait(false)
+        let result = await ReadTextAsync(resolved.Target.Files, resolved.Path, io, token, int32.MaxValue)
+            .ConfigureAwait(false)
+        if result == nil && resolved.NeedsExistenceCheck { throw FileEffectFailure(StringKeys.S08_170) }
+        return result
     }
 
     internal async func WriteAsync(call ToolCall, path string, intention string,
@@ -35,17 +38,24 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
         let started = clock.GetTimestamp()
         try {
             token.ThrowIfCancellationRequested()
-            let resolved = paths.Resolve(call.Input.Name, path)
+            using let resolverIo = FileEffectIo(clock)
+            let resolved = await paths.ResolveAsync(call.Input.Name, path, resolverIo, token).ConfigureAwait(false)
             using let lease = FileEffectLocks.Reserve(resolved.Target.LockDomain, resolved.LockPath)
             using let io = FileEffectIo(clock, lease)
-            await io.RunAsync(lease.EnterAsync, token).ConfigureAwait(false)
-            await RequireRelativeEntryAsync(resolved, io, token).ConfigureAwait(false)
+            await io.RunAsync(cancellation -> lease.EnterAsync(cancellation, onLockContended), token).ConfigureAwait(false)
             let original = await ReadTextAsync(resolved.Target.Files, resolved.Path, io, token).ConfigureAwait(false)
+            if original == nil && resolved.NeedsExistenceCheck { throw FileEffectFailure(StringKeys.S08_170) }
             let planned = plan(original)
             let proposed = await PlanBytesAsync(resolved, original, planned, io, token).ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
+            if original != nil && original.HasBytes(proposed) {
+                return ToolResultShaping.Shape(call, ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds),
+                    ToolResult(planned.SuccessText, ToolResultType.Success)))
+            }
             let edited = FileEffectText(proposed)
             let diff = UnifiedDiff.Create(resolved.DiffPath, original?.Text, edited.Text)
-            let patch = diff.Patch ?? throw FileEffectFailure(StringKeys.S08_168)
+            let patch = diff.Patch ?? throw FileEffectFailure(StringKeys.S08_171)
+            if patch.Length == 0 { throw FileEffectFailure(StringKeys.S08_175) }
             let after = ToolFileSnapshot(resolved.Path, edited.Text)
             let before = if original == nil { nil } else { ToolFileSnapshot(resolved.Path, original.Text) }
             let fact = ToolFileEdit(before, after)
@@ -61,9 +71,9 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
         } catch (failure FileEffectFailure) {
             return Failure(call, started, failure.Message, failure.Kind)
         } catch (IOException) {
-            return Failure(call, started, InterfaceStrings.Format(StringKeys.S08_169), ToolResultType.Failure)
+            return Failure(call, started, InterfaceStrings.Format(StringKeys.S08_174), ToolResultType.Failure)
         } catch (UnauthorizedAccessException) {
-            return Failure(call, started, InterfaceStrings.Format(StringKeys.S08_169), ToolResultType.Failure)
+            return Failure(call, started, InterfaceStrings.Format(StringKeys.S08_174), ToolResultType.Failure)
         }
     }
 
@@ -74,20 +84,14 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
     private async func CommitAsync(resolved ResolvedFileEffectPath, overwrite bool, bytes []uint8, patch string,
         successText string, fact ToolFileEdit, recordEdit Action[ToolFileEdit]?, rewindPostimage Action[string]?,
         started int64, io FileEffectIo, token CancellationToken) Task[ToolBackendResult] {
-        await io.RunAsync(cancellation -> WriteBytesAsync(resolved.Target.Files, resolved.Path, overwrite, bytes,
-            cancellation), token).ConfigureAwait(false)
-        recordEdit?.Invoke(fact)
-        rewindPostimage?.Invoke(resolved.Path)
+        let publication = FileEffectPublication()
+        await io.RunAsync(cancellation -> WriteBytesAsync(resolved, overwrite, bytes, publication,
+            () -> {
+                recordEdit?.Invoke(fact)
+                rewindPostimage?.Invoke(resolved.Path)
+            }, cancellation), token, publication).ConfigureAwait(false)
         return ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds),
             ToolResult(successText, ToolResultType.Success, SessionLog: patch), []ToolFileEdit{fact})
-    }
-
-    private async func RequireRelativeEntryAsync(path ResolvedFileEffectPath, io FileEffectIo, token CancellationToken) Task {
-        if path.NeedsExistenceCheck {
-            let stat = await io.RunAsync(cancellation -> path.Target.Files.StatAsync(path.Path, cancellation).AsTask(),
-                token).ConfigureAwait(false)
-            if stat == nil { throw FileEffectFailure(StringKeys.S08_165) }
-        }
     }
 
     private async func PlanBytesAsync(path ResolvedFileEffectPath, original FileEffectText?, plan FileEffectPlan,
@@ -124,18 +128,26 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
     }
 
     private async func ReadTextAsync(files IWorkspaceFiles, path string, io FileEffectIo,
-                                    token CancellationToken) Task[FileEffectText?] {
-        let (exists, bytes) = await io.RunAsync(cancellation -> ReadBytesAsync(files, path, cancellation), token)
+                                    token CancellationToken, maxBytes int32 = UnifiedDiff.MAX_DIFF_SIZE_BYTES) Task[FileEffectText?] {
+        let (exists, bytes) = await io.RunAsync(cancellation -> ReadBytesAsync(files, path, maxBytes, cancellation), token)
             .ConfigureAwait(false)
         return if exists { FileEffectText(bytes) } else { nil }
     }
 
-    private async func ReadBytesAsync(files IWorkspaceFiles, path string, token CancellationToken) Task[(bool, []uint8)] {
+    private async func ReadBytesAsync(files IWorkspaceFiles, path string, maxBytes int32,
+                                     token CancellationToken) Task[(bool, []uint8)] {
         let stream = await OpenReadIfPresentAsync(files, path, token).ConfigureAwait(false)
         if stream == nil { return (false, Array.Empty[uint8]()) }
         await using let input = stream
         using let output = MemoryStream()
-        await input.CopyToAsync(output, token).ConfigureAwait(false)
+        let buffer = GC.AllocateUninitializedArray[uint8](65536)
+        while true {
+            let limit = int32(Math.Min(buffer.Length, int64(maxBytes) + 1L - output.Length))
+            let count = await input.ReadAsync(buffer.AsMemory(0, limit), token).ConfigureAwait(false)
+            if count == 0 { break }
+            if count > maxBytes - output.Length { throw FileEffectFailure(StringKeys.S08_171) }
+            output.Write(buffer, 0, count)
+        }
         return (true, output.ToArray())
     }
 
@@ -145,12 +157,50 @@ internal sealed class FileEffectDriver(paths IFileEffectPaths, permissions Sessi
         catch (DirectoryNotFoundException) { return nil }
     }
 
-    private async func WriteBytesAsync(files IWorkspaceFiles, path string, overwrite bool, bytes []uint8,
-                                      token CancellationToken) Task[bool] {
-        await using let stream = await files.OpenWriteAsync(path, overwrite, token).ConfigureAwait(false)
+    private async func WriteBytesAsync(path ResolvedFileEffectPath, overwrite bool, bytes []uint8,
+        publication FileEffectPublication, committed Action, token CancellationToken) Task[bool] {
+        if path.StagingPath.Length == 0 { throw FileEffectFailure(StringKeys.S08_174) }
+        let files = path.Target.Files
+        var owned = false
+        try {
+            let output = await files.OpenWriteAsync(path.StagingPath, false, token).ConfigureAwait(false)
+            owned = true
+            await FillStageAsync(output, bytes, token).ConfigureAwait(false)
+            publication.Begin(token)
+            await files.RenameAsync(path.StagingPath, path.Path, overwrite, CancellationToken.None).ConfigureAwait(false)
+            owned = false
+            committed()
+            return true
+        } finally {
+            if owned { await DeleteStageAsync(files, path.StagingPath).ConfigureAwait(false) }
+        }
+    }
+
+    private async func FillStageAsync(output Stream, bytes []uint8, token CancellationToken) Task {
+        await using let stream = output
         await stream.WriteAsync(bytes.AsMemory(), token).ConfigureAwait(false)
         await stream.FlushAsync(token).ConfigureAwait(false)
-        return true
+    }
+
+    private async func DeleteStageAsync(files IWorkspaceFiles, stage string) Task {
+        try { await files.DeleteAsync(stage, CancellationToken.None).ConfigureAwait(false) }
+        catch (IOException) {}
+        catch (UnauthorizedAccessException) {}
+    }
+}
+
+internal sealed class FileEffectPublication {
+    private var state int32
+    private var deadlineOrCaller CancellationToken
+
+    internal func Watch(token CancellationToken) { deadlineOrCaller = token }
+
+    internal func TryCancel() bool -> Interlocked.CompareExchange(ref state, -1, 0) != 1
+
+    internal func Begin(token CancellationToken) {
+        token.ThrowIfCancellationRequested()
+        deadlineOrCaller.ThrowIfCancellationRequested()
+        if Interlocked.CompareExchange(ref state, 1, 0) != 0 { throw OperationCanceledException() }
     }
 }
 
@@ -158,11 +208,13 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
     private var pending Task?
     private var providerCancellation CancellationTokenSource?
 
-    internal async func RunAsync[T](operation Func[CancellationToken, Task[T]], token CancellationToken) Task[T] {
+    internal async func RunAsync[T](operation Func[CancellationToken, Task[T]], token CancellationToken,
+                                     publication FileEffectPublication? = nil) Task[T] {
         token.ThrowIfCancellationRequested()
         FinishPending()
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(30), clock)
         using let waiter = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token)
+        publication?.Watch(waiter.Token)
         let provider = CancellationTokenSource()
         providerCancellation = provider
         // Local open and stat can block before the provider returns a task.
@@ -173,11 +225,23 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
             return await work.WaitAsync(waiter.Token).ConfigureAwait(false)
         } catch (OperationCanceledException) when waiter.IsCancellationRequested {
             // Provider callbacks are not on the clock or caller's cancellation path.
-            pending = Task.WhenAll(work, provider.CancelAsync())
-            if deadline.IsCancellationRequested && !token.IsCancellationRequested {
-                throw FileEffectFailure(StringKeys.S08_167, ToolResultType.Timeout)
+            if publication == nil || publication.TryCancel() {
+                pending = Task.WhenAll(work, provider.CancelAsync())
+            } else if token.IsCancellationRequested && !deadline.IsCancellationRequested {
+                return await AwaitPublicationAsync(work, deadline.Token).ConfigureAwait(false)
+            }
+
+            if deadline.IsCancellationRequested {
+                throw FileEffectFailure(StringKeys.S08_173, ToolResultType.Timeout)
             }
             rethrow
+        }
+    }
+
+    private async func AwaitPublicationAsync[T](work Task[T], timeout CancellationToken) Task[T] {
+        try { return await work.WaitAsync(timeout).ConfigureAwait(false) }
+        catch (OperationCanceledException) when timeout.IsCancellationRequested {
+            throw FileEffectFailure(StringKeys.S08_173, ToolResultType.Timeout)
         }
     }
 
@@ -240,8 +304,10 @@ internal sealed class FileEffectLease(entry FileEffectLockEntry, drop Action) : 
     private var acquired bool
     private var transferred bool
 
-    internal async func EnterAsync(token CancellationToken) Task[bool] {
-        await entry.Mutex.WaitAsync(token).ConfigureAwait(false)
+    internal async func EnterAsync(token CancellationToken, onContended Action?) Task[bool] {
+        let wait = entry.Mutex.WaitAsync(token)
+        if !wait.IsCompleted { onContended?.Invoke() }
+        await wait.ConfigureAwait(false)
         acquired = true
         return true
     }

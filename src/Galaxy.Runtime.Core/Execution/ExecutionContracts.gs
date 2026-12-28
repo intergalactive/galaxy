@@ -142,10 +142,32 @@ public interface IWorkspaceFiles {
     // Returns direct child names, not host paths.
     func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]];
     // Directory moves require an absent destination; overwrite applies to file entries.
+    // A same-directory file rename publishes the new name atomically.
     func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask;
     func DeleteAsync(path string, token CancellationToken) ValueTask;
     func ReadLinkAsync(path string, token CancellationToken) ValueTask[string?];
     func RealPathAsync(path string, token CancellationToken) ValueTask[string];
     // Opaque, comparable within the target; nil means the file is absent.
     func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?];
+}
+
+public interface IWorkspaceLocalPaths {
+    // Nil means network or device syntax was rejected before traversing it. Missing entries still throw.
+    func RealPathWithoutNetworkAsync(path string, token CancellationToken) ValueTask[string?];
+}
+
+internal sealed class WorkspaceNetworkPathException : IOException {}
+
+public shared class WindowsWorkspacePath {
+    public func Comparable(path string) string {
+        let full = path.Replace('/', '\\')
+        if full.Length >= 7 && full.StartsWith("\\\\?\\", StringComparison.Ordinal) &&
+            char.IsAsciiLetter(full[4]) && full[5] == ':' && full[6] == '\\' {
+            return full.Substring(4)
+        }
+        return full
+    }
+
+    public func IsNetworkOrDevice(path string) bool ->
+        Comparable(path).StartsWith("\\\\", StringComparison.Ordinal)
 }

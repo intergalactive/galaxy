@@ -9,7 +9,7 @@ import System.Security.Cryptography
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles {
+internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles, IWorkspaceLocalPaths {
     shared {
         internal let Instance LocalWorkspaceFiles = LocalWorkspaceFiles()
 
@@ -130,8 +130,14 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
     public func RealPathAsync(path string, token CancellationToken) ValueTask[string] ->
         ValueTask[string](RealPath(path, token))
 
-    private func RealPath(path string, token CancellationToken) string {
+    public func RealPathWithoutNetworkAsync(path string, token CancellationToken) ValueTask[string?] {
+        try { return ValueTask[string?](RealPath(path, token, rejectNetwork: OperatingSystem.IsWindows())) }
+        catch (WorkspaceNetworkPathException) { return default(ValueTask[string?]) }
+    }
+
+    private func RealPath(path string, token CancellationToken, rejectNetwork bool = false) string {
         let absolute = Absolute(path)
+        if rejectNetwork && WindowsWorkspacePath.IsNetworkOrDevice(absolute) { throw WorkspaceNetworkPathException() }
         var current = Path.GetPathRoot(absolute)!!
         let pending = Stack[string]()
         AddComponents(pending, absolute.Substring(current.Length))
@@ -149,6 +155,7 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
                 count++
                 if count > 40 { throw IOException("Too many symbolic links in execution path.") }
                 if Path.IsPathFullyQualified(target) {
+                    if rejectNetwork && WindowsWorkspacePath.IsNetworkOrDevice(target) { throw WorkspaceNetworkPathException() }
                     current = Path.GetPathRoot(target)!!
                     AddComponents(pending, target.Substring(current.Length))
                 } else if Path.IsPathRooted(target) {

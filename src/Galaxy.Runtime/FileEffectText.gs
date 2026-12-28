@@ -1,6 +1,7 @@
 package Galaxy.Runtime
 
 import Galaxy.Base.IO
+import Galaxy.Base.Strings
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -56,16 +57,36 @@ internal sealed class FileEffectText {
             let start = Math.Max(bomLength, Offset(change.Start))
             let end = Math.Max(bomLength, Offset(change.Start + change.Length))
             if change.Start < textEnd { throw ArgumentException("File edits must be ordered and nonoverlapping.", nameof(changes)) }
-            output.Write(bytes, cursor, start - cursor)
-            let replacement = FileEffectEndings.Normalize(change.Replacement, ending)
-            let encoded = Encoding.UTF8.GetBytes(if bomLength > 0 && change.Start == 0 &&
-                replacement.StartsWith('\ufeff') { replacement.Substring(1) } else { replacement })
-            output.Write(encoded, 0, encoded.Length)
+            CopyUnchanged(output, cursor, start - cursor)
+            let replacement = change.Replacement
+            let startCharacter = if bomLength > 0 && change.Start == 0 &&
+                replacement.StartsWith('\ufeff') { 1 } else { 0 }
+            if (int64(replacement.Length) - startCharacter + 1) / 2 > UnifiedDiff.MAX_DIFF_SIZE_BYTES - output.Length {
+                throw FileEffectFailure(StringKeys.S08_171)
+            }
+            let normalized = FileEffectEndings.Normalize(replacement.Substring(startCharacter), ending)
+            let size = Encoding.UTF8.GetByteCount(normalized)
+            CheckRemaining(output, size)
+            let encoded = Encoding.UTF8.GetBytes(normalized)
+            output.Write(encoded, 0, size)
             cursor = end
             textEnd = change.Start + change.Length
         }
-        output.Write(bytes, cursor, bytes.Length - cursor)
+        CopyUnchanged(output, cursor, bytes.Length - cursor)
         return output.ToArray()
+    }
+
+    internal func HasBytes(other []uint8) bool -> bytes.AsSpan().SequenceEqual(other.AsSpan())
+
+    private func CopyUnchanged(output MemoryStream, offset int32, length int32) {
+        CheckRemaining(output, length)
+        output.Write(bytes, offset, length)
+    }
+
+    private func CheckRemaining(output MemoryStream, size int32) {
+        if size > UnifiedDiff.MAX_DIFF_SIZE_BYTES - output.Length {
+            throw FileEffectFailure(StringKeys.S08_171)
+        }
     }
 
     private func Offset(index int32) int32 {
@@ -100,10 +121,7 @@ internal shared class FileEffectEndings {
             let fields = line.TrimStart('\ufeff').Split([]char{' ', '\t', '\r'}, StringSplitOptions.RemoveEmptyEntries)
             if fields.Length < 2 || fields[0].StartsWith('#') || fields[0].StartsWith('!') ||
                fields[0].EndsWith('/') { continue }
-            let pattern = fields[0].TrimStart('/')
-            let glob = GlobPattern.Compile(pattern)
-            let anchored = fields[0].StartsWith('/') || pattern.Contains('/')
-            if !(anchored ? glob.IsPathMatch(relativePath) : glob.IsMatch(relativePath)) { continue }
+            if !GitWildMatch.Matches(fields[0], relativePath) { continue }
             for i in 1 ... fields.Length {
                 ending = switch fields[i] {
                     case "eol=lf": "\n"

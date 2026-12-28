@@ -456,7 +456,9 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     stat Func[string, CancellationToken, ValueTask[WorkspaceStat?]]? = nil,
     read Func[string, Stream]? = nil,
     openRead Func[string, CancellationToken, ValueTask[Stream]]? = nil,
-    openWrite Func[string, bool, CancellationToken, ValueTask[Stream]]? = nil) : IExecutionTarget, IWorkspaceFiles {
+    openWrite Func[string, bool, CancellationToken, ValueTask[Stream]]? = nil,
+    resolve Func[string, string]? = nil,
+    rename Func[string, string, bool, CancellationToken, ValueTask]? = nil) : IExecutionTarget, IWorkspaceFiles {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
@@ -497,6 +499,7 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     }
     public func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask {
         Calls.Add("rename:$source:$destination:$overwrite")
+        if let handler = rename { return handler(source, destination, overwrite, token) }
         return ValueTask.CompletedTask
     }
     public func DeleteAsync(path string, token CancellationToken) ValueTask {
@@ -509,6 +512,7 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     }
     public func RealPathAsync(path string, token CancellationToken) ValueTask[string] {
         Calls.Add("realpath:$path")
+        if let handler = resolve { return ValueTask.FromResult(handler(path)) }
         return ValueTask.FromResult("/work/canonical")
     }
     public func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?] {

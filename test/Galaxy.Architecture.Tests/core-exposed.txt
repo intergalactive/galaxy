@@ -148,6 +148,7 @@ method Public Galaxy.Runtime.Core.IWorkspaceFiles::ReadLinkAsync(String, [System
 method Public Galaxy.Runtime.Core.IWorkspaceFiles::RealPathAsync(String, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask`1<String>
 method Public Galaxy.Runtime.Core.IWorkspaceFiles::RenameAsync(String, String, Boolean, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask
 method Public Galaxy.Runtime.Core.IWorkspaceFiles::StatAsync(String, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask`1<Galaxy.Runtime.Core.WorkspaceStat>
+method Public Galaxy.Runtime.Core.IWorkspaceLocalPaths::RealPathWithoutNetworkAsync(String, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask`1<String>
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
 method Public Galaxy.Runtime.Core.ModelReplayReply::.ctor(Int32, [System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<String, String[]>, Byte[]):Void
@@ -198,6 +199,8 @@ method Public static Galaxy.Runtime.Core.RuntimeCore::HasRegisteredDiagnosticSec
 method Public static Galaxy.Runtime.Core.RuntimeCore::HostStartWithOptions(Galaxy.Runtime.Core.ProcessScope, [System.Runtime]System.Nullable`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>, [System.Runtime]System.Nullable`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>, UInt32, String):UInt32
 method Public static Galaxy.Runtime.Core.RuntimeCore::OpenStandaloneLogging(Galaxy.Runtime.Core.ProcessScope, String, String, [System.Runtime]System.Nullable`1<[Galaxy.Base]Galaxy.Base.Configuration.RuntimeLogLevel>, [System.Runtime]System.IO.TextWriter, [System.Runtime]System.TimeProvider):[System.Runtime]System.Func`1<[System.Runtime]System.Threading.Tasks.Task>
 method Public static Galaxy.Runtime.Core.RuntimeCore::RedactDiagnostic(Galaxy.Runtime.Core.ProcessScope, String):String
+method Public static Galaxy.Runtime.Core.WindowsWorkspacePath::Comparable(String):String
+method Public static Galaxy.Runtime.Core.WindowsWorkspacePath::IsNetworkOrDevice(String):Boolean
 property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 property Galaxy.Runtime.Core.Events.EventEnvelopeReader::IdsUnique():Boolean
 property Galaxy.Runtime.Core.IExecutionProcess::StandardError():[System.Runtime]System.IO.Stream
@@ -256,6 +259,7 @@ type Public Galaxy.Runtime.Core.ITelemetry : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IWorkspaceFiles
+type Public Galaxy.Runtime.Core.IWorkspaceLocalPaths
 type Public Galaxy.Runtime.Core.LocalSessionContext : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
@@ -274,5 +278,6 @@ type Public Galaxy.Runtime.Core.SessionPathStyle : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.StandaloneRuntime : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.WindowsWorkspacePath : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.WorkspaceEntryKind : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.WorkspaceStat : [System.Runtime]System.Object

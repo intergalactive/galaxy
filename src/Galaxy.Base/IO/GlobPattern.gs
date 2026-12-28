@@ -27,19 +27,12 @@ public class GlobPattern {
 
     // A negated pattern inverts the combined path/basename result, but never an invalid pattern.
     // Throws GlobMatchBudgetExceededException if the combined result cannot be decided.
-    public func IsMatch(path string, windowsSeparators bool = false) bool ->
-        Match(path, windowsSeparators, true)
-
-    // Used for rules anchored to the path relative to their declaring directory.
-    public func IsPathMatch(path string, windowsSeparators bool = false) bool ->
-        Match(path, windowsSeparators, false)
-
-    private func Match(path string, windowsSeparators bool, matchBasename bool) bool {
+    public func IsMatch(path string, windowsSeparators bool = false) bool {
         if let compiled = program {
             let normalized = GlobPath.Normalize(path, windowsSeparators)
             let full = compiled.Matches(normalized.AsSpan())
             if full == true { return !IsNegated }
-            let slash = if matchBasename { normalized.LastIndexOf('/') } else { -1 }
+            let slash = normalized.LastIndexOf('/')
             let basename = slash < 0 ? false : compiled.Matches(normalized.AsSpan(slash + 1))
             if basename == true { return !IsNegated }
             if full == nil || basename == nil { throw GlobMatchBudgetExceededException() }

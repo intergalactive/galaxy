@@ -24,23 +24,28 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
     private let writing AsyncLocal[DispatchScope?] = AsyncLocal[DispatchScope?]()
     private let sendingBytes AsyncLocal[RequestWriteMarker?] = AsyncLocal[RequestWriteMarker?]()
 
-    internal func TrackDispatch(dispatch RequestWriteMarker?, token CancellationToken) IDisposable? {
+    internal func TrackDispatch(dispatch RequestWriteMarker?, token CancellationToken,
+                                upload ProviderUploadContent?) IDisposable? {
         let previous = writing.Value
-        if dispatch == nil && previous == nil { return nil }
-        let tracking = DispatchScope(writing, previous, dispatch, token)
+        if dispatch == nil && upload == nil && previous == nil { return nil }
+        let tracking = DispatchScope(writing, previous, dispatch, token, upload)
         writing.Value = tracking
         return tracking
     }
 
     private sealed class DispatchScope(context AsyncLocal[DispatchScope?], previous DispatchScope?,
-                                       dispatch RequestWriteMarker?, token CancellationToken) : IDisposable {
+                                       dispatch RequestWriteMarker?, token CancellationToken,
+                                       upload ProviderUploadContent?) : IDisposable {
         internal let Marker RequestWriteMarker? = dispatch
         internal let Token CancellationToken = token
+        internal prop UploadStarted bool -> upload?.BodyWriteStarted == true
 
         public func Dispose() { context.Value = previous }
     }
 
     internal func AttachPins(message HttpRequestMessage, addresses []IPAddress) { message.Options.Set(pinsKey, addresses) }
+
+    internal func ObserveRequestWrites(stream Stream) Stream -> RequestWriteStream(stream, writing, sendingBytes)
 
     internal func Build(key FetchClientKey) HttpMessageInvoker {
         let proxy = if key.Proxy == nil { nil } else { Uri(key.Proxy) }
@@ -59,7 +64,7 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
             // Observe provider writes after TCP, proxy tunneling, and TLS setup.
             handler.PlaintextStreamFilter = (context, _) -> ValueTask[Stream](
                 if context.InitialRequestMessage.Method == HttpMethod.Connect { context.PlaintextStream }
-                else { RequestWriteStream(context.PlaintextStream, writing, sendingBytes) })
+                else { ObserveRequestWrites(context.PlaintextStream) })
         }
         var tunnel HttpMessageInvoker? = nil
         try {
@@ -103,8 +108,25 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
             set { inner.Position = value }
         }
 
-        public override func Flush() -> inner.Flush()
-        public override func FlushAsync(token CancellationToken) Task -> inner.FlushAsync(token)
+        public override func Flush() {
+            try { inner.Flush() }
+            catch (error Exception) when (IsUploadTimeout(writing.Value, CancellationToken.None, error)) {
+                throw ProviderUploadTimeoutException()
+            }
+        }
+
+        public override func FlushAsync(token CancellationToken) Task ->
+            if writing.Value is DispatchScope tracked && tracked.UploadStarted {
+                FlushUploadAsync(tracked, token)
+            } else { inner.FlushAsync(token) }
+
+        private async func FlushUploadAsync(tracked DispatchScope, token CancellationToken) Task {
+            tracked.Token.ThrowIfCancellationRequested()
+            try { await inner.FlushAsync(if token.CanBeCanceled { token } else { tracked.Token }).ConfigureAwait(false) }
+            catch (error Exception) when (IsUploadTimeout(tracked, token, error)) {
+                throw ProviderUploadTimeoutException()
+            }
+        }
         public override func Seek(offset int64, origin SeekOrigin) int64 -> inner.Seek(offset, origin)
         public override func SetLength(value int64) -> inner.SetLength(value)
         public override func Read(buffer []uint8, offset int32, count int32) int32 -> inner.Read(buffer, offset, count)
@@ -115,25 +137,26 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
 
         // The stream is pooled. Use the sending request's scope, not the request that opened the connection.
         public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
-            if !buffer.IsEmpty {
-                if let request = writing.Value {
-                    if let marker = request.Marker {
-                        if !marker.IsDispatched { return WriteObservedAsync(buffer, token, marker, request.Token) }
-                    }
+            if !buffer.IsEmpty && writing.Value is DispatchScope request {
+                let marker = request.Marker
+                if request.UploadStarted || (marker != nil && !marker.IsDispatched) {
+                    return WriteObservedAsync(buffer, token, request, marker)
                 }
             }
             return inner.WriteAsync(buffer, token)
         }
 
         private async func WriteObservedAsync(buffer ReadOnlyMemory[uint8], token CancellationToken,
-                                             marker RequestWriteMarker, requestToken CancellationToken) ValueTask {
-            requestToken.ThrowIfCancellationRequested()
+                                             tracked DispatchScope, marker RequestWriteMarker?) ValueTask {
+            tracked.Token.ThrowIfCancellationRequested()
             let previous = sendingBytes.Value
-            sendingBytes.Value = marker
+            if marker != nil && !marker.IsDispatched { sendingBytes.Value = marker }
             try {
-                let pending = inner.WriteAsync(buffer, if token.CanBeCanceled { token } else { requestToken })
+                let pending = inner.WriteAsync(buffer, if token.CanBeCanceled { token } else { tracked.Token })
                 await pending.ConfigureAwait(false)
-                marker.MarkDispatched()
+                marker?.MarkDispatched()
+            } catch (error Exception) when (IsUploadTimeout(tracked, token, error)) {
+                throw ProviderUploadTimeoutException()
             } finally { sendingBytes.Value = previous }
         }
 
@@ -141,12 +164,22 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
             WriteAsync(ReadOnlyMemory[uint8](buffer, offset, count), token).AsTask()
 
         public override func Write(buffer ReadOnlySpan[uint8]) {
-            inner.Write(buffer)
-            if !buffer.IsEmpty { writing.Value?.Marker?.MarkDispatched() }
+            let hasBytes = !buffer.IsEmpty
+            try { inner.Write(buffer) }
+            catch (error Exception) when (hasBytes && IsUploadTimeout(writing.Value, CancellationToken.None, error)) {
+                throw ProviderUploadTimeoutException()
+            }
+            if hasBytes { writing.Value?.Marker?.MarkDispatched() }
         }
 
         public override func Write(buffer []uint8, offset int32, count int32) ->
             Write(ReadOnlySpan[uint8](buffer, offset, count))
+
+        // HTTP/1.1 may emit the buffered body (or its terminating chunk) after serialization returns.
+        // Only writes and flushes consult this marker; the subsequent response read does not.
+        private func IsUploadTimeout(tracked DispatchScope?, token CancellationToken, error Exception) bool ->
+            tracked != nil && tracked.UploadStarted && !tracked.Token.IsCancellationRequested && !token.IsCancellationRequested &&
+                ProviderUploadTimeoutException.IsExplicitTimeout(error)
 
         protected override func Dispose(disposing bool) {
             if disposing { inner.Dispose() }

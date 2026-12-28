@@ -64,7 +64,7 @@ public class StandaloneStdioTests {
     public async func AmbientProxyModeFailsBeforeWritingStartupState() Task {
         using let dir = TestTempDirectory("startup-ambient-proxy")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--proxy-mode", "ambient"})
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--proxy-mode", "ambient"})
         await child.AssertDiagnosticAsync("S01-047", "invalid --proxy-mode 'ambient'; expected environment")
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
         Assert.Empty(Directory.GetFileSystemEntries(data))
@@ -232,7 +232,7 @@ public class StandaloneStdioTests {
         using let dir = TestTempDirectory("startup-failure")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
         File.WriteAllText(dir.ChildPath("settings.json"), "{\"proxyUrl\":\"http://proxy:8080\"}")
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--config-source", dir.Path,
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--config-source", dir.Path,
             "--test-wrapper-fault=startup-environment"})
         let reason = InterfaceStrings.Format("S01-028")
         Assert.Equal("runtime rejected startup settings resolution", reason)
@@ -287,7 +287,7 @@ public class StandaloneStdioTests {
     public async func ConnectIsFirstFrameAndEofIsCleanWithSanitizedEnvironment() Task {
         using let dir = TestTempDirectory("stdio-connect")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data}, observe: true, lowFileLimit: true)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data}, observe: true, lowFileLimit: true)
         await child.ExpectStageAsync("token-removed")
         let reply = await child.RequestAsync(1, "connect")
         let result = JsonElement.Parse(reply).GetProperty("result")
@@ -310,7 +310,7 @@ public class StandaloneStdioTests {
     public async func ConnectFollowedImmediatelyByEofStillGetsAReply() Task {
         using let dir = TestTempDirectory("stdio-connect-eof")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data}, observe: true)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data}, observe: true)
         await child.SendAsync(1, "connect")
         child.CloseInput()
         let frame = Assert.IsType[Frame](await child.ReadNextAsync())
@@ -318,6 +318,9 @@ public class StandaloneStdioTests {
         Assert.Equal(1, reply.GetProperty("id").GetInt32())
         Assert.True(reply.GetProperty("result").GetProperty("ok").GetBoolean())
         await child.AssertExitAsync(0, "")
+        // The observer must retain its stages even when the test first reads after exit.
+        await child.ExpectStageAsync("token-removed")
+        await child.ExpectStageAsync(nil)
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }
 
@@ -327,7 +330,7 @@ public class StandaloneStdioTests {
     public async func FatalFramingFlushesParseErrorAndExitsWithStdinOpen(length string, message string) Task {
         using let dir = TestTempDirectory("stdio-fatal-frame")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data})
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data})
         await child.SendWireAsync("Content-Length: $length\r\n\r\n")
         let frame = Assert.IsType[Frame](await child.ReadNextAsync())
         let reply = JsonElement.Parse(frame.Body.Span)
@@ -343,11 +346,11 @@ public class StandaloneStdioTests {
     public async func PrintSchemaMatchesWireBytesAndDoesNotTouchDataDirectory() Task {
         using let dir = TestTempDirectory("stdio-schema")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let schema = StdioChild.Start([]string{"--print-schema", "api"}, cwd: data)
+        using let schema = await StdioChild.StartAsync([]string{"--print-schema", "api"}, cwd: data)
         let bytes = await schema.ReadUnframedAsync()
         await schema.AssertExitAsync(0, "")
         Assert.Empty(Directory.GetFileSystemEntries(data))
-        using let child = StdioChild.Start([]string{"--data-dir", data})
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data})
         let _ = await child.RequestAsync(1, "connect")
         let (_, payload) = await child.ExchangeAsync(2, "runtime.getSchema", "{\"name\":\"api\"}")
         let text = Encoding.UTF8.GetString(payload)
@@ -363,7 +366,7 @@ public class StandaloneStdioTests {
     public async func IdleConsoleSignalIsClean() Task {
         using let dir = TestTempDirectory("stdio-signal")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal"}, observe: true)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-watch-signal"}, observe: true)
         await child.SignalAsync()
         await child.AssertExitAsync(0, "")
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
@@ -373,7 +376,7 @@ public class StandaloneStdioTests {
     public async func IdleConsoleCloseWaitsForShutdownAndExitsCleanly() Task {
         using let dir = TestTempDirectory("stdio-close")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal"}, observe: true)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-watch-signal"}, observe: true)
         await child.SignalAsync(close: true)
         await child.ExpectStageAsync("shutdown-complete")
         await child.ExpectStageAsync("close-returned")
@@ -385,7 +388,7 @@ public class StandaloneStdioTests {
     public async func ConsoleCloseReturnsAtDeadlineWithHungServerShutdown() Task {
         using let dir = TestTempDirectory("stdio-close-hung")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal",
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-watch-signal",
             "--test-wrapper-fault=hung-session"}, observe: true)
         await child.SignalAsync(close: true)
         await child.ExpectStageAsync("dispose")
@@ -454,7 +457,7 @@ public class StandaloneStdioTests {
     public async func CloseDuringHostShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
         using let dir = TestTempDirectory("stdio-close-during-shutdown")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data,
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data,
             "--test-wrapper-fault=close-during-host-shutdown"}, observe: true)
         let reply = await child.RequestAsync(1, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
@@ -477,7 +480,7 @@ public class StandaloneStdioTests {
     public async func UngatedStdioServesBeforeConnectAndFlushedShutdownDisposesOnce() Task {
         using let dir = TestTempDirectory("stdio-shutdown")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--framing", "ndjson",
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--framing", "ndjson",
             "--test-wrapper-fault=count-dispose"}, observe: true)
         let ping = JsonElement.Parse(await child.RequestAsync(1, "ping"))
         Assert.Equal("pong", ping.GetProperty("result").GetProperty("message").GetString())
@@ -498,7 +501,7 @@ public class StandaloneStdioTests {
         if OperatingSystem.IsWindows() { return }
         using let dir = TestTempDirectory("stdio-hung-session")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal",
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-watch-signal",
             "--test-wrapper-fault=hung-session"}, observe: true)
         await child.SignalAsync()
         await child.ExpectStageAsync("dispose")
@@ -515,7 +518,7 @@ public class StandaloneStdioTests {
     public async func HostFinalizationPublishedNearTheEofCutoffUsesPublicationTime(publishedAt int32, timely bool) Task {
         using let dir = TestTempDirectory("stdio-host-release")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=release-host"}, observe: true)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=release-host"}, observe: true)
         child.CloseInput()
         await child.ExpectStageAsync("host-shutdown")
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(publishedAt))
@@ -541,7 +544,7 @@ public class StandaloneStdioTests {
         let args = List[string]{ "--data-dir", data,
             if trigger == "io" { "--test-wrapper-fault=hung-host-after-io" } else { "--test-wrapper-fault=hung-host" } }
         if trigger == "signal" { args.Add("--test-wrapper-watch-signal") }
-        using let child = StdioChild.Start(args.ToArray(), observe: true)
+        using let child = await StdioChild.StartAsync(args.ToArray(), observe: true)
         if trigger == "eof" { child.CloseInput() }
         if trigger == "signal" { await child.SignalAsync() }
         await child.ExpectStageAsync("host-shutdown")
@@ -557,7 +560,7 @@ public class StandaloneStdioTests {
     public async func HungHostReportsExactDiagnosticDuringTheReservedSlice() Task {
         using let dir = TestTempDirectory("stdio-hung-host")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host-after-reply"},
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=hung-host-after-reply"},
             observe: true, drainStderr: false)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
@@ -581,7 +584,7 @@ public class StandaloneStdioTests {
     public async func FullStderrDoesNotDelayExitAfterTheHostTimeout() Task {
         using let dir = TestTempDirectory("stdio-host-timeout-full-stderr")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=full-stderr-after-eof"},
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=full-stderr-after-eof"},
             observe: true, drainStderr: false)
         child.CloseInput()
         await child.ExpectStageAsync("stderr-full")
@@ -595,7 +598,7 @@ public class StandaloneStdioTests {
     public async func FullStderrDoesNotDelayExitAfterTheFlushedReply(fault string) Task {
         using let dir = TestTempDirectory("stdio-full-stderr")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
             observe: true, drainStderr: false)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
@@ -622,7 +625,7 @@ public class StandaloneStdioTests {
         try { Directory.SetCurrentDirectory(missing) }
         catch (error DirectoryNotFoundException) { reason = error.Message }
         Assert.NotEmpty(reason)
-        using let cwdFailure = StdioChild.Start([]string{"--data-dir", data, "-C", missing})
+        using let cwdFailure = await StdioChild.StartAsync([]string{"--data-dir", data, "-C", missing})
         await cwdFailure.AssertDiagnosticAsync("S01-012", "failed to change working directory to " +
             LaunchDiagnostic.Escape(missing) + ": " + LaunchDiagnostic.Escape(reason))
         let rows = [](string, string, string){
@@ -635,7 +638,7 @@ public class StandaloneStdioTests {
             ("worker", "S01-022", "a connection worker failed unexpectedly")
         }
         for (fault, id, text) in rows {
-            using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
+            using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
                 observe: fault is "connection-close" or "output")
             if fault == "connection-write" { await child.SendAsync(1, "connect") }
             if fault == "connection-close" {
@@ -712,10 +715,18 @@ internal sealed class StdioChild : IDisposable {
     }
 
     shared {
-        internal func Start(args []string, observe bool = false, lowFileLimit bool = false, cwd string? = nil,
+        internal async func StartAsync(args []string, observe bool = false, lowFileLimit bool = false, cwd string? = nil,
                             drainStderr bool = true, connectionToken string? = "stdio-test-token",
-                            useManualClock bool = true) StdioChild ->
-            StdioChild(args, observe, lowFileLimit, cwd, drainStderr, connectionToken, useManualClock)
+                            useManualClock bool = true) Task[StdioChild] {
+            let child = StdioChild(args, observe, lowFileLimit, cwd, drainStderr, connectionToken, useManualClock)
+            try {
+                if observe { await child.AcceptObserverAsync() }
+                return child
+            } catch (Exception) {
+                child.Dispose()
+                rethrow
+            }
+        }
 
         @DllImport("libc", EntryPoint: "kill")
         private func LinuxKill(pid int32, signal int32) int32;
@@ -802,13 +813,16 @@ internal sealed class StdioChild : IDisposable {
         return AssertExitAsync(1, "galaxy-runtime: " + text + Environment.NewLine)
     }
 
+    private async func AcceptObserverAsync() Task {
+        let client = await listener!!.AcceptTcpClientAsync(watchdog.Token)
+        observer = client
+        let stream = client.GetStream()
+        events = StreamReader(stream)
+        await stream.WriteAsync([]uint8{0}, watchdog.Token)
+    }
+
     internal async func ExpectStageAsync(wanted string?) Task {
-        if observer == nil {
-            let client = await listener!!.AcceptTcpClientAsync(watchdog.Token)
-            observer = client
-            events = StreamReader(client.GetStream())
-        }
-        while let stage = await ReadStageAsync(wanted == nil) {
+        while let stage = await events!!.ReadLineAsync(watchdog.Token) {
             if stage == "reader-ready" { readerReady = true }
             if stage == wanted { return }
             // These routine checkpoints are not relevant to all scenarios.
@@ -821,7 +835,7 @@ internal sealed class StdioChild : IDisposable {
 
     internal async func ReadStageValueAsync(wanted string) Task[string] {
         await ExpectStageAsync(wanted)
-        return Assert.IsType[string](await ReadStageAsync(false))
+        return Assert.IsType[string](await events!!.ReadLineAsync(watchdog.Token))
     }
 
     internal func ReleaseObserverCheckpoint() { observer!!.GetStream().WriteByte(1) }
@@ -829,16 +843,6 @@ internal sealed class StdioChild : IDisposable {
     internal async func DrainAndCloseObserverAsync() Task {
         Assert.Null(await events!!.ReadLineAsync(watchdog.Token))
         observer!!.Dispose()
-    }
-
-    private async func ReadStageAsync(expectEnd bool) Task[string?] {
-        try {
-            return await events!!.ReadLineAsync(watchdog.Token)
-        } catch (error IOException) when expectEnd && OperatingSystem.IsWindows() &&
-                error.InnerException is SocketException socket && socket.SocketErrorCode == SocketError.ConnectionReset {
-            // Windows can reset the observer on process exit after all required stages were read.
-            return nil
-        }
     }
 
     internal async func SignalAsync(close bool = false) Task {
@@ -878,6 +882,7 @@ internal sealed class StdioChild : IDisposable {
         if !process.HasExited { process.Kill(entireProcessTree: true) }
         framingPipe?.Complete()
         process.Dispose()
+        events?.Dispose()
         observer?.Dispose()
         listener?.Stop()
         clockServer?.Dispose()

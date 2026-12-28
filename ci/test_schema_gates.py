@@ -1,3 +1,4 @@
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,8 @@ BASE_SHA = "1" * 40
 def ci_step(name):
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     step = workflow.split(f"      - name: {name}\n", 1)[1]
-    return dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+    body = step.split("        run: |\n", 1)[1]
+    return dedent("\n".join(takewhile(lambda line: not line or line.startswith("        "), body.splitlines())))
 
 
 class SchemaGatePushTests(unittest.TestCase):
@@ -202,6 +204,38 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
         self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="true", WIRE_RESULT="skipped"))
 
 
+class OsCoverageInvocationTests(unittest.TestCase):
+    def test_reuse_and_source_fallback_preserve_arguments_and_status(self):
+        artifacts = ROOT / "artifacts"
+        artifacts.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix="os-coverage-tool-", dir=artifacts) as directory:
+            tool = Path(directory) / "galaxy-oscoverage"
+            tool.with_suffix(".dll").touch()
+            tool.with_suffix(".runtimeconfig.json").touch()
+            deps = tool.with_suffix(".deps.json")
+            args = ["--trx-dir", "trx-results", "--defer-os", "macos"]
+            source = ["run", "--project", "tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj", "-c", "Release", "--"]
+            script = 'dotnet() { printf "%s\\n" "$@"; return "$VERIFIER_STATUS"; }\n'
+            script += ci_step("Verify OS-gated tests for the selected families")
+            for reused, complete, status, invocation in [
+                (True, True, "0", [str(tool.with_suffix(".dll"))]),
+                (True, True, "1", [str(tool.with_suffix(".dll"))]),
+                (True, False, "0", source),
+                (False, True, "0", source),
+            ]:
+                with self.subTest(reused=reused, complete=complete, status=status):
+                    if complete:
+                        deps.touch()
+                    else:
+                        deps.unlink(missing_ok=True)
+                    env = dict(os.environ, REUSED_VERIFIER=str(tool) if reused else "",
+                               SELECTED_RIDS='["linux-x64","win-x64"]', VERIFIER_STATUS=status)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                                            env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(int(status), result.returncode, result.stderr)
+                    self.assertEqual(invocation + args, result.stdout.splitlines())
+
+
 class SpikeCompileTests(unittest.TestCase):
     def test_spike_compile_uses_product_selection_and_runs_independently(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -319,7 +353,7 @@ class RidJobGateTests(unittest.TestCase):
         def job(rid, status="success", prefix=""):
             return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status,
                     "run_attempt": 3, "steps": [
-                        {"name": "CI cohort (full-requested, 45 min, aot=true, r2r=true) and advisory cutoffs"},
+                        {"name": "CI cohort (full-requested, 45 min, aot=false, r2r=false) and advisory cutoffs"},
                         {"name": "Clean-build tier (full)", "conclusion": "success"},
                     ]}
 
@@ -340,24 +374,34 @@ class RidJobGateTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(list(RIDS), json.loads(output.split("=", 1)[1]))
 
-    def test_gate_marks_macos_deferral_and_rejects_reuse_after_rollback(self):
-        jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
-                 "run_attempt": 3, "steps": [
-                     {"name": "CI cohort (pr-verified-reduced, 45 min, aot=true, r2r=false) and advisory cutoffs"},
-                     {"name": "Clean-build tier (full)", "conclusion": "success"},
-                 ]}
-                for rid in (*DEFAULT_PR_RIDS, "osx-arm64")]
-        env = dict(SELECTED_RIDS=json.dumps([*DEFAULT_PR_RIDS, "osx-arm64"]), JOB_FIXTURE=json.dumps(jobs),
-                   GITHUB_EVENT_NAME="pull_request", PLAN_REASON="pr-verified-reduced")
-        result, output = self.step("Require each expected RID job to succeed", **env,
-                                   ALLOW_MACOS_R2R_DEFERRAL="true")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("macos_r2r_deferred=true", output)
-        result, output = self.step("Require each expected RID job to succeed", **env,
-                                   ALLOW_MACOS_R2R_DEFERRAL="false")
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("Start a fresh full PR run", result.stdout)
-        self.assertEqual("", output)
+    def test_gate_requires_macos_publish_forms_for_the_event(self):
+        rids = (*DEFAULT_PR_RIDS, "osx-arm64")
+        for event, plan, aot, r2r, accepted in (
+            ("pull_request", "pr-verified-reduced", "true", "false", True),
+            ("pull_request", "pr-verified-full", "true", "false", True),
+            ("pull_request", "pr-fallback", "true", "true", False),
+            ("pull_request", "pr-verified-full", "false", "false", False),
+            ("push", "push", "true", "true", True),
+            ("schedule", "full-requested", "true", "false", False),
+            ("workflow_dispatch", "workflow_dispatch", "true", "true", True),
+            ("merge_group", "merge_group", "true", "true", True),
+        ):
+            with self.subTest(event=event, plan=plan, aot=aot, r2r=r2r):
+                jobs = [{"name": f"Build and test {rid} / {rid} (native)", "conclusion": "success",
+                         "run_attempt": 3, "steps": [
+                             {"name": f"CI cohort ({plan}, 45 min, aot={aot}, r2r={r2r}) and advisory cutoffs"},
+                             {"name": "Clean-build tier (full)", "conclusion": "success"},
+                         ]} for rid in rids]
+                jobs.append({"name": "Spike compile", "run_attempt": 3, "steps": [
+                    {"name": "Verify hook-enabled Linux NativeAOT supervisor startup", "conclusion": "success"},
+                ]})
+                result, output = self.step("Require each expected RID job to succeed",
+                                           SELECTED_RIDS=json.dumps(rids), PRODUCT_RIDS=json.dumps(rids),
+                                           JOB_FIXTURE=json.dumps(jobs), GITHUB_EVENT_NAME=event, RUN_PUBLISH="true")
+                self.assertEqual(accepted, result.returncode == 0, result.stderr)
+                if not accepted:
+                    self.assertIn("osx-arm64: expected publish selection", result.stderr)
+                    self.assertEqual("", output)
 
 
 class SchemaWaiverTests(unittest.TestCase):

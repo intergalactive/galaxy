@@ -40,7 +40,7 @@ internal class PollingLoopAnalyzer {
         this.matchedAllowlistKeys = matchedAllowlistKeys
     }
 
-    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, violations List[string]) {
+    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, violations List[AsyncFinding]) {
         let ins = body.Instructions
         let count = ins.Length
         if count == 0 {
@@ -62,7 +62,7 @@ internal class PollingLoopAnalyzer {
         }
         let nodes = BuildControlFlowGraph(ins, flow)
         if nodes == nil {
-            violations.Add("PollingLoop: $siteKey cannot prove absence of polling after complex exception routing")
+            violations.Add(AsyncFinding("PollingLoop: $siteKey cannot prove absence of polling after complex exception routing", "complex-routing"))
             return
         }
         let adjacency = [nodes.Count][]int32
@@ -84,7 +84,7 @@ internal class PollingLoopAnalyzer {
         }
         let cycles = FindStronglyConnectedComponents(nodes.Count, adjacency)
         if reachableFilter && cycles.Any(component -> IsCycle(component, adjacency)) {
-            violations.Add("PollingLoop: $siteKey cannot prove absence of polling after exception filter rejection")
+            violations.Add(AsyncFinding("PollingLoop: $siteKey cannot prove absence of polling after exception filter rejection", "filter-rejection"))
         }
         let reported = HashSet[int32]()
         ReportCycles(cycles, adjacency, nodes, ins, targets, false, reported, violations)
@@ -93,7 +93,7 @@ internal class PollingLoopAnalyzer {
 
     private func ReportCycles(
         components List[List[int32]], graph [][]int32, nodes List[Node], ins []ILInstruction, targets []CallTarget?,
-        cancellationOnly bool, reported HashSet[int32], violations List[string]
+        cancellationOnly bool, reported HashSet[int32], violations List[AsyncFinding]
     ) {
         for scc in components {
             if IsCycle(scc, graph) {
@@ -117,7 +117,7 @@ internal class PollingLoopAnalyzer {
         offset int32,
         target CallTarget,
         reportedOffsets HashSet[int32],
-        violations List[string]
+        violations List[AsyncFinding]
     ) {
         if !reportedOffsets.Add(offset) {
             return
@@ -128,7 +128,7 @@ internal class PollingLoopAnalyzer {
             let _ = matchedAllowlistKeys.Add(allowKey)
             return
         }
-        violations.Add("PollingLoop: $siteKey polls $targetKey in loop at IL_${offset:X4}")
+        violations.Add(AsyncFinding("PollingLoop: $siteKey polls $targetKey in loop at IL_${offset:X4}", "polls", offset))
     }
 
     private func BuildControlFlowGraph(ins []ILInstruction, flow IlExceptionFlow) List[Node]? {

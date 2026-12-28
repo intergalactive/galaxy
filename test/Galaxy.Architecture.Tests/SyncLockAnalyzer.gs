@@ -71,7 +71,7 @@ internal class SyncLockAnalyzer {
         this.machine = machine
     }
 
-    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, violations List[string]) {
+    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, violations List[AsyncFinding]) {
         let ins = body.Instructions
         let offsets = flow.Offsets
         let ignored = HashSet[int32]()
@@ -136,13 +136,13 @@ internal class SyncLockAnalyzer {
             let inst = ins[i]
             let op = inst.OpCode
             if flow.FilterOffsets.Contains(inst.Offset) && reported.Add("filter@${inst.Offset:X4}") {
-                violations.Add("SyncLockAcrossAwait: $siteKey cannot prove lock safety after exception filter rejection at IL_${inst.Offset:X4}")
+                violations.Add(AsyncFinding("SyncLockAcrossAwait: $siteKey cannot prove lock safety after exception filter rejection at IL_${inst.Offset:X4}", "filter-rejection", inst.Offset))
             }
             if suspensions.Contains(i) {
                 for held in input.Holds.Keys {
                     let family = held.Substring(0, held.IndexOf('|'))
                     if reported.Add("$family@${inst.Offset:X4}") {
-                        violations.Add("SyncLockAcrossAwait: $siteKey holds $family across await suspension at IL_${inst.Offset:X4}")
+                        violations.Add(AsyncFinding("SyncLockAcrossAwait: $siteKey holds $family across await suspension at IL_${inst.Offset:X4}", "holds:$family", inst.Offset))
                     }
                 }
             }
@@ -204,7 +204,7 @@ internal class SyncLockAnalyzer {
                 for route in flow.Raise(inst.Offset, flow.ThrownType(i), true, ignored) {
                     let (exitsCleanup, staysInCleanup) = flow.CleanupExit(inst.Offset, route)
                     if exitsCleanup && staysInCleanup && input.Unwind.Length > 0 && reported.Add("cleanup@${inst.Offset:X4}") {
-                        violations.Add("SyncLockAcrossAwait: $siteKey cannot prove lock safety after nested exceptional cleanup at IL_${inst.Offset:X4}")
+                        violations.Add(AsyncFinding("SyncLockAcrossAwait: $siteKey cannot prove lock safety after nested exceptional cleanup at IL_${inst.Offset:X4}", "nested-cleanup", inst.Offset))
                     }
                     let tail = if !exitsCleanup && staysInCleanup { input.Unwind } else { Array.Empty[IlDestination]() }
                     Follow(fault, route, tail, flow)
@@ -243,7 +243,7 @@ internal class SyncLockAnalyzer {
             }
         }
         if exceeded {
-            violations.Add("SyncLockAcrossAwait: $siteKey exceeded the lock-path analysis limit")
+            violations.Add(AsyncFinding("SyncLockAcrossAwait: $siteKey exceeded the lock-path analysis limit", "path-limit"))
         }
     }
 

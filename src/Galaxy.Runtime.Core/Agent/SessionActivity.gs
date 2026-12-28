@@ -31,14 +31,14 @@ internal sealed class SessionActivity(clock TimeProvider, start DateTimeOffset) 
             } else if eventType == "tool.execution_complete" && tools.Remove(callId, out let entry) {
                 End(entry)
             }
+        }
+    }
 
-            internal func ClearTools() {
-                lock gate {
-                    for entry in tools.Values { let _ = actions.Remove(entry) }
-                    tools.Clear()
-                    Refresh()
-                }
-            }
+    internal func ClearTools() {
+        lock gate {
+            for entry in tools.Values { let _ = actions.Remove(entry) }
+            tools.Clear()
+            Refresh()
         }
     }
 

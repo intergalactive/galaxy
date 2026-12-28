@@ -47,14 +47,14 @@ internal shared class SessionQueries {
                 return empty
             }
             case "session.getMetadata" {
-                let route = engine.FindSession(RequireId(args))?.Route
+                let route = engine.FindOpenableSession(RequireId(args))?.Route
                 return JsonSerializer.SerializeToElement(SessionGetMetadataResult{
                     Session: if route != nil { Entry(route) } else { nil }
                 }, RpcJsonContext.Default.SessionGetMetadataResult)
             }
             default {
                 let id = RequireId(args)
-                let route = engine.FindSession(id)?.Route ?? throw Missing(id)
+                let route = engine.FindOpenableSession(id)?.Route ?? throw Missing(id)
                 return History(route, token)
             }
         }
@@ -100,10 +100,9 @@ internal shared class SessionQueries {
         for route in engine.Routes.SnapshotActive() {
             let journal = route.Events.ListingJournal()
             if journal.Detached || (!journal.HasContent && string.IsNullOrWhiteSpace(route.Identity.Name)) { continue }
-            let modified = ParseTime(journal.DurableTimestamp)
-            if modified == nil { continue }
-            if newest == nil || modified.Value > newest.Value ||
-                (modified == newest && StringComparer.Ordinal.Compare(route.Key.Id, selected) < 0) {
+            guard let modified = ParseTime(journal.DurableTimestamp) else { continue }
+            let compared = if let previous = newest { modified.CompareTo(previous) } else { 1 }
+            if compared > 0 || (compared == 0 && StringComparer.Ordinal.Compare(route.Key.Id, selected) < 0) {
                 newest = modified
                 selected = route.Key.Id
             }

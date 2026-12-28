@@ -21,6 +21,10 @@
   state read lock. Use the canonical start when there is no live event, and
   the latest live event's own timestamp otherwise, including ephemeral
   events. Parked work is processing but has no current activity.
+- Cache the summary from the first durable root user message after
+  redaction; a supplied record summary takes precedence. Until session
+  records supply a last-client value, report the creating client. Attaching
+  an observer does not change that value.
 - Time model calls and retry delays at their actual waits. Root tool start
   and completion determine tool activity; a pending root client answer takes
   precedence. Stamp visible transitions with the injected runtime clock.
@@ -31,8 +35,9 @@
 - Send structured session notices after secret redaction and independently
   of raw log sinks. Route through a bounded best-effort queue to the
   originally resolved session generation. `sessionPersist` applies to all
-  three levels, including errors. An omitted curated message is empty; do
-  not forward the raw process-log message in its place.
+  three levels, including errors. Use the extensible `log` category because
+  the protocol does not specify one. An omitted curated message is empty;
+  do not forward the raw process-log message in its place.
 
 ## Later
 

@@ -16,7 +16,7 @@ internal sealed class SessionLogBridge {
 
     private let engine EngineScope
     private let pending Channel[(LiveSession, SessionLogNotice)] = Channel.CreateBounded[(LiveSession, SessionLogNotice)](
-        BoundedChannelOptions(64){SingleReader: true, AllowSynchronousContinuations: false})
+        BoundedChannelOptions(64))
     internal let Completion Task
 
     internal init(engine EngineScope, tasks OwnedTaskScope) {

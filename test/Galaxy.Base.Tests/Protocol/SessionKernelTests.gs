@@ -2369,11 +2369,46 @@ public class SessionKernelTests {
         first.Route!!.Identity.Name = "named"
         clock.Advance(TimeSpan.FromSeconds(1))
         let _ = await second.Route!!.Events.EmitAsync("second",
-            EventEmission("user.message", JsonElement.Parse("{\"content\":\"example\",\"interactionId\":\"run\"}")), CancellationToken.None)
+            EventEmission("user.message", JsonElement.Parse("{\"content\":\"  example\\t request <reminder>excluded\",\"interactionId\":\"run\"}")), CancellationToken.None)
+        let metadata = (await SessionQueryAsync(connection, "session.getMetadata", "{\"sessionId\":\"second\"}")).GetProperty("session")
+        Assert.Equal("example request", metadata.GetProperty("summary").GetString())
         Assert.Equal("second", (await SessionQueryAsync(connection, "session.getLastId", "{}")).GetProperty("sessionId").GetString())
         clock.Advance(TimeSpan.FromSeconds(1))
         let _ = await first.Route!!.Events.EmitAsync("first", FixtureEmission("later"), CancellationToken.None)
         Assert.Equal("first", (await SessionQueryAsync(connection, "session.getLastId", "{}")).GetProperty("sessionId").GetString())
+    }
+
+    private sealed class CatalogWorkspace(first string, second string) : IResolvedSessionWorkspace, IWorkspaceListingMetadata {
+        public func TargetForPath(path string) ExecutionTargetDescriptor -> throw NotSupportedException()
+
+        public func ReadListing(cwd string) (Galaxy.Contracts.LocalSessionListingContext, Galaxy.Contracts.SessionListingWorkspace?) {
+            let isFirst = cwd == first
+            return (Galaxy.Contracts.LocalSessionListingContext{
+                Cwd: cwd, GitRoot: if isFirst { first } else { second },
+                Repository: if isFirst { "example/first" } else { "example/second" },
+                Branch: if isFirst { "first" } else { "second" }
+            }, Galaxy.Contracts.SessionListingWorkspace{Id: "workspace", Name: "Workspace", Implicit: false})
+        }
+    }
+
+    @Fact
+    public async func SessionFiltersFollowTheCurrentPrimaryWorkspaceMember() Task {
+        await using let engine = OpenTestEngine(clock: ManualTimeProvider())
+        using let directory = TestTempDirectory("catalog-workspace")
+        let first = directory.ChildPath("first")
+        let second = directory.ChildPath("second")
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "workspace", cwd: first)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let work = session.Route!!.WorkingDirectory
+        work.Workspace.SetOrThrow(CatalogWorkspace(first, second))
+        let root = JsonEncodedText.Encode(second).ToString()
+        let filter = "{\"filter\":{\"gitRoot\":\"$root\",\"repository\":\"example/second\",\"branch\":\"second\"}}"
+        Assert.Empty((await SessionQueryAsync(connection, "session.list", filter)).GetProperty("sessions").EnumerateArray())
+        work.Cwd = second
+        let entries = (await SessionQueryAsync(connection, "session.list", filter)).GetProperty("sessions").EnumerateArray()
+        Assert.Equal(second, Assert.Single(entries).GetProperty("context").GetProperty("cwd").GetString())
+        let snapshot = await SessionQueryAsync(connection, "session.metadata.snapshot", "{}", session)
+        Assert.Equal("workspace", snapshot.GetProperty("workspace").GetProperty("id").GetString())
     }
 
     @Fact
@@ -2451,12 +2486,18 @@ public class SessionKernelTests {
         Assert.Equal("idle", (await SessionQueryAsync(connection, "session.metadata.activity", "{}", session)).GetProperty("state").GetString())
     }
 
-    private sealed class MetadataClock : ManualTimeProvider {
+    private sealed class MetadataClock : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
         internal let BackoffArmed TaskCompletionSource =
             TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            let timer = base.CreateTimer(callback, state, dueTime, period)
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
             if dueTime == TimeSpan.FromSeconds(7) { let _ = BackoffArmed.TrySetResult() }
             return timer
         }
@@ -2476,7 +2517,7 @@ public class SessionKernelTests {
         let turn = route.QueueAndTurn
         using let recorded = route.Events.SubscribeRecorded()
         let modelDelay = ModelStep.Delay(TimeSpan.FromSeconds(1))
-        let wire = WireError(429, Dictionary[string, []string]{{"retry-after", []string{"7"}}}, nil)
+        let wire = WireError(429, Dictionary[string, []string]{["retry-after"] = []string{"7"}}, nil)
         let limited = AttemptOutcome.ApiError("api_error", JsonElement.Parse("{}"), nil, nil, false, false, false, nil,
             "provider failed", wire: wire, responseStatus: 429)
         let model = ScriptedModelClient(clock, []ModelScript{

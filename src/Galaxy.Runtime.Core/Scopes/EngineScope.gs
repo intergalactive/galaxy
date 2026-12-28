@@ -552,7 +552,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate {
             token.ThrowIfCancellationRequested()
             connection.RequireRegistrationOpenLocked()
-            if FindSessionLocked(publicId) == nil { throw SessionQueries.Missing(publicId) }
+            if FindOpenableSessionLocked(publicId) == nil { throw SessionQueries.Missing(publicId) }
             foreground = (connection, publicId)
         }
     }

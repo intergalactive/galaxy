@@ -649,7 +649,9 @@ internal class SessionEventCore : IDisposable {
             if record.Type == "user.message" && record.AgentId == nil && !sawRootUserMessage {
                 sawRootUserMessage = true
                 if let content = ProjectionField.Text(envelope.Data, "content") {
-                    listingSummary = ListingSummary(content)
+                    if let summary = ListingSummary(content) {
+                        listingSummary = redaction?.Redact(summary) ?? summary
+                    }
                 }
             }
             if record.Type is not ("session.start" or "session.resume" or "session.info" or "session.model_change" or

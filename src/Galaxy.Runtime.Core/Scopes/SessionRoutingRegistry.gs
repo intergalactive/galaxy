@@ -130,7 +130,8 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             let snapshot = List[LiveSession](routes.Count)
             for entry in routes.Values {
                 if entry.Phase == LiveSessionPhase.LiveUnsaved && !entry.Retiring && !entry.Scope.IsClosing &&
-                    !entry.Scope.Tasks.IsShuttingDown {
+                    !entry.Scope.Tasks.IsShuttingDown && !entry.Scope.AttachmentCloseClaimed &&
+                    entry.Scope.CreateGenerationLocked == CreateGeneration.Committed {
                     snapshot.Add(entry)
                 }
             }

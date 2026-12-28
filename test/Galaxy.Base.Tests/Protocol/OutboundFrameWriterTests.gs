@@ -362,6 +362,8 @@ public class OutboundFrameWriterTests {
             Assert.False(fatal.Task.IsCompleted)
             clock.Advance(TimeSpan.FromTicks(1))
             let fault = await WaitForStallFaultAsync(writer.Completion)
+            Assert.False(stream.TransferWatchdogFired.Task.IsCompleted,
+                "The fixture watchdog fired and may have masked a broken stall timer.")
             Assert.Same(fault, await fatal.Task.WaitAsync(waitLimit))
             Assert.Equal(TimeSpan.FromSeconds(25) + TimeSpan.FromTicks(1), clock.GetElapsedTime(start))
             Assert.Equal(64L * 1024L, stream.Length)
@@ -573,6 +575,7 @@ public class OutboundFrameWriterTests {
         private let clock TimeProvider
         private let stallSecondChunk bool
         internal let Started Channel[int32] = Channel.CreateUnbounded[int32]()
+        internal let TransferWatchdogFired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal init(clock TimeProvider, stallSecondChunk bool) {
             this.clock = clock
@@ -581,18 +584,17 @@ public class OutboundFrameWriterTests {
 
         public override async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
             using let transferCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            transferCancellation.CancelAfter(TimeSpan.FromSeconds(WaitLimitSeconds))
+            using let watchdog = CancellationTokenSource()
+            using let registration = watchdog.Token.Register(() -> {
+                // Publish before cancellation can wake the writer at an already-expired deadline.
+                let _ = TransferWatchdogFired.TrySetResult()
+                transferCancellation.Cancel()
+            })
+            watchdog.CancelAfter(TimeSpan.FromSeconds(WaitLimitSeconds))
             let duration = stallSecondChunk && Length > 0L ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(10)
             let transfer = Task.Delay(duration, clock, transferCancellation.Token)
             Assert.True(Started.Writer.TryWrite(bytes.Length))
-            try {
-                await transfer
-            } catch (error OperationCanceledException) {
-                if !cancellationToken.IsCancellationRequested {
-                    throw InvalidOperationException("The fixture transfer exceeded its watchdog.", error)
-                }
-                rethrow
-            }
+            await transfer
             await base.WriteAsync(bytes, cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
         }
     }

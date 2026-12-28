@@ -59,7 +59,10 @@ public class ProviderDispatchTests {
             _ -> JsonElement.Parse("{\"messages\":[]}"), FixtureStreamReader())
         let names = []string{"view", "glob", "glob"}
         for name in names {
-            if name == "glob" { route.Tools.Policy = route.Tools.Policy with { Available = ImmutableArray.Create("builtin:glob", "mcp:fixtures/*") } }
+            if name == "glob" {
+                route.Tools.Policy = SessionToolPolicy(ImmutableArray.Create("builtin:glob", "mcp:fixtures/*"),
+                    route.Tools.Policy.Excluded)
+            }
             Assert.True(route.TurnDriver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())))
             let drained = Assert.IsType[QueueDrainResult.Drained](await route.TurnDriver.DrainQueueAsync())
             Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))

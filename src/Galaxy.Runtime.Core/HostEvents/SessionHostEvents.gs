@@ -155,11 +155,20 @@ internal class SessionHostEvents : IDisposable {
         }
     }
 
-    internal func Register(boundDelivery bool, pullOffers bool = false) SessionHostRegistration {
+    internal func Register(boundDelivery bool, pullOffers bool = false) SessionHostRegistration ->
+        RegisterCore(boundDelivery, pullOffers, false)
+
+    internal func RegisterForResume(boundDelivery bool) SessionHostRegistration ->
+        RegisterCore(boundDelivery, false, true)
+
+    private func RegisterCore(boundDelivery bool, pullOffers bool, reuseLive bool) SessionHostRegistration {
         lock gate {
             if CloseIfCancelledLocked() { throw ObjectDisposedException("SessionHostEvents") }
             if let current = registration {
-                if UpdateDeadlineLocked(current) { throw InvalidOperationException("The session already has a live host.") }
+                if UpdateDeadlineLocked(current) {
+                    if reuseLive { return current }
+                    throw InvalidOperationException("The session already has a live host.")
+                }
                 if closed { throw ObjectDisposedException("SessionHostEvents") }
                 DisconnectLocked(current)
             }

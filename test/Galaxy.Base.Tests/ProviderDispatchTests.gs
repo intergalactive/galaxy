@@ -2180,6 +2180,75 @@ public class ProviderDispatchTests {
         Assert.Equal(expected, result.Class)
         Assert.Equal(diagnostic, result.DiagnosticCode)
         Assert.Equal(expected is ("out_of_credits" or "bad_request" or "content_policy"), result.NeverRetry)
+        if expected == "out_of_credits" && diagnostic == "other" { Assert.Null(result.Code) }
+    }
+
+    @Theory
+    @InlineData("Anthropic", "details", "enforced_spend_limit_reached")
+    @InlineData("Anthropic", "code,type", "billing_error")
+    @InlineData("Anthropic", "code,type", "ramp_limit_exceeded")
+    @InlineData("Anthropic", "code,type", "overloaded_error")
+    @InlineData("OpenAi", "code", "credit_balance_exhausted")
+    @InlineData("OpenAi", "code", "organization_spend_limit_exceeded")
+    @InlineData("OpenAi", "code", "project_spend_limit_exceeded")
+    @InlineData("OpenAi", "code", "organization_usage_limit_exceeded")
+    @InlineData("OpenAi", "code,type", "insufficient_quota")
+    @InlineData("OpenAi", "code", "billing_hard_limit_reached")
+    @InlineData("OpenAi", "code", "slow_down")
+    @InlineData("OpenAi", "code", "server_is_overloaded")
+    @InlineData("all", "code,type", "content_filter")
+    @InlineData("all", "code,type", "content_policy_violation")
+    @InlineData("all", "code,type", "cyber_policy")
+    @InlineData("all", "code,type", "invalid_prompt")
+    @InlineData("none", "", "subscription_sharing_usage_limit_exceeded")
+    @InlineData("none", "", "subscription_sharing_user_not_eligible")
+    @InlineData("none", "", "unrecognized_code")
+    @InlineData("none", "", "Billing_error")
+    @InlineData("none", "", "INSUFFICIENT_QUOTA")
+    @InlineData("none", "", "Content_Filter")
+    public func DiagnosticCodeUsesClosedAllowList(providerScope string, allowedFields string, token string) {
+        let fields = allowedFields.Split(',')
+        let value = JsonSerializer.Serialize(token)
+        for field in []string{"code", "type", "details"} {
+            let property = if field == "details" { "\"details\":{\"error_code\":" + value + "}" }
+                else { JsonSerializer.Serialize(field) + ":" + value }
+            let wire = WireError(429, nil, "{\"error\":{" + property + "}}")
+            for provider in Enum.GetValues[ProviderKind]() {
+                let matchesProvider = providerScope == "all" || providerScope == provider.ToString()
+                let expected = if matchesProvider && fields.Contains(field) { token } else { "other" }
+                let result = ProviderErrors.Classify(wire, provider, "https://provider.invalid", "wire", TimeProvider.System,
+                    sanitize: text -> text)
+                Assert.True(result.DiagnosticCode == expected,
+                    "$provider $field for $token: expected $expected, got ${result.DiagnosticCode}")
+            }
+        }
+    }
+
+    @Theory
+    @InlineData(true, "{\"code\":\"billing_error\",\"type\":\"overloaded_error\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}",
+        "enforced_spend_limit_reached", "out_of_credits", "enforced_spend_limit_reached", true)
+    @InlineData(true, "{\"code\":\"ramp_limit_exceeded\",\"type\":\"overloaded_error\"}",
+        "ramp_limit_exceeded", "rate_limit", "ramp_limit_exceeded", false)
+    @InlineData(false, "{\"code\":\"credit_balance_exhausted\",\"type\":\"insufficient_quota\"}",
+        "credit_balance_exhausted", "out_of_credits", "credit_balance_exhausted", true)
+    @InlineData(false, "{\"code\":\"slow_down\",\"type\":\"insufficient_quota\"}",
+        "insufficient_quota", "out_of_credits", "insufficient_quota", true)
+    @InlineData(false, "{\"code\":\"slow_down\",\"type\":\"cyber_policy\"}", "slow_down", "rate_limit", "slow_down", false)
+    @InlineData(false, "{\"code\":\"content_filter\",\"type\":\"cyber_policy\"}", "content_filter", "content_policy", "content_filter", true)
+    @InlineData(true, "{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"type\":\"billing_error\"}",
+        "billing_error", "out_of_credits", "subscription_sharing_usage_limit_exceeded", true)
+    @InlineData(false, "{\"code\":\"subscription_sharing_user_not_eligible\",\"type\":\"insufficient_quota\"}",
+        "insufficient_quota", "authentication", "subscription_sharing_user_not_eligible", true)
+    @InlineData(false, "{\"code\":123,\"type\":{},\"details\":{\"error_code\":true}}", "other", "rate_limit", nil, false)
+    public func DiagnosticPrecedenceDoesNotChangeClassification(anthropic bool, error string, diagnostic string,
+                                                                 classification string, code string?, neverRetry bool) {
+        let provider = if anthropic { ProviderKind.Anthropic } else { ProviderKind.OpenAi }
+        let wire = WireError(429, nil, "{\"error\":" + error + "}")
+        let result = ProviderErrors.Classify(wire, provider, "https://provider.invalid", "wire", TimeProvider.System)
+        Assert.Equal(diagnostic, result.DiagnosticCode)
+        Assert.Equal(classification, result.Class)
+        Assert.Equal(code, result.Code)
+        Assert.Equal(neverRetry, result.NeverRetry)
     }
 
     @Fact

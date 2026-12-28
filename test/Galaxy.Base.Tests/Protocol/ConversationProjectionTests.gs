@@ -376,6 +376,115 @@ public class ConversationProjectionTests {
     }
 
     @Theory
+    @InlineData("", "\"model text\"")
+    @InlineData(",\"toolReferences\":[\"view\",\"grep\"]",
+        "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
+    @InlineData(",\"toolReferences\":[]", "\"model text\"")
+    @InlineData(",\"toolReferences\":[\"view\",false]", "\"model text\"")
+    public func ToolResultEnvelopeContentMatchesGolden(references string, expected string) {
+        let result = ReplayEvent("tool.execution_complete",
+            "{\"toolCallId\":\"c\",\"success\":true,\"result\":{\"content\":\"model text\",\"detailedContent\":\"client log\"$references}}")
+        let replay = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), result})
+        let completion = Assert.Single(replay.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal("c", completion.ToolCallId)
+        Assert.Equal(expected, JsonElement.Parse(CanonicalText(completion)).GetProperty("content").GetRawText())
+    }
+
+    @Fact
+    public func AssistantIntentHasNoDurableOrModelProjection() {
+        let builder = AssistantIntentEventBuilder("")
+        let writer = EventEnvelopeWriter(TimeProvider.System)
+        let intent = writer.Create(builder.EventType, builder.BuildRawData())
+        Assert.True(intent.Ephemeral)
+        Assert.Equal("", intent.Data.GetProperty("intent").GetString())
+        Assert.Null(Externalizer().Archive(intent))
+        Assert.Same(ConversationProjection.Empty, ConversationReducer.Apply(ConversationProjection.Empty, intent))
+    }
+
+    // Spec 08 §14. Deferred producers supply recorded outcomes rather than live backends.
+    @Theory
+    @InlineData("unknown or filtered", "failure", "Tool 'ghost' does not exist. Available tools that can be called are view.")
+    @InlineData("missing name", "failure", "Invalid input: Tool call has no resolvable name (missing function.name / custom.name).")
+    @InlineData("malformed JSON", "failure", "Invalid input: Invalid JSON")
+    @InlineData("invalid fields", "failure", "Invalid input: \"path\": Required")
+    @InlineData("hook refusal", "denied", "Not allowed by the pre-tool hook")
+    @InlineData("memory throttle store", "denied", "store_memory budget exhausted for this user request. Do not call store_memory again until the next user message.")
+    @InlineData("memory throttle vote", "denied", "vote_memory budget exhausted for this user request. Do not call vote_memory again until the next user message.")
+    @InlineData("plan-mode write", "denied", "Plan mode cannot write outside the session directory.")
+    @InlineData("rejection without feedback", "rejected", "The user rejected this tool call.")
+    @InlineData("rejection with feedback", "denied", "The user rejected this tool call. User feedback: Use a narrower path.")
+    @InlineData("sibling rejection", "denied", "This tool call was not run because the user rejected another tool call in the same batch. Re-plan with the user's response in mind before retrying this call.")
+    @InlineData("policy denial", "denied", "Permission to run this tool was denied due to the following rules: `write(doc)`")
+    @InlineData("removed external tool", "failure", "External tool 'demo' is no longer available")
+    @InlineData("external client error", "error-only", "Tool execution failed")
+    @InlineData("external handler throw", "failure", "Failed to execute `demo` tool with arguments: {} due to error: Error: fixture error")
+    @InlineData("MCP backend error", "failure", "MCP error: fixture server unavailable")
+    @InlineData("post-processing crash", "failure", "Tool result withheld: post-tool processing failed before the result could be finalized.")
+    @InlineData("oversized result", "success", "Output too large to read at once (21.0 KB). Saved to: spill.txt\nUse grep to find matches, head/tail for the ends, view with view_range for specific lines, or jq to inspect JSON in the saved output.\n\nPreview (first 5 chars):\nhello")
+    @InlineData("abort", "abort", "The execution of this tool, or a previous tool was interrupted.")
+    @InlineData("retained mode tool", "success", "This tool is not applicable in the current mode. Continue working.")
+    @InlineData("subagent memory mutation", "failure", "Memory mutation tools are only available to the root agent.")
+    @InlineData("shell context change", "failure", "<shell context is being reconfigured; retry the command>")
+    @InlineData("advisor limit", "failure", "Advisor limit reached for this request. Continue without consulting the advisor.")
+    @InlineData("advisor failure", "failure", "Advisor consultation failed: the advisor returned an empty reply")
+    @InlineData("advisor timeout", "timeout", "The advisor did not answer within 180 seconds. Continue without its advice.")
+    @InlineData("direct program-only tool", "failure", "demo can only be called from run_program, through tools.call.")
+    @InlineData("mixed edit inputs", "failure", "Use either edits or old_str, new_str and replace_all, not both.")
+    @InlineData("overlapping edits", "failure", "Edits overlap. No files were written.")
+    @InlineData("failed edit entry", "failure", "An edit entry failed. No files were written.")
+    @InlineData("write without pty", "failure", "The command with shellId 1 was not started with pty: true, so it cannot receive input.")
+    @InlineData("hidden shell input", "failure", "The command with shellId 1 is waiting for hidden input such as a password. Do not supply it; ask the user to run the command themselves.")
+    @InlineData("web search failure", "failure", "Web search failed (fixture): unavailable.")
+    @InlineData("web search timeout", "failure", "Web search failed (fixture): timed out.")
+    @InlineData("verifier failed", "invisible", "fixture check failed")
+    @InlineData("verifier timed out", "invisible", "fixture check timed out")
+    @InlineData("verifier skipped", "invisible", "fixture check skipped")
+    @InlineData("no host slot", "failure", "The command did not run: no build slot became free within 2 seconds, because other agents on this machine are running builds or tests. Run it again later, or run a narrower command.")
+    @InlineData("invalid test map", "warning", "Ignored test map tests.json: it is not valid JSON.")
+    @InlineData("index unavailable", "failure", "The code index cannot serve this search: it is stale. Use grep, glob and lsp instead.")
+    @InlineData("outside index scope", "failure", "other is outside the indexed root src.")
+    @InlineData("no supported code matches", "success", "Code search results\nNo indexed code matched well enough. Use grep for exact text, or lsp for definitions and references.")
+    @InlineData("container unavailable", "failure", "The workspace container cannot be reached: offline. Tools that use the workspace work again once the container is running.")
+    @InlineData("container lacks rg", "failure", "grep and glob cannot run: the container has no rg, and none is available for its arm64 architecture. Search with the shell instead.")
+    @InlineData("container cannot use pty", "failure", "A pseudo-terminal is not available here (container target). Run the command without pty.")
+    public func ReplaysPipelineOutcome(row string, kind string, expected string) {
+        let text = JsonSerializer.Serialize(expected)
+        if kind == "abort" {
+            let aborted = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), ReplayEvent("abort", "{}")})
+            Assert.DoesNotContain(aborted.ChatMessages, message -> message.Role == MessageRole.Tool)
+            let model = JsonElement.Parse(ModelBytes(aborted))
+            Assert.Equal(expected, model[1].GetProperty("content").GetString())
+            return
+        }
+        if kind == "invisible" || kind == "warning" {
+            let evidence = if kind == "warning" {
+                ReplayEvent("session.warning", "{\"warningType\":\"verifier\",\"message\":$text}")
+            } else {
+                ReplayEvent("session.info", "{\"infoType\":\"verifier\",\"message\":$text}")
+            }
+            let initial = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall()})
+            let replay = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), evidence})
+            Assert.Equal[uint8](ModelBytes(initial), ModelBytes(replay))
+            return
+        }
+        let payload = if kind == "success" {
+            "\"success\":true,\"result\":{\"content\":$text,\"detailedContent\":\"client log\"}"
+        } else if kind == "error-only" {
+            "\"success\":false,\"error\":{\"code\":\"failure\",\"message\":$text}"
+        } else {
+            "\"success\":false,\"result\":{\"content\":$text},\"error\":{\"code\":\"$kind\",\"message\":\"client-only error\"}"
+        }
+        let event = ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"c\",$payload}")
+        let projected = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), event})
+        let result = Assert.Single(projected.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal("c", result.ToolCallId)
+        Assert.True(expected == Assert.IsType[TextContent](result.Content).Value, row)
+    }
+
+    private func PipelineCall() SessionEventEnvelope ->
+        ReplayEvent("assistant.message", "{\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"c\",\"name\":\"demo\",\"arguments\":{}}]}")
+
+    @Theory
     @InlineData("skill-example", "skill")
     @InlineData("memory", "memory")
     @InlineData("agent-example", "agent")

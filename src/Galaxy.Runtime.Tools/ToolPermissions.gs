@@ -73,16 +73,18 @@ public class SessionToolInvoker(gate IToolPermissionGate? = nil) {
         return Denial(call, request) ?? dispatch(call)
     }
 
-    public func InvokeAsync(call ToolCall, inventory ToolDispatchInventory, backend IToolDispatchBackend,
+    public async func InvokeAsync(call ToolCall, inventory ToolDispatchInventory, backend IToolDispatchBackend,
                             token CancellationToken) Task[ToolExecutionEnvelope] {
-        if token.IsCancellationRequested { return Task.FromCanceled[ToolExecutionEnvelope](token) }
+        token.ThrowIfCancellationRequested()
         let (request, failure) = ToolDispatch.Prepare(call, inventory)
-        if failure != nil { return Task.FromResult(ToolExecutionEnvelope(0, call, failure)) }
+        if failure != nil { return ToolExecutionEnvelope(0, call, failure) }
         let prepared = request ?? throw InvalidOperationException("Dispatch preparation did not produce a request.")
         let denial = Denial(call, backend.PreparePermission(prepared))
-        if denial != nil { return Task.FromResult(denial) }
-        if token.IsCancellationRequested { return Task.FromCanceled[ToolExecutionEnvelope](token) }
-        return backend.DispatchAsync(prepared, token)
+        if denial != nil { return denial }
+        token.ThrowIfCancellationRequested()
+        let result = await backend.DispatchAsync(prepared, token).ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
+        return ToolResultShaping.Shape(call, result)
     }
 
     private func Denial(call ToolCall, request ToolPermissionRequest) ToolExecutionEnvelope? {

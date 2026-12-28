@@ -57,6 +57,20 @@ public partial class AssistantIdleData {
     }
 }
 
+public partial class AssistantIntentData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasIntent {
+            return "Missing required field '" + path + "." + "intent" + "'."
+        }
+        if Intent == nil {
+            return "Missing required field '" + path + "." + "intent" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class AssistantMessageData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -5063,6 +5077,11 @@ public partial class ToolExecutionResultBuilder {
         return this
     }
 
+    public func WithToolReferences(value List[string]?) ToolExecutionResultBuilder {
+        data.ToolReferences = value
+        return this
+    }
+
     public func WithDetailedContent(value string?) ToolExecutionResultBuilder {
         data.DetailedContent = value
         return this
@@ -5263,6 +5282,60 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIdleData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.idle", raw, "envelope")
         return AssistantIdleEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantIntentEventBuilder : SessionEventBuilder {
+    private var hasIntent bool = false
+    private let data AssistantIntentData = AssistantIntentData()
+
+    public init() : base("assistant.intent", true) { }
+
+    public init($intent string) : base("assistant.intent", true) {
+        let _ = WithIntent($intent)
+    }
+
+    public func WithIntent(value string) AssistantIntentEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Intent = value
+        hasIntent = true
+        return this
+    }
+
+    public func BuildData() AssistantIntentData {
+        if !hasIntent {
+            throw InvalidOperationException("Missing required field '" + "intent" + "' on event '" + "assistant.intent" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.intent" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantIntentData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.intent", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.intent" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantIntentData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIntentData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantIntentEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "assistant.intent" {
+            throw ArgumentException("Expected envelope type '" + "assistant.intent" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "assistant.intent" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIntentData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.intent", raw, "envelope")
+        return AssistantIntentEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

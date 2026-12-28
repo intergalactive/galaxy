@@ -1,0 +1,19 @@
+{
+  "testCoverage": {
+    "08a-U032": [
+      "xunit:Galaxy.Base.Tests.ToolDispatchTests.BuildsEnvelopeFromBackendFacts"
+    ],
+    "08b-U031": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.AssistantIntentHasNoDurableOrModelProjection",
+      "xunit:Galaxy.Base.Tests.ToolDispatchTests.ReportIntentWithoutHostIsUnknown"
+    ],
+    "08c-U043": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ReplaysPipelineOutcome",
+      "xunit:Galaxy.Base.Tests.ToolDispatchTests.AbortDiscardsInflightCompletionEvenIfBackendReturns",
+      "xunit:Galaxy.Base.Tests.ToolDispatchTests.MissingNameIsAnInvalidInputBeforePermission"
+    ],
+    "18-U060": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolResultEnvelopeContentMatchesGolden"
+    ]
+  }
+}

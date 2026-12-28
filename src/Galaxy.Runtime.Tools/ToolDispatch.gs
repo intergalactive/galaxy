@@ -20,7 +20,7 @@ public data class ToolDispatchRequest(Call ToolCall, Route ToolDispatchRoute,
 
 public interface IToolDispatchBackend {
     func PreparePermission(request ToolDispatchRequest) ToolPermissionRequest;
-    func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolExecutionEnvelope];
+    func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult];
 }
 
 internal shared class ToolDispatch {

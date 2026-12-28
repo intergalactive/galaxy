@@ -6,7 +6,8 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Linq
 
-internal data class RequestHistoryShape(ScaleImages bool = false, OmitBinaryCount int32 = 0, StripReasoning bool = false)
+internal data class RequestHistoryShape(ScaleImages bool = false, OmitBinaryCount int32 = 0, StripReasoning bool = false,
+                                        OmitCorruptImages bool = false)
 
 internal shared class RequestHistoryShaping {
     private const OmittedAttachment string = "[Attachment omitted]"
@@ -45,10 +46,16 @@ internal shared class RequestHistoryShaping {
         for i in 0 ... history.Count {
             var message = history[i]
             let canOmit = CanOmitBinary(message, i, boundary)
-            if message.Content is PartsContent parts && (canOmit || canScale) {
+            let omitImages = shape.OmitCorruptImages && !RequiresReplayBlocks(message)
+            if message.Content is PartsContent parts && (canOmit || canScale || omitImages) {
                 var kept List[ContentPart]? = nil
                 for j in 0 ... parts.Value.Count {
                     let part = parts.Value[j]
+                    if omitImages && part is ImagePart {
+                        if kept == nil { kept = List[ContentPart](parts.Value.Take(j)) }
+                        kept.Add(TextPart("[Image omitted]"))
+                        continue
+                    }
                     if canOmit && IsBinary(part) {
                         removable++
                         if removed < shape.OmitBinaryCount {

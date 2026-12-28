@@ -288,6 +288,31 @@ public class HostEventTests {
         Assert.False(logs.TryRead(out _))
     }
 
+    @Theory
+    @InlineData(RuntimeLogLevel.Warn, "session.warning", false)
+    @InlineData(RuntimeLogLevel.Warn, "session.warning", true)
+    @InlineData(RuntimeLogLevel.Error, "session.error", false)
+    @InlineData(RuntimeLogLevel.Info, "session.info", true)
+    public async func SessionLogBridgeRedactsWithoutAHostSinkAndPersistsOnlyOnRequest(level RuntimeLogLevel,
+                                                                                   type string, persist bool) Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock: ManualTimeProvider())
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true, publicId: "log-session")
+        let core = session.Route!!.Events
+        using let records = core.SubscribeRecorded()
+        using let secret = process.Redaction.Register("registered-log-fixture")
+        let durability = if persist { ",\"session_persist\":true" } else { "" }
+        let fields = JsonElement.Parse("{\"session_id\":\"log-session\",\"session_event\":true," +
+            "\"session_message\":\"curated registered-log-fixture\"$durability}")
+        process.Logging.Write(level, "test", "raw log", fields, engine)
+        let record = await records.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+        Assert.Equal(type, record.Type)
+        Assert.Equal("curated ******", record.Snapshot().Data.GetProperty("message").GetString())
+        Assert.Equal(!persist, record.Ephemeral)
+        Assert.Equal(persist, Array.Exists(core.Read(nil, 10), item -> item.Id == record.Id))
+        Assert.Null(engine.HostEvents.LogRecords)
+    }
+
     private func WriteAndReadLog(session SessionScope) HostLogRecord {
         // The fixtures suppress startup so neither its publisher nor its delivery worker can take SessionGate.
         WriteLog(session)
@@ -746,6 +771,7 @@ public class HostEventTests {
             release.SetResult()
         }
         await engine.DisposeAsync(clock)
+        Assert.True(engine.HostEvents.Completion.IsCompleted)
     }
 
     @Fact

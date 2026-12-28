@@ -61,10 +61,36 @@ public class ServerRpcProxy {
         return ContractWire.RequestAsync(transport, "session.detach", payload, RpcJsonContext.Default.SessionDetachResult, token)
     }
 
+    public func SessionGetLastIdAsync(parameters SessionGetLastIdParams, token CancellationToken) Task[SessionGetLastIdResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionGetLastIdParams)
+        return ContractWire.RequestAsync(transport, "session.getLastId", payload, RpcJsonContext.Default.SessionGetLastIdResult, token)
+    }
+
+    public func SessionGetMessagesAsync(parameters SessionGetMessagesParams, token CancellationToken) Task[SessionGetMessagesResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionGetMessagesParams)
+        return ContractWire.RequestAsync(transport, "session.getMessages", payload, RpcJsonContext.Default.SessionGetMessagesResult, token)
+    }
+
+    public func SessionGetMetadataAsync(parameters SessionGetMetadataParams, token CancellationToken) Task[SessionGetMetadataResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionGetMetadataParams)
+        return ContractWire.RequestAsync(transport, "session.getMetadata", payload, RpcJsonContext.Default.SessionGetMetadataResult, token)
+    }
+
+    public func SessionListAsync(parameters SessionListParams, token CancellationToken) Task[SessionListResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionListParams)
+        return ContractWire.RequestAsync(transport, "session.list", payload, RpcJsonContext.Default.SessionListResult, token)
+    }
+
     /// Runtime access: noExtension: true.
     public func SessionResumeAsync(parameters SessionResumeParams, token CancellationToken) Task[SessionResumeResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionResumeParams)
         return ContractWire.RequestAsync(transport, "session.resume", payload, RpcJsonContext.Default.SessionResumeResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func SessionSetForegroundAsync(parameters SessionSetForegroundParams, token CancellationToken) Task[SessionSetForegroundResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionSetForegroundParams)
+        return ContractWire.RequestAsync(transport, "session.setForeground", payload, RpcJsonContext.Default.SessionSetForegroundResult, token)
     }
 
     public func StatusGetAsync(parameters StatusGetParams, token CancellationToken) Task[StatusGetResult] {
@@ -131,6 +157,27 @@ public class SessionRpcProxy {
         let bound = SessionFeatureFlagsUpdateParams{SessionId: sessionId, Overrides: parameters.Overrides}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionFeatureFlagsUpdateParams)
         return ContractWire.RequestAsync(transport, "session.featureFlags.update", payload, RpcJsonContext.Default.SessionFeatureFlagsUpdateResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func MetadataActivityAsync(parameters SessionMetadataActivityParams, token CancellationToken) Task[SessionMetadataActivityResult] {
+        let bound = SessionMetadataActivityParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataActivityParams)
+        return ContractWire.RequestAsync(transport, "session.metadata.activity", payload, RpcJsonContext.Default.SessionMetadataActivityResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func MetadataIsProcessingAsync(parameters SessionMetadataIsProcessingParams, token CancellationToken) Task[SessionMetadataIsProcessingResult] {
+        let bound = SessionMetadataIsProcessingParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataIsProcessingParams)
+        return ContractWire.RequestAsync(transport, "session.metadata.isProcessing", payload, RpcJsonContext.Default.SessionMetadataIsProcessingResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func MetadataSnapshotAsync(parameters SessionMetadataSnapshotParams, token CancellationToken) Task[SessionMetadataSnapshotResult] {
+        let bound = SessionMetadataSnapshotParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataSnapshotParams)
+        return ContractWire.RequestAsync(transport, "session.metadata.snapshot", payload, RpcJsonContext.Default.SessionMetadataSnapshotResult, token)
     }
 
     @Experimental("GALAXY0001")

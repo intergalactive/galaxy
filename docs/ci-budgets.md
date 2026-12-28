@@ -1,7 +1,8 @@
 # CI timing and advisory budgets
 
-Measure first. Nothing in this report changes the required `gate`, launch
-conditions, job ceilings, test inventory, or publish coverage.
+Measure first. Advisory targets do not change the required `gate`,
+launch conditions, test inventory, job ceilings, or publish coverage.
+Policy decisions and their supporting measurements are recorded separately below.
 
 | Cohort | Advisory target |
 | --- | --- |
@@ -36,6 +37,10 @@ owner and expiry. Do not interpret hosted queue variance as a code regression.
   an interval spanning a missing marker is not assigned to either phase.
   Reporting is skipped near the product deadline. Cancellation or a hard job timeout can prevent the reporting step itself;
   recover the last `ci-phase` marker from the log when available.
+- For the OS coverage job on a product PR, compare verifier download plus
+  verification against the source-build fallback step. The
+  [reuse decision](adr/0181-reuse-the-pr-os-coverage-verifier.md) does not
+  change the evidence checked by `gate`.
 - The history collector joins the selected CI or nightly runs to their
   attempt-specific job records. Queue is job creation to start, native time
   is execution start to finish, and gate wall time is first-attempt run
@@ -161,3 +166,40 @@ not a faster overall gate for this sample or a reduction in total
 compute. The replay is not a post-change CI measurement. Alpine
 provisioning took only 12–22 seconds in three sampled musl ARM64 logs,
 making a cache trial less compelling than this measured serial tail.
+
+## macOS ARM64 PR ceiling (2026-12-28)
+
+For [intergalactive/galaxy#504](https://github.com/intergalactive/galaxy/issues/504),
+sampled the latest 35 completed PR CI runs created from 01:32:32 to
+08:40:47 UTC on December 28. Included the 16 successful first-attempt native
+`osx-arm64` jobs that selected both forms, regardless of the parent run's
+conclusion. Excluded eight failed and five cancelled Mac jobs, one retry,
+and five successful Mac jobs that published neither form.
+
+| macOS ARM64 PR timing | n | p50 | p90 | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Observed job wall time (both forms) | 16 | 34:03 | 40:34 | 40:43 |
+| ReadyToRun build/staging intervals | 16 | 4:23 | 4:50 | 4:55 |
+| Paired estimate without ReadyToRun | 16 | 29:39 | 35:39 | 36:20 |
+
+Nearest-rank percentiles are in minutes:seconds, excluding runner queue.
+Use `gh run list --workflow ci.yml --event pull_request --status completed`
+to select the runs and `gh run view RUN_ID --json jobs,attempt` for the
+job, combined native step, and cohort timestamps. The API exposes build,
+test and publish as a single step, so use the job log's `ci-phase` markers
+inside that step to sum each `r2r:*` start to the next phase marker.
+Subtract that sum from the same job's wall time before taking percentiles.
+This estimate keeps all verification and packaging overhead in the wall
+time; it is not a post-change AOT-only measurement or a budget verdict.
+
+Set the PR ceiling to **45 minutes**: the estimated p95 of 36:20 is
+80.7% of that ceiling, leaving **8:40** of headroom. This uses the
+[85% headroom reference](adr/0081-ci-publish-matrix-and-time-budget.md#update-2026-12-27-headroom-for-four-product-legs)
+and rounds up to a five-minute ceiling. Non-PR Mac jobs retain 55 minutes
+and other RID ceilings are unchanged. See [ADR-0180](adr/0180-nativeaot-only-pr-product-publishing.md).
+
+Included run IDs:
+`52258754097`, `52253799813`, `52253057708`, `52250986210`, `52249002612`,
+`52239912742`, `52234129920`, `52228406008`, `52221917898`, `52215499435`,
+`52213271920`, `52213259308`, `52211233055`, `52208450901`, `52207364240`,
+`52203923543`.

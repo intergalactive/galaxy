@@ -48,7 +48,10 @@ by an open `allOf` record. No ancestor or other member validating the same
 object may require the added key, and no other member may declare it. A
 record's own payload reference qualifies if the other members leave that
 property unconstrained. Disjoint, required event tags allow the same proof
-through referenced record choices.
+through referenced record choices. A plain homogeneous array whose items
+reference that event union, such as `session.getMessages` history, retains
+the same proof for optional payload fields and appended disjoint records.
+Arrays with additional constraints do not qualify for this proof.
 Closed members, `unevaluatedProperties`, and enclosing `const` or `enum`
 constraints remain opaque. Inline event choices remain opaque for this
 proof when their enclosing object declares property rules.

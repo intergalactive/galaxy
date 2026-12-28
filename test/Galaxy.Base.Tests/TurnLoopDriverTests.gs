@@ -30,106 +30,6 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
-    @Fact
-    public async func RootRunBracketsPrimaryMessageAndCommitsBeforeReleasingHistory() Task {
-        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"))
-        using let run = rig.Cancellation.BeginRun()
-        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
-        let model = ScriptedModelClient(rig.Clock, []ModelScript{
-            ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
-        })
-        let pending = rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() }, run)
-        let timeout = TimeSpan.FromSeconds(10)
-        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
-        let during = rig.Events.Read(nil, 100)
-        let start = Assert.Single(during.Where(record -> record.Type == "session.run_started"))
-        let user = Assert.Single(during.Where(record -> record.Type == "user.message"))
-        let interaction = start.Snapshot().Data.GetProperty("interactionId").GetString()
-        Assert.Equal(interaction, user.Snapshot().Data.GetProperty("interactionId").GetString())
-        Assert.Equal(interaction, rig.Events.CurrentRunInteractionId)
-        Assert.Equal("primary", start.Snapshot().Data.GetProperty("originatingMessageId").GetString())
-        Assert.True(start.Ordinal < user.Ordinal)
-        Assert.Empty(rig.Events.ReadPersistedConversation().ChatMessages)
-        let rewrite = rig.Events.RewriteHistoryAsync(history -> {
-            Assert.Equal(MessageRole.User, Assert.Single(history).Role)
-            return history
-        }, CancellationToken.None)
-        Assert.False(rewrite.IsCompleted)
-        rig.Events.BeforeEventCommitForTest = type -> {
-            if type == "session.run_ended" {
-                Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages)
-                Assert.Null(rig.Events.CurrentRunInteractionId)
-            }
-        }
-        rig.Clock.Advance(TimeSpan.FromMinutes(1))
-        Assert.IsType[RunResult.Completed](await pending.WaitAsync(timeout))
-        await rewrite.WaitAsync(timeout)
-        let end = Assert.Single(rig.Events.Read(nil, 100).Where(record -> record.Type == "session.run_ended"))
-        Assert.Equal("primary", end.Snapshot().Data.GetProperty("originatingMessageId").GetString())
-        Assert.Equal("completed", end.Snapshot().Data.GetProperty("outcome").GetString())
-        Assert.True(end.Ordinal > user.Ordinal)
-    }
-
-    @Fact
-    public async func RootRunRepairsOrphanedToolOnlyInTheOutgoingRequest() Task {
-        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"))
-        let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
-            JsonElement.Parse("{\"messageId\":\"assistant\",\"content\":\"\"," +
-                "\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"call_read\",\"arguments\":{}}]}")), CancellationToken.None)
-        let previous = Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages)
-        using let run = rig.Cancellation.BeginRun()
-        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
-        let work = Work(model) with { Input = PrimaryInput(), FinishAttempt = (context, result) -> {
-            let request = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), context.Conversation,
-                HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false), context.PreparedPrompt?.ModelContent)
-            let messages = request.GetProperty("messages").EnumerateArray().ToArray()
-            let tool = Assert.Single(messages.Where(message -> message.GetProperty("role").GetString() == "tool"))
-            Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), tool.GetProperty("content").GetString())
-            Assert.Equal("user", messages.Last().GetProperty("role").GetString())
-            return Task.FromResult(result)
-        } }
-        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
-        let persisted = rig.Events.ReadPersistedConversation().ChatMessages
-        Assert.Same(previous, persisted[0])
-        Assert.DoesNotContain(persisted, message -> message.Role == MessageRole.Tool)
-    }
-
-    @Fact
-    public async func SetupCancellationEndsTheRunWithoutCallingTheProvider() Task {
-        using let rig = Rig(promptInputs: (_, _, _) -> throw InvalidOperationException("Unexpected capture"))
-        let setup = rig.Cancellation.BeginSetup()
-        await rig.Cancellation.AbortAsync()
-        using let run = rig.Cancellation.BeginRun()
-        let model = ScriptedModelClient(rig.Clock, []ModelScript{})
-        using let feed = rig.Events.SubscribeBroadcast()
-        let result = await rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() with { SetupToken = setup } }, run)
-        Assert.Equal("user_abort", result.Outcome.TerminalReason)
-        Assert.Empty(model.Calls)
-        Assert.True(feed.TryRead(out let start))
-        Assert.Equal("session.run_started", start.Type)
-        Assert.True(feed.TryRead(out let end))
-        Assert.Equal("session.run_ended", end.Type)
-        Assert.Equal("aborted", end.Snapshot().Data.GetProperty("outcome").GetString())
-        Assert.False(feed.TryRead(out _))
-    }
-
-    @Fact
-    public async func RejectedToolHaltsTheRunAndClearsPendingWork() Task {
-        using let rig = Rig()
-        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.RequestBlocked(nil))})
-        Assert.True(rig.Driver.TryEnqueue(Work(model)))
-        Assert.True(rig.Driver.TryEnqueue(Work(model)))
-        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
-        Assert.True(Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs)).Flags.UserHalted)
-        Assert.Single(model.Calls)
-        let end = Assert.Single(rig.Events.Read(nil, 100), record -> record.Type == "session.run_ended")
-        Assert.Equal("halted", end.Snapshot().Data.GetProperty("outcome").GetString())
-    }
-
-    private func PrimaryInput() FifoWork ->
-        FifoWork(FifoItem.Message(1L, "primary", JsonElement.Parse("{\"prompt\":\"Continue\"}"),
-            "Continue", true, FifoDelivery.Idle, nil))
-
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -350,6 +250,106 @@ public class TurnLoopDriverTests {
         let result = ProviderModelClient.CompleteResponse(buffered, context, Guid.NewGuid().ToString("N"))
         return ModelScript(result.Outcome, Response: result.Response)
     }
+
+    @Fact
+    public async func RootRunBracketsPrimaryMessageAndCommitsBeforeReleasingHistory() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"))
+        using let run = rig.Cancellation.BeginRun()
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
+        })
+        let pending = rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() }, run)
+        let timeout = TimeSpan.FromSeconds(10)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
+        let during = rig.Events.Read(nil, 100)
+        let start = Assert.Single(during.Where(record -> record.Type == "session.run_started"))
+        let user = Assert.Single(during.Where(record -> record.Type == "user.message"))
+        let interaction = start.Snapshot().Data.GetProperty("interactionId").GetString()
+        Assert.Equal(interaction, user.Snapshot().Data.GetProperty("interactionId").GetString())
+        Assert.Equal(interaction, rig.Events.CurrentRunInteractionId)
+        Assert.Equal("primary", start.Snapshot().Data.GetProperty("originatingMessageId").GetString())
+        Assert.True(start.Ordinal < user.Ordinal)
+        Assert.Empty(rig.Events.ReadPersistedConversation().ChatMessages)
+        let rewrite = rig.Events.RewriteHistoryAsync(history -> {
+            Assert.Equal(MessageRole.User, Assert.Single(history).Role)
+            return history
+        }, CancellationToken.None)
+        Assert.False(rewrite.IsCompleted)
+        rig.Events.BeforeEventCommitForTest = type -> {
+            if type == "session.run_ended" {
+                Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages)
+                Assert.Null(rig.Events.CurrentRunInteractionId)
+            }
+        }
+        rig.Clock.Advance(TimeSpan.FromMinutes(1))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(timeout))
+        await rewrite.WaitAsync(timeout)
+        let end = Assert.Single(rig.Events.Read(nil, 100).Where(record -> record.Type == "session.run_ended"))
+        Assert.Equal("primary", end.Snapshot().Data.GetProperty("originatingMessageId").GetString())
+        Assert.Equal("completed", end.Snapshot().Data.GetProperty("outcome").GetString())
+        Assert.True(end.Ordinal > user.Ordinal)
+    }
+
+    @Fact
+    public async func RootRunRepairsOrphanedToolOnlyInTheOutgoingRequest() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"))
+        let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
+            JsonElement.Parse("{\"messageId\":\"assistant\",\"content\":\"\"," +
+                "\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"call_read\",\"arguments\":{}}]}")), CancellationToken.None)
+        let previous = Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages)
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let work = Work(model) with { Input = PrimaryInput(), FinishAttempt = (context, result) -> {
+            let request = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), context.Conversation,
+                HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", false), context.PreparedPrompt?.ModelContent)
+            let messages = request.GetProperty("messages").EnumerateArray().ToArray()
+            let tool = Assert.Single(messages.Where(message -> message.GetProperty("role").GetString() == "tool"))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), tool.GetProperty("content").GetString())
+            Assert.Equal("user", messages.Last().GetProperty("role").GetString())
+            return Task.FromResult(result)
+        } }
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
+        let persisted = rig.Events.ReadPersistedConversation().ChatMessages
+        Assert.Same(previous, persisted[0])
+        Assert.DoesNotContain(persisted, message -> message.Role == MessageRole.Tool)
+    }
+
+    @Fact
+    public async func SetupCancellationEndsTheRunWithoutCallingTheProvider() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> throw InvalidOperationException("Unexpected capture"))
+        let setup = rig.Cancellation.BeginSetup()
+        await rig.Cancellation.AbortAsync()
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{})
+        using let feed = rig.Events.SubscribeBroadcast()
+        let result = await rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() with { SetupToken = setup } }, run)
+        Assert.Equal("user_abort", result.Outcome.TerminalReason)
+        Assert.Empty(model.Calls)
+        Assert.True(feed.TryRead(out let start))
+        Assert.Equal("session.run_started", start.Type)
+        Assert.True(feed.TryRead(out let end))
+        Assert.Equal("session.run_ended", end.Type)
+        Assert.Equal("aborted", end.Snapshot().Data.GetProperty("outcome").GetString())
+        Assert.False(feed.TryRead(out _))
+    }
+
+    @Fact
+    public async func RejectedToolHaltsTheRunAndClearsPendingWork() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.RequestBlocked(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.True(Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs)).Flags.UserHalted)
+        Assert.Single(model.Calls)
+        let end = Assert.Single(rig.Events.Read(nil, 100), record -> record.Type == "session.run_ended")
+        Assert.Equal("halted", end.Snapshot().Data.GetProperty("outcome").GetString())
+    }
+
+    private func PrimaryInput() FifoWork ->
+        FifoWork(FifoItem.Message(1L, "primary", JsonElement.Parse("{\"prompt\":\"Continue\"}"),
+            "Continue", true, FifoDelivery.Idle, nil))
 
     @Fact
     public async func RetryReusesPreparedBatchAndContinuationProjectsItAsHistory() Task {
@@ -1282,7 +1282,6 @@ public class TurnLoopDriverTests {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
         using let events = rig.Events.SubscribeBroadcast()
-        let timeout = TimeSpan.FromSeconds(10)
         let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
@@ -1297,9 +1296,9 @@ public class TurnLoopDriverTests {
             return Task.FromResult(result)
         } }
         let completion = rig.Driver.RunAsync(work, run)
-        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         await rig.Cancellation.InterruptAttemptAsync()
-        let failed = Assert.IsType[RunResult.Failed](await completion.WaitAsync(timeout))
+        let failed = Assert.IsType[RunResult.Failed](await completion.WaitAsync(TestLiveness.Watchdog))
         let observed = Assert.IsType[AttemptOutcome.UserAbort](completedWith)
         Assert.Equal(TurnCancellationSource.Main, observed.Source)
         Assert.Same(observed, Assert.IsType[FailedRun.AbortedRun](failed.Failure).LastAttempt)
@@ -1369,7 +1368,7 @@ public class TurnLoopDriverTests {
         Assert.IsType[QueueDrainResult.Aborted](await drain)
         Assert.False(session.CloseCompletion.IsCompleted)
         admission.Dispose()
-        await session.CloseCompletion.WaitAsync(TimeSpan.FromSeconds(15))
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
         Assert.False(engine.Routes.IsRegistered(route.Key))
         AssertPairs(route.Events, []string{"0"}, prepared: true, terminal: disconnectOwner && !retain)
     }
@@ -1606,7 +1605,7 @@ public class TurnLoopDriverTests {
             total += delay
             rig.Clock.Advance(delay)
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         let exhaustion = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
         Assert.Equal(5U, exhaustion.RetryCount)
         Assert.Equal(total, exhaustion.TotalWait)
@@ -1654,7 +1653,7 @@ public class TurnLoopDriverTests {
         let work = Work(model)
         let config = TurnLoopConfig.ForTurn(work.Config, "fixture", "{}", wire, Array.Empty[string]())
         let failure = Assert.IsType[RunResult.Failed](await driver.RunAsync(work with { Config = config }, run)
-            .WaitAsync(TimeSpan.FromSeconds(10)))
+            .WaitAsync(TestLiveness.Watchdog))
         Assert.Same(error, Assert.IsType[FailedRun.RawApiFailure](failure.Failure).LastAttempt)
         Assert.Equal("provider failed", failure.Message)
         Assert.Single(model.Calls)
@@ -1675,7 +1674,7 @@ public class TurnLoopDriverTests {
             Assert.Equal(TimeSpan.FromSeconds(1), delay)
             rig.Clock.Advance(delay)
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
         Assert.Equal(3, model.Calls.Length)
         Assert.False(clock.Armed.Reader.TryRead(out _))
@@ -1718,7 +1717,7 @@ public class TurnLoopDriverTests {
                     run.RequestCancellation()
                 })
             } else { CancellationTokenRegistration() }
-            run.CancelAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            run.CancelAsync().WaitAsync(TestLiveness.Watchdog).GetAwaiter().GetResult()
             // Task.Delay cannot resume the turn until CreateTimer returns.
             rig.Clock.Advance(TimeSpan.FromSeconds(5))
         } } else { nil }
@@ -1733,7 +1732,7 @@ public class TurnLoopDriverTests {
             rig.Clock.Advance(waited)
             run.RequestCancellation()
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal("user_abort", failed.Outcome.TerminalReason)
         Assert.Equal("Error: Request was aborted.", failed.Message)
         Assert.Equal(waited, Assert.IsType[FailedRun.AbortedRun](failed.Failure).TotalWait)
@@ -1750,6 +1749,7 @@ public class TurnLoopDriverTests {
         let config = ScriptedModelClient.Config() with {
             ErrorCodesToRetry = if extra { ImmutableArray.Create(RetryStatusRange(418, 418)) } else { ImmutableArray[RetryStatusRange].Empty }
         }
+
         let api = ApiError(status, "x-should-retry", header, upload: upload)
         let plan = ApiRetryPolicy.Plan(config, TurnRetryBudget(config.MaxRetries - 1U), api, ManualTimeProvider())
         if header == "false" { Assert.Null(plan) }
@@ -1757,6 +1757,50 @@ public class TurnLoopDriverTests {
             Assert.NotNull(plan)
             Assert.Equal(shrink, plan.Value.ShrinkHistoricalBinaries)
         }
+    }
+
+    @Fact
+    public async func ConfirmedUploadTimeoutVetoDoesNotPlanAReductionOrResend() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let error = ApiError(408, "x-should-retry", "false", upload: true, uploadRecovery: () -> {
+            throw InvalidOperationException("Vetoed recovery must not plan a reduction.")
+        })
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(error)})
+        let failed = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
+        Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
+        Assert.Single(model.Calls)
+    }
+
+    @Theory
+    @InlineData("3", true)
+    @InlineData("6", false)
+    public func StatusRetry401HonorsServerDelayAndCap(seconds string, retry bool) {
+        let config = ScriptedModelClient.Config()
+        let policy = config with { RateLimitRetryPolicy = config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 5.0 } }
+        let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase)
+        headers.Add("x-should-retry", []string{"true"})
+        headers.Add("retry-after", []string{seconds})
+        let api = AttemptOutcome.ApiError("authentication", JsonElement.Parse("{}"), nil, nil, false, false, false,
+            nil, "provider failed", wire: WireError(401, headers, nil), responseStatus: 401)
+        let plan = ApiRetryPolicy.Plan(policy, TurnRetryBudget(), api, ManualTimeProvider())
+        Assert.Equal(retry, plan.HasValue)
+        if plan != nil { Assert.InRange(plan.Value.Delay.TotalSeconds, 3.0, 3.6) }
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func Authorized401UsesStatusBackoffAndFinalRetryShrink(configured bool) {
+        let config = ScriptedModelClient.Config() with {
+            MaxRetries = 3U,
+            ErrorCodesToRetry = if configured { ImmutableArray.Create(RetryStatusRange(401, 401)) } else { ImmutableArray[RetryStatusRange].Empty }
+        }
+        let api = ApiError(401, "x-should-retry", if configured { nil } else { "true" })
+        let plan = ApiRetryPolicy.Plan(config, TurnRetryBudget(2U), api, ManualTimeProvider())
+        Assert.NotNull(plan)
+        Assert.InRange(plan.Value.Delay.TotalSeconds, 1.6, 2.4)
+        Assert.True(plan.Value.ShrinkHistoricalBinaries)
     }
 
     @Theory
@@ -1779,19 +1823,20 @@ public class TurnLoopDriverTests {
     }
 
     private func ApiError(status int32, name string = "", value string? = nil, processorDelay float64? = nil,
-                          changed bool = false, refreshed bool = false, upload bool = false) AttemptOutcome.ApiError {
+                          changed bool = false, refreshed bool = false, upload bool = false,
+                          uploadRecovery Func[UploadRetry?]? = nil) AttemptOutcome.ApiError {
         let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase)
         if value != nil { headers.Add(name, []string{value}) }
         let wire = WireError(status, headers, nil)
         return AttemptOutcome.ApiError("api_error", JsonElement.Parse("{}"), processorDelay,
             if changed { "image_error" } else { nil }, refreshed, changed, false, nil, "provider failed",
-            wire: wire, responseStatus: status, recognizedUploadTimeout: upload)
+            wire: wire, responseStatus: status, recognizedUploadTimeout: upload, uploadRecovery: uploadRecovery)
     }
 
     private sealed class RetryClock(inner ManualTimeProvider, beforeTimerReturns Action? = nil) : TimeProvider {
         internal let Armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
 
-        internal func NextDelayAsync() Task[TimeSpan] -> Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        internal func NextDelayAsync() Task[TimeSpan] -> Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
         public override func GetTimestamp() int64 -> inner.GetTimestamp()
         public override prop TimestampFrequency int64 -> inner.TimestampFrequency

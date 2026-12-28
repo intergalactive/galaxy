@@ -117,6 +117,8 @@ internal class EngineHostEvents : IDisposable {
     private let queue Channel[Action] = Channel.CreateUnbounded[Action](
         UnboundedChannelOptions{SingleReader: true, AllowSynchronousContinuations: false})
     private let logs HostLogMailbox?
+    internal let SessionLogs SessionLogBridge
+    private let completion Task
 
     internal init(engine EngineScope, origin uint32, captureLogs bool) {
         this.engine = engine
@@ -129,10 +131,12 @@ internal class EngineHostEvents : IDisposable {
         // The pump is infrastructure. RunWork gives each callback its own engine lifetime.
         tasks = OwnedTaskScope()
         pump = HostEventWorkers.Start(() -> tasks.Spawn(PumpAsync))
+        SessionLogs = SessionLogBridge(engine, tasks)
+        completion = Task.WhenAll(pump.Completion, SessionLogs.Completion)
     }
 
     internal prop LogRecords ChannelReader[HostLogRecord]? -> logs
-    internal prop Completion Task -> pump.Completion
+    internal prop Completion Task -> completion
     internal prop IsAddressed bool -> engine.Process.HostEvents.IsAddressed(this)
     internal func EnterOrigin() IDisposable -> RuntimeContext.HostEventIsolationId.Push(Origin)
     internal func TryPost(work Action) bool -> IsAddressed && Schedule(work)
@@ -212,11 +216,19 @@ internal class EngineHostEvents : IDisposable {
     internal func ReportOutboundFailure(error Exception) ->
         engine.Process.Logging.ReportDeliveryError("Galaxy.Base.Protocol.OutboundFrameWriter", error, engine.Clock)
 
-    internal func WaitForShutdownAsync(clock TimeProvider) Task ->
-        tasks.ShutdownAsync(TimeSpan.FromSeconds(30), clock)
+    internal async func WaitForShutdownAsync(clock TimeProvider) Task {
+        // The scope can drain before the continuation that completes the public pump join.
+        let joined = Task.WhenAll(tasks.ShutdownAsync(), completion)
+        try {
+            await joined.WaitAsync(TimeSpan.FromSeconds(30), clock).ConfigureAwait(false)
+        } catch (OperationCanceledException) when (joined.IsCanceled) {
+            // Normal scope shutdown can cancel either pump while it waits for input.
+        }
+    }
 
     internal func SealForFlush() {
         let _ = queue.Writer.TryComplete()
+        SessionLogs.Seal()
     }
 
     internal func DrainPendingAsync(token CancellationToken) Task {
@@ -227,11 +239,11 @@ internal class EngineHostEvents : IDisposable {
 
     internal func FlushAsync(timeout TimeSpan, clock TimeProvider) Task {
         SealForFlush()
-        return pump.Completion.WaitAsync(timeout, clock)
+        return Completion.WaitAsync(timeout, clock)
     }
 
     public func Dispose() {
-        let _ = queue.Writer.TryComplete()
+        SealForFlush()
         tasks.Dispose()
     }
 }

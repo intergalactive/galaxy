@@ -35,42 +35,51 @@ internal shared class HistoryPreparation {
         writer.WriteEndArray()
     }
 
+    internal func RequestMessages(body JsonElement, conversation SessionEventCore.RunConversation?,
+                                  publishedPrompt MessageContent?, systemMessages SystemMessageKind) ImmutableList[CanonicalMessage]? {
+        if body.ValueKind != JsonValueKind.Object { return nil }
+        let hasMessages = body.TryGetProperty("messages", out let raw)
+        if hasMessages && raw.ValueKind != JsonValueKind.Array && publishedPrompt == nil { return nil }
+        if !hasMessages && conversation == nil && publishedPrompt == nil { return nil }
+        let prefix = SystemPrefix(publishedPrompt, systemMessages)
+        if !hasMessages && conversation != nil {
+            return conversation.BuildRequestMessages(if publishedPrompt != nil { prefix } else { nil })
+        }
+        let messages = RequestSlotLayout()
+        for message in prefix { messages.Add(RequestSlot.A, message) }
+        if raw.ValueKind == JsonValueKind.Array {
+            for message in raw.EnumerateArray() { messages.Add(RequestSlot.C, CanonicalMessageJson.Read(message)) }
+        }
+        return messages.Build()
+    }
+
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
                                  options HistoryPreparationOptions, publishedPrompt MessageContent? = nil,
                                  systemMessages SystemMessageKind = SystemMessageKind.Unspecified,
-                                 preparedTools JsonElement = default(JsonElement)) JsonElement {
+                                 preparedTools JsonElement = default(JsonElement)) JsonElement ->
+        BuildRequest(body, RequestMessages(body, conversation, publishedPrompt, systemMessages), options, preparedTools)
+
+    internal func BuildRequest(body JsonElement, messages ImmutableList[CanonicalMessage]?,
+                               options HistoryPreparationOptions, preparedTools JsonElement) JsonElement {
         if body.ValueKind != JsonValueKind.Object { return body }
         let hasMessages = body.TryGetProperty("messages", out _)
         let hasTools = body.TryGetProperty("tools", out _)
         let usePreparedTools = preparedTools.ValueKind == JsonValueKind.Array
-        if !hasMessages && conversation == nil && publishedPrompt == nil && !hasTools && !usePreparedTools { return body }
-        let prefix = SystemPrefix(publishedPrompt, systemMessages)
+        if messages == nil && !hasTools && !usePreparedTools { return body }
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()
         for field in body.EnumerateObject() {
             writer.WritePropertyName(field.Name)
-            if field.NameEquals("messages") && (field.Value.ValueKind == JsonValueKind.Array || publishedPrompt != nil) {
-                let messages = RequestSlotLayout()
-                for message in prefix { messages.Add(RequestSlot.A, message) }
-                if field.Value.ValueKind == JsonValueKind.Array {
-                    for message in field.Value.EnumerateArray() { messages.Add(RequestSlot.C, CanonicalMessageJson.Read(message)) }
-                }
-                WriteMessages(writer, messages.Build(), options)
+            if field.NameEquals("messages") && messages != nil {
+                WriteMessages(writer, messages, options)
             } else if field.NameEquals("tools") && (usePreparedTools || field.Value.ValueKind == JsonValueKind.Array) {
                 WriteTools(writer, if usePreparedTools { preparedTools } else { field.Value }, options.Wire)
             } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
         }
-        if !hasMessages && (conversation != nil || publishedPrompt != nil) {
+        if !hasMessages && messages != nil {
             writer.WritePropertyName("messages")
-            if conversation != nil {
-                conversation.WriteModelMessages(writer, options: options,
-                    preparedPrefix: if publishedPrompt != nil { prefix } else { nil })
-            } else {
-                let messages = RequestSlotLayout()
-                for message in prefix { messages.Add(RequestSlot.A, message) }
-                WriteMessages(writer, messages.Build(), options)
-            }
+            WriteMessages(writer, messages, options)
         }
         if !hasTools && usePreparedTools {
             writer.WritePropertyName("tools")
@@ -143,18 +152,20 @@ internal shared class HistoryPreparation {
     internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
         IReadOnlyList[CanonicalMessage] {
         // On the ordinary final retry, freed slots can admit current images that the cap previously hid.
+        let supported = options.NativeDocuments
+        let filtered = if supported != nil { FilterNativeDocuments(history, supported) } else { history }
         let input = if options.OmitHistoricalBinaries {
             let shape = options.SizeShape ?? RequestHistoryShape()
-            RequestHistoryShaping.Apply(history, shape with { OmitBinaryCount = int32.MaxValue },
+            RequestHistoryShaping.Apply(filtered, shape with { OmitBinaryCount = int32.MaxValue },
                 options.ResizeImage, options.OnBinaryRemoval, options.InspectRemovableBinaries)
-        } else { history }
+        } else { filtered }
         let chunks = AssistantChunkCoalescer.Coalesce(input, options.Wire)
         let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList(), assignRequestSlots: true).Messages
         let placed = PlaceInstructions(repaired, options)
         let selected = List[CanonicalMessage](placed.Count)
         var imageCount = 0
         for message in placed {
-            let content = ProjectBinaryContent(message, options, ref imageCount)
+            let content = ProjectImages(message, options.Vision, ref imageCount)
             selected.Add(if object.ReferenceEquals(content, message.Content) {
                 message
             } else { message with { Content = content } })
@@ -289,21 +300,16 @@ internal shared class HistoryPreparation {
         }
     }
 
-    private func ProjectBinaryContent(message CanonicalMessage, options HistoryPreparationOptions,
-                                       ref imageCount int32) MessageContent? {
+    private func ProjectImages(message CanonicalMessage, vision bool, ref imageCount int32) MessageContent? {
         if message.Content is not PartsContent parts { return message.Content }
         var kept List[ContentPart]? = nil
         var omittedForVision = false
         for i in 0 ... parts.Value.Count {
             let part = parts.Value[i]
             if part is not ImagePart image {
-                if part is FilePart file && options.NativeDocuments != nil &&
-                    !SupportsDocument(file.FileData, options.NativeDocuments) {
-                    kept ??= List[ContentPart](parts.Value.Take(i))
-                } else { kept?.Add(part) }
+                kept?.Add(part)
                 continue
             }
-            let vision = options.Vision
             if IsSvg(image.Url) && (vision || message.Role != MessageRole.User) {
                 if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
                 continue
@@ -329,6 +335,15 @@ internal shared class HistoryPreparation {
         let end = value.IndexOf(';', 5)
         return end > 5 && supported.Contains(value.Substring(5, end - 5))
     }
+
+    internal func FilterNativeDocuments(messages ImmutableList[CanonicalMessage],
+                                        supported IReadOnlySet[string]) ImmutableList[CanonicalMessage] ->
+        messages.ConvertAll(message -> {
+            if message.Content is not PartsContent parts { return message }
+            let kept = parts.Value.Where(part -> part is not FilePart file || SupportsDocument(file.FileData, supported)).ToArray()
+            if kept.Length == parts.Value.Count { return message }
+            return message with { Content = if kept.Length == 0 { TextContent("") } else { PartsContent(kept) } }
+        })
 
     private func IsSvg(url string) bool ->
         url.StartsWith("data:image/svg+xml;", StringComparison.OrdinalIgnoreCase) ||

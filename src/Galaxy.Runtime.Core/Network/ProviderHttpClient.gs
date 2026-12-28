@@ -58,22 +58,27 @@ internal sealed class ProviderHttpClient {
     internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
                                            body ReadOnlyMemory[uint8]?, token CancellationToken,
                                            requestRegistration FetchCancellation.Registration? = nil,
-                                           dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
+                                           dispatchState ModelDispatchState? = nil,
+                                           freshConnection bool = false,
+                                           refreshedCredential FetchHeader? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         RequireLive()
         fetch.Admission.Demand(url)
-        using let acquired = await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
-        let requestHeaders = if acquired == nil { headers } else {
+        using let acquired = await (if refreshedCredential == nil { AcquireAsync(config, url, token, requestRegistration) }
+            else { Task.FromResult[AcquiredProviderCredential?](nil) }).ConfigureAwait(false)
+        let credential = refreshedCredential ?? acquired?.Header
+        let requestHeaders = if credential == nil { headers } else {
             let updated = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
             ProviderHeaders.Apply(updated, headers)
-            updated[acquired.Header.Name] = acquired.Header
+            updated[credential.Name] = credential
             updated.Values.ToArray()
         }
         let registration = config.RegisterRequestCredentials(requestHeaders)
         try {
-            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState)
+            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState,
+                freshConnection)
             let response = await pending.ConfigureAwait(false)
-            response.RetainCredentials(registration)
+            response.RetainCredentials(registration, if response.Status == 401 { credential?.Value } else { nil })
             return response
         } catch (Exception) {
             registration.Dispose()
@@ -85,9 +90,33 @@ internal sealed class ProviderHttpClient {
         if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
     }
 
-    private async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
-                                    registration FetchCancellation.Registration?) Task[AcquiredProviderCredential?] {
+    internal async func RefreshCredentialAsync(config ProviderConfiguration, url Uri, response ProviderHttpResponse,
+                                                token CancellationToken) Task[AcquiredProviderCredential?] {
+        let rejected = response.RejectedCommandCredential
+        if rejected == nil { return nil }
+        token.ThrowIfCancellationRequested()
+        var candidate AcquiredProviderCredential? = nil
+        try {
+            candidate = await AcquireAsync(config, url, token, nil).ConfigureAwait(false)
+        } catch (ProviderHttpConfigurationException) {
+            token.ThrowIfCancellationRequested()
+            return nil
+        }
+        if token.IsCancellationRequested {
+            candidate?.Dispose()
+            token.ThrowIfCancellationRequested()
+        }
+        if candidate?.Header.Value != rejected { return candidate }
+        candidate?.Dispose()
+        return nil
+    }
+
+    internal async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
+                                     registration FetchCancellation.Registration? = nil) Task[AcquiredProviderCredential?] {
         if config.ApiKeyCommand == nil { return nil }
+        config.RequireRequestOrigin(url)
+        RequireLive()
+        fetch.Admission.Demand(url)
         let command = credentialCommand ?? throw ProviderCredentialCommand.Failure()
         using let lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, registration?.Token ?? CancellationToken.None)
         return await command.AcquireAsync(config, url, lifetime.Token).ConfigureAwait(false)
@@ -97,7 +126,8 @@ internal sealed class ProviderHttpClient {
     internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
                                   body ReadOnlyMemory[uint8]?, cancellation CancellationToken,
                                   registration FetchCancellation.Registration? = nil,
-                                  dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
+                                  dispatchState ModelDispatchState? = nil,
+                                  freshConnection bool = false) Task[ProviderHttpResponse] {
         let normalized = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         ProviderHeaders.Apply(normalized, headers)
         let request = FetchRequest(url)
@@ -116,6 +146,8 @@ internal sealed class ProviderHttpClient {
         request.ProxyEnv = proxy
         request.Registration = registration
         request.DispatchState = dispatchState
+        request.DisableConnectionReuse = freshConnection
+        request.TrackUpload = true
         let sanitizer = ProviderErrorSanitizer()
         request.ObserveHop = sanitizer.Observe
         try {
@@ -128,6 +160,9 @@ internal sealed class ProviderHttpClient {
             }
         } catch (error FetchProxyConfigurationException) {
             throw ProviderHttpConfigurationException(error.Message)
+        } catch (error Exception) when (ProviderUploadTimeoutException.IsWriteTimeout(error)) {
+            cancellation.ThrowIfCancellationRequested()
+            throw ProviderUploadTimeoutException()
         } catch (error HttpRequestException) {
             // Platform exception text can include invalid wire data. Keep the error code, not that text.
             let failure = ClassifyHttp(error, error.HttpRequestError, "Provider HTTP request failed.")
@@ -191,6 +226,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
     private let stream FetchStream
     private let sanitizer ProviderErrorSanitizer
     private var credentials IDisposable? = nil
+    internal prop RejectedCommandCredential string? { get; private set; }
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
     internal let ResponseOrigin string?
@@ -347,10 +383,16 @@ internal sealed class ProviderHttpResponse : IDisposable {
         }
     }
 
-    internal func RetainCredentials(registration IDisposable) { credentials = registration }
+    internal func RetainCredentials(registration IDisposable, rejectedCommandCredential string?) {
+        credentials = registration
+        RejectedCommandCredential = rejectedCommandCredential
+    }
 
     public func Dispose() {
         try { stream.Dispose() }
-        finally { Interlocked.Exchange(ref credentials, nil)?.Dispose() }
+        finally {
+            RejectedCommandCredential = nil
+            Interlocked.Exchange(ref credentials, nil)?.Dispose()
+        }
     }
 }

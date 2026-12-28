@@ -78,6 +78,7 @@ internal shared class EventEmissionFields {
     }
 
     internal func Ephemeral(type string, data JsonElement, requested bool?) bool? {
+        if type == "session.error" && Text(data, "errorType") == SessionLogBridge.Category { return requested }
         for rule in rules {
             if rule.Type == type {
                 let field = rule.Field

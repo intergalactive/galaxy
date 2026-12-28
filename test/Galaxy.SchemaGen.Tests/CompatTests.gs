@@ -941,6 +941,37 @@ public class CompatTests {
         Assert.Equal(blocks, report.HasBlocking)
     }
 
+    @Theory
+    @InlineData("", false, false)
+    @InlineData(",\"uniqueItems\":true", false, true)
+    @InlineData("", true, true)
+    public func EventHistoryArrayAllowsAdditionsOnlyWithoutOtherConstraints(arrayRules string, negate bool, blocks bool) {
+        using let pair = CompatFixturePair()
+        let item = "{\"$$ref\":\"session-events.schema.json#/definitions/SessionEvent\"}"
+        let array = "{\"type\":\"array\",\"items\":$item$arrayRules}"
+        let history = if negate { "{\"not\":$array}" } else { array }
+        let api = Api("", "{\"type\":\"object\",\"required\":[\"events\"],\"properties\":{\"events\":$history}}")
+        pair.Change("api.schema.json", api, api)
+        let usage = "{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"assistant.usage\"},\"data\":{\"$$ref\":\"#/definitions/Payload\"}}}"
+        let repetition = "{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"conversation.repetition.detected\"}}}"
+        let first = "{\"$$ref\":\"#/definitions/Usage\"}"
+        let second = "{\"$$ref\":\"#/definitions/Repetition\"}"
+        let before = "{\"definitions\":{\"Envelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]}," +
+            "\"Payload\":{\"type\":\"object\",\"properties\":{\"model\":{\"type\":\"string\"}}}," +
+            "\"Usage\":$usage,\"SessionEvent\":{\"type\":\"object\",\"oneOf\":[$first]}}}"
+        let after = before.Replace("\"model\":", "\"content_filter_triggered\":{\"type\":\"boolean\"},\"model\":")
+            .Replace("\"Usage\":", "\"Repetition\":$repetition,\"Usage\":").Replace("[$first]", "[$first,$second]")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        if blocks {
+            Assert.Equal([]string{"/definitions/Payload/properties", "/definitions/SessionEvent/oneOf"},
+                report.BlockingFindings.Select(finding -> finding.Path).Order(StringComparer.Ordinal).ToArray())
+        } else { Assert.Empty(report.BlockingFindings) }
+    }
+
     @Fact
     public func AddingEventTagIsNotAdditiveThroughAnIncomingNegation() {
         using let pair = CompatFixturePair()

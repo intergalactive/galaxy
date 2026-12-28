@@ -421,7 +421,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if !reducer.IsStopped {
                 return ModelAttemptResult(AttemptOutcome.NonApiRetry("incomplete_stream", 1.0, "streaming_error",
                     "Anthropic stream produced no assistant message: missing message_stop.",
-                    doneUnfinalizable: chunks.DoneReceived), context.Continuation)
+                    doneUnfinalizable: chunks.DoneReceived, endedAtFrameBoundary: chunks.EndedAtFrameBoundary),
+                    context.Continuation)
             }
             let completion = FinishResponse(reducer)
             hooks?.Observe?.Invoke(ModelRequestStep.PostProcess)

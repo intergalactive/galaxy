@@ -68,13 +68,15 @@ internal sealed class AttemptOutcome {
     }
 
     internal class NonApiRetry(resultClass string?, delaySeconds float64, reason string, lastErrorMessage string,
-                               uploadRecovery Func[UploadRetry?]? = nil, doneUnfinalizable bool = false)
+                               uploadRecovery Func[UploadRetry?]? = nil, doneUnfinalizable bool = false,
+                               endedAtFrameBoundary bool = false)
         : AttemptOutcome(resultClass) {
         internal let DelaySeconds float64 = delaySeconds
         internal let Reason string = reason
         internal let LastErrorMessage string = lastErrorMessage
         internal let PlanUploadRecovery Func[UploadRetry?]? = uploadRecovery
         internal let DoneUnfinalizable bool = doneUnfinalizable
+        internal prop AllowsRetryAfterOutput bool -> doneUnfinalizable || endedAtFrameBoundary
     }
 
     internal class NonRetryableError(resultClass string?, message string, transport TransportFailure? = nil)

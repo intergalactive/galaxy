@@ -53,6 +53,7 @@ public sealed class SseParser : IDisposable {
     private var limitFailure SseLimit?
 
     public prop IsStopped bool -> stopped
+    internal prop HasPendingFrame bool -> line.Length != 0 || hasData || name != nil || raw.Length != 0
 
     public convenience init() { init(DefaultLineBytes, DefaultEventBytes) }
 

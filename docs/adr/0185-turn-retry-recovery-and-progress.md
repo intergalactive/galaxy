@@ -13,9 +13,9 @@ failure events. A provider-specific retry loop would bypass those controls.
 
 - Use the turn's ordinary budget for non-API and Messages shape retries.
   Program-endpoint fallback may use the existing single recovery credit.
-  A clean but incomplete stream uses the turn-level stream retry; a second
-  done-but-unfinalizable stream ends the turn. This does not remove the
-  transport's veto on resending a failed read after output started.
+  An incomplete stream that ends at an event boundary uses the turn-level
+  stream retry; a second done-but-unfinalizable stream ends the turn.
+  EOF inside a frame keeps the same resend veto as a failed read after output.
 - Recognize a binding rejection only against the sent Messages body and
   headers, using a field-specific HTTP 400 diagnostic. Suppress the field
   and beta together for the live session, provider instance and wire model,

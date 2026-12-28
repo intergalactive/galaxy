@@ -12,6 +12,7 @@ internal sealed class AnthropicChunks(response ProviderHttpResponse, reducer Ant
     : IAsyncEnumerable[StreamingChunk] {
     internal var Error WireError?
     internal var DoneReceived bool
+    internal var EndedAtFrameBoundary bool
     private var opened bool
 
     public func GetAsyncEnumerator(cancellationToken CancellationToken = default(CancellationToken)) IAsyncEnumerator[StreamingChunk] {
@@ -57,7 +58,10 @@ internal sealed class AnthropicChunks(response ProviderHttpResponse, reducer Ant
                     return Finish()
                 }
                 let count = await response.ReadAsync(bytes.AsMemory(), token).ConfigureAwait(false)
-                if count == 0 { return Finish(parser.EndInput()?.Data) }
+                if count == 0 {
+                    owner.EndedAtFrameBoundary = !parser.HasPendingFrame
+                    return Finish(parser.EndInput()?.Data)
+                }
                 LoadFrames(count)
             }
             return false

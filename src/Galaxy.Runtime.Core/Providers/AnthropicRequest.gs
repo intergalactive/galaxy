@@ -28,6 +28,9 @@ internal shared class AnthropicRequest {
     private let bindingLocation Regex = Regex(
         "(?:https?://[^\\s<>\"'`)]+)|[a-zA-Z0-9_./\\[\\]-]+",
         RegexOptions.CultureInvariant)
+    private let bindingFieldPath Regex = Regex(
+        "\\A[a-zA-Z_][a-zA-Z0-9_]*(?:\\[[0-9]+\\])*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*(?:\\[[0-9]+\\])*)+\\z",
+        RegexOptions.CultureInvariant)
     private let bindingValueError Regex = Regex("\\b(?:invalid|unknown|unsupported|field) value\\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)
 
@@ -59,9 +62,7 @@ internal shared class AnthropicRequest {
             if token.StartsWith("https://", StringComparison.Ordinal) || token.StartsWith("http://", StringComparison.Ordinal) {
                 continue
             }
-            let dotted = token.Length > 0 && (char.IsAsciiLetter(token[0]) || token[0] == '_') &&
-                token.IndexOf('.') >= 0 && token.IndexOf('-') < 0
-            if (token.Contains("block_binding", StringComparison.Ordinal) || dotted ||
+            if (token.Contains("block_binding", StringComparison.Ordinal) || bindingFieldPath.IsMatch(token) ||
                 token.IndexOf('[') >= 0 || token.StartsWith("/", StringComparison.Ordinal)) &&
                 !IsBindingLocation(token) { return false }
         }

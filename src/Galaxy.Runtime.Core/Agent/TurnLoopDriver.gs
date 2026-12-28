@@ -314,8 +314,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 }
             }
             let api = outcome as AttemptOutcome.ApiError
-            // An incomplete decoded stream has its own turn-level recovery; don't replay a transport failure after output.
-            if attempt.OutputObserved && !(outcome is AttemptOutcome.NonApiRetry stream && stream.ResultClass == "incomplete_stream") {
+            // Only a complete frame boundary or a done marker permits retry after output.
+            if attempt.OutputObserved && (outcome as AttemptOutcome.NonApiRetry)?.AllowsRetryAfterOutput != true {
                 if let failed = outcome as AttemptOutcome.NonApiRetry {
                     outcome = AttemptOutcome.NonRetryableError(failed.ResultClass, failed.LastErrorMessage)
                 }
@@ -481,7 +481,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let completion = classified.Result
         let outcome = if attempt.ProviderDispatched { completion.Outcome }
             else { ApplyAbort(context, cancellation, completion.Outcome) }
-        let failure = FailureEvent(work, attempt.CompletedApiFailure ?? outcome, attempt)
+        // Substitutions have no provider write, but publication can still race with an already decoded error.
+        let failure = FailureEvent(work, attempt.CompletedApiFailure ?? (completion.Outcome as AttemptOutcome.ApiError) ?? outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
         if classified.Persist && !mainToken.IsCancellationRequested && completion.Response is ModelCompletionResult response {
             try {

@@ -203,10 +203,98 @@
         "required": ["sessionId"],
         "properties": {
           "sessionId": { "$ref": "#/definitions/SessionId" },
+          "disableResume": { "type": "boolean", "default": false },
+          "continuePendingWork": { "type": "boolean", "default": false },
+          "continueInterruptedRun": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "clientName": { "type": "string" },
+          "availableTools": { "type": "array", "items": { "type": "string" } },
+          "excludedTools": { "type": "array", "items": { "type": "string" } },
+          "requestedTools": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental", "description": "Narrow built-in eligibility; * selects the standard set and does not select literal-only tools." },
+          "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } },
+          "shellInitProfile": { "type": "string", "enum": ["none", "non-interactive"], "default": "none", "x-stability": "experimental" },
+          "shellProcessFlags": { "x-raw-json": true, "x-stability": "experimental", "description": "Optional shell process flags. When omitted, the platform defaults apply." },
+          "shellToolProcessFlags": { "x-raw-json": true, "x-stability": "experimental", "description": "Optional tool shell process flags. When omitted, the platform defaults apply." },
+          "logInteractiveShells": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "interactiveShellInput": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "secretEnvVarNames": { "type": "array", "items": { "type": "string" }, "default": [], "x-stability": "experimental" },
+          "largeOutput": {
+            "type": "object", "x-stability": "experimental",
+            "properties": {
+              "enabled": { "type": "boolean", "default": true },
+              "maxSizeBytes": { "type": "integer", "default": 20480 },
+              "outputDir": { "type": "string" },
+              "pathSeparator": { "type": "string" }
+            }
+          },
+          "edit": {
+            "type": "object", "x-stability": "experimental",
+            "properties": {
+              "maxFuzzyLevel": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "missFeedback": { "type": "boolean" }
+            }
+          },
+          "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
+          "reasoningEffort": { "type": "string" },
+          "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"], "x-stability": "experimental" },
+          "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
+          "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
+          "isExperimentalMode": { "type": "boolean", "x-stability": "experimental" },
+          "featureFlags": { "$ref": "#/definitions/FeatureFlagMap", "x-stability": "experimental" },
           "provider": { "type": "object", "x-raw-json": true },
           "providers": { "type": "array", "items": { "$ref": "#/definitions/NamedProvider" } },
-          "models": { "type": "array", "items": { "$ref": "#/definitions/ProviderModel" }, "x-stability": "experimental" }
+          "models": { "type": "array", "items": { "$ref": "#/definitions/ProviderModel" }, "x-stability": "experimental" },
+          "systemMessage": { "$ref": "#/definitions/SessionCreateSystemMessage" },
+          "streaming": { "type": "boolean", "default": false },
+          "includeSubAgentStreamingEvents": { "type": "boolean", "default": true },
+          "envValueMode": { "type": "string", "const": "direct" },
+          "errorCodesToRetry": {
+            "type": "array", "x-stability": "experimental",
+            "items": {
+              "oneOf": [
+                { "type": "integer", "minimum": 100, "maximum": 599 },
+                { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 }, "minItems": 1, "maxItems": 2 }
+              ],
+              "x-raw-json": true
+            }
+          },
+          "infiniteSessions": {
+            "description": "Enable the session state directory. Defaults to enabled, including when the object omits enabled.",
+            "oneOf": [
+              { "type": "boolean" },
+              { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+            ],
+            "x-raw-json": true,
+            "x-stability": "experimental"
+          },
+          "permissionMode": { "type": "string", "enum": ["manual", "assisted", "allow-all"] },
+          "includedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+          "excludedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+          "enableConfigDiscovery": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableInstalledPlugins": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "skipCustomInstructions": { "type": "boolean", "default": true, "x-stability": "experimental" },
+          "enableOnDemandInstructionDiscovery": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableEnvironmentContext": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableSkills": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableFileHooks": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "memory": {
+            "type": "object", "default": { "enabled": false }, "x-stability": "experimental",
+            "properties": { "enabled": { "type": "boolean", "default": false } }
+          },
+          "enableSessionStore": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "skipEmbeddingRetrieval": { "type": "boolean", "default": true, "x-stability": "experimental" },
+          "embeddingCacheStorage": { "type": "string", "enum": ["in-memory", "persistent"], "default": "in-memory", "x-stability": "experimental" },
+          "enableHostGitOperations": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "mcpOAuthTokenStorage": { "type": "string", "enum": ["in-memory", "persistent"], "default": "in-memory", "x-stability": "experimental" },
+          "enableOnDeviceMcpRegistry": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "requestPermission": { "type": "boolean" },
+          "requestUserInput": { "type": "boolean" },
+          "requestElicitation": { "type": "boolean" },
+          "requestExitPlanMode": { "type": "boolean" },
+          "requestShellAuthentication": { "type": "boolean", "x-stability": "experimental" },
+          "requestCanvasRenderer": { "type": "boolean", "x-stability": "experimental" },
+          "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+          "trustWorkingDirectory": { "type": "boolean", "x-stability": "experimental" }
         }
       },
       "result": {
@@ -215,8 +303,33 @@
         "properties": {
           "sessionId": { "$ref": "#/definitions/SessionId" },
           "sessionDirectory": { "type": "string" },
-          "sessionConfiguration": { "type": "object", "x-raw-json": true }
+          "capabilities": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
+          "permissionModeResult": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
+          "modelState": { "$ref": "#/definitions/SessionCreateModelState", "x-stability": "experimental" },
+          "sessionConfiguration": {
+            "type": "object",
+            "x-raw-json": true,
+            "properties": {
+              "availableTools": { "type": "array", "items": { "type": "string" } },
+              "excludedTools": { "type": "array", "items": { "type": "string" } },
+              "droppedAvailableTools": { "type": "array", "items": { "type": "string" } },
+              "activeTools": { "type": "array", "items": { "type": "string" } },
+              "ambientFeatures": { "$ref": "#/definitions/SessionAmbientFeatures" },
+              "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+              "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
+            }
+          }
         }
+      }
+    },
+    "tools": {
+      "list": {
+        "rpcMethod": "tools.list",
+        "description": "List built-in tools for the selected or default model.",
+        "stability": "experimental",
+        "feature": "tools",
+        "params": { "type": "object", "properties": { "model": { "type": "string" } } },
+        "result": { "$ref": "#/definitions/ToolMetadataList" }
       }
     },
     "models": {
@@ -424,6 +537,35 @@
           }
         },
         "result": { "$ref": "#/definitions/FeatureFlagState" }
+      }
+    },
+    "tools": {
+      "set": {
+        "rpcMethod": "session.tools.set",
+        "description": "Atomically replace this connection's external tool definitions.",
+        "stability": "experimental",
+        "feature": "session.tools",
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "tools"],
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } }
+          }
+        },
+        "result": { "type": "object", "additionalProperties": false }
+      },
+      "getCurrentMetadata": {
+        "rpcMethod": "session.tools.getCurrentMetadata",
+        "description": "Read the session's current initialized tool metadata.",
+        "stability": "experimental",
+        "feature": "session.tools",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
+        },
+        "result": { "$ref": "#/definitions/ToolMetadataList" }
       }
     },
     "model": {
@@ -685,6 +827,13 @@
     }
   },
   "definitions": {
+    "ToolMetadataList": {
+      "type": "object",
+      "required": ["tools"],
+      "properties": {
+        "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } }
+      }
+    },
     "SessionCloseResult": {
       "type": "object",
       "required": ["success"],

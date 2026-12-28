@@ -156,7 +156,8 @@ internal sealed class NativeDocumentStage(
             writer.WriteString("mimeType", outcome.MimeType)
             writer.WriteNumber("byteLength", outcome.ByteLength)
         } else {
-            writer.WriteString("taggedFilesEntry", if outcome.Denied { AttachmentIntake.DeniedFileLine(path) } else { "* $path" })
+            writer.WriteString("taggedFilesEntry", if outcome.Denied { AttachmentIntake.DeniedFileLine(path) }
+                else { AttachmentIntake.PathLine(path) })
         }
         writer.WriteEndObject()
     }

@@ -66,8 +66,9 @@ internal shared class AttachmentImageStage {
         for item in attachments.EnumerateArray() {
             let path = ProjectionField.Text(item, "path") ?? ""
             let line = ProjectionField.Text(item, "taggedFilesEntry")
-            let prefix = "* " + path
+            let prefix = AttachmentIntake.PathLine(path)
             let mime = if ProjectionField.Text(item, "type") == "file" && ProjectionField.Text(item, "assetId") == nil &&
+                ProjectionField.Member(item, "lineRange").ValueKind != JsonValueKind.Object &&
                 (line == nil || line == prefix || AttachmentIntake.HasLargeFileLine(line, prefix)) { MimeForPath(path) } else { nil }
             if mime != nil {
                 if !paths.TryGetValue(path, out var reference) && paths.Count < PathLimit {

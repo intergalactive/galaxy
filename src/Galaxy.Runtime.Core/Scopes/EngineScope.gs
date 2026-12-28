@@ -28,6 +28,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let HostId uint32
     internal let RuntimeInstanceId Guid
     internal let SessionStateRoot string?
+    internal let SessionStateFiles LocalSessionStateFiles?
     internal let CacheDirectory string?
     internal let GlobalState JsonFileStore?
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
@@ -147,10 +148,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         RuntimeInstanceId = runtimeInstanceId
         if let data = launch.DataDirectory {
             SessionStateRoot = Path.Combine(data, PersistenceLayout.SessionState)
+            SessionStateFiles = LocalSessionStateFiles(SessionStateRoot!!, execution)
             CacheDirectory = Path.Combine(data, PersistenceLayout.Cache)
             GlobalState = PersistenceLayout.OpenGlobalState(data, clock)
         } else {
             SessionStateRoot = nil
+            SessionStateFiles = nil
             CacheDirectory = nil
             GlobalState = nil
         }
@@ -386,6 +389,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func OpenServerProviderRegistry() ProviderRegistry ->
         BuildNamedRegistry(nil, RuntimeSettings, nil, nil, warning -> WriteProviderWarning(warning, nil))
 
+    internal func SelectServerToolModel(providers ProviderRegistry, requested string?) ModelIdentity? ->
+        if requested == nil { providers.BindRunModel(providers.SelectInitial(nil, settingsResolution.NamedModel).Identity, nil) }
+        else { providers.BindRunModel(nil, requested) }
+
     private func BuildNamedRegistry(options JsonElement?, settings SettingsSnapshot, flags SessionFeatureFlags?,
                                     id string?, warning Action[string]) ProviderRegistry {
         let requestWarning = if id == nil { warning } else { Action[string](SessionProviderWarnings(this, id).Write) }
@@ -474,7 +481,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 }
                 // Operation-owned setup keeps its lease until the outer host call returns.
                 using let preparing = if operation == nil { preparation } else { nil }
-                construction?.Apply(session!!)
+                construction?.Apply(session!!, owner)
                 Process.SessionHost.PrepareSessionRoute(session!!)
             }
             let staged = session!!
@@ -539,6 +546,64 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
+    internal func FindOpenableSession(publicId string) SessionScope? {
+        lock SessionGate { return FindOpenableSessionLocked(publicId) }
+    }
+
+    private func FindOpenableSessionLocked(publicId string) SessionScope? {
+        let session = FindSessionLocked(publicId)
+        return if session != nil && session.CreateGenerationLocked == CreateGeneration.Committed &&
+            !session.AttachmentCloseClaimed { session } else { nil }
+    }
+
+    internal func AttachLiveSessionAsync(id string, owner ConnectionScope, token CancellationToken) Task[SessionAttachResult] ->
+        Routes.Lifecycle.RunSessionAsync[SessionAttachResult](id, false, false,
+            _ -> Task.FromResult(AttachLiveSessionLocked(id, owner, token)), token)
+
+    private func AttachLiveSessionLocked(id string, owner ConnectionScope, token CancellationToken) SessionAttachResult {
+        lock SessionGate {
+            RequireSessionConstructionLocked(owner, token)
+            let session = FindOpenableSessionLocked(id)
+            return if session == nil {
+                SessionAttachResult("not_found")
+            } else { SessionAttachResult("opened", owner.AttachLiveSessionLocked(session)) }
+        }
+    }
+
+    internal func RequireResumeTargetLocked(session SessionScope, owner ConnectionScope, token CancellationToken) {
+        RequireSessionConstructionLocked(owner, token)
+        if FindOpenableSessionLocked(session.PublicId) != session {
+            throw InvalidOperationException("active session handle changed")
+        }
+    }
+
+    internal func RequireResumeCommitLocked(session SessionScope, route LiveSession, owner ConnectionScope, token CancellationToken) {
+        RequireSessionConstructionLocked(owner, token)
+        if session.Route != route || session.IsClosing || session.Tasks.IsShuttingDown || session.AttachmentCloseClaimed {
+            throw InvalidOperationException("active session handle changed")
+        }
+    }
+
+    internal func ResolveWarmResumeModel(session SessionScope, options JsonElement) ModelSelectionResult {
+        if options.TryGetProperty("provider", out _) || SessionProviderOptions.HasNamedRows(options) {
+            throw SessionCreate.Invalid("Cannot override provider bindings on warm resume.")
+        }
+        let requested = SessionProviderOptions.ExplicitModel(options)
+        if requested == nil || requested == session.ModelSelection.Model { return session.ModelSelection }
+        SessionProviderOptions.RequireTopLevelModel(requested, nil, Process.Catalog)
+        return session.Providers.SelectInitial(requested, settingsResolution.NamedModel)
+    }
+
+    private func ValidateLiveProviderOptions(session SessionScope, options JsonElement) {
+        if let provider = SessionProviderOptions.Read(options) {
+            using let validated = ValidateSessionProvider(provider, session.PublicId, session.Settings, session.FeatureFlags, _ -> {})
+            SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
+        } else if SessionProviderOptions.HasNamedRows(options) {
+            using let named = BuildNamedRegistry(options, session.Settings, session.FeatureFlags, session.PublicId, _ -> {})
+            let _ = named.SelectInitial(SessionProviderOptions.ExplicitModel(options), settingsResolution.NamedModel)
+        }
+    }
+
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
                                      ceiling SessionToolPolicy?, settings SessionCreatePlan) JsonElement? {
         var live SessionScope?
@@ -549,29 +614,39 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.")
             }
         }
-        let provider = SessionProviderOptions.Read(settings.Options)
-        if live == nil { return nil }
-        if provider != nil {
-            using let validated = ValidateSessionProvider(provider, id, live.Settings, live.FeatureFlags, _ -> {})
-            SessionProviderOptions.RequireTopLevelModel(provider.Model, validated, Process.Catalog)
-        } else if SessionProviderOptions.HasNamedRows(settings.Options) {
-            using let named = BuildNamedRegistry(settings.Options, live.Settings, live.FeatureFlags, id, _ -> {})
-            let _ = named.SelectInitial(settings.Model, settingsResolution.NamedModel)
+        if live == nil {
+            let _ = SessionProviderOptions.Read(settings.Options)
+            return nil
         }
-        lock SessionGate {
-            RequireSessionConstructionLocked(owner, token)
-            let session = FindSessionLocked(id)
-            if session == nil { return nil }
-            if !object.ReferenceEquals(live, session) {
-                throw InvalidOperationException("The session changed during create validation.")
-            }
-            let route = session.Route!!
-            if ceiling != nil && !route.Tools.Policy.IsWithin(ceiling) {
+        ValidateLiveProviderOptions(live, settings.Options)
+        let route = live.Route!!
+        for {
+            let tools = route.Tools.ReadConfiguration(route)
+            if ceiling != nil && !tools.Policy.IsWithin(ceiling) {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
             }
-            let descriptor = route.Metadata.Descriptor
-            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, settings) }
-            return if descriptor.ValueKind == JsonValueKind.Undefined { SessionCreatePlan.Describe(route) } else { descriptor }
+            let model = live.ModelSelection
+            let effective = route.Tools.EffectiveModel
+            let refreshed = tools.BuildSurface(route, effective ?? model.Identity, discoverMcp: true)
+            lock SessionGate {
+                RequireSessionConstructionLocked(owner, token)
+                let session = FindSessionLocked(id)
+                if session == nil { return nil }
+                if !object.ReferenceEquals(live, session) {
+                    throw InvalidOperationException("The session changed during create validation.")
+                }
+                if !object.ReferenceEquals(tools, route.Tools.ReadConfiguration(route)) ||
+                    !object.ReferenceEquals(model, live.ModelSelection) || !object.ReferenceEquals(effective, route.Tools.EffectiveModel) {
+                    continue
+                }
+                let descriptor = route.Metadata.Descriptor
+                let result = if descriptor.ValueKind == JsonValueKind.Undefined {
+                    SessionCreatePlan.Describe(route)
+                } else { descriptor }
+                let response = SessionCreatePlan.RefreshToolDescriptor(result, refreshed)
+                if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, settings) }
+                return response
+            }
         }
     }
 

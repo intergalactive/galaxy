@@ -26,6 +26,7 @@ internal class RequestPipelineHooks {
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
     internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop BeforeCreateReply Func[Request, CancellationToken, Task]? { get; init; }
+    internal prop BeforeResumeReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
@@ -39,8 +40,12 @@ internal class RequestDispatch {
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease IDisposable?
+    internal prop ToolSetSlot ToolSetOrder.Slot?
     internal prop RequestKey string? { get; init; }
     internal prop AbandonedEventGateCleanup Task? { get; private set; }
+    internal var ResumeReply Func[JsonElement, IReadOnlyList[ReadOnlyMemory[uint8]], bool]? = nil
+    internal var BeforeResumeReply Func[CancellationToken, Task]? = nil
+    internal var ResumeReplyAccepted bool
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -202,6 +207,7 @@ internal class RequestPipeline {
     private let engine EngineScope
     private let hooks RequestPipelineHooks
     private let tasks OwnedTaskScope
+    private let toolSetOrder ToolSetOrder = ToolSetOrder()
 
     internal init(engine EngineScope, hooks RequestPipelineHooks) {
         this.engine = engine
@@ -227,6 +233,11 @@ internal class RequestPipeline {
                 lifetime.Settle()
                 return tasks.Spawn(reject)
             }
+            if own && request.Method == ExternalToolRpc.SetMethod && request.Message.Parameters is JsonElement parameters &&
+                parameters.ValueKind == JsonValueKind.Object && SessionCreate.Text(parameters, "sessionId") is string sessionId &&
+                SessionId.IsValid(sessionId) {
+                dispatch.ToolSetSlot = ReserveToolSet(sessionId)
+            }
             let work Func[CancellationToken, Task] = stop -> RunScopedAsync(connection, request, dispatch, outbound,
                 lifetime, id, own ? connection.Tasks.Token : stop, stop, token, retained)
             if own {
@@ -238,11 +249,14 @@ internal class RequestPipeline {
             }
             return tasks.Spawn(work, token)
         } catch (Exception) {
+            dispatch.ToolSetSlot?.Dispose()
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)
             rethrow
         }
     }
+
+    internal func ReserveToolSet(sessionId string) ToolSetOrder.Slot -> toolSetOrder.Reserve(sessionId)
 
     internal func Stop() Task -> tasks.RequestDisposal()
 
@@ -352,9 +366,14 @@ internal class RequestPipeline {
         let admissionToken = admitLink?.Token ?? admission
         var result = default(JsonElement)
         var error RequestErrorEnvelope? = nil
+        if request.Method == SessionResume.Method {
+            dispatch.ResumeReply = (value, frames) -> connection.FinishInbound(id, lifetime, outbound,
+                dispatch.WriteResponse(request.Message, value, nil), retained, frames, nil, nil)
+            if let before = hooks.BeforeResumeReply { dispatch.BeforeResumeReply = ct -> before(request, ct) }
+        }
         try {
             try {
-                result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
+                result = await InvokeOrderedAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
                 let beforeReply = if dispatch.HandshakeReply != nil { hooks.BeforeHandshakeReply } else {
                     if request.Method == SessionCreate.Method { hooks.BeforeCreateReply } else { nil }
                 }
@@ -387,6 +406,7 @@ internal class RequestPipeline {
                     }
                 }
             }
+            if dispatch.ResumeReplyAccepted { return }
             let onFlushed Action? = if error == nil && !connection.IsDirect &&
                 request.Method == ServerShutdown.Method && engine.Queries != nil { engine.Shutdown.MarkReplyFlushed } else { nil }
             await dispatch.CompleteAsync(connection, request.Message, result, error,
@@ -399,6 +419,14 @@ internal class RequestPipeline {
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)
         }
+    }
+
+    private func InvokeOrderedAsync(connection ConnectionScope, request Request, dispatch RequestDispatch,
+        lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
+        if let slot = dispatch.ToolSetSlot {
+            return slot.InvokeAsync[JsonElement](() -> InvokeAsync(connection, request, dispatch, lifetime, admission, token))
+        }
+        return InvokeAsync(connection, request, dispatch, lifetime, admission, token)
     }
 
     private func InvokeAsync(connection ConnectionScope, request Request, dispatch RequestDispatch, lifetime InboundRequestLifetime,
@@ -439,7 +467,8 @@ internal class RequestPipeline {
                 dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
                 return Task.FromResult(default(JsonElement))
             }
-            if method == SessionCreate.Method && engine.Queries != nil && router.HasInboundBinding(method) {
+            if (method == SessionCreate.Method || method == SessionResume.Method) &&
+                engine.Queries != nil && router.HasInboundBinding(method) {
                 return InvokeBodyAsync(connection, method, parameters, token)
             }
             if let lifecycle = hooks.DispatchLifecycle {

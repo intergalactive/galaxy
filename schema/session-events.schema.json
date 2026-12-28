@@ -40,12 +40,15 @@
       "description": "Prompt text and its durable attachment inputs.",
       "type": "object",
       "required": ["content"],
-      "if": {"required": ["__galaxyAttachmentShapes"]},
+      "if": {"anyOf": [
+        {"required": ["__galaxyAttachmentShapes"]},
+        {"required": ["attachmentXmlVersion"]}
+      ]},
       "then": {
         "type": "object",
-        "required": ["__galaxyAttachmentShapes"],
         "properties": {
           "__galaxyAttachmentShapes": {"type": "integer", "minimum": 1, "maximum": 1},
+          "attachmentXmlVersion": {"type": "integer", "minimum": 2, "maximum": 2},
           "attachments": {"type": "array", "items": {"$ref": "#/definitions/CurrentMessageAttachment"}}
         }
       },
@@ -76,7 +79,8 @@
         "hasSubmittedTask": {"type": "boolean"},
         "responsesReasoning": {"$ref": "#/definitions/MessageResponsesReasoning"},
         "codeContext": {"$ref": "#/definitions/MessageCodeContext", "x-stability": "experimental"},
-        "__galaxyAttachmentShapes": {"type": "integer", "description": "Writer-owned version selector for durable attachments."}
+        "__galaxyAttachmentShapes": {"type": "integer", "description": "Historical durable attachment shape selector; no longer written."},
+        "attachmentXmlVersion": {"type": "integer", "description": "Runtime-owned XML rendering version, set to 2 on new messages with attachments.", "x-stability": "experimental"}
       }
     },
     "system.message": {
@@ -170,6 +174,7 @@
       "required": ["toolCallId", "success"],
       "properties": {
         "toolCallId": {"type": "string", "minLength": 1},
+        "toolCallOccurrence": {"type": "string", "description": "Identifies the specific assistant message and call position when tool call IDs repeat."},
         "success": {"type": "boolean"},
         "result": {"$ref": "#/definitions/ToolExecutionResult"},
         "error": {"$ref": "#/definitions/ToolExecutionError"},

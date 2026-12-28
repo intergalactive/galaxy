@@ -38,7 +38,8 @@ internal sealed class AttemptOutcome {
                             processorRetryReason string?, credentialRefreshed bool, requestChangedByProcessor bool,
                             binariesRemoved bool, lastRequestId string?, message string, wire WireError? = nil,
                             rejectedInlineIndices ([]int32)? = nil, providerFailure ProviderFailure? = nil,
-                            responseStatus int32? = nil, recognizedUploadTimeout bool = false) : AttemptOutcome(resultClass) {
+                            responseStatus int32? = nil, recognizedUploadTimeout bool = false,
+                            sizeRecovery SizeRecoveryDecision? = nil) : AttemptOutcome(resultClass) {
         internal let Payload JsonElement = payload
         internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
         internal let ProcessorRetryReason string? = processorRetryReason
@@ -51,6 +52,7 @@ internal sealed class AttemptOutcome {
         internal let RejectedInlineIndices ([]int32)? = rejectedInlineIndices
         internal let ProviderFailure ProviderFailure? = providerFailure
         internal let ResponseStatus int32? = responseStatus
+        internal let SizeRecovery SizeRecoveryDecision? = sizeRecovery
         internal func ExemptsFinalRetryShrink(status int32?) bool -> status == 429 || recognizedUploadTimeout || BinariesRemoved
     }
 

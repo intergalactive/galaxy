@@ -14,7 +14,8 @@ import System.Text.Json
 
 internal data class SessionTool(Name string, Source SessionToolSource, Definition JsonElement,
                                 Instructions string? = nil, OverridesBuiltin bool = false,
-                                Server string? = nil, ServerTool string? = nil, ServerDisplayName string? = nil)
+                                Server string? = nil, ServerTool string? = nil, ServerDisplayName string? = nil,
+                                ExternalMetadata JsonElement? = nil, ExternalOwnerId string? = nil)
 
 internal data class SessionToolSelection(AgentTools ImmutableArray[string], DefaultExcluded ImmutableArray[string],
                                          InternalExcluded ImmutableArray[string], CustomAgent bool = false) {
@@ -47,23 +48,31 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
 
 internal sealed class SessionToolInputs(requested ImmutableArray[string], external ImmutableArray[SessionTool],
     agent SessionToolSelection, mcp ImmutableArray[SessionTool],
-    builtinInstructions ImmutableDictionary[string, string]? = nil) {
+    builtinInstructions ImmutableDictionary[string, string]? = nil, externalDefinitions JsonElement = default(JsonElement),
+    discoverMcp Func[JsonElement, ImmutableArray[SessionTool]]? = nil) {
     internal let Fingerprint string = SessionToolComposition.InputFingerprint(requested, external, agent, mcp, builtinInstructions)
+    internal let Requested ImmutableArray[string] = requested
+    internal let Agent SessionToolSelection = agent
+    internal let BuiltinInstructions ImmutableDictionary[string, string]? = builtinInstructions
+    internal let ExternalDefinitions JsonElement = if externalDefinitions.ValueKind == JsonValueKind.Undefined {
+        externalDefinitions
+    } else { externalDefinitions.Clone() }
 
     internal func WithBuiltinInstructions(instructions ImmutableDictionary[string, string]) SessionToolInputs ->
-        SessionToolInputs(requested, external, agent, mcp, instructions)
+        SessionToolInputs(requested, external, agent, mcp, instructions, ExternalDefinitions, discoverMcp)
+
+    internal func RefreshMcp() SessionToolInputs ->
+        if let discover = discoverMcp {
+            SessionToolInputs(requested, external, agent, discover(ExternalDefinitions), builtinInstructions, ExternalDefinitions, discover)
+        } else { this }
+
+    internal func WithExternal(definitions ImmutableArray[SessionTool]) SessionToolInputs ->
+        SessionToolInputs(requested, definitions, agent, mcp, builtinInstructions,
+            ExternalToolDefinitions.WireFor(definitions), discoverMcp)
 
     internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool) BuiltinToolFacts {
-        let policies = ModelPolicyCatalog.BuiltIn
-        let policy = if model != nil && model.Provider != nil {
-            let provider = route.Model.Providers.Resolve(model.Provider)
-            provider.Configuration.ResolvePolicy(model.BehaviorId, nil, provider.FindRow(model)).Policy
-        } else { policies.ResolveProfile("default") }
-        let variant = policies.ToolVariantFor(policy)
-        return BuiltinToolFacts(windows,
-            route.Scope.Engine.Fetch.Admission.Offline, variant.EditingToolsStyle, variant.GrepToolName,
-            policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True,
-            requested)
+        return SessionToolComposition.ResolveFacts(route.Model.Providers, model,
+            route.Scope.Engine.Fetch.Admission.Offline, windows, requested)
     }
 
     internal func Build(facts BuiltinToolFacts, sessionPolicy SessionToolPolicy, root bool, diagnostics bool = true)
@@ -102,19 +111,50 @@ internal shared class SessionToolComposition {
         "session_artifacts", "get_context_remaining", "session_history", "new_context", "update_todo"
     }
 
+    internal func ResolveFacts(providers ProviderRegistry, model ModelIdentity?, offline bool, windows bool,
+                               requested ImmutableArray[string] = default(ImmutableArray[string])) BuiltinToolFacts {
+        let policies = ModelPolicyCatalog.BuiltIn
+        let policy = if model != nil && model.Provider != nil {
+            let provider = providers.Resolve(model.Provider)
+            provider.Configuration.ResolvePolicy(model.BehaviorId, nil, provider.FindRow(model)).Policy
+        } else { policies.ResolveProfile("default") }
+        return Facts(policies, policy, offline, windows, requested)
+    }
+
+    internal func ResolveServerFacts(providers ProviderRegistry, model ModelIdentity?, offline bool) BuiltinToolFacts {
+        let windows = OperatingSystem.IsWindows()
+        if model == nil || model.Provider != nil { return ResolveFacts(providers, model, offline, windows) }
+        let (row, _) = ModelCatalog.BuiltIn.FindBehaviorMatch(model.BehaviorId)
+        if row == nil { return ResolveFacts(providers, model, offline, windows) }
+        let type = switch row.Line {
+            case CatalogVendor.Anthropic: ProviderType.Anthropic
+            case CatalogVendor.Google: ProviderType.Google
+            default: ProviderType.OpenAi
+        }
+        let policies = ModelPolicyCatalog.BuiltIn
+        return Facts(policies, policies.Resolve(model.BehaviorId, type, row.Line).Policy, offline, windows,
+            default(ImmutableArray[string]))
+    }
+
+    private func Facts(policies ModelPolicyCatalog, policy ModelPolicy, offline bool, windows bool,
+                       requested ImmutableArray[string]) BuiltinToolFacts {
+        let variant = policies.ToolVariantFor(policy)
+        return BuiltinToolFacts(windows, offline, variant.EditingToolsStyle, variant.GrepToolName,
+            policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True, requested)
+    }
+
     internal func Compose(builtins ImmutableArray[SessionTool], mcp ImmutableArray[SessionTool],
                           external ImmutableArray[SessionTool], policy SessionToolPolicy,
                           agent SessionToolSelection, root bool = true, diagnostics bool = true) SessionToolSurface {
         let first = external.DistinctBy(tool -> tool.Name, StringComparer.Ordinal).ToArray()
         let overrides = HashSet[string](builtins.Select(tool -> tool.Name), StringComparer.Ordinal)
-        overrides.IntersectWith(first.Where(tool -> tool.OverridesBuiltin).Select(tool -> tool.Name))
+        overrides.IntersectWith(first.Where(tool -> tool.OverridesBuiltin && policy.Allows(tool) &&
+            agent.Allows(tool)).Select(tool -> tool.Name))
         let candidates = builtins.Where(tool -> !overrides.Contains(tool.Name)).Concat(mcp).ToArray()
         let enabled = candidates.Where(tool -> policy.Allows(tool)).ToArray()
-        let occupied = HashSet[string](enabled.Select(tool -> tool.Name), StringComparer.Ordinal)
+        let occupied = HashSet[string](enabled.Where(tool -> agent.Allows(tool)).Select(tool -> tool.Name), StringComparer.Ordinal)
         let considered = first.Where(tool -> overrides.Contains(tool.Name) || !occupied.Contains(tool.Name)).ToArray()
-        let replacements = HashSet[string](considered.Where(tool -> overrides.Contains(tool.Name) &&
-            policy.Allows(tool) && agent.Allows(tool)).Select(tool -> tool.Name), StringComparer.Ordinal)
-        let offered = ImmutableArray.CreateRange(enabled.Where(tool -> !replacements.Contains(tool.Name))
+        let offered = ImmutableArray.CreateRange(enabled.Where(tool -> !overrides.Contains(tool.Name))
             .Concat(considered.Where(tool -> policy.Allows(tool))).Where(tool -> agent.Allows(tool))
             .DistinctBy(tool -> tool.Name, StringComparer.Ordinal))
         if !diagnostics { return SessionToolSurface(offered, ImmutableArray[string].Empty) }
@@ -129,7 +169,7 @@ internal shared class SessionToolComposition {
                 messages.Add(InterfaceStrings.Format("SX-025", 0, []StringSlot{StringSlot("names", string.Join(", ", removed))}))
             }
         }
-        Unknown(policy.Available, "tool allowlist", known, messages)
+        Unknown(policy.AllowLists.SelectMany(list -> list), "tool allowlist", known, messages)
         Unknown(policy.Excluded, "tool excludedlist", known, messages)
         if agent.AgentTools.IsDefault && !agent.CustomAgent {
             for entry in agent.DefaultExcluded.Distinct(StringComparer.Ordinal) {
@@ -160,8 +200,10 @@ internal shared class SessionToolComposition {
                 writer.WriteStringValue(tool.ServerTool)
                 writer.WriteStringValue(tool.ServerDisplayName)
                 writer.WriteBooleanValue(tool.OverridesBuiltin)
+                if let owner = tool.ExternalOwnerId { writer.WriteStringValue(owner) }
                 // The exact schema order is part of the wire surface.
                 writer.WriteStringValue(tool.Definition.GetRawText())
+                if let metadata = tool.ExternalMetadata { writer.WriteStringValue(metadata.GetRawText()) }
                 writer.WriteEndArray()
             }
             writer.WriteEndArray()
@@ -188,7 +230,7 @@ internal shared class SessionToolComposition {
         writer.WriteEndArray()
     }
 
-    private func Unknown(entries ImmutableArray[string], list string, known []SessionTool,
+    private func Unknown(entries IEnumerable[string], list string, known []SessionTool,
                          messages ImmutableArray[string].Builder) {
         for entry in entries.Distinct(StringComparer.Ordinal) {
             let selector = ToolSelector.Parse(entry)
@@ -215,10 +257,9 @@ internal shared class SessionToolComposition {
         for definition in definitions.EnumerateArray() {
             let name = SessionCreate.Text(definition, "name")!!
             let description = SessionCreate.Text(definition, "description")
-            let overrides = definition.TryGetProperty("overridesBuiltInTool", out let flag) && flag.ValueKind == JsonValueKind.True
+            let overrides = ExternalToolDefinitions.OverridesBuiltin(definition)
             if description == nil { continue }
             let parameters = if definition.TryGetProperty("parameters", out let schema) { schema } else { emptySchema }
-            if parameters.ValueKind != JsonValueKind.Object || SessionCreate.Text(parameters, "type") != "object" { continue }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
             writer.WriteStartObject()
@@ -227,13 +268,26 @@ internal shared class SessionToolComposition {
             writer.WriteString("name", name)
             writer.WriteString("description", description)
             writer.WritePropertyName("parameters")
-            parameters.WriteTo(writer)
+            if ExternalToolDefinitions.IsStringPatch(name, overrides, parameters) {
+                writer.WriteStartObject()
+                writer.WriteString("type", "object")
+                writer.WriteStartObject("properties")
+                writer.WritePropertyName("input")
+                writer.WriteRawValue(parameters.GetRawText(), skipInputValidation: true)
+                writer.WriteEndObject()
+                writer.WriteStartArray("required")
+                writer.WriteStringValue("input")
+                writer.WriteEndArray()
+                writer.WriteEndObject()
+            } else {
+                writer.WriteRawValue(parameters.GetRawText(), skipInputValidation: true)
+            }
             writer.WriteEndObject()
             writer.WriteEndObject()
             writer.Flush()
             result.Add(SessionTool(name, SessionToolSource.Custom,
                 JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4}),
-                OverridesBuiltin: overrides))
+                OverridesBuiltin: overrides, ExternalMetadata: definition))
         }
         return result.ToImmutable()
     }

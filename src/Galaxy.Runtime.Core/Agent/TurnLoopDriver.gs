@@ -708,7 +708,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var index = 0
         for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
             let pending = writer.EmitCompletionAsync(assistant with { AgentId = work.AgentId }, token)
-            await pending.ConfigureAwait(false)
+            if let committed = await pending.ConfigureAwait(false) {
+                await PersistToolStartsAsync(committed.Snapshot().Data, response.Completion.Model, context, work, writer, token)
+                    .ConfigureAwait(false)
+            }
             if let reasoning = EventEmissionFields.Text(assistant.Data, "reasoningText") {
                 if reasoning != "" {
                     let emission = AttemptStreaming.ReasoningEvent(assistant.Data, reasoning, context.Streaming?.ReasoningId(index))
@@ -720,12 +723,60 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         await PersistToolFailuresAsync(response, 0, context, work, writer, token).ConfigureAwait(false)
     }
 
+    private async func PersistToolStartsAsync(assistant JsonElement, model string?, context TurnAttemptContext,
+                                              work TurnRunWork, writer SessionEventCore.RunWriter,
+                                              token CancellationToken) Task {
+        for request in ProjectionField.Items(assistant, "toolRequests") {
+            let id = ProjectionField.Text(request, "toolCallId")
+            if string.IsNullOrEmpty(id) { continue }
+            let name = ProjectionField.Text(request, "name") ?? ""
+            var descriptor SessionTool? = nil
+            if let offered = context.PreparedPrompt?.Surface {
+                for tool in offered.Tools {
+                    if tool.Name == name {
+                        descriptor = tool
+                        break
+                    }
+                }
+            }
+            let metadata = descriptor?.Definition ?? default(JsonElement)
+            let start = ToolExecutionStartEventBuilder(id, name)
+                .WithTurnId(context.TurnId).WithModel(model)
+                .WithToolTitle(ProjectionField.Text(request, "toolTitle") ?? ProjectionField.Text(metadata, "title"))
+                .WithReadOnly(ProjectionField.Flag(metadata, "readOnly") ??
+                    ProjectionField.Flag(ProjectionField.Member(metadata, "annotations"), "readOnlyHint"))
+                .WithMcpServerName(ProjectionField.Text(request, "mcpServerName") ?? descriptor?.Server)
+                .WithMcpServerDisplayName(ProjectionField.Text(request, "mcpServerDisplayName") ?? descriptor?.ServerDisplayName)
+                .WithMcpToolName(ProjectionField.Text(request, "mcpToolName") ?? descriptor?.ServerTool)
+                .WithMcpTransport(ProjectionField.Text(metadata, "mcpTransport"))
+                .WithMcpConfigSource(ProjectionField.Text(metadata, "mcpConfigSource"))
+                .WithDisplayVerbatim(ProjectionField.Flag(ProjectionField.Member(metadata, "_meta"), "com.github/displayVerbatim"))
+                .WithProgramToolCallId(ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId"))
+            let arguments = ProjectionField.Member(request, "arguments")
+            if arguments.ValueKind != JsonValueKind.Undefined { start.WithArguments(arguments) }
+            let description = ProjectionField.Member(metadata, "toolDescription")
+            if description.ValueKind == JsonValueKind.Object { start.WithToolDescription(description) }
+            let shell = ProjectionField.Member(metadata, "shellToolInfo")
+            let paths = ProjectionField.Member(shell, "possiblePaths")
+            if paths.ValueKind == JsonValueKind.Array && ProjectionField.Flag(shell, "hasWriteFileRedirection") is bool redirects {
+                let possiblePaths = List[string]()
+                for path in paths.EnumerateArray() {
+                    if let text = ProjectionField.DecodeString(path) { possiblePaths.Add(text) }
+                }
+                start.WithShellToolInfo(ToolExecutionShellInfoBuilder(possiblePaths, redirects)
+                    .WithDisplayCommand(ProjectionField.Text(shell, "displayCommand")))
+            }
+            await writer.EmitCompletionAsync(EventEmission(start.EventType, start.BuildRawData(), AgentId: work.AgentId), token)
+                .ConfigureAwait(false)
+        }
+    }
+
     private async func PersistToolFailuresAsync(response ModelCompletionResult, first int32, context TurnAttemptContext,
                                                 work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
         var occurrences Dictionary[ToolCall, string]? = nil
         for index in first ... response.ToolFailures.Count {
             let failure = response.ToolFailures[index]
-            let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value)
+            let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value).WithCode("failure")
             let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
                 .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
             if let paired = failure.PairedCall {

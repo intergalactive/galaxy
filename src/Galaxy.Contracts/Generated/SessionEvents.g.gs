@@ -5421,6 +5421,122 @@ public partial class AssistantTurnStartData {
     }
 }
 
+public partial class ExternalToolCompletedData {
+    private var _v_RequestId string
+    internal var _hasRequestId bool
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string {
+        get -> _v_RequestId
+        set {
+            _v_RequestId = value
+            _hasRequestId = true
+        }
+    }
+
+    public init() {
+        _v_RequestId = ""
+        _hasRequestId = false
+    }
+}
+
+public partial class ExternalToolRequestedData {
+    private var _v_RequestId string
+    internal var _hasRequestId bool
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string {
+        get -> _v_RequestId
+        set {
+            _v_RequestId = value
+            _hasRequestId = true
+        }
+    }
+
+    private var _v_SessionId string
+    internal var _hasSessionId bool
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    public prop SessionId string {
+        get -> _v_SessionId
+        set {
+            _v_SessionId = value
+            _hasSessionId = true
+        }
+    }
+
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(2)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    private var _v_ToolName string
+    internal var _hasToolName bool
+    @JsonPropertyName("toolName")
+    @JsonPropertyOrder(3)
+    public prop ToolName string {
+        get -> _v_ToolName
+        set {
+            _v_ToolName = value
+            _hasToolName = true
+        }
+    }
+
+    @JsonPropertyName("arguments")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Arguments JsonElement
+
+    @JsonPropertyName("hasHandler")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HasHandler bool?
+
+    @JsonPropertyName("providerId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderId string?
+
+    @JsonPropertyName("workingDirectory")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WorkingDirectory string?
+
+    @JsonPropertyName("traceparent")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Traceparent string?
+
+    @JsonPropertyName("tracestate")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tracestate string?
+
+    public init() {
+        _v_RequestId = ""
+        _hasRequestId = false
+        _v_SessionId = ""
+        _hasSessionId = false
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        _v_ToolName = ""
+        _hasToolName = false
+        Arguments = default(JsonElement)
+        HasHandler = nil
+        ProviderId = nil
+        WorkingDirectory = nil
+        Traceparent = nil
+        Tracestate = nil
+    }
+}
+
 public partial class ModelCallFailureData {
     @JsonPropertyName("responseOrigin")
     @JsonPropertyOrder(0)
@@ -5756,6 +5872,45 @@ public partial class ToolExecutionCompleteData {
     }
 }
 
+public partial class ToolExecutionProgressData {
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(0)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    private var _v_ProgressMessage string
+    internal var _hasProgressMessage bool
+    @JsonPropertyName("progressMessage")
+    @JsonPropertyOrder(1)
+    public prop ProgressMessage string {
+        get -> _v_ProgressMessage
+        set {
+            _v_ProgressMessage = value
+            _hasProgressMessage = true
+        }
+    }
+
+    @JsonPropertyName("structuredContent")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop StructuredContent JsonElement
+
+    public init() {
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        _v_ProgressMessage = ""
+        _hasProgressMessage = false
+        StructuredContent = default(JsonElement)
+    }
+}
+
 public partial class ToolExecutionStartData {
     private var _v_ToolCallId string
     internal var _hasToolCallId bool
@@ -5870,6 +6025,59 @@ public partial class ToolExecutionStartData {
         DisplayVerbatim = nil
         ToolDescription = default(JsonElement)
         ProgramToolCallId = nil
+    }
+}
+
+public partial class ToolShellOutputData {
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(0)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    private var _v_Text string
+    internal var _hasText bool
+    @JsonPropertyName("text")
+    @JsonPropertyOrder(1)
+    public prop Text string {
+        get -> _v_Text
+        set {
+            _v_Text = value
+            _hasText = true
+        }
+    }
+
+    @JsonPropertyName("stream")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Stream string?
+
+    private var _v_Sequence int64
+    internal var _hasSequence bool
+    @JsonPropertyName("sequence")
+    @JsonPropertyOrder(3)
+    public prop Sequence int64 {
+        get -> _v_Sequence
+        set {
+            _v_Sequence = value
+            _hasSequence = true
+        }
+    }
+
+    public init() {
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        _v_Text = ""
+        _hasText = false
+        Stream = nil
+        _v_Sequence = default(int64)
+        _hasSequence = false
     }
 }
 
@@ -6038,6 +6246,8 @@ public sealed partial class SessionEvent {
             case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
             case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
             case item is AssistantUsageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantUsageData)
+            case item is ExternalToolCompletedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+            case item is ExternalToolRequestedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ExternalToolRequestedData)
             case item is ModelCallFailureEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ModelCallFailureData)
             case item is PendingMessagesModifiedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
@@ -6053,7 +6263,9 @@ public sealed partial class SessionEvent {
             case item is SessionWarningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionWarningData)
             case item is SystemMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SystemMessageData)
             case item is ToolExecutionCompleteEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
+            case item is ToolExecutionProgressEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolExecutionProgressData)
             case item is ToolExecutionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolExecutionStartData)
+            case item is ToolShellOutputEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ToolShellOutputData)
             case item is UserMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.UserMessageData)
             case unknown is UnknownSessionEvent: unknown.rawData
         }
@@ -6091,6 +6303,8 @@ public sealed partial class SessionEvent {
             case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
             case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
             case _ is AssistantUsageEvent: AssistantUsageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantUsageData), cloned)
+            case _ is ExternalToolCompletedEvent: ExternalToolCompletedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ExternalToolCompletedData), cloned)
+            case _ is ExternalToolRequestedEvent: ExternalToolRequestedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ExternalToolRequestedData), cloned)
             case _ is ModelCallFailureEvent: ModelCallFailureEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ModelCallFailureData), cloned)
             case _ is PendingMessagesModifiedEvent: PendingMessagesModifiedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PendingMessagesModifiedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
@@ -6106,7 +6320,9 @@ public sealed partial class SessionEvent {
             case _ is SessionWarningEvent: SessionWarningEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionWarningData), cloned)
             case _ is SystemMessageEvent: SystemMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SystemMessageData), cloned)
             case _ is ToolExecutionCompleteEvent: ToolExecutionCompleteEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolExecutionCompleteData), cloned)
+            case _ is ToolExecutionProgressEvent: ToolExecutionProgressEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolExecutionProgressData), cloned)
             case _ is ToolExecutionStartEvent: ToolExecutionStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolExecutionStartData), cloned)
+            case _ is ToolShellOutputEvent: ToolShellOutputEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ToolShellOutputData), cloned)
             case _ is UserMessageEvent: UserMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.UserMessageData), cloned)
             case unknown is UnknownSessionEvent: UnknownSessionEvent(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, "data", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, SessionEventsJsonContext.Default.SessionEventEnvelope) })
         }
@@ -6229,6 +6445,26 @@ public class AssistantUsageEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantUsageData, rawData JsonElement) : base(envelope, "assistant.usage", rawData, true) {
+        Data = data
+    }
+}
+
+public class ExternalToolCompletedEvent : SessionEvent {
+    public let Data ExternalToolCompletedData
+    public init(envelope SessionEventEnvelope, data ExternalToolCompletedData) : base(envelope, "external_tool.completed", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ExternalToolCompletedData, rawData JsonElement) : base(envelope, "external_tool.completed", rawData, true) {
+        Data = data
+    }
+}
+
+public class ExternalToolRequestedEvent : SessionEvent {
+    public let Data ExternalToolRequestedData
+    public init(envelope SessionEventEnvelope, data ExternalToolRequestedData) : base(envelope, "external_tool.requested", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ExternalToolRequestedData, rawData JsonElement) : base(envelope, "external_tool.requested", rawData, true) {
         Data = data
     }
 }
@@ -6383,12 +6619,32 @@ public class ToolExecutionCompleteEvent : SessionEvent {
     }
 }
 
+public class ToolExecutionProgressEvent : SessionEvent {
+    public let Data ToolExecutionProgressData
+    public init(envelope SessionEventEnvelope, data ToolExecutionProgressData) : base(envelope, "tool.execution_progress", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ToolExecutionProgressData, rawData JsonElement) : base(envelope, "tool.execution_progress", rawData, true) {
+        Data = data
+    }
+}
+
 public class ToolExecutionStartEvent : SessionEvent {
     public let Data ToolExecutionStartData
     public init(envelope SessionEventEnvelope, data ToolExecutionStartData) : base(envelope, "tool.execution_start", default(JsonElement), false) {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data ToolExecutionStartData, rawData JsonElement) : base(envelope, "tool.execution_start", rawData, true) {
+        Data = data
+    }
+}
+
+public class ToolShellOutputEvent : SessionEvent {
+    public let Data ToolShellOutputData
+    public init(envelope SessionEventEnvelope, data ToolShellOutputData) : base(envelope, "tool.shell_output", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data ToolShellOutputData, rawData JsonElement) : base(envelope, "tool.shell_output", rawData, true) {
         Data = data
     }
 }
@@ -6436,6 +6692,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
             case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
             case "assistant.usage": AssistantUsageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantUsageData), raw)
+            case "external_tool.completed": ExternalToolCompletedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ExternalToolCompletedData), raw)
+            case "external_tool.requested": ExternalToolRequestedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ExternalToolRequestedData), raw)
             case "model.call_failure": ModelCallFailureEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ModelCallFailureData), raw)
             case "pending_messages.modified": PendingMessagesModifiedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
@@ -6451,7 +6709,9 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "session.warning": SessionWarningEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionWarningData), raw)
             case "system.message": SystemMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SystemMessageData), raw)
             case "tool.execution_complete": ToolExecutionCompleteEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolExecutionCompleteData), raw)
+            case "tool.execution_progress": ToolExecutionProgressEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolExecutionProgressData), raw)
             case "tool.execution_start": ToolExecutionStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolExecutionStartData), raw)
+            case "tool.shell_output": ToolShellOutputEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ToolShellOutputData), raw)
             case "user.message": UserMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.UserMessageData), raw)
             default: UnknownSessionEvent(envelope, raw, rawRecord)
         }
@@ -6493,6 +6753,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AssistantTurnStartData))
 @JsonSerializable(typeof(AssistantUsageData))
 @JsonSerializable(typeof(AssistantUsageTimings))
+@JsonSerializable(typeof(ExternalToolCompletedData))
+@JsonSerializable(typeof(ExternalToolRequestedData))
 @JsonSerializable(typeof(LegacyMessageAttachment))
 @JsonSerializable(typeof(LegacyMessageAttachmentDirectoryData))
 @JsonSerializable(typeof(LegacyMessageAttachmentExtensionContextData))
@@ -6570,9 +6832,11 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(ToolExecutionCompleteData))
 @JsonSerializable(typeof(ToolExecutionError))
 @JsonSerializable(typeof(ToolExecutionFileEdit))
+@JsonSerializable(typeof(ToolExecutionProgressData))
 @JsonSerializable(typeof(ToolExecutionResult))
 @JsonSerializable(typeof(ToolExecutionShellInfo))
 @JsonSerializable(typeof(ToolExecutionStartData))
+@JsonSerializable(typeof(ToolShellOutputData))
 @JsonSerializable(typeof(UserMessageData))
 @JsonSerializable(typeof(WorkingDirectoryContext))
 public partial class SessionEventsJsonContext : JsonSerializerContext { }

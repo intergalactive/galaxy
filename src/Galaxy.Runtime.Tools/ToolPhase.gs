@@ -83,7 +83,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
         for index in 0 ... batch.Precomputed.Count {
             let processingFailure = await state.ProcessAcceptedAsync(index, batch.Precomputed[index],
-                failure == nil && !token.IsCancellationRequested, token).ConfigureAwait(false)
+                failure == nil && !token.IsCancellationRequested, token, token).ConfigureAwait(false)
             failure ??= processingFailure
         }
         token.ThrowIfCancellationRequested()
@@ -143,7 +143,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
             }
             let result = completion.Execution ?? throw InvalidOperationException("Expected a tool execution result.")
             let processingFailure = await state.ProcessAcceptedAsync(completion.Index, result,
-                failure == nil && !token.IsCancellationRequested, completed.WorkToken, stop).ConfigureAwait(false)
+                failure == nil && !token.IsCancellationRequested, completed.WorkToken, token, stop).ConfigureAwait(false)
             failure ??= processingFailure
         }
         return failure
@@ -301,7 +301,7 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
     private var responseEmitted bool = false
 
     internal async func ProcessAcceptedAsync(index int, result ToolExecutionEnvelope, process bool,
-                                             token CancellationToken, stop Action? = nil)
+                                             token CancellationToken, turnToken CancellationToken, stop Action? = nil)
         Task[System.Runtime.ExceptionServices.ExceptionDispatchInfo?] {
         var effective = result
         var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
@@ -311,6 +311,10 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
                 stop?.Invoke()
                 failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
             }
+        }
+        if callbacks is ToolResultPostProcessing {
+            if turnToken.IsCancellationRequested { return failure }
+            if !process || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
         }
         try { Deliver(index, effective) }
         catch (error Exception) {

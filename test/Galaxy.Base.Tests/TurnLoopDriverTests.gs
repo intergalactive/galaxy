@@ -8,6 +8,8 @@ import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
 import Galaxy.Base.Time
+import Galaxy.Conformance.Patterns
+import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
@@ -30,6 +32,42 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Fact
+    public async func ToolStartsFollowAssistantInRequestOrderBeforeHandoff() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let invalid = ToolCall("invalid", FunctionInput("read", "{}"))
+        let first = Response("tool_calls", calls: []ToolCall{ToolCall("first", FunctionInput("read", "{\"path\":\"a\"}")),
+            ToolCall("second", FunctionInput("read", "{\"path\":\"b\"}")), invalid})
+        let response = first.Response!!
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            first with { Response = response with { RunnableTools = response.RunnableTools.Take(2).ToArray(),
+                ToolFailures = []CanonicalMessage{CanonicalMessage(MessageRole.Tool, TextContent("invalid argument"),
+                    ToolCallId: invalid.Id)} } },
+            Response("stop", "done")
+        })
+        let result = await rig.Driver.RunAsync(Work(model) with { FinishAttempt = (_, attempt) -> {
+            if attempt.Outcome is AttemptOutcome.ToolCallsReady {
+                let recorded = rig.Events.Read(nil, 100).Where(row ->
+                    row.Type is ("assistant.message" or "tool.execution_start" or "tool.execution_complete")).ToArray()
+                let ids = recorded.Select(row -> row.Type + ":" +
+                    (ProjectionField.Text(row.Snapshot().Data, "toolCallId") ?? ""))
+                Assert.Equal[string]([]string{"assistant.message:", "tool.execution_start:first", "tool.execution_start:second",
+                    "tool.execution_start:invalid", "tool.execution_complete:invalid"}, ids)
+                Assert.Equal("b", recorded[2].Snapshot().Data.GetProperty("arguments").GetProperty("path").GetString())
+                Assert.Equal("failure", recorded[4].Snapshot().Data.GetProperty("error").GetProperty("code").GetString())
+                Assert.False(recorded[4].Snapshot().Data.TryGetProperty("result", out _))
+                let golden = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens", "tool-turn.events.golden.json")
+                let envelopes = recorded.Select(row -> JsonSerializer.SerializeToElement(row.Snapshot(),
+                    SessionEventsJsonContext.Default.SessionEventEnvelope)).ToArray()
+                if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(golden, envelopes) }
+                EventOrderGolden.MatchesFile(golden, envelopes)
+            }
+            return Task.FromResult(attempt)
+        } }, run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[RunResult.Completed](result)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

@@ -158,6 +158,26 @@ public class SessionEventUnionTests {
                 )
             ),
             Tuple.Create(
+                "tool.execution_progress",
+                EnvelopeJson("tool.execution_progress", "{\"toolCallId\":\"one\",\"progressMessage\":\"running\"}", true),
+                EnvelopeJson("tool.execution_progress", "{\"toolCallId\":\"one\",\"progressMessage\":\"running\",\"structuredContent\":{\"done\":1}}", true)
+            ),
+            Tuple.Create(
+                "tool.shell_output",
+                EnvelopeJson("tool.shell_output", "{\"toolCallId\":\"one\",\"text\":\"output\",\"sequence\":0}", true),
+                EnvelopeJson("tool.shell_output", "{\"toolCallId\":\"one\",\"text\":\"output\",\"sequence\":2,\"stream\":\"stderr\"}", true)
+            ),
+            Tuple.Create(
+                "external_tool.requested",
+                EnvelopeJson("external_tool.requested", "{\"requestId\":\"req\",\"sessionId\":\"sid\",\"toolCallId\":\"one\",\"toolName\":\"read\"}", nil),
+                EnvelopeJson("external_tool.requested", "{\"requestId\":\"req\",\"sessionId\":\"sid\",\"toolCallId\":\"two\",\"toolName\":\"read\",\"arguments\":{},\"hasHandler\":true,\"providerId\":\"provider\",\"workingDirectory\":\"/work\",\"traceparent\":\"parent\",\"tracestate\":\"state\"}", nil)
+            ),
+            Tuple.Create(
+                "external_tool.completed",
+                EnvelopeJson("external_tool.completed", "{\"requestId\":\"req\"}", true),
+                EnvelopeJson("external_tool.completed", "{\"requestId\":\"other\"}", true)
+            ),
+            Tuple.Create(
                 "session.info",
                 EnvelopeJson("session.info", "{\"infoType\":\"cancellation\",\"message\":\"Cancelled.\"}", nil),
                 EnvelopeJson(
@@ -174,7 +194,7 @@ public class SessionEventUnionTests {
     public func AuthoredEventsRoundTripMinimalAndFullGoldensByteIdentically() {
         let context = SessionEventsJsonContext.Default
         let pairs = AllGoldenPairs()
-        Assert.Equal(13, pairs.Length)
+        Assert.Equal(17, pairs.Length)
 
         for entry in pairs {
             let tag = entry.Item1
@@ -931,7 +951,14 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(22, branches.Count)
+        Assert.Equal(27, branches.Count)
+        for tag in []string{"tool.execution_progress", "tool.shell_output", "external_tool.completed", "session.tools_updated", "model.log"} {
+            Assert.True(SessionEventPersistence.IsAlwaysEphemeral(tag))
+        }
+        for tag in []string{"tool.execution_start", "tool.execution_complete", "external_tool.requested"} {
+            Assert.False(SessionEventPersistence.IsAlwaysEphemeral(tag))
+        }
+        Assert.True(SessionEventPersistence.IsInternal("model.log"))
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("conversation.repetition.detected"))
         let retry = branches["assistant.turn_retry"]
         Assert.Equal("internal", retry.GetProperty("visibility").GetString())

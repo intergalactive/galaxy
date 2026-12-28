@@ -265,7 +265,7 @@ public shared class EventOrderGolden {
         // Only schema-defined interaction IDs are links, not arbitrary event data.
         if name == "interactionId" {
             return tag is "assistant.message" or "user.message" or "system.message" or
-                "assistant.turn_start" or "session.run_started"
+                "assistant.turn_start" or "session.run_started" or "tool.execution_complete"
         }
         return switch tag {
             case "assistant.message": name == "messageId" || name == "originatingMessageId" ||

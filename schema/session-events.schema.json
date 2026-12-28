@@ -424,6 +424,110 @@
         "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
       }
     },
+    "ToolExecutionProgressRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Reports live progress for a tool call.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "tool.execution_progress"},
+        "data": {
+          "type": "object",
+          "required": ["toolCallId", "progressMessage"],
+          "properties": {
+            "toolCallId": {"type": "string", "minLength": 1},
+            "progressMessage": {"type": "string"},
+            "structuredContent": {"x-raw-json": true}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "ToolShellOutputRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Live shell output; sequence numbers increase across streams of the same call.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "tool.shell_output"},
+        "data": {
+          "type": "object",
+          "required": ["toolCallId", "text", "sequence"],
+          "properties": {
+            "toolCallId": {"type": "string", "minLength": 1},
+            "text": {"type": "string"},
+            "stream": {"type": "string", "enum": ["stdout", "stderr", "terminal"]},
+            "sequence": {"type": "integer", "minimum": 0}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "ExternalToolRequestedRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Requests that the owning client execute an external tool.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "properties": {
+        "type": {"type": "string", "const": "external_tool.requested"},
+        "data": {
+          "type": "object",
+          "required": ["requestId", "sessionId", "toolCallId", "toolName"],
+          "properties": {
+            "requestId": {"type": "string", "minLength": 1},
+            "sessionId": {"type": "string", "minLength": 1},
+            "toolCallId": {"type": "string", "minLength": 1},
+            "toolName": {"type": "string"},
+            "arguments": {"x-raw-json": true},
+            "hasHandler": {"type": "boolean"},
+            "providerId": {"type": "string"},
+            "workingDirectory": {"type": "string"},
+            "traceparent": {"type": "string"},
+            "tracestate": {"type": "string"}
+          }
+        }
+      }
+    },
+    "ExternalToolCompletedRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Dismisses a settled external tool request.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "external_tool.completed"},
+        "data": {
+          "type": "object",
+          "required": ["requestId"],
+          "properties": {
+            "requestId": {"type": "string", "minLength": 1}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
+    "ModelLogRecord": {
+      "type": "object",
+      "visibility": "internal",
+      "description": "Diagnostics from preparing model-facing results.",
+      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": {"type": "string", "const": "model.log"},
+        "data": {
+          "type": "object",
+          "required": ["message"],
+          "properties": {
+            "message": {"type": "string"},
+            "turnId": {"type": "string"},
+            "toolCallId": {"type": "string"}
+          }
+        },
+        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
+      }
+    },
     "AssistantUsageData": {
       "description": "Usage for one model call whose response body began. Counts are omitted when the provider does not report them.",
       "type": "object",
@@ -546,7 +650,12 @@
         { "$ref": "#/definitions/AssistantTurnRetryRecord" },
         { "$ref": "#/definitions/ModelCallFailureRecord" },
         { "$ref": "#/definitions/ConversationRepetitionDetectedRecord" },
-        { "$ref": "#/definitions/AssistantIntentRecord" }
+        { "$ref": "#/definitions/AssistantIntentRecord" },
+        { "$ref": "#/definitions/ToolExecutionProgressRecord" },
+        { "$ref": "#/definitions/ToolShellOutputRecord" },
+        { "$ref": "#/definitions/ExternalToolRequestedRecord" },
+        { "$ref": "#/definitions/ExternalToolCompletedRecord" },
+        { "$ref": "#/definitions/ModelLogRecord" }
       ]
     },
     "MessageResponsesReasoning": {

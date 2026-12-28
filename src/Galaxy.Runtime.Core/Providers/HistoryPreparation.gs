@@ -8,6 +8,7 @@ import System
 import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Globalization
 import System.Linq
 import System.Text.Json
 
@@ -19,7 +20,7 @@ internal data class HistoryPreparationOptions(Wire string, ProviderType string, 
                                               OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil,
                                               SizeShape RequestHistoryShape? = nil, ResizeImage Func[ImagePart, ImagePart?]? = nil,
                                               InspectRemovableBinaries Action[int32]? = nil,
-                                              NativeDocuments IReadOnlySet[string]? = nil)
+                                              NativeDocuments IReadOnlySet[string]? = nil, MaxPromptImages int64? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
@@ -165,7 +166,7 @@ internal shared class HistoryPreparation {
         let selected = List[CanonicalMessage](placed.Count)
         var imageCount = 0
         for message in placed {
-            let content = ProjectImages(message, options.Vision, ref imageCount)
+            let content = ProjectImages(message, options, ref imageCount)
             selected.Add(if object.ReferenceEquals(content, message.Content) {
                 message
             } else { message with { Content = content } })
@@ -300,8 +301,11 @@ internal shared class HistoryPreparation {
         }
     }
 
-    private func ProjectImages(message CanonicalMessage, vision bool, ref imageCount int32) MessageContent? {
+    private func ProjectImages(message CanonicalMessage, options HistoryPreparationOptions, ref imageCount int32) MessageContent? {
         if message.Content is not PartsContent parts { return message.Content }
+        let vision = options.Vision
+        let limit = options.MaxPromptImages ?? FallbackImageLimit
+        let tool = message.Role == MessageRole.Tool
         var kept List[ContentPart]? = nil
         var omittedForVision = false
         for i in 0 ... parts.Value.Count {
@@ -314,7 +318,13 @@ internal shared class HistoryPreparation {
                 if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
                 continue
             }
-            if vision && imageCount < FallbackImageLimit {
+            let external = tool && !image.Url.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            if vision && external && !FetchableToolImage(image, options) {
+                kept ??= List[ContentPart](parts.Value.Take(i))
+                kept.Add(TextPart(InterfaceStrings.Format(StringKeys.S18_016, []StringSlot{StringSlot("url", image.Url)})))
+                continue
+            }
+            if vision && imageCount < limit {
                 imageCount++
                 kept?.Add(part)
                 continue
@@ -322,13 +332,25 @@ internal shared class HistoryPreparation {
             if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
             if !vision {
                 omittedForVision = true
-                if message.Role != MessageRole.Tool { kept.Add(TextPart(ImageOmission())) }
+                if !tool { kept.Add(TextPart(ImageOmission())) }
+            } else if tool {
+                let lead = if external {
+                    InterfaceStrings.Format(StringKeys.S18_016, []StringSlot{StringSlot("url", image.Url)})
+                        .Split("\n\n", StringSplitOptions.None)[0]
+                } else { image.Description ?? InterfaceStrings.Format(StringKeys.S06_001) }
+                let cap = InterfaceStrings.Format(StringKeys.S18_015,
+                    []StringSlot{StringSlot("max images", limit.ToString(CultureInfo.InvariantCulture))})
+                kept.Add(TextPart(lead + "\n\n" + cap))
             }
         }
         if kept == nil { return parts }
         if omittedForVision && message.Role == MessageRole.Tool { AppendImageOmission(kept) }
         return if kept.Count == 0 { TextContent("") } else { PartsContent(kept.AsReadOnly()) }
     }
+
+    private func FetchableToolImage(image ImagePart, options HistoryPreparationOptions) bool ->
+        options.Wire == ClientKind.Anthropic && Uri.TryCreate(image.Url, UriKind.Absolute, out let target) &&
+        target.Scheme == Uri.UriSchemeHttps && target.Host.Length != 0
 
     private func SupportsDocument(value string, supported IReadOnlySet[string]) bool {
         if !value.StartsWith("data:", StringComparison.OrdinalIgnoreCase) { return true }

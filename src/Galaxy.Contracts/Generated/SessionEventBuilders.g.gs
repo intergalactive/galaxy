@@ -236,6 +236,52 @@ public partial class AssistantUsageTimings {
     }
 }
 
+public partial class ExternalToolCompletedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasRequestId {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if RequestId == nil {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class ExternalToolRequestedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasRequestId {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if RequestId == nil {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if !_hasSessionId {
+            return "Missing required field '" + path + "." + "sessionId" + "'."
+        }
+        if SessionId == nil {
+            return "Missing required field '" + path + "." + "sessionId" + "'."
+        }
+        if !_hasToolCallId {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if ToolCallId == nil {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if !_hasToolName {
+            return "Missing required field '" + path + "." + "toolName" + "'."
+        }
+        if ToolName == nil {
+            return "Missing required field '" + path + "." + "toolName" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class LegacyMessageAttachmentDirectoryData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1724,6 +1770,26 @@ public partial class ToolExecutionFileEdit {
     }
 }
 
+public partial class ToolExecutionProgressData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasToolCallId {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if ToolCallId == nil {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if !_hasProgressMessage {
+            return "Missing required field '" + path + "." + "progressMessage" + "'."
+        }
+        if ProgressMessage == nil {
+            return "Missing required field '" + path + "." + "progressMessage" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class ToolExecutionResult {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1773,6 +1839,29 @@ public partial class ToolExecutionStartData {
         }
         if let nested0 = ShellToolInfo {
             if let err = nested0.ValidateRequiredAssigned(path + "." + "shellToolInfo", visited) { return err }
+        }
+        return nil
+    }
+}
+
+public partial class ToolShellOutputData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasToolCallId {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if ToolCallId == nil {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if !_hasText {
+            return "Missing required field '" + path + "." + "text" + "'."
+        }
+        if Text == nil {
+            return "Missing required field '" + path + "." + "text" + "'."
+        }
+        if !_hasSequence {
+            return "Missing required field '" + path + "." + "sequence" + "'."
         }
         return nil
     }
@@ -6185,6 +6274,177 @@ public partial class AssistantUsageEventBuilder : SessionEventBuilder {
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
 }
 
+public partial class ExternalToolCompletedEventBuilder : SessionEventBuilder {
+    private var hasRequestId bool = false
+    private let data ExternalToolCompletedData = ExternalToolCompletedData()
+
+    public init() : base("external_tool.completed", true) { }
+
+    public init($requestId string) : base("external_tool.completed", true) {
+        let _ = WithRequestId($requestId)
+    }
+
+    public func WithRequestId(value string) ExternalToolCompletedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.RequestId = value
+        hasRequestId = true
+        return this
+    }
+
+    public func BuildData() ExternalToolCompletedData {
+        if !hasRequestId {
+            throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "external_tool.completed" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "external_tool.completed" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("external_tool.completed", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "external_tool.completed" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ExternalToolCompletedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "external_tool.completed" {
+            throw ArgumentException("Expected envelope type '" + "external_tool.completed" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "external_tool.completed" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+        let wireEnvelope = envelope.CopyWithPayload("external_tool.completed", raw, "envelope")
+        return ExternalToolCompletedEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
+    private var hasRequestId bool = false
+    private var hasSessionId bool = false
+    private var hasToolCallId bool = false
+    private var hasToolName bool = false
+    private let data ExternalToolRequestedData = ExternalToolRequestedData()
+
+    public init() : base("external_tool.requested", false) { }
+
+    public init($requestId string, $sessionId string, $toolCallId string, $toolName string) : base("external_tool.requested", false) {
+        let _ = WithRequestId($requestId)
+        let _ = WithSessionId($sessionId)
+        let _ = WithToolCallId($toolCallId)
+        let _ = WithToolName($toolName)
+    }
+
+    public func WithRequestId(value string) ExternalToolRequestedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.RequestId = value
+        hasRequestId = true
+        return this
+    }
+
+    public func WithSessionId(value string) ExternalToolRequestedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.SessionId = value
+        hasSessionId = true
+        return this
+    }
+
+    public func WithToolCallId(value string) ExternalToolRequestedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolCallId = value
+        hasToolCallId = true
+        return this
+    }
+
+    public func WithToolName(value string) ExternalToolRequestedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolName = value
+        hasToolName = true
+        return this
+    }
+
+    public func WithArguments(value JsonElement) ExternalToolRequestedEventBuilder {
+        data.Arguments = value.Clone()
+        return this
+    }
+
+    public func WithHasHandler(value bool?) ExternalToolRequestedEventBuilder {
+        data.HasHandler = value
+        return this
+    }
+
+    public func WithProviderId(value string?) ExternalToolRequestedEventBuilder {
+        data.ProviderId = value
+        return this
+    }
+
+    public func WithWorkingDirectory(value string?) ExternalToolRequestedEventBuilder {
+        data.WorkingDirectory = value
+        return this
+    }
+
+    public func WithTraceparent(value string?) ExternalToolRequestedEventBuilder {
+        data.Traceparent = value
+        return this
+    }
+
+    public func WithTracestate(value string?) ExternalToolRequestedEventBuilder {
+        data.Tracestate = value
+        return this
+    }
+
+    public func BuildData() ExternalToolRequestedData {
+        if !hasRequestId {
+            throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "external_tool.requested" + "'.")
+        }
+        if !hasSessionId {
+            throw InvalidOperationException("Missing required field '" + "sessionId" + "' on event '" + "external_tool.requested" + "'.")
+        }
+        if !hasToolCallId {
+            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "external_tool.requested" + "'.")
+        }
+        if !hasToolName {
+            throw InvalidOperationException("Missing required field '" + "toolName" + "' on event '" + "external_tool.requested" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ExternalToolRequestedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("external_tool.requested", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ExternalToolRequestedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ExternalToolRequestedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ExternalToolRequestedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "external_tool.requested" {
+            throw ArgumentException("Expected envelope type '" + "external_tool.requested" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ExternalToolRequestedData)
+        let wireEnvelope = envelope.CopyWithPayload("external_tool.requested", raw, "envelope")
+        return ExternalToolRequestedEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
 public partial class ModelCallFailureEventBuilder : SessionEventBuilder {
     private let data ModelCallFailureData = ModelCallFailureData()
 
@@ -7640,6 +7900,77 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
 }
 
+public partial class ToolExecutionProgressEventBuilder : SessionEventBuilder {
+    private var hasToolCallId bool = false
+    private var hasProgressMessage bool = false
+    private let data ToolExecutionProgressData = ToolExecutionProgressData()
+
+    public init() : base("tool.execution_progress", true) { }
+
+    public init($toolCallId string, $progressMessage string) : base("tool.execution_progress", true) {
+        let _ = WithToolCallId($toolCallId)
+        let _ = WithProgressMessage($progressMessage)
+    }
+
+    public func WithToolCallId(value string) ToolExecutionProgressEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolCallId = value
+        hasToolCallId = true
+        return this
+    }
+
+    public func WithProgressMessage(value string) ToolExecutionProgressEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ProgressMessage = value
+        hasProgressMessage = true
+        return this
+    }
+
+    public func WithStructuredContent(value JsonElement) ToolExecutionProgressEventBuilder {
+        data.StructuredContent = value.Clone()
+        return this
+    }
+
+    public func BuildData() ToolExecutionProgressData {
+        if !hasToolCallId {
+            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "tool.execution_progress" + "'.")
+        }
+        if !hasProgressMessage {
+            throw InvalidOperationException("Missing required field '" + "progressMessage" + "' on event '" + "tool.execution_progress" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.execution_progress" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionProgressData)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.execution_progress", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.execution_progress" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionProgressData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionProgressData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ToolExecutionProgressEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "tool.execution_progress" {
+            throw ArgumentException("Expected envelope type '" + "tool.execution_progress" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "tool.execution_progress" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionProgressData)
+        let wireEnvelope = envelope.CopyWithPayload("tool.execution_progress", raw, "envelope")
+        return ToolExecutionProgressEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
 public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
     private var hasToolCallId bool = false
     private var hasToolName bool = false
@@ -7772,6 +8103,88 @@ public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolExecutionStartData)
         let wireEnvelope = envelope.CopyWithPayload("tool.execution_start", raw, "envelope")
         return ToolExecutionStartEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class ToolShellOutputEventBuilder : SessionEventBuilder {
+    private var hasToolCallId bool = false
+    private var hasText bool = false
+    private var hasSequence bool = false
+    private let data ToolShellOutputData = ToolShellOutputData()
+
+    public init() : base("tool.shell_output", true) { }
+
+    public init($toolCallId string, $text string, $sequence int64) : base("tool.shell_output", true) {
+        let _ = WithToolCallId($toolCallId)
+        let _ = WithText($text)
+        let _ = WithSequence($sequence)
+    }
+
+    public func WithToolCallId(value string) ToolShellOutputEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.ToolCallId = value
+        hasToolCallId = true
+        return this
+    }
+
+    public func WithText(value string) ToolShellOutputEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Text = value
+        hasText = true
+        return this
+    }
+
+    public func WithStream(value string?) ToolShellOutputEventBuilder {
+        data.Stream = value
+        return this
+    }
+
+    public func WithSequence(value int64) ToolShellOutputEventBuilder {
+        data.Sequence = value
+        hasSequence = true
+        return this
+    }
+
+    public func BuildData() ToolShellOutputData {
+        if !hasToolCallId {
+            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "tool.shell_output" + "'.")
+        }
+        if !hasText {
+            throw InvalidOperationException("Missing required field '" + "text" + "' on event '" + "tool.shell_output" + "'.")
+        }
+        if !hasSequence {
+            throw InvalidOperationException("Missing required field '" + "sequence" + "' on event '" + "tool.shell_output" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.shell_output" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolShellOutputData)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.shell_output", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "tool.shell_output" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolShellOutputData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolShellOutputData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ToolShellOutputEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "tool.shell_output" {
+            throw ArgumentException("Expected envelope type '" + "tool.shell_output" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "tool.shell_output" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ToolShellOutputData)
+        let wireEnvelope = envelope.CopyWithPayload("tool.shell_output", raw, "envelope")
+        return ToolShellOutputEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

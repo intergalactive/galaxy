@@ -10,7 +10,7 @@
     "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
     "version.props"
   ],
-  "inputs": "2ca3d3601f83c7b1a15ec1acf66ec513c3a3f0aa445d333349b1d62bd70c4e16",
+  "inputs": "be2232751067658d10a7d1cca60f358710f70d55f692d07bd6763154c9872e0c",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -18,6 +18,7 @@
       "src/Galaxy.Base/Galaxy.Base.gsproj",
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Tools/Galaxy.Runtime.Tools.gsproj",
       "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
     ],
@@ -359,6 +360,7 @@
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
       "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "src/Galaxy.Runtime.Tools/Galaxy.Runtime.Tools.gsproj",
       "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
       "test/Fixtures/BenchStartupRuntime/BenchStartupRuntime.csproj",
       "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",

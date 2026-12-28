@@ -23,6 +23,7 @@ public shared class StringKeys {
     public let S05_012 string = "S05-012"
     public let S05_033 string = "S05-033"
     public let S05_034 string = "S05-034"
+    public let S06_001 string = "S06-001"
     public let S06_021 string = "S06-021"
     public let S06_022 string = "S06-022"
     public let S06_024 string = "S06-024"
@@ -37,6 +38,7 @@ public shared class StringKeys {
     public let S06_093 string = "S06-093"
     public let S07_001 string = "S07-001"
     public let S08_001 string = "S08-001"
+    public let S08_004 string = "S08-004"
     public let S08_006 string = "S08-006"
     public let S08_007 string = "S08-007"
     public let S08_012 string = "S08-012"
@@ -82,6 +84,8 @@ public shared class StringKeys {
     public prop S18_012 string -> "S18-012"
     public prop S18_013 string -> "S18-013"
     public prop S18_014 string -> "S18-014"
+    public prop S18_015 string -> "S18-015"
+    public prop S18_016 string -> "S18-016"
     public prop S18_017 string -> "S18-017"
     public prop S18_018 string -> "S18-018"
     public prop S18_019 string -> "S18-019"
@@ -231,6 +235,7 @@ public shared class InterfaceStrings {
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry.Literal(StringKeys.S06_021, "You've reached the usage limit of your ChatGPT plan. Try again later, or switch to another provider."),
         StringEntry.Literal(StringKeys.S06_022, "This ChatGPT account cannot use its plan in other apps. Sign in with another account, or use an OpenAI API key."),
+        StringEntry(StringKeys.S06_001, "Here is an image:"),
         StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
             "", []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_062, "Skipped provider \"<name>\": the claude-agent provider type is off (feature flag CLAUDE_AGENT_PROVIDER).",
@@ -273,7 +278,7 @@ public shared class InterfaceStrings {
             }),
         StringEntry("S08-002", "This tool is not applicable in the current mode. Continue working."),
         StringEntry("S08-003", "Memory mutation tools are only available to the root agent."),
-        StringEntry("S08-004", "Tool result withheld: post-tool processing failed before the result could be finalized."),
+        StringEntry(StringKeys.S08_004, "Tool result withheld: post-tool processing failed before the result could be finalized."),
         StringEntry("S08-005", "Tool '<name>' must be called directly, outside run_program.", "",
             []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S08_006, "Note: tool '<from>' is not available, so this call ran as '<to>'. Use '<to>' for later searches.", "",
@@ -367,6 +372,10 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_033, "Cannot connect to the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal(StringKeys.S18_013, "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry(StringKeys.S18_015, "You've reached the maximum number of images you can view (<max images>) so I can't provide the image for you to see.",
+            "", []SlotBinding{SlotBinding("max images", "max images")}),
+        StringEntry(StringKeys.S18_016, "Here is the image url: <url>\n\nI can't provide this external image for you to see directly.",
+            "", []SlotBinding{SlotBinding("url", "url")}),
         StringEntry(StringKeys.S18_001, "The model has been switched from <previous model> to <new model>.",
             "", []SlotBinding{SlotBinding("previous model", "previous model"), SlotBinding("new model", "new model")}),
         StringEntry(StringKeys.S18_002, "The working directory changed from `<previous cwd>` to `<new cwd>`. {contract}",

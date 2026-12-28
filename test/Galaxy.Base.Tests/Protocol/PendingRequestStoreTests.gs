@@ -144,7 +144,8 @@ public class PendingRequestStoreTests {
         await using let engine = process.OpenEngine(LaunchConfiguration())
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
-        let raw = "{\"\\uD800\":{\"value\":\"pending-value-canary\"},\"__galaxyPrivate\\uD800\":true}"
+        let raw = "{\"sessionId\":\"${route.Key.Id}\",\"toolName\":\"read\"," +
+            "\"\\uD800\":{\"value\":\"pending-value-canary\"},\"__galaxyPrivate\\uD800\":true}"
         let store = route.PendingRequests.Store
         let pending = store.Open(External, "tool-call", JsonElement.Parse(raw))
 

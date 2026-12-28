@@ -303,7 +303,22 @@ public static class RethrowFixture
 
     public static bool DropsObservedTask() => Task.Delay(1).IsCompleted;
 
-    public static void DropsConfiguredTask() => _ = Task.Delay(1).ConfigureAwait(false);
+    public static void DropsConfiguredTask()
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("unrelated");
+#endif
+        _ = Task.Delay(1).ConfigureAwait(false);
+    }
+
+    public static Task RepeatedTaskFactory()
+    {
+        _ = Task.Delay(1);
+#if INSERT_UNRELATED
+        _ = Task.Delay(2);
+#endif
+        return Task.Delay(3);
+    }
 
     public static bool DropsWaitAsyncTask() => Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(1)).IsCompleted;
 
@@ -328,7 +343,12 @@ public static class RethrowFixture
     public static Task ReturnsProxyOnly() => Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1));
 
     public static async Task AwaitsProxyOnly()
-        => await Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("unrelated");
+#endif
+        await Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+    }
 
     public static Task ReturnsProxyAndTransfersOriginal(Action<Task> owner)
     {

@@ -73,6 +73,32 @@ public class SignatureNames : ISignatureTypeProvider[string, int32], ICustomAttr
     public func FullMethod(method MethodDefinition) string ->
         FullSignature(method.DecodeSignature[string, int32](this, 0))
 
+    public func CallSiteMethod(handle EntityHandle) string? {
+        let reader = assembly.Metadata
+        switch handle.Kind {
+            case HandleKind.MethodDefinition: {
+                let method = reader.GetMethodDefinition(MethodDefinitionHandle(handle))
+                return "${TypeName(method.GetDeclaringType())}::${reader.GetString(method.Name)}${FullMethod(method)}"
+            }
+            case HandleKind.MemberReference: {
+                let member = reader.GetMemberReference(MemberReferenceHandle(handle))
+                if member.GetKind() != MemberReferenceKind.Method ||
+                   (member.Parent.Kind != HandleKind.TypeDefinition && member.Parent.Kind != HandleKind.TypeReference &&
+                    member.Parent.Kind != HandleKind.TypeSpecification) {
+                    return nil
+                }
+                let signature = member.DecodeMethodSignature[string, int32](this, 0)
+                return "${TypeName(member.Parent)}::${reader.GetString(member.Name)}${FullSignature(signature)}"
+            }
+            case HandleKind.MethodSpecification: {
+                let spec = reader.GetMethodSpecification(MethodSpecificationHandle(handle))
+                let method = CallSiteMethod(spec.Method)
+                return if method == nil { nil } else { "$method<${string.Join(", ", spec.DecodeSignature[string, int32](this, 0))}>" }
+            }
+            default: { return nil }
+        }
+    }
+
     private func FullSignature(signature MethodSignature[string]) string ->
         "[${signature.Header.RawValue:X2};required=${signature.RequiredParameterCount}]${Method(signature)}"
 

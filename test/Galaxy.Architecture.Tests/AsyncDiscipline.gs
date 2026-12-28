@@ -70,9 +70,11 @@ internal class BlockingAllowlist {
     }
 }
 
-internal data class AsyncDiagnostic(Text string, Key string?) {
+internal data class AsyncDiagnostic(Text string, Key string?, LegacyKey string? = nil) {
     internal func Report() string -> if Key == nil { Text } else { "$Text [suppression key: $Key]" }
 }
+
+internal data class AsyncFinding(Text string, Event string, Offset int32? = nil)
 
 internal class AsyncDiscipline {
     shared {
@@ -159,9 +161,9 @@ internal class AsyncDiscipline {
                 }
                 let site = ResolveLogicalSite(rawTypeName, rawMethodName, rawSignature, isMoveNext)
                 let siteKey = SiteKey(site)
-                let violations = List[string]()
+                let violations = List[AsyncFinding]()
                 if isMoveNext && IsAsyncVoid(typeDef) {
-                    violations.Add("AsyncVoid: $siteKey has no task for its owner to await")
+                    violations.Add(AsyncFinding("AsyncVoid: $siteKey has no task for its owner to await", "no-owner-task"))
                 }
                 let awaits = if isMoveNext { CompilerAwaits(body, typeNames, rawTypeName) } else { CompilerAwaits() }
                 let flow = IlExceptionFlow(body, reader)
@@ -190,13 +192,14 @@ internal class AsyncDiscipline {
     }
 
     private func AddDiagnostics(
-        violations List[string], findings List[AsyncDiagnostic], site MethodOrigin,
+        violations List[AsyncFinding], findings List[AsyncDiagnostic], site MethodOrigin,
         handle MethodDefinitionHandle, method MethodDefinition,
         decoded DecodedMethodBody, isMoveNext bool
     ) {
         let signature = site.FullSignature ?? signatures.FullMethod(method)
         let fullSite = MethodOrigin(site.TypeName, site.MethodName, site.Signature, signature)
-        let origin = if ClosureSuppressionKeys.IsLambda(site) {
+        let isLambda = ClosureSuppressionKeys.IsLambda(site)
+        let origin = if isLambda {
             closures.TryCreate(fullSite, method, decoded)
         } else if closures.IsGenerated(fullSite) && !closures.IsResolvedEntryAdapter(fullSite, handle, decoded) {
             nil
@@ -204,20 +207,42 @@ internal class AsyncDiscipline {
             "${site.TypeName}|${site.MethodName}$signature"
         }
         let body = if isMoveNext { "async" } else { "body" }
-        let discriminator = Dictionary[string, int32](StringComparer.Ordinal)
-        // Ordinals only disambiguate findings of the same kind at the same site.
-        violations.Sort(StringComparer.Ordinal)
-        for violation in violations {
-            let id = violation.Substring(0, violation.IndexOf(':'))
-            let offset = violation.LastIndexOf(" at IL_", StringComparison.Ordinal)
-            let location = if offset < 0 { "method" } else { violation.Substring(offset + 4) }
-            let diagnosticSite = "$id:$location"
-            let _ = discriminator.TryGetValue(diagnosticSite, out let previous)
-            let ordinal = previous + 1
-            discriminator[diagnosticSite] = ordinal
-            let key = if origin == nil { nil } else { "$id|${assembly.Name}|$origin|$body:$location:$ordinal" }
-            findings.Add(AsyncDiagnostic(violation, key))
+        let callSites = Dictionary[int32, string]()
+        if origin != nil && !isLambda {
+            let calls = Dictionary[string, int32](StringComparer.Ordinal)
+            for instruction in decoded.Instructions {
+                if instruction.IsCall {
+                    if let target = signatures.CallSiteMethod(instruction.Token) {
+                        let ordinal = NextOrdinal(calls, target)
+                        callSites.Add(instruction.Offset, "call:$target#$ordinal")
+                    }
+                }
+            }
         }
+        let discriminator = Dictionary[string, int32](StringComparer.Ordinal)
+        let legacy = Dictionary[string, int32](StringComparer.Ordinal)
+        for violation in violations.OrderBy(v -> v.Offset ?? -1).ThenBy(v -> v.Text, StringComparer.Ordinal) {
+            let id = violation.Text.Substring(0, violation.Text.IndexOf(':'))
+            // Offsets locate instructions and support migration; they never enter the active key.
+            let location = if let offset = violation.Offset { "IL_${offset:X4}" } else { "method" }
+            let diagnosticSite = "$id:$location"
+            let legacyOrdinal = NextOrdinal(legacy, diagnosticSite)
+            let anchor = if let offset = violation.Offset {
+                if callSites.TryGetValue(offset, out let callSite) { callSite } else { "site" }
+            } else { "method" }
+            let identity = "$id:$anchor:${violation.Event}"
+            let ordinal = NextOrdinal(discriminator, identity)
+            let key = if origin == nil { nil } else { "$id|${assembly.Name}|$origin|$body:$anchor:${violation.Event}:$ordinal" }
+            let legacyKey = if origin == nil { nil } else { "$id|${assembly.Name}|$origin|$body:$location:$legacyOrdinal" }
+            findings.Add(AsyncDiagnostic(violation.Text, key, legacyKey))
+        }
+    }
+
+    private func NextOrdinal(counts Dictionary[string, int32], identity string) int32 {
+        let _ = counts.TryGetValue(identity, out let previous)
+        let ordinal = previous + 1
+        counts[identity] = ordinal
+        return ordinal
     }
 
     private func IsAsyncVoid(typeDef TypeDefinition) bool {
@@ -251,7 +276,7 @@ internal class AsyncDiscipline {
         siteKey string,
         body DecodedMethodBody,
         awaits CompilerAwaits,
-        violations List[string]
+        violations List[AsyncFinding]
     ) {
         let ins = body.Instructions
         for i in 0 ... ins.Length {
@@ -271,7 +296,7 @@ internal class AsyncDiscipline {
             if allowlist.Entries.ContainsKey(allowKey) {
                 let _ = matchedAllowlistKeys.Add(allowKey)
             } else {
-                violations.Add("BlockingWait: $siteKey calls $targetKey at IL_${inst.Offset:X4}")
+                violations.Add(AsyncFinding("BlockingWait: $siteKey calls $targetKey at IL_${inst.Offset:X4}", "blocking", inst.Offset))
             }
         }
     }

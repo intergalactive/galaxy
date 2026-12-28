@@ -31,7 +31,7 @@ internal shared class ExternalToolDispatch {
                     await writer.EmitCompletionAsync(event, token).ConfigureAwait(false)
                 }
                 // P03.89 takes the claimed registration through the external round trip.
-                error = "External tool '${call.Input.Name}' has no available handler."
+                error = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call)
             }
             if error != nil {
                 failures.Add(CanonicalMessage(MessageRole.Tool, TextContent(error), ToolCallId: call.Id, PairedCall: call))

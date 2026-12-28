@@ -5077,8 +5077,8 @@ public partial class ToolExecutionResultBuilder {
         return this
     }
 
-    public func WithToolReferences(value List[string]?) ToolExecutionResultBuilder {
-        data.ToolReferences = value
+    public func WithToolReferences(value JsonElement) ToolExecutionResultBuilder {
+        data.ToolReferences = value.Clone()
         return this
     }
 

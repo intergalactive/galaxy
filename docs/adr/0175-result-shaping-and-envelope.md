@@ -19,10 +19,9 @@ defines a live intent signal for a host-supplied tool.
 - Program children get the raw result and bypass model-output processing.
   Ordinary results have a separate shaping path for P03.102 to process
   output and attribute spill files. No spill is performed here.
-- Nonempty `toolReferences` replace the text with ordered `tool_reference`
-  parts. An absent or empty list leaves the text and existing binary
-  projection unchanged. Replay preserves the model text separately from
-  client detail.
+- Valid names in `toolReferences` replace the model text with ordered
+  `tool_reference` parts. With no valid names, the existing text and binary
+  projection is unchanged. Replay keeps model text separate from client detail.
 - A claimed external `report_intent` with a string `intent` publishes one
   always-ephemeral event before dispatch. An empty string clears the intent.
   Missing and non-string values do not publish an event or add argument
@@ -37,7 +36,10 @@ defines a live intent signal for a host-supplied tool.
 Spec 18 §6.4 specifies tool-reference parts, but spec 03's completion result
 does not specify where to persist their source names. Store them in an
 optional `tool.execution_complete.result.toolReferences` list alongside
-`content`. Existing logs still replay with the text path; a malformed list
-does not partially replace the text. This keeps `result.content` a string.
+`content`. The event reader accepts this optional field as raw JSON so a
+malformed field cannot discard the completion. Replay ignores non-array
+values and invalid entries; usable names retain their original order. The
+durable `result.content` remains a string and supplies the fallback when no
+usable references remain.
 The durable representation remains open in
 [issue #628](https://github.com/intergalactive/galaxy/issues/628).

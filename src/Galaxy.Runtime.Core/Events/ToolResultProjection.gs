@@ -2,7 +2,6 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
-import Galaxy.Shared
 import System
 import System.Buffers.Text
 import System.Collections.Generic
@@ -68,12 +67,11 @@ internal class ToolResultProjection {
             if value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0 { return nil }
             let parts = ImmutableList.CreateBuilder[ContentPart]()
             for entry in value.EnumerateArray() {
-                if entry.ValueKind != JsonValueKind.String { return nil }
-                let name = JsonStringCodeUnits.Read(entry)
-                if name == nil { return nil }
-                parts.Add(ToolReferencePart(name))
+                if let name = ProjectionField.DecodeString(entry) {
+                    if !string.IsNullOrWhiteSpace(name) { parts.Add(ToolReferencePart(name)) }
+                }
             }
-            return PartsContent(parts.ToImmutable())
+            return if parts.Count == 0 { nil } else { PartsContent(parts.ToImmutable()) }
         }
 
         internal func RenderUserShell(data JsonElement, command string?) TextContent {

@@ -1184,30 +1184,54 @@ public class SessionKernelTests {
     @InlineData("report_intent", "{\"intent\":123}", nil)
     @InlineData("other_tool", "{\"intent\":\"Reading files\"}", nil)
     public async func RegisteredExternalIntentIsEphemeralAndPrecedesDispatch(tool string, arguments string, expected string?) Task {
-        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        let host = IntentDispatchHost()
+        await using let engine = OpenTestEngine(host)
         using let connection = engine.OpenConnection(authenticated: true)
         let _ = await CreateAsync(connection, "{\"sessionId\":\"intent-test\",\"availableTools\":[\"custom:*\"]," +
             "\"tools\":[{\"name\":\"$tool\",\"description\":\"client fixture\"}]}")
         let route = engine.FindSession("intent-test")!!.Route!!
+        var dispatches = 0
+        host.Dispatch = (claim, call) -> {
+            AssertIntentEvents(route, expected)
+            dispatches++
+            Assert.Same(connection, claim.Owner)
+            Assert.Equal(tool, claim.Tool.Name)
+            Assert.Equal("intent-call", call.Id)
+            Assert.Equal(arguments, Assert.IsType[FunctionInput](call.Input).Arguments)
+            return "fixture dispatch reached"
+        }
         let model = IntentReportModel(tool, arguments)
         let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
         using let run = route.QueueAndTurn.Cancellation.BeginRun()
         let completed = await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog)
         Assert.IsType[RunResult.Completed](completed)
+        Assert.Equal(1, dispatches)
         let durable = route.Events.Read(nil, 100)
         let completion = Assert.Single(durable.Where(item -> item.Type == "tool.execution_complete"))
-        Assert.Equal("External tool '$tool' has no available handler.",
-            completion.Snapshot().Data.GetProperty("error").GetProperty("message").GetString())
-        Assert.DoesNotContain(durable, item -> item.Type == "assistant.intent")
+        Assert.Equal("fixture dispatch reached", completion.Snapshot().Data.GetProperty("error").GetProperty("message").GetString())
+        AssertIntentEvents(route, expected)
+    }
+
+    private func AssertIntentEvents(route LiveSession, expected string?) {
+        Assert.DoesNotContain(route.Events.Read(nil, 100), item -> item.Type == "assistant.intent")
         let intents = route.Events.TailEphemeral().Where(item -> item.Type == "assistant.intent")
         if expected == nil { Assert.Empty(intents) }
         else {
-            let intent = Assert.Single(intents)
-            let envelope = intent.Snapshot()
+            let envelope = Assert.Single(intents).Snapshot()
             Assert.True(envelope.Ephemeral)
             Assert.Equal(expected, envelope.Data.GetProperty("intent").GetString())
-            Assert.True(intent.Ordinal < completion.Ordinal)
         }
+    }
+
+    private sealed class IntentDispatchHost : SessionHost, IHostProtocolEngine {
+        internal var Dispatch Func[ExternalToolClaim, ToolCall, string]?
+        public prop FeatureId string -> "intent-dispatch-test"
+        public func CreateSessionHost() SessionHost -> this
+        internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+                                             operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+            SessionCreate.Construct(connection, settings, operation, token)
+        internal override func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) string ->
+            Dispatch!!.Invoke(claim, call)
     }
 
     private sealed class IntentReportModel(tool string, arguments string) : IModelClient {

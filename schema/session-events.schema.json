@@ -616,7 +616,7 @@
       "required": ["content"],
       "properties": {
         "content": {"type": "string"},
-        "toolReferences": {"type": "array", "items": {"type": "string"}},
+        "toolReferences": {"x-raw-json": true, "description": "Optional ordered tool names; replay ignores invalid entries and retains content."},
         "detailedContent": {"type": "string"},
         "contents": {"type": "array", "items": {"x-raw-json": true}},
         "binaryResultsForLlm": {"type": "array", "items": {"type": "object", "x-raw-json": true}},

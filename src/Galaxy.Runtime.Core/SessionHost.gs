@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -58,6 +59,8 @@ public open class SessionHost {
     internal open func DispatchRecordedEventCallbacks(session SessionScope, record RecordedSessionEvent,
                                                        envelope SessionEventEnvelope) {}
     internal open func FindExternalToolEventOwner(session SessionScope, envelope SessionEventEnvelope) SessionAttachment? -> nil
+    internal open func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) string ->
+        "External tool '${claim.Tool.Name}' has no available handler."
 
     internal open func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
                                    token CancellationToken) Task[CallbackReply] {

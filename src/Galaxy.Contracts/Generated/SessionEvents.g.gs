@@ -708,8 +708,8 @@ public partial class ToolExecutionResult {
 
     @JsonPropertyName("toolReferences")
     @JsonPropertyOrder(1)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop ToolReferences List[string]?
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ToolReferences JsonElement
 
     @JsonPropertyName("detailedContent")
     @JsonPropertyOrder(2)
@@ -749,7 +749,7 @@ public partial class ToolExecutionResult {
     public init() {
         _v_Content = ""
         _hasContent = false
-        ToolReferences = nil
+        ToolReferences = default(JsonElement)
         DetailedContent = nil
         Contents = nil
         BinaryResultsForLlm = nil

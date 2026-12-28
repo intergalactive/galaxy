@@ -16,17 +16,25 @@ future promotions.
 ## Decision
 
 - Reduced risk covers listed managed model, protocol, prompt, provider,
-  and test roots; schema, generated contracts, and conformance data; and
-  the managed schema, settings, and string-catalog tools. Rules constrain
-  file kind and depth. Known docs-only paths still skip the product
-  matrix. Unknown paths, project/build files, `ci/`, workflows, packaging,
-  process, native, networking, and host-sensitive code or tests stay full.
-- The classifier checks both revisions for platform APIs in reviewed
-  sources. Managed pipelines are not OS pipes. A short list of fixture
-  readers permits only read or join expressions rooted in repository or
-  test-output fixtures. Architecture's two metadata baselines check
-  additions and removals for platform signatures; unchanged lines are not
-  evidence of a platform change.
+  and test roots; schema, generated contracts, conformance and fixture
+  data; and the managed schema, settings, and string-catalog tools. Rules
+  constrain file kind and depth. Known docs-only paths still skip the
+  product matrix. `ci/project-graph.json` is advisory generated data;
+  all other CI changes and workflow changes stay full.
+- A project edit can be reduced only when the difference is limited to
+  approved plain project references or linked managed `src/Shared`
+  sources. Changes to package references, conditions, targets, native
+  items, tooling settings and checkout configuration stay full.
+- Check both revisions for platform APIs. Managed pipelines and runtime
+  `Process` members are not OS pipes or process APIs. For reviewed mixed
+  fixtures and managed adapters, check changed hunks and nearby context
+  instead of promoting unchanged platform code elsewhere in the file.
+  Check additions and removals in Architecture's metadata baselines.
+  Provider-turn assembly and wire-error parsing may differ inside their
+  reviewed sections, but changes outside those sections stay full.
+- Unknown paths, nonregular inputs, native code, direct socket and TLS
+  mechanisms, process/PTY, packaging, and host-sensitive code or tests
+  stay full.
 - The verified base SHA remains the sole PR policy. `ci:full` forces
   seven legs, and `ci:<rid>` adds a leg. Main, merge queue, scheduled,
   manual, and release behavior, the required `gate`, and the deduplicated
@@ -41,17 +49,14 @@ classification and independent shadow evidence.
 
 ## Consequences
 
-Replay of the 60 latest merged PRs to main (2026-12-26 08:36 through
-2026-12-28 09:31 UTC; #535 through #640 in merge order) moved six from seven
-to three RIDs. Before: 60 full, zero reduced. After: 54 full, six reduced.
-Of the remaining 54, 36 match explicit full rules, 15 hit platform
-source guards, two have unknown paths, and one held `ci:full`. Before,
-22 were full on unmapped paths alone; provider, agent, event, and
-generated-contract paths were the largest unmapped groups. Replay uses
-each merge commit and its first parent with rename detection disabled,
-the PR's current labels, and both classifiers on the same inputs. It
-does not reconstruct the historical label timeline or show failures on
-omitted legs.
+On the same 60-merge sample (2026-12-26 08:36 through 2026-12-28
+09:31 UTC), the deployment baseline was **60 full / 0 reduced**. The
+first version of this change gave **54 / 6**; the refined version gives
+**37 / 23**. The remaining 37 comprise 23 explicit rules, 12 platform or
+project-content guards, one unmapped case and one `ci:full`.
+[The replay audit](../ci-rid-replay.md) records the exact rule hits,
+source paths and decisions. Replay does not reconstruct label history
+or show failures on omitted legs.
 
 The omitted four legs consumed 106 native runner-minutes at the median
 (90–131) in 14 earlier green full PR runs, before the PR publish-form

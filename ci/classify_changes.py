@@ -2,16 +2,18 @@ from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 from checkpoint_p02 import RIDS
 
 
 DEFAULT_PR_RIDS = ("linux-x64", "linux-musl-arm64", "win-x64")
 RID_MAP = Path(__file__).with_name("rid-change-map.json")
-DOC_FILES = {"README.md", "CONTRIBUTING.md", "docs/ci-budgets.md", "schema/README.md",
+DOC_FILES = {"README.md", "CONTRIBUTING.md", "docs/ci-budgets.md", "docs/ci-rid-replay.md", "schema/README.md",
              "bench/README.md", "strings/README.md", "spikes/README.md"}
 DOC_TREES = ("docs/adr/", "docs/checkpoints/", "docs/protocol/", "docs/runtime/",
              "docs/sdk/", "docs/verify/")
@@ -22,11 +24,13 @@ PLATFORM_SOURCE = (
     r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
     r"DllImport|LibraryImport|NativeLibrary|System\.IO\.(Pipes|MemoryMappedFiles)|System\.Net\.Sockets|System\.Net\.Security|"
     r"(^|[^a-zA-Z0-9_])(FileInfo|DirectoryInfo|FileStream|FileSystemInfo|FileSystemWatcher|SafeFileHandle|"
-    r"UnixFileMode|Process|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
+    r"UnixFileMode|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
+    r"System\.Diagnostics\.Process|(^|[^a-zA-Z0-9_.])Process[[:space:]]*(\[|[.)?,{:]|$)|"
     r"(^|[^a-zA-Z0-9_])(File|Directory|Path)[[:space:]]*\."
 )
 FIXTURE_READERS = {
     "test/Galaxy.Architecture.Tests/EventSubscriptionTests.gs",
+    "test/Galaxy.Architecture.Tests/ToolPlanningTests.gs",
     "test/Galaxy.Base.Tests/AnthropicStreamTests.gs",
     "test/Galaxy.Base.Tests/Protocol/ConversationProjectionTests.gs",
     "test/Galaxy.Base.Tests/ToolDispatchTests.gs",
@@ -43,6 +47,47 @@ METADATA_BASELINES = {
     "test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt",
     "test/Galaxy.Architecture.Tests/core-exposed.txt",
 }
+GENERATED_PROJECT_GRAPH = "ci/project-graph.json"
+REVIEWED_PROJECT_REFERENCES = {
+    "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+    "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+}
+# Leave transport implementation outside these reviewed managed portions.
+MANAGED_SECTIONS = {
+    "src/Galaxy.Base/Network/WireResponse.gs": (
+        r"(?m)^public sealed class WireError \{", r"(?m)^public enum TransportFailureKind\b"),
+    "src/Galaxy.Runtime.Core/Network/EngineFetch.gs": (
+        r"(?m)^    internal func CreateProviderTurn\(providers ProviderRegistry, key ProviderKey,",
+        r"(?m)^    internal async func SendAsync\("),
+}
+MIXED_FIXTURES_AND_ADAPTERS = {
+    "src/Galaxy.Runtime.Core/Agent/SendRequests.gs",
+    "src/Galaxy.Runtime.Core/Network/ProviderHttpClient.gs",
+    "src/Galaxy.Runtime.Core/PromptPreparation/SessionPromptInputs.gs",
+    "src/Galaxy.Runtime.Core/Scopes/EngineScope.gs",
+    "src/Galaxy.Runtime.Core/Scopes/LiveSession.gs",
+    "test/Galaxy.Architecture.Tests/RequestPipelineTests.gs",
+    "test/Galaxy.Architecture.Tests/SystemPromptPurityTests.gs",
+    "test/Galaxy.Base.Tests/BuiltinToolPlanTests.gs",
+    "test/Galaxy.Base.Tests/PreparedPromptContextTests.gs",
+    "test/Galaxy.Base.Tests/Protocol/SessionKernelTests.gs",
+    "test/Galaxy.Base.Tests/ProviderDispatchTests.gs",
+    "test/Galaxy.Base.Tests/SystemPromptAssemblerTests.gs",
+    "test/Galaxy.SchemaGen.Tests/SessionEventUnionTests.gs",
+    "test/Galaxy.StringCatalog.Tests/VerificationTests.gs",
+    "tools/Galaxy.StringCatalog/Program.gs",
+}
+DIFF_PLATFORM_SOURCE = re.compile(
+    PLATFORM_SOURCE.replace("[[:space:]]", r"\s") +
+    r"|SocketException|SocketError|TlsVersionUnsupportedException|X509|DllNotFoundException|"
+    r"PublishAot|RuntimeIdentifier|[a-zA-Z0-9_]\.ConnectAsync\s*\(|"
+    r"HttpRequestError\.(?:SecureConnectionError|NameResolutionError|ConnectionError|VersionNegotiationError)"
+)
+MANAGED_CATALOG_READ = re.compile(
+    r'\bFile\.ReadAllText\((?:Path\.Combine\(directory, |FileName\()'
+    r'"(?:prompt-)?strings\.map\.json"\)\)'
+)
+SESSION_SETTINGS_FIXTURE = re.compile(r'\bFile\.WriteAllText\(directory\.ChildPath\("(?:settings|providers)\.json"\),')
 
 
 def lightweight(path):
@@ -91,7 +136,7 @@ def select_rids(paths, labels, platform_source=lambda _: False):
         return RIDS
     reduced = []
     for path in paths:
-        if matching(path, mapping["full"], recursive=True):
+        if path != GENERATED_PROJECT_GRAPH and matching(path, mapping["full"], recursive=True):
             return RIDS
         if lightweight(path):
             continue
@@ -106,7 +151,45 @@ def select_rids(paths, labels, platform_source=lambda _: False):
     return tuple(rid for rid in RIDS if rid in requested)
 
 
+def managed_project_shape(path, text):
+    root = ElementTree.fromstring(text)
+    if root.tag != "Project":
+        raise ValueError("Unrecognized project file")
+    for group in root.findall("ItemGroup"):
+        if group.attrib:
+            continue
+        for item in list(group):
+            attributes = item.attrib
+            include = attributes.get("Include", "")
+            shared = re.fullmatch(r"\.\./Shared/([A-Za-z][A-Za-z0-9]*\.gs)", include)
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), include.replace("\\", "/")))
+            if len(item) == 0 and not (item.text or "").strip() and (
+                item.tag == "Compile" and shared and target == f"src/Shared/{shared[1]}"
+                and attributes == {"Include": include, "Link": shared[1]}
+                or item.tag == "ProjectReference" and re.fullmatch(r"[A-Za-z0-9.\\/-]+", include)
+                and target in REVIEWED_PROJECT_REFERENCES
+                and attributes == {"Include": include}
+            ):
+                group.remove(item)
+    for element in root.iter():
+        if len(element) and not (element.text or "").strip():
+            element.text = None
+        if not (element.tail or "").strip():
+            element.tail = None
+        if element.tag == "ItemGroup" and not len(element) and not (element.text or "").strip():
+            element.text = None
+    return ElementTree.canonicalize(ElementTree.tostring(root))
+
+
 def git_platform_source(base, head, paths, *, cwd=None):
+    modes = subprocess.check_output(
+        ["git", "--literal-pathspecs", "diff", "--raw", "-z", "--no-renames", base, head, "--", *paths], cwd=cwd,
+    ).split(b"\0")
+    for record in modes[:-1:2]:
+        before, after, *_ = record.split()
+        if before[1:] not in {b"000000", b"100644"} or after not in {b"000000", b"100644"}:
+            return True
+
     def grep(candidates, quiet):
         result = subprocess.run(
             ["git", "--literal-pathspecs", "grep", "-q" if quiet else "-h", "-a", "-E",
@@ -117,25 +200,74 @@ def git_platform_source(base, head, paths, *, cwd=None):
             result.check_returncode()
         return result
 
-    ordinary = [p for p in paths if p not in FIXTURE_READERS | METADATA_BASELINES]
+    def blob(revision, path):
+        result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=cwd, capture_output=True)
+        return result.stdout.decode("utf-8") if result.returncode == 0 else None
+
+    def changed(paths, context):
+        diff = subprocess.check_output(
+            ["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+             f"--unified={context}", base, head, "--", *paths], cwd=cwd,
+        )
+        return [line[1:] for line in os.fsdecode(diff).splitlines()
+                if line.startswith(("+", "-", " ")) and not line.startswith(("+++", "---"))]
+
+    projects = [p for p in paths if p.endswith(".gsproj")]
+    for path in projects:
+        before, after = (blob(revision, path) for revision in (base, head))
+        if before is None or after is None:
+            return True
+        try:
+            if managed_project_shape(path, before) != managed_project_shape(path, after):
+                return True
+        except (ElementTree.ParseError, ValueError):
+            return True
+
+    for path in MANAGED_SECTIONS.keys() & set(paths):
+        portions = []
+        for revision in (base, head):
+            text = blob(revision, path)
+            if text is None:
+                return True
+            markers = [list(re.finditer(pattern, text)) for pattern in MANAGED_SECTIONS[path]]
+            if any(len(matches) != 1 for matches in markers):
+                return True
+            start, end = (matches[0].start() for matches in markers)
+            if start >= end or DIFF_PLATFORM_SOURCE.search(text[start:end]):
+                return True
+            prefix = text[:start]
+            if path == "src/Galaxy.Base/Network/WireResponse.gs":
+                prefix = re.sub(r"(?m)^import System\.Collections\.Immutable\n", "", prefix)
+            portions.append((prefix, text[end:]))
+        if portions[0] != portions[1]:
+            return True
+
+    mixed = [p for p in paths if p in MIXED_FIXTURES_AND_ADAPTERS]
+    for path in mixed:
+        lines = changed([path], 2)
+        if path == "test/Galaxy.Base.Tests/Protocol/SessionKernelTests.gs":
+            lines = [SESSION_SETTINGS_FIXTURE.sub("", line) for line in lines]
+        if not lines or any(DIFF_PLATFORM_SOURCE.search(
+                MANAGED_CATALOG_READ.sub("", FIXTURE_PATH_CALL.sub("", line) if FIXTURE_ROOT.search(line) else line))
+                for line in lines):
+            return True
+
+    ordinary = [p for p in paths if p.endswith((".gs", ".cs")) and
+                p not in FIXTURE_READERS | METADATA_BASELINES | MIXED_FIXTURES_AND_ADAPTERS |
+                MANAGED_SECTIONS.keys()]
     if ordinary and grep(ordinary, True).returncode == 0:
         return True
 
     platform = re.compile(PLATFORM_SOURCE.replace("[[:space:]]", r"\s"))
-    fixtures = [p for p in paths if p in FIXTURE_READERS]
+    fixtures = [p for p in paths if p in FIXTURE_READERS - MIXED_FIXTURES_AND_ADAPTERS]
     if fixtures and any(platform.search(FIXTURE_PATH_CALL.sub("", line) if FIXTURE_ROOT.search(line) else line)
                         for line in os.fsdecode(grep(fixtures, False).stdout).splitlines()):
         return True
 
     metadata = [p for p in paths if p in METADATA_BASELINES]
     if metadata:
-        diff = subprocess.check_output(
-            ["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
-             "--unified=0", base, head, "--", *metadata], cwd=cwd,
-        )
         # Unchanged platform signatures in a baseline do not imply a platform change.
-        return any(platform.search(line[1:]) for line in os.fsdecode(diff).splitlines()
-                   if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
+        return any(platform.search(line) for line in changed(metadata, 0))
     return False
 
 

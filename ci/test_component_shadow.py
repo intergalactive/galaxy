@@ -145,7 +145,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual("changed-input", broad["components"]["src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj"])
         for paths, risk, reason in (
             ([path], True, "platform-or-full-rid"),
-            (["src/Galaxy.Runtime.Core/Hosting/Portable.gs"], False, "full-input"),
+            (["src/Galaxy.Runtime.Core/Network/FetchStream.gs"], False, "full-input"),
             (["src/Galaxy.Runtime.Core/Agent/Linux/Portable.gs"], False, "platform-path"),
             (["src/Unknown/Portable.gs"], False, "unknown-or-ambiguous-owner"),
             ([path, "ci/checkpoint_p02.py"], False, "full-owner:ci"),

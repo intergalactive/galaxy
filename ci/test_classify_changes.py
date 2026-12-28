@@ -24,13 +24,14 @@ class ClassifyChangesTests(unittest.TestCase):
             "src/Galaxy.Base/Ids/NewSubtree/Interop.gs", "src/New/Unmapped.gs",
             "src/Galaxy.Base/Ids/Directory.Config", "src/Galaxy.Base/Ids/Compile.targets",
             "tools/Package/README.md", ".github/workflows/toolchain-checks.yml",
-            "ci/project-graph.json", "src/Galaxy.Runtime.Core/Hosting/EmbeddedHostStart.gs",
+            "ci/arbitrary-data.json", "src/Galaxy.Runtime.Core/Hosting/EmbeddedHostStart.gs",
             "tools/IdentityProbe/Program.gs", "test/Galaxy.Base.Tests/StandaloneTcpTests.gs",
             "schema/subtree/unknown.json",
         ):
             with self.subTest(path=path):
                 self.assertEqual(RIDS, select_rids(["src/Galaxy.Base/Ids/IdTable.gs", path], []))
         self.assertEqual(RIDS, select_rids([], []))
+        self.assertEqual(DEFAULT_PR_RIDS, select_rids(["ci/project-graph.json"], []))
 
     def test_docs_and_exact_maintainer_labels(self):
         docs = ["docs/adr/example.md", "README.md"]
@@ -177,6 +178,91 @@ class ClassifyChangesTests(unittest.TestCase):
 
             (root / metadata).write_text("Changed signature: System.Net.Sockets.Socket\n")
             self.assertTrue(classify_changes.git_platform_source(native, commit(), [str(metadata)], cwd=root))
+
+    def test_reviewed_graph_and_managed_build_edges_but_not_executable_build_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+
+            def commit():
+                git("add", ".")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            project = "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj"
+            graph = "ci/project-graph.json"
+            for path in (project, graph):
+                (root / path).parent.mkdir(parents=True)
+            (root / graph).write_text("{}")
+            xml = '<Project Sdk="Example"><ItemGroup>{}</ItemGroup></Project>'
+            (root / project).write_text(xml.format('<Compile Include="Agent.gs" />'))
+            base = commit()
+            (root / graph).write_text('{"reported-entry":"System.Net.Sockets.Socket"}')
+            reference = '<ProjectReference Include="../Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj" />'
+            link = '<Compile Include="../Shared/ToolRoutes.gs" Link="ToolRoutes.gs" />'
+            (root / project).write_text(xml.format('<Compile Include="Agent.gs" />' + reference + link))
+            managed = commit()
+
+            def plan(before, after):
+                paths = classify_changes.decode_diff(subprocess.check_output(
+                    ["git", "-C", root, "diff", "--name-only", "-z", before, after]))
+                return select_rids(paths, [], lambda paths: classify_changes.git_platform_source(
+                    before, after, paths, cwd=root))
+
+            self.assertEqual(DEFAULT_PR_RIDS, plan(base, managed))
+            for replacement in (
+                reference.replace(" />", ' Condition="\'$(RuntimeIdentifier)\' == \'win-x64\'" />'),
+                '<ProjectReference Include="../Galaxy.Native/Galaxy.Native.gsproj" />',
+                '<PackageReference Include="Example" />',
+                '<Compile Include="../Shared/ToolRoutes.gs" Link="Native.gs" />',
+            ):
+                with self.subTest(replacement=replacement):
+                    (root / project).write_text(xml.format('<Compile Include="Agent.gs" />' + replacement))
+                    changed = commit()
+                    self.assertEqual(RIDS, plan(managed, changed))
+                    self.assertEqual(RIDS, plan(changed, managed))
+
+            (root / graph).unlink()
+            (root / graph).symlink_to("arbitrary-data.json")
+            symlink = commit()
+            self.assertEqual(RIDS, plan(symlink + "^", symlink))
+
+    def test_provider_turn_change_cannot_exempt_the_transport_implementation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "src/Galaxy.Runtime.Core/Network/EngineFetch.gs"
+            source = root / path
+            source.parent.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+
+            def commit(body):
+                source.write_text(body)
+                subprocess.run(["git", "add", path], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                "-c", "commit.gpgsign=false", "commit", "-qm", "test"], cwd=root, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+            body = dedent("""\
+                internal class EngineFetch {
+                    internal func CreateProviderTurn(providers ProviderRegistry, key ProviderKey, id string) {
+                        let label = "before"
+                    }
+                    internal async func SendAsync(request Request) {
+                        let socket = Socket(SocketType.Stream, ProtocolType.Tcp)
+                    }
+                }
+                """)
+            base = commit(body)
+            managed = commit(body.replace('"before"', '"after"'))
+            self.assertFalse(classify_changes.git_platform_source(base, managed, [path], cwd=root))
+            socket = commit(body.replace("SocketType.Stream", "SocketType.Dgram"))
+            self.assertTrue(classify_changes.git_platform_source(base, socket, [path], cwd=root))
+            os_branch = commit(body.replace('let label = "before"', "let label = OperatingSystem.IsLinux()"))
+            self.assertTrue(classify_changes.git_platform_source(os_branch, base, [path], cwd=root))
 
     def test_required_markdown_fixture_deletion_runs_tests_without_publishing(self):
         # A deletion is reported by git diff --name-only as the fixture's path.

@@ -171,7 +171,7 @@ internal sealed class ProviderHttpClient {
 internal sealed class ProviderHttpResponse : IDisposable {
     shared {
         internal func FromWire(url Uri, status System.Net.HttpStatusCode, headers IEnumerable[FetchHeader],
-                               body Stream) ProviderHttpResponse {
+                               body Stream, responseOrigin string? = nil) ProviderHttpResponse {
             let message = HttpResponseMessage(status)
             message.Content = StreamContent(body)
             try {
@@ -180,7 +180,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
                         let _ = message.Content.Headers.TryAddWithoutValidation(field.Name, field.Value)
                     }
                 }
-                return ProviderHttpResponse(FetchStream(url, message, body, nil))
+                return ProviderHttpResponse(FetchStream(url, message, body, nil), responseOrigin: responseOrigin)
             } catch (Exception) {
                 message.Dispose()
                 rethrow
@@ -193,16 +193,18 @@ internal sealed class ProviderHttpResponse : IDisposable {
     private var credentials IDisposable? = nil
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
+    internal let ResponseOrigin string?
     internal prop RequestId int64 -> stream.RequestId
     internal prop BodyStarted bool -> stream.BodyStarted
     internal prop Metadata ResponseMetadata -> ResponseMetadata(Headers)
 
-    internal init(stream FetchStream, sanitizer ProviderErrorSanitizer? = nil) {
+    internal init(stream FetchStream, sanitizer ProviderErrorSanitizer? = nil, responseOrigin string? = nil) {
         if stream.HasContentEncoding {
             throw ProviderHttpConfigurationException("Provider response has an unsupported or stacked content encoding.")
         }
         this.stream = stream
         this.sanitizer = sanitizer ?? ProviderErrorSanitizer()
+        ResponseOrigin = responseOrigin
         Status = stream.Status
         let grouped = Dictionary[string, List[string]](StringComparer.Ordinal)
         for header in stream.Headers {

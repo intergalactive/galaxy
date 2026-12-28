@@ -68,7 +68,7 @@ internal sealed class SessionCreatePlan(
                     else { model }
         let toolInputs = readToolInputs()
         route.Tools.Inputs = toolInputs
-        let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound), Tools, route.AgentTree.Depth == 0)
+        let (surface, builtins) = toolInputs.Build(toolInputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()), Tools, route.AgentTree.Depth == 0)
         route.Tools.InitialSurface = surface
         route.Tools.Builtins = builtins
         let selected = route.Model.SelectedModel

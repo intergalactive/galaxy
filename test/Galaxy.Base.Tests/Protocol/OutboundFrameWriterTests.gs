@@ -348,12 +348,12 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.TryEnqueue(Bytes(body)))
         Assert.True(writer.Complete())
 
-        Assert.Equal(64 * 1024, await stream.Started.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
+        Assert.Equal(64 * 1024, await stream.Started.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog))
         // A stream write can announce itself before StreamFrameSink installs its relative timer.
-        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
+        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         clock.Advance(TimeSpan.FromSeconds(10))
-        Assert.Equal(19, await stream.Started.Reader.ReadAsync().AsTask().WaitAsync(waitLimit))
-        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(waitLimit)
+        Assert.Equal(19, await stream.Started.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog))
+        await clock.StallArmed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         if stallSecondChunk {
             clock.Advance(TimeSpan.FromMilliseconds(14_999))
             Assert.False(fatal.Task.IsCompleted)
@@ -364,7 +364,7 @@ public class OutboundFrameWriterTests {
             let fault = await WaitForStallFaultAsync(writer.Completion)
             Assert.False(stream.TransferWatchdogFired.Task.IsCompleted,
                 "The fixture watchdog fired and may have masked a broken stall timer.")
-            Assert.Same(fault, await fatal.Task.WaitAsync(waitLimit))
+            Assert.Same(fault, await fatal.Task.WaitAsync(TestLiveness.Watchdog))
             Assert.Equal(TimeSpan.FromSeconds(25) + TimeSpan.FromTicks(1), clock.GetElapsedTime(start))
             Assert.Equal(64L * 1024L, stream.Length)
             return
@@ -372,7 +372,7 @@ public class OutboundFrameWriterTests {
         clock.Advance(TimeSpan.FromSeconds(5))
         Assert.False(writer.Completion.IsCompleted)
         clock.Advance(TimeSpan.FromSeconds(5))
-        await writer.Completion.WaitAsync(waitLimit)
+        await writer.Completion.WaitAsync(TestLiveness.Watchdog)
 
         Assert.Equal(TimeSpan.FromSeconds(20), clock.GetElapsedTime(start))
         Assert.Equal(TaggedEncoder().Encode(Bytes(body)).ToArray(), stream.ToArray())
@@ -459,7 +459,7 @@ public class OutboundFrameWriterTests {
 
     private async func WaitForStallFaultAsync(operation Task) Task[TimeoutException] {
         // A watchdog TimeoutException could pass the assertion without a product timeout.
-        using let watchdog = CancellationTokenSource(waitLimit)
+        using let watchdog = CancellationTokenSource(TestLiveness.Watchdog)
         let error = await Record.ExceptionAsync(() -> operation.WaitAsync(watchdog.Token))
         Assert.False(error is OperationCanceledException && watchdog.IsCancellationRequested,
             "The operation did not report a stall after the manual clock advanced.")
@@ -590,12 +590,12 @@ public class OutboundFrameWriterTests {
                 let _ = TransferWatchdogFired.TrySetResult()
                 transferCancellation.Cancel()
             })
-            watchdog.CancelAfter(TimeSpan.FromSeconds(WaitLimitSeconds))
+            watchdog.CancelAfter(TestLiveness.Watchdog)
             let duration = stallSecondChunk && Length > 0L ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(10)
             let transfer = Task.Delay(duration, clock, transferCancellation.Token)
             Assert.True(Started.Writer.TryWrite(bytes.Length))
             await transfer
-            await base.WriteAsync(bytes, cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
+            await base.WriteAsync(bytes, cancellationToken).AsTask().WaitAsync(TestLiveness.Watchdog)
         }
     }
 

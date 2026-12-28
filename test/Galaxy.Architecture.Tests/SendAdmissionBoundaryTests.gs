@@ -38,7 +38,7 @@ public class SendAdmissionBoundaryTests {
         drainer.Driver.SetOrThrow(driver)
         let admission = SessionSendAdmission(key, queue, drainer, () -> true, () -> SessionMode.Interactive, clock)
         let id = await admission.SendAsync(JsonElement.Parse(
-            "{\"prompt\":\"hello\",\"wait\":true}")).WaitAsync(TimeSpan.FromSeconds(15))
+            "{\"prompt\":\"hello\",\"wait\":true}"))
         let consumed = Assert.Single(driver.Handled)
         Assert.Equal(id, consumed.MessageId)
         Assert.Equal('4', id[14])

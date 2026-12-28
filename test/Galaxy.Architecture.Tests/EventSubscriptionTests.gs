@@ -229,7 +229,7 @@ public class EventSubscriptionTests {
         let expected = List[string]{prior.Id}
         let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             for _ in 0 ... 1_025 { expected.Add((await EmitAsync(core, true)).Id) }
-            await core.DrainAsync().WaitAsync(timeout)
+            await core.DrainAsync()
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
 
         Assert.Equal[string](expected, actual.Select(item -> item.GetProperty("id").GetString()!!))
@@ -265,7 +265,7 @@ public class EventSubscriptionTests {
                         JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"publication\"}"), true, nil, token)
                 }, error -> { throw error })
             drainer.Driver.SetOrThrow(GoldenRunDriver(driver))
-            Assert.True(await drainer.TryDrainAsync().WaitAsync(timeout))
+            Assert.True(await drainer.TryDrainAsync())
             await core.DrainAsync()
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "record-and-publish.events.golden.json")
@@ -281,7 +281,7 @@ public class EventSubscriptionTests {
         let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             let _ = await core.EmitAssistantIdleAsync(false, CancellationToken.None)
             let _ = await core.EmitSessionIdleAsync(false, "interactive", CancellationToken.None)
-            await core.DrainAsync().WaitAsync(timeout)
+            await core.DrainAsync()
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "lifecycle-idle.events.golden.json")
         if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, actual) }

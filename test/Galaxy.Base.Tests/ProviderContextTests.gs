@@ -7,9 +7,9 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
-import System.Text
 import System.Text.Json
 import System.Threading
 import Xunit
@@ -228,18 +228,23 @@ public class ProviderContextTests {
         Assert.False(EnvironmentKnobRegistry.IsRegistered(name))
         using let directory = TestTempDirectory("provider-env")
         let data = WrapperArgumentTests.PrivateDataDirectory(directory)
-        let argv = ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(JsonSerializer.Serialize([]string{"--data-dir=$data"})))
-        using let errors = StringWriter()
         try {
             Environment.SetEnvironmentVariable(name, "ambient-provider-canary")
             for standalone in []bool{false, true} {
+                using let errors = StringWriter()
                 EnvironmentKnobRegistry.Process.ResetAudit()
                 let before = EnvironmentKnobRegistry.Process.SnapshotReads()
                 let process = Process()
+                let (launch, diagnostic, _) = LaunchArguments.Parse([]string{"--data-dir=$data"})
+                Assert.Null(diagnostic)
                 let id = if standalone {
-                    StandaloneRuntime(process, TimeProvider.System, errors).HostStartWithOptions(argv, false)
-                } else { RuntimeCore.HostStartWithOptions(process, argv, nil, 0U) }
-                Assert.NotEqual(0U, id)
+                    StandaloneRuntime(process, TimeProvider.System, errors).HostStartParsed(launch!!, false)
+                } else {
+                    // Containment-helper startup is tested separately; this audit needs no child.
+                    EmbeddedHostStart.StartValidated(process, launch!!, Dictionary[string, string](), 0U,
+                        errors, EnvironmentKnobRegistry.Process, TimeProvider.System, OperatingSystem.IsWindows(), false, nil, nil)
+                }
+                Assert.True(id != 0U, "Provider environment startup (standalone=$standalone) returned server ID $id. Stderr: $errors")
                 using let engine = process.FindServer(id)!!
                 Assert.False(engine.Environment.Value.TryGet(name, out _))
                 using let unconfigured = engine.OpenSession(CancellationToken.None)

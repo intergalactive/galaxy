@@ -37,7 +37,7 @@ public class CallbackBehaviorTests {
         clock.Advance(TimeSpan.FromMilliseconds(24))
         Assert.False(first.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        let returned = await first.WaitAsync(TimeSpan.FromSeconds(3))
+        let returned = await first
         Assert.Equal(int64.MaxValue, returned.Value.GetProperty("n").GetInt64())
         let lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
         Assert.Equal(4, lines.Length)

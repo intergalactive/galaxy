@@ -31,6 +31,52 @@ import Xunit
 
 public class TurnLoopDriverTests {
     @Fact
+    public async func RetryReusesPreparedBatchAndContinuationProjectsItAsHistory() Task {
+        var preparations = 0
+        let hooks = UserMessagePreparationHooks(UserPromptTransformed: (_ UserMessageRunIdentity, text string) -> {
+            preparations++
+            return Task.FromResult(text)
+        })
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"), userHooks: hooks)
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock))
+        let batch = await queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"turns\",\"messages\":[{\"prompt\":\"preceding\"},{\"prompt\":\"primary\"}]}")))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.NonApiRetry(nil, 0.0, "streaming_error", "retry")),
+            ModelScript(AttemptOutcome.ContinuationAdded(nil)),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let requests = List[ImmutableList[CanonicalMessage]]()
+        let work = Work(model) with { FinishAttempt = async (_, result) -> {
+            requests.Add(ModelConversation.BuildRequestMessages(rig.Events.ReadConversation(), nil))
+            if result.Outcome is AttemptOutcome.ContinuationAdded {
+                let _ = await rig.Events.EmitAsync("turns", EventEmission("assistant.message",
+                    JsonElement.Parse("{\"messageId\":\"partial\",\"content\":\"working\"}")), CancellationToken.None)
+            }
+            return result
+        } }
+        Assert.True(rig.Driver.TryEnqueue(work with { Input = FifoWork(batch) }))
+        Assert.IsType[RunResult.Completed](Assert.Single(
+            Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs))
+        Assert.Equal(1, preparations)
+        Assert.Equal(3, requests.Count)
+        Assert.Equal([]string{"A", "D1", "D5"}, requests[0].Select(message -> message.Slot?.ToString() ?? "").ToArray())
+        Assert.Same(requests[0][1], requests[1][1])
+        Assert.Same(requests[0][2], requests[1][2])
+        Assert.Equal([]string{"A", "D1", "D5", "E"}, requests[2].Select(message -> message.Slot?.ToString() ?? "").ToArray())
+
+        let empty = await queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"turns\",\"messages\":[]}")))
+        Assert.True(rig.Driver.TryEnqueue(work with { Input = FifoWork(empty) }))
+        Assert.IsType[RunResult.Completed](Assert.Single(
+            Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs))
+        Assert.Equal(1, preparations)
+        Assert.Equal([]string{"A", "C", "C", "C"}, requests[3].Select(message -> message.Slot?.ToString() ?? "").ToArray())
+        Assert.Equal(2, rig.Events.Read(nil, 100).Count(record -> record.Type == "user.message"))
+    }
+
+    @Fact
     public async func BatchPreparesAllMessagesAndSystemSnapshotBeforeRequest() Task {
         let cwdNotice = InterfaceStrings.Format(StringKeys.S18_002, []StringSlot{
             StringSlot("previous cwd", "/previous"), StringSlot("new cwd", "/current")})

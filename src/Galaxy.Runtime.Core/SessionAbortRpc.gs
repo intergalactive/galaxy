@@ -40,7 +40,6 @@ internal shared class SessionAbortRpc {
         let hooks = if turn.AbortHooks.TryGet(out let installed) { installed } else { nil }
         var request DrainAbortRequest? = nil
         var drain Func[Func[PendingRequestEvent, Task], Task]? = nil
-        var cancellation Task? = nil
         var queueChanged = false
         try {
             var cleared = false
@@ -58,13 +57,12 @@ internal shared class SessionAbortRpc {
                 return true
             }, record -> {
                 drain = store.ClaimAbort()
-                cancellation = turn.Cancellation.AbortUserWorkAsync(reason, turn.Queue.HasReservedItem)
+                ObserveCallbacks(turn.Cancellation.AbortUserWorkAsync(reason, turn.Queue.HasReservedItem))
                 events.AbortBackgroundMessages(record)
             }, token).ConfigureAwait(false)
             if let owned = request {
                 try {
-                    await Task.WhenAll(cancellation!!, FinishAbortAsync(route, drain!!, hooks, queueChanged))
-                        .ConfigureAwait(false)
+                    await FinishAbortAsync(route, drain!!, hooks, queueChanged).ConfigureAwait(false)
                 } finally { drainer.FinishUserAbortCleanup(owned) }
             } else if queueChanged {
                 await EmitQueueChangeAsync(route).ConfigureAwait(false)
@@ -79,6 +77,12 @@ internal shared class SessionAbortRpc {
             if let owned = request { drainer.FinishUserAbortCleanup(owned) }
             return SessionAbortResult{Success: false, Error: "Failed to abort session."}
         }
+    }
+
+    private func ObserveCallbacks(callbacks Task) {
+        // A callback can wait for the drain that this RPC is releasing.
+        if callbacks.IsCompleted { let _ = callbacks.Exception }
+        else { callbacks.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = callbacks.Exception }) }
     }
 
     private async func FinishAbortAsync(route LiveSession, drain Func[Func[PendingRequestEvent, Task], Task],

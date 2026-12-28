@@ -60,17 +60,19 @@ public class SendRpcTests {
             let _ = await route.PublishPendingRequestAsync(kind, pending.Plan, CancellationToken.None)
             let queue = route.QueueAndTurn.Queue
             let earlier = queue.ReserveFifoPosition(route.Key.Generation)
+            let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            queue.WaitingForEarlierPreparationForTest = () -> { let _ = waiting.TrySetResult() }
             let sending = route.QueueAndTurn.Admission.SendAsync(JsonElement.Parse(
                 "{\"sessionId\":\"fixture\",\"prompt\":\"stale send\"}"))
             try {
-                Assert.False(sending.IsCompleted)
+                await waiting.Task.WaitAsync(TestWatchdog.Timeout)
                 Assert.True((await owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\",\"reason\":\"user_abort\"}"))
                     .GetProperty("result").GetProperty("success").GetBoolean())
+                let failure = await Assert.ThrowsAsync[StructuredRequestException](async () -> {
+                    let _ = await sending.WaitAsync(TestWatchdog.Timeout)
+                })
+                Assert.Equal(RequestErrorCode.RequestCancelled, failure.Error.Code)
             } finally { queue.FinishPreparation(earlier) }
-            let failure = await Assert.ThrowsAsync[StructuredRequestException](async () -> {
-                let _ = await sending.WaitAsync(TestWatchdog.Timeout)
-            })
-            Assert.Equal(RequestErrorCode.RequestCancelled, failure.Error.Code)
             let cancelled = await pending.Response.WaitAsync(TestWatchdog.Timeout)
             Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033), cancelled.CancellationReason)
             Assert.Equal(pending.Plan.RequestId, cancelled.Event.Data.GetProperty("requestId").GetGuid())
@@ -100,8 +102,136 @@ public class SendRpcTests {
             record.Snapshot().Data.GetProperty("infoType").ValueEquals("cancellation"))
         Assert.Equal("cancellation", notice.Snapshot().Data.GetProperty("infoType").GetString())
         Assert.Equal(InterfaceStrings.Format(StringKeys.S03_006), notice.Snapshot().Data.GetProperty("message").GetString())
+        Assert.Equal("Operation cancelled by user", notice.Snapshot().Data.GetProperty("message").GetString())
         Assert.Single(core.TailEphemeral(), record -> record.Type == "external_tool.completed")
         Assert.Single(fixture.Capture.Calls)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AbortOnEitherSideOfTerminalCommitPreservesReceiptsAndSendAndWait(afterCommit bool) Task {
+        let reached = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(oneTurn)
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        route.TurnDriver.RunEndBoundaryForTest = (committed bool) -> {
+            if committed != afterCommit { return Task.CompletedTask }
+            let _ = reached.TrySetResult()
+            return release.Task
+        }
+        let send = fixture.SendAsync("session.sendAndWait", WaitingSendArgs("session.sendAndWait", "\"prompt\":\"unrecorded\""))
+        try {
+            await reached.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.True((await owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}"))
+                .GetProperty("result").GetProperty("success").GetBoolean())
+        } finally { let _ = release.TrySetResult() }
+        let reply = await send.WaitAsync(TestWatchdog.Timeout)
+        let durable = route.Events.Read(nil, 100)
+        let abort = Assert.Single(durable, record -> record.Type == "abort")
+        let turnEnd = Assert.Single(durable, record -> record.Type == "assistant.turn_end")
+        let runEnd = Assert.Single(durable, record -> record.Type == "session.run_ended")
+        let notice = Assert.Single(route.Events.TailEphemeral(), record -> record.Type == "session.info" &&
+            record.Snapshot().Data.GetProperty("infoType").ValueEquals("cancellation"))
+        Assert.True(abort.Ordinal < notice.Ordinal)
+        if afterCommit {
+            let error = Assert.Single(durable, record -> record.Type == "session.error")
+            Assert.True(turnEnd.Ordinal < error.Ordinal && error.Ordinal < runEnd.Ordinal && runEnd.Ordinal < abort.Ordinal)
+            Assert.Equal("failed", runEnd.Snapshot().Data.GetProperty("outcome").GetString())
+            Assert.Equal(error.Id, reply.GetProperty("error").GetProperty("data").GetProperty("completionEventId").GetString())
+        } else {
+            Assert.True(notice.Ordinal < turnEnd.Ordinal && turnEnd.Ordinal < runEnd.Ordinal)
+            Assert.Equal("aborted", runEnd.Snapshot().Data.GetProperty("outcome").GetString())
+            Assert.DoesNotContain(durable, record -> record.Type == "session.error")
+            Assert.True(reply.GetProperty("result").GetProperty("aborted").GetBoolean())
+        }
+    }
+
+    @Fact
+    public async func AbortRetiresBeforeCancellationCallbacksFinish() Task {
+        let atRunEnd = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let resumeRun = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let inCallback = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let resumeCallback = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let callbackDone = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(oneTurn)
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        let turn = route.QueueAndTurn
+        route.TurnDriver.RunEndBoundaryForTest = (committed bool) -> {
+            if committed { return Task.CompletedTask }
+            let _ = atRunEnd.TrySetResult()
+            return resumeRun.Task
+        }
+        using let callback = turn.Cancellation.BeginLifecycleWork().Register(() -> {
+            inCallback.SetResult()
+            try { resumeCallback.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult() }
+            finally { callbackDone.SetResult() }
+        })
+        let send = fixture.SendAsync("session.sendAndWait",
+            WaitingSendArgs("session.sendAndWait", "\"prompt\":\"Where should I run the example?\""))
+        try {
+            await atRunEnd.Task.WaitAsync(TestWatchdog.Timeout)
+            let abort = owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}")
+            await inCallback.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.True((await abort.WaitAsync(TestWatchdog.Timeout)).GetProperty("result").GetProperty("success").GetBoolean())
+            resumeRun.SetResult()
+            Assert.True((await send.WaitAsync(TestWatchdog.Timeout)).GetProperty("result").GetProperty("aborted").GetBoolean())
+            await turn.Drainer.WaitForReservationReleaseAsync().WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(SessionProcessingState.Idle, turn.Drainer.State)
+            Assert.False(callbackDone.Task.IsCompleted)
+        } finally {
+            let _ = resumeRun.TrySetResult()
+            let _ = resumeCallback.TrySetResult()
+        }
+        await callbackDone.Task.WaitAsync(TestWatchdog.Timeout)
+    }
+
+    @Fact
+    public async func AbortFencesInteractionOpensUntilItsClaimRetires() Task {
+        let snapshot = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(oneTurn)
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        let turn = route.QueueAndTurn
+        let (_, feed) = route.Events.SubscribeForGoldenTest()
+        using let subscription = feed
+        turn.AbortHooks.SetOrThrow(SessionAbortHooks(CancelProcessing: () -> {
+            snapshot.SetResult()
+            return release.Task
+        }))
+        let kind = ExternalToolPendingRequest.Kind.Name
+        let store = route.PendingRequests.Store
+        let payload = JsonElement.Parse("{}")
+        let original = store.Open(kind, "before", payload)
+        let abort = owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}")
+        try {
+            await snapshot.Task.WaitAsync(TestWatchdog.Timeout)
+            let late = store.Open(kind, "after", payload)
+            let _ = await Assert.ThrowsAsync[EventEmissionException](async () -> {
+                let _ = await route.PublishPendingRequestAsync(kind, late.Plan, CancellationToken.None)
+            })
+            Assert.True((await fixture.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}"))
+                .GetProperty("result").GetProperty("success").GetBoolean())
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033),
+                (await late.Response.WaitAsync(TestWatchdog.Timeout)).CancellationReason)
+            Assert.False(store.HasPending)
+        } finally { let _ = release.TrySetResult() }
+        Assert.True((await abort.WaitAsync(TestWatchdog.Timeout)).GetProperty("result").GetProperty("success").GetBoolean())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033),
+            (await original.Response.WaitAsync(TestWatchdog.Timeout)).CancellationReason)
+        let _ = await ReadEventAsync(feed.Reader, "session.run_settled")
+        await turn.Drainer.WaitForReservationReleaseAsync().WaitAsync(TestWatchdog.Timeout)
+        Assert.Single(route.Events.Read(nil, 100), record -> record.Type == "abort")
+        Assert.False(store.Open(kind, "next", payload).Response.IsCompleted)
     }
 
     @Fact

@@ -122,6 +122,7 @@ internal sealed class SessionQueueDrainer {
 
     internal let Driver SetOnce[IRunDriver] = SetOnce[IRunDriver]()
     internal let Hooks SetOnce[DrainHooks] = SetOnce[DrainHooks]()
+    internal var RateLimitReleaseForTest Func[bool, Task]? = nil
 
     internal init(queue SessionQueue, events SessionEventCore, tasks OwnedTaskScope,
                   isCurrent Func[bool], turnActive Func[bool], mode Func[string?],
@@ -754,7 +755,7 @@ internal sealed class SessionQueueDrainer {
 
     private async func PauseForRateLimitAsync(retryAfterSeconds float64?, abortPause CancellationToken,
                                              token CancellationToken) Task {
-        if !await queue.PauseForRateLimitAsync(token).ConfigureAwait(false) { return }
+        guard let owner = await queue.PauseForRateLimitAsync(abortPause, token).ConfigureAwait(false) else { return }
         let seconds = retryAfterSeconds ?? 120.0
         let delay = if float64.IsFinite(seconds) && seconds >= 0 && seconds < TimeSpan.MaxValue.TotalSeconds {
             seconds
@@ -762,14 +763,14 @@ internal sealed class SessionQueueDrainer {
         try {
             let _ = await events.EmitInfoAsync(SessionInfoType.RateLimitPause,
                 "Queued work is paused because the model provider is rate limiting requests.", nil, token).ConfigureAwait(false)
-            let _ = tasks.StartInline(lifetime -> ReleaseRateLimitPauseAsync(delay, abortPause, lifetime))
+            let _ = tasks.StartInline(lifetime -> ReleaseRateLimitPauseAsync(owner, delay, abortPause, lifetime))
         } catch (Exception) {
-            if !token.IsCancellationRequested { let _ = await queue.SetPauseAsync(QueuePause.RateLimit, false, token).ConfigureAwait(false) }
+            if !token.IsCancellationRequested { await queue.ReleaseRateLimitPauseAsync(owner, token).ConfigureAwait(false) }
             rethrow
         }
     }
 
-    private async func ReleaseRateLimitPauseAsync(delaySeconds float64, abortPause CancellationToken,
+    private async func ReleaseRateLimitPauseAsync(owner object, delaySeconds float64, abortPause CancellationToken,
                                                  lifetime CancellationToken) Task {
         using let linked = CancellationTokenSource.CreateLinkedTokenSource(abortPause, lifetime)
         let started = clock.GetTimestamp()
@@ -786,7 +787,9 @@ internal sealed class SessionQueueDrainer {
         } catch (OperationCanceledException) when (linked.IsCancellationRequested) {
         } finally {
             if !lifetime.IsCancellationRequested && isCurrent() {
-                let _ = await queue.SetPauseAsync(QueuePause.RateLimit, false, lifetime).ConfigureAwait(false)
+                if let boundary = RateLimitReleaseForTest { await boundary(false).ConfigureAwait(false) }
+                await queue.ReleaseRateLimitPauseAsync(owner, lifetime).ConfigureAwait(false)
+                if let boundary = RateLimitReleaseForTest { await boundary(true).ConfigureAwait(false) }
             }
         }
     }

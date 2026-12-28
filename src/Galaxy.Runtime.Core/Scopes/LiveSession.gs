@@ -454,6 +454,7 @@ internal sealed class LiveSession : IDisposable {
                 capturePromptAsync: PromptInputs.CaptureAsync),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity
+        session.PendingRequests.AbortInProgress = () -> drainer.HasUserAbort
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

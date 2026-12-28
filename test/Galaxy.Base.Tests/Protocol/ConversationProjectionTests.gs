@@ -1514,20 +1514,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func ExhaustedReasoningReplacementRemovesOnlyTheTriggeringCall() {
-        let nudge = ContinuationNudge.ReplaceExhaustedReasoning()
+    public func ExhaustedReasoningReplacementReplaysHistoricalTextAndRemovesOnlyTheTriggeringCall() {
+        let historical = "  Earlier replacement wording.\n"
+        Assert.NotEqual(InterfaceStrings.Format(StringKeys.S18_025), historical)
         let events = []SessionEventEnvelope{
             ReplayEvent("assistant.message", "{\"messageId\":\"earlier\",\"content\":\"Earlier reply\",\"apiCallId\":\"previous\"}"),
             ReplayEvent("assistant.message", "{\"messageId\":\"a\",\"content\":\"\",\"reasoningText\":\"think\",\"apiCallId\":\"exhausted\"}"),
             ReplayEvent("assistant.message", "{\"messageId\":\"b\",\"content\":\"\",\"reasoningText\":\"more\",\"apiCallId\":\"exhausted\"}"),
-            SessionEventEnvelope{Type: nudge.Type, Data: nudge.Data}
+            ReplayEvent("session.context_message",
+                "{\"kind\":\"continuationNudge\",\"role\":\"user\",\"source\":\"thinking-exhausted-continuation\"," +
+                "\"replacesLastAssistant\":true,\"content\":" + JsonSerializer.Serialize(historical) + "}")
         }
         let result = ConversationReducer.Replay(events)
         Assert.Equal(2, result.ChatMessages.Count)
         Assert.Equal("Earlier reply", Assert.IsType[TextContent](result.ChatMessages[0].Content).Value)
         let prompt = result.ChatMessages[1]
         Assert.Equal(MessageRole.User, prompt.Role)
-        Assert.Equal(nudge.Data.GetProperty("content").GetString(), Assert.IsType[TextContent](prompt.Content).Value)
+        Assert.Equal(historical, Assert.IsType[TextContent](prompt.Content).Value)
     }
 
     @Fact

@@ -22,6 +22,11 @@ func Main(args []string) int32 {
             workload.Run()
             return 0
         }
+        if args.Length == 1 && args[0] == SizeRecoveryWorkload.WorkerCommand {
+            using let workload = SizeRecoveryWorkload()
+            workload.Run()
+            return 0
+        }
         if args.Length == 1 && args[0] == ImageStageWorkload.WorkerCommand {
             ImageStageWorkload().Run()
             return 0
@@ -38,7 +43,7 @@ func Main(args []string) int32 {
             return 0
         }
         if args.Length >= 3 && args[0] == "startup" {
-            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--diff", "--request-build", "--image-stage"})
+            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--diff", "--request-build", "--image-stage", "--size-recovery"})
             let options = ReadRunOptions(flags)
             options.Validate()
             let startup = StartupSuite.Measure(args[1], options)
@@ -49,7 +54,7 @@ func Main(args []string) int32 {
             return 0
         }
         if args.Length >= 3 && args[0] == "run" {
-            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--redaction", "--diff", "--request-build", "--image-stage", "--runtime"})
+            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--redaction", "--diff", "--request-build", "--image-stage", "--size-recovery", "--runtime"})
             let options = ReadRunOptions(flags)
             using let hotPaths = ReadHotPaths(flags)
             let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, hotPaths, flags.GetValueOrDefault("--runtime"))
@@ -58,8 +63,8 @@ func Main(args []string) int32 {
             return 0
         }
         Console.Error.WriteLine(
-            "Usage: galaxy-bench run TARGET.json REPORT.json [--runtime APPHOST] [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--redaction true] [--diff true] [--request-build true] [--image-stage true]\n" +
-            "       galaxy-bench startup APPHOST REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--diff true] [--request-build true] [--image-stage true]\n" +
+            "Usage: galaxy-bench run TARGET.json REPORT.json [--runtime APPHOST] [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--redaction true] [--diff true] [--request-build true] [--image-stage true] [--size-recovery true]\n" +
+            "       galaxy-bench startup APPHOST REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--diff true] [--request-build true] [--image-stage true] [--size-recovery true]\n" +
             "       galaxy-bench compare BASELINE.json CANDIDATE.json [--ms 200] [--percent 10]\n" +
             "       galaxy-bench compare-startup REPORT.json BASELINE_DIR TOLERANCES.json [--mode report|enforce] [--summary FILE]\n" +
             "       galaxy-bench record-startup-baseline REPORT.json BASELINE_DIR"
@@ -75,10 +80,12 @@ func ReadHotPaths(flags Dictionary[string, string]) HotPathSuite? {
     let requestBuild = bool.Parse(flags.GetValueOrDefault("--request-build", "false"))
     let imageStage = bool.Parse(flags.GetValueOrDefault("--image-stage", "false"))
     let redaction = bool.Parse(flags.GetValueOrDefault("--redaction", "false"))
-    if !diff && !redaction && !requestBuild && !imageStage { return nil }
+    let sizeRecovery = bool.Parse(flags.GetValueOrDefault("--size-recovery", "false"))
+    if !diff && !redaction && !requestBuild && !imageStage && !sizeRecovery { return nil }
     let suite = HotPathSuite()
     if diff { suite.RegisterDiff() }
     if requestBuild { suite.RegisterRequestBuild() }
+    if sizeRecovery { suite.RegisterSizeRecovery() }
     if imageStage { suite.RegisterImageStage() }
     if redaction { suite.RegisterRedaction() }
     return suite

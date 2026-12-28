@@ -37,6 +37,24 @@ public class BenchmarkTests {
     }
 
     @Fact
+    public func CheckedInAdvisoryBaselineCoversSizeRecovery() {
+        let bench = Path.Combine(RepoPaths.FindRepoRoot(), "bench")
+        let directory = Path.Combine(bench, "baselines", "advisory")
+        let baseline = Path.Combine(directory, "linux-x64.json")
+        let tolerances = Path.Combine(bench, "tolerances.json")
+        let json = File.ReadAllText(baseline)
+        Assert.True(ValidateSchema(json))
+        using let output = StringWriter()
+        Assert.Equal(0, StartupComparison.Compare(baseline, directory, tolerances, false, output))
+        let summary = output.ToString()
+        for id in []string{"oversized_request_recovery", "oversized_request_recovery.allocated_bytes",
+            "oversized_request_recovery.cold_start"} {
+            Assert.Contains("$id p50:", summary)
+            Assert.Contains("$id p95:", summary)
+        }
+    }
+
+    @Fact
     public async func RunCommand_LoadsAdapterAndWritesValidReport() Task {
         using let temp = TestTempDirectory("bench-cli")
         let target = temp.ChildPath("target.json")
@@ -208,6 +226,7 @@ public class BenchmarkTests {
         let baselines = temp.ChildPath("baselines")
         let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
         let measured = await RunBench([]string{"startup", runtime, report, "--diff", "true", "--request-build", "true", "--image-stage", "true",
+            "--size-recovery", "true",
             "--runner-label", "galaxy-bench-pinned", "--warmup", "0", "--n", "1"})
         Assert.True(measured.ExitCode == 0, measured.StdoutUtf8 + measured.StderrUtf8)
         let json = File.ReadAllText(report)
@@ -217,14 +236,15 @@ public class BenchmarkTests {
         let hot = node["hotPath"]!!
         for id in []string{"diff", "diff.allocated_bytes", "diff.cold_start",
             "request_build", "request_build.allocated_bytes", "request_build.cold_start",
-            "image_stage", "image_stage.allocated_bytes", "image_stage.cold_start"} {
+            "image_stage", "image_stage.allocated_bytes", "image_stage.cold_start",
+            "oversized_request_recovery", "oversized_request_recovery.allocated_bytes", "oversized_request_recovery.cold_start"} {
             let metric = hot[id]!!.AsObject()
             let samples = metric["samples"]!!.AsArray()
             Assert.Single(samples)
             let value = samples[0]!!.GetValue[float64]()
             Assert.True(value > 0, id)
             // Use a deterministic regression instead of assuming timings from two runs are comparable.
-            if id == "image_stage.allocated_bytes" {
+            if id is ("image_stage.allocated_bytes" or "oversized_request_recovery.allocated_bytes") {
                 let worse = value * 1.2
                 samples[0] = JsonValue.Create(worse)
                 for field in []string{"min", "median", "p95"} {
@@ -240,6 +260,8 @@ public class BenchmarkTests {
         Assert.Equal(1, StartupComparison.Compare(report, baselines, tolerances, true, enforced))
         Assert.Contains("request_build.allocated_bytes p50:", enforced.ToString())
         Assert.Contains("request_build.cold_start p95:", enforced.ToString())
+        Assert.Contains("oversized_request_recovery.allocated_bytes p50:", enforced.ToString())
+        Assert.Contains("oversized_request_recovery.cold_start p95:", enforced.ToString())
         Assert.Contains("image_stage.allocated_bytes p50:", enforced.ToString())
         Assert.Contains("image_stage.cold_start p95:", enforced.ToString())
         Assert.Contains("REGRESSION (enforced)", enforced.ToString())

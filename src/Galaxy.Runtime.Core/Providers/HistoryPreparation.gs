@@ -16,7 +16,9 @@ internal data class HistoryPreparationOptions(Wire string, ProviderType string, 
                                               IdStyle ToolCallIdStyle = ToolCallIdStyle.Standard,
                                               SourceProviderType Func[string, string?]? = nil,
                                               ValidateToolHistory Action[IReadOnlyList[CanonicalMessage]]? = nil,
-                                              OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil)
+                                              OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil,
+                                              SizeShape RequestHistoryShape? = nil, ResizeImage Func[ImagePart, ImagePart?]? = nil,
+                                              InspectRemovableBinaries Action[int32]? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
@@ -25,39 +27,11 @@ internal shared class HistoryPreparation {
                                 options HistoryPreparationOptions) {
         let validate = options.ValidateToolHistory
         validate?.Invoke(history)
-        let outgoing = if options.OmitHistoricalBinaries { WithoutHistoricalBinaries(history, options.OnBinaryRemoval) } else { history }
-        let prepared = Prepare(outgoing, options)
+        let prepared = Prepare(history, options)
         if validate != nil && prepared.Any(message -> message.Synthetic) { validate(prepared) }
         writer.WriteStartArray()
         for message in prepared { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
         writer.WriteEndArray()
-    }
-
-    private func WithoutHistoricalBinaries(history ImmutableList[CanonicalMessage], report Action[int32]?)
-        ImmutableList[CanonicalMessage] {
-        var boundary = history.Count - 1
-        while boundary >= 0 && history[boundary].Role != MessageRole.User { boundary-- }
-        while boundary > 0 && history[boundary - 1].Role == MessageRole.User { boundary-- }
-        if boundary <= 0 { return history }
-        let outgoing = ImmutableList.CreateBuilder[CanonicalMessage]()
-        var removed = 0
-        for i in 0 ... history.Count {
-            let message = history[i]
-            if i < boundary && message.Durability != MessageDurability.RequestOnly && message.ReasoningBlocks?.IsSignatureBound != true &&
-                message.ServerTools == nil && message.Content is PartsContent parts {
-                let kept = parts.Value.Where(part -> part is not (ImagePart or FilePart)).ToArray()
-                let count = parts.Value.Count - kept.Length
-                if count != 0 {
-                    removed += count
-                    if kept.Length == 0 && message.Role == MessageRole.User { continue }
-                    outgoing.Add(message with { Content = if kept.Length == 0 { TextContent("") } else { PartsContent(kept) } })
-                    continue
-                }
-            }
-            outgoing.Add(message)
-        }
-        if removed != 0 { report?.Invoke(removed) }
-        return if removed == 0 { history } else { outgoing.ToImmutable() }
     }
 
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
@@ -167,18 +141,31 @@ internal shared class HistoryPreparation {
 
     internal func Prepare(history ImmutableList[CanonicalMessage], options HistoryPreparationOptions)
         IReadOnlyList[CanonicalMessage] {
-        let chunks = AssistantChunkCoalescer.Coalesce(history, options.Wire)
+        // On the ordinary final retry, freed slots can admit current images that the cap previously hid.
+        let input = if options.OmitHistoricalBinaries {
+            let shape = options.SizeShape ?? RequestHistoryShape()
+            RequestHistoryShaping.Apply(history, shape with { OmitBinaryCount = int32.MaxValue },
+                options.ResizeImage, options.OnBinaryRemoval, options.InspectRemovableBinaries)
+        } else { history }
+        let chunks = AssistantChunkCoalescer.Coalesce(input, options.Wire)
         let repaired = ModelConversation.RepairToolPairs(chunks.ToImmutableList(), assignRequestSlots: true).Messages
         let placed = PlaceInstructions(repaired, options)
-        let projected = List[CanonicalMessage](placed.Count)
+        let selected = List[CanonicalMessage](placed.Count)
         var imageCount = 0
         for message in placed {
-            let current = ProjectProviderHistory(message, options)
-            let content = ProjectImages(current, options.Vision, ref imageCount)
-            projected.Add(if object.ReferenceEquals(content, current.Content) {
-                current
-            } else { current with { Content = content } })
+            let content = ProjectImages(message, options.Vision, ref imageCount)
+            selected.Add(if object.ReferenceEquals(content, message.Content) {
+                message
+            } else { message with { Content = content } })
         }
+        // Fix the image selection before removal so probes never backfill a dropped image.
+        var outgoing IReadOnlyList[CanonicalMessage] = selected
+        if !options.OmitHistoricalBinaries && (options.SizeShape != nil || options.InspectRemovableBinaries != nil) {
+            let shape = options.SizeShape ?? RequestHistoryShape()
+            outgoing = RequestHistoryShaping.Apply(selected.ToImmutableList(), shape, options.ResizeImage, options.OnBinaryRemoval,
+                options.InspectRemovableBinaries)
+        }
+        let projected = outgoing.Select(message -> ProjectProviderHistory(message, options)).ToArray()
         let style = if options.Wire == ClientKind.Chat { options.IdStyle } else { ToolCallIdStyle.Standard }
         return ToolCallIds.Remap(projected, options.Wire, style)
     }

@@ -9,7 +9,7 @@ import System.Security.Cryptography
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles {
+internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles, IWorkspaceLocalPaths, IWorkspaceNoFollowReads {
     shared {
         internal let Instance LocalWorkspaceFiles = LocalWorkspaceFiles()
 
@@ -41,6 +41,24 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
         token.ThrowIfCancellationRequested()
         return ValueTask[Stream](OpenRead(ResolveEntry(path, token)))
+    }
+
+    public func OpenRegularReadNoFollowAsync(path string, token CancellationToken) ValueTask[Stream?] {
+        token.ThrowIfCancellationRequested()
+        let absolute = Absolute(path)
+        let windows = OperatingSystem.IsWindows()
+        if windows && WindowsWorkspacePath.IsNetworkOrDevice(absolute) { throw WorkspaceNetworkPathException() }
+        let name = Path.GetFileName(absolute)
+        if name.Length == 0 || name is "." or ".." { return default(ValueTask[Stream?]) }
+        try {
+            let parent = RealPath(Path.GetDirectoryName(absolute)!!, token, rejectNetwork: windows)
+            let entry = Path.Join(parent, name)
+            if !windows && Stat(entry)?.Kind != WorkspaceEntryKind.File { return default(ValueTask[Stream?]) }
+            let input = if windows { WindowsAtomicFile.OpenWorkspaceReadNoFollow(parent, name) }
+                        else { UnixAtomicFile.OpenWorkspaceFile(entry, FileAccess.Read, noFollow: true) }
+            return ValueTask[Stream?](input)
+        } catch (FileNotFoundException) { return default(ValueTask[Stream?]) }
+          catch (DirectoryNotFoundException) { return default(ValueTask[Stream?]) }
     }
 
     public func InspectAsync(path string, token CancellationToken) ValueTask[DocumentFileVersion?] {
@@ -130,8 +148,14 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
     public func RealPathAsync(path string, token CancellationToken) ValueTask[string] ->
         ValueTask[string](RealPath(path, token))
 
-    private func RealPath(path string, token CancellationToken) string {
+    public func RealPathWithoutNetworkAsync(path string, token CancellationToken) ValueTask[string?] {
+        try { return ValueTask[string?](RealPath(path, token, rejectNetwork: OperatingSystem.IsWindows())) }
+        catch (WorkspaceNetworkPathException) { return default(ValueTask[string?]) }
+    }
+
+    private func RealPath(path string, token CancellationToken, rejectNetwork bool = false) string {
         let absolute = Absolute(path)
+        if rejectNetwork && WindowsWorkspacePath.IsNetworkOrDevice(absolute) { throw WorkspaceNetworkPathException() }
         var current = Path.GetPathRoot(absolute)!!
         let pending = Stack[string]()
         AddComponents(pending, absolute.Substring(current.Length))
@@ -149,6 +173,7 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
                 count++
                 if count > 40 { throw IOException("Too many symbolic links in execution path.") }
                 if Path.IsPathFullyQualified(target) {
+                    if rejectNetwork && WindowsWorkspacePath.IsNetworkOrDevice(target) { throw WorkspaceNetworkPathException() }
                     current = Path.GetPathRoot(target)!!
                     AddComponents(pending, target.Substring(current.Length))
                 } else if Path.IsPathRooted(target) {

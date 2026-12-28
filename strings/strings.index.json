@@ -5570,6 +5570,69 @@
       ]
     },
     {
+      "id": "S08-170",
+      "slots": {},
+      "parts": [
+        {
+          "text": "path not absolute"
+        }
+      ]
+    },
+    {
+      "id": "S08-171",
+      "slots": {},
+      "parts": [
+        {
+          "text": "The file change exceeds the permission diff limit."
+        }
+      ]
+    },
+    {
+      "id": "S08-172",
+      "slots": {},
+      "parts": [
+        {
+          "text": "UNC paths are not allowed."
+        }
+      ]
+    },
+    {
+      "id": "S08-173",
+      "slots": {},
+      "parts": [
+        {
+          "text": "File operation timed out after 30 seconds."
+        }
+      ]
+    },
+    {
+      "id": "S08-174",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Could not access the file."
+        }
+      ]
+    },
+    {
+      "id": "S08-175",
+      "slots": {},
+      "parts": [
+        {
+          "text": "The file bytes would change without a visible permission diff."
+        }
+      ]
+    },
+    {
+      "id": "S08-176",
+      "slots": {},
+      "parts": [
+        {
+          "text": "File write timed out after 30 seconds. The file's state is unknown; the write may still complete."
+        }
+      ]
+    },
+    {
       "id": "S09-001",
       "slots": {
         "rules": "rules"

@@ -165,8 +165,13 @@ public class ExecutionBoundaryTests {
             }
             if call.DeclaringType == "Galaxy.Base.IO.UnixAtomicFile" {
                 return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" &&
-                    (((method is "OpenRead" or "OpenWriteAsync") && call.MethodName == "OpenWorkspaceFile") ||
+                    (((method is "OpenRead" or "OpenWriteAsync" or "OpenRegularReadNoFollowAsync") &&
+                        call.MethodName == "OpenWorkspaceFile") ||
                      (method == "RenameAsync" && call.MethodName == "RenameWorkspaceEntry"))
+            }
+            if call.DeclaringType == "Galaxy.Base.IO.WindowsAtomicFile" {
+                return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && method == "OpenRegularReadNoFollowAsync" &&
+                    call.MethodName == "OpenWorkspaceReadNoFollow"
             }
             if call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" {
                 return owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" &&
@@ -209,6 +214,14 @@ public class ExecutionBoundaryTests {
                 call.DeclaringType == "System.IO.Directory" && call.MethodName == "SetCurrentDirectory"
         }
         if assembly == "Galaxy.Runtime" {
+            // These helpers transform supplied strings; the driver still opens files through the target.
+            if owner == "Galaxy.Runtime.FileEffectEndings" && method == "ApplyAttributes" {
+                return call.DeclaringType == "Galaxy.Base.IO.GitWildMatch" && call.MethodName == "Matches"
+            }
+            if owner == "Galaxy.Runtime.FileEffectDriver`3" && method == "WriteAsync" {
+                return (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiff" && call.MethodName == "Create") ||
+                    (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiffResult" && call.MethodName == "get_Patch")
+            }
             return owner == "Galaxy.Runtime.RuntimeModule" &&
                 ((method == "LinuxMappedPath" && call.DeclaringType == "System.IO.File" && call.MethodName == "ReadAllText") ||
                  (method == "RecoverLinuxPath" && call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" && call.MethodName == "ReadLink"))

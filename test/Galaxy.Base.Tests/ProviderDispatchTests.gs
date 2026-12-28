@@ -3907,6 +3907,9 @@ public class ProviderDispatchTests {
         Assert.True(usage.Ephemeral)
         Assert.DoesNotContain(events.Read(nil, 100), record -> record.Type == "assistant.usage")
         let data = usage.Snapshot().Data
+        Assert.False(data.TryGetProperty("responseOrigin", out _))
+        if failed { Assert.True(data.GetProperty("partial").GetBoolean()) }
+        else { Assert.False(data.TryGetProperty("partial", out _)) }
         Assert.Equal("provider-request", data.GetProperty("providerCallId").GetString())
         Assert.Equal("conversation-user", data.GetProperty("interactionType").GetString())
         if mode == "redacted" {

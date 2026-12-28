@@ -49,6 +49,10 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
         let metadata = attempt.Metadata
         let reported = result?.Usage ?? Anthropic?.ReportedUsage()
         let phase = context.Phase
+        let outcome = result?.Outcome
+        let partial = outcome == nil || outcome is AttemptOutcome.ApiError || outcome is AttemptOutcome.NonApiRetry ||
+            outcome is AttemptOutcome.NonRetryableError || outcome is AttemptOutcome.UserAbort ||
+            outcome is AttemptOutcome.SteeringInterrupted
         let builder = AssistantUsageEventBuilder(turn.Model.SelectionId)
             .WithProvider(turn.ProviderName)
             .WithModelDisplayName(turn.ModelDisplayName)
@@ -67,7 +71,7 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
             .WithOutputTtftMs(Elapsed(firstOutputToken))
             .WithInterTokenLatencyMs(InterTokenLatency())
             .WithInitiator(if phase == "subagent" { "sub-agent" } else if phase == "advisor" { "advisor" } else { nil })
-            .WithPartial(if response?.ResponseOrigin != nil && result?.Response == nil { true } else { nil })
+            .WithPartial(if partial { true } else { nil })
             .WithResponseOrigin(response?.ResponseOrigin)
             .WithPhase(phase)
             .WithReasoningEffort(metadata.ReasoningEffort)

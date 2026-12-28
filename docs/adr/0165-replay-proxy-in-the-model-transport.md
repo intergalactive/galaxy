@@ -26,10 +26,11 @@ and the unwrapped replay message, without usage or a provider failure event.
 Matched and scripted responses carry the optional, experimental
 `responseOrigin: "replay"` on `assistant.usage` and `model.call_failure`, including
 when a dispatch hook delivers the response. The runtime sets this independently
-of `source` or `initiator`. A failed response whose body began still produces
-partial usage; replay usage does not contribute to live accounting. Forwarded
-live requests are unmarked. With `--replay` in any mode, providers outside the
-model transport fail before request preparation.
+of `source` or `initiator`. If a response body began before failure or
+cancellation, usage is partial regardless of origin. Replay usage does not
+contribute to live accounting. Forwarded live requests are unmarked. With
+`--replay` in any mode, providers outside the model transport fail before
+request preparation.
 
 ## Limits
 

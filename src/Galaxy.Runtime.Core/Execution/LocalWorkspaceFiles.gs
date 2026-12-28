@@ -9,9 +9,19 @@ import System.Security.Cryptography
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
+internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles {
     shared {
         internal let Instance LocalWorkspaceFiles = LocalWorkspaceFiles()
+
+        private func DocumentVersion(path string, entry UnixFileStatus) DocumentFileVersion? {
+            if entry.Inode == 0 || (entry.Mode & 0xF000) != 0x8000 { return nil }
+            let stamp = string.Join(":", []string{
+                entry.Device.ToString(CultureInfo.InvariantCulture), entry.Inode.ToString(CultureInfo.InvariantCulture),
+                entry.ModificationTime.ToString(CultureInfo.InvariantCulture), entry.ModificationTimeNanoseconds.ToString(CultureInfo.InvariantCulture),
+                entry.ChangeTime.ToString(CultureInfo.InvariantCulture), entry.ChangeTimeNanoseconds.ToString(CultureInfo.InvariantCulture)
+            })
+            return DocumentFileVersion(stamp, WorkspaceEntryKind.File, entry.Size, ResolvedPath: path)
+        }
     }
 
     // Trust roots are loaded synchronously from host configuration before an engine exists.
@@ -31,6 +41,34 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
         token.ThrowIfCancellationRequested()
         return ValueTask[Stream](OpenRead(ResolveEntry(path, token)))
+    }
+
+    public func InspectAsync(path string, token CancellationToken) ValueTask[DocumentFileVersion?] {
+        token.ThrowIfCancellationRequested()
+        // Windows metadata here cannot bind the path and handle to the same identity.
+        if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() { return default(ValueTask[DocumentFileVersion?]) }
+        let resolved = ResolveEntry(path, token)
+        let status = UnixFilePermissions.ReadLink(resolved)
+        return ValueTask[DocumentFileVersion?](if let entry = status { DocumentVersion(resolved, entry) } else { nil })
+    }
+
+    public func OpenReadAsync(path string, expected DocumentFileVersion, token CancellationToken) ValueTask[IVersionedDocumentRead] {
+        token.ThrowIfCancellationRequested()
+        if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() { throw NotSupportedException() }
+        let resolved = ResolveEntry(path, token)
+        if resolved != expected.ResolvedPath { throw IOException("The document path changed after authorization.") }
+        return ValueTask[IVersionedDocumentRead](DocumentRead(resolved, OpenRead(resolved)))
+    }
+
+    private sealed class DocumentRead(path string, input FileStream) : IVersionedDocumentRead {
+        public prop Content Stream -> input
+
+        public func InspectAsync(token CancellationToken) ValueTask[DocumentFileVersion?] {
+            token.ThrowIfCancellationRequested()
+            return ValueTask[DocumentFileVersion?](DocumentVersion(path, UnixFilePermissions.Read(input.SafeFileHandle)))
+        }
+
+        public func Dispose() { input.Dispose() }
     }
 
     private func OpenRead(path string) FileStream ->

@@ -259,7 +259,7 @@ internal shared class SendRequests {
             let name = field.Name
             // The stable schema still declares taggedFilesEntry; see intergalactive/galaxy#590.
             let runtimeOwned = switch kind {
-                case "file": name is "taggedFilesEntry" or "assetId" or "mimeType" or "byteLength" or "omittedReason"
+                case "file": name is "taggedFilesEntry" or "assetId" or "mimeType" or "byteLength" or "omittedReason" or "data" or "assetData"
                 case "directory": name == "taggedFilesEntry"
                 case "blob": name is "byteLength" or "omittedReason"
                 default: false

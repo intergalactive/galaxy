@@ -137,7 +137,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let userModel = if runStart != nil { runStart.UserModel } else if let key = effective?.Provider {
             let route = ProviderPlanning.Route(owner.Providers.Resolve(key).Configuration.Binding)
             let mimeTypes = model?.Entry.Capabilities?.Limits?.Vision?.SupportedMediaTypes ?? default(ImmutableArray[string])
-            UserMessageModel(route, mimeTypes)
+            UserMessageModel(route, mimeTypes, model?.Entry.Capabilities?.Supports?.Vision)
         } else { nil }
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
             JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel)

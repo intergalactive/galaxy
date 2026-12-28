@@ -90,12 +90,12 @@ public class ModelCatalogEntryTests {
 
     @Theory
     @InlineData("gpt-oss:20b", nil, nil, "gpt-oss:20b", nil, 131072L, 131072L, 117964L, "o-series-text", false, nil)
-    @InlineData("gpt-unlisted", nil, nil, "gpt-unlisted", nil, 200000L, nil, nil, "local", false, "small")
+    @InlineData("gpt-unlisted", nil, nil, "gpt-unlisted", nil, 200000L, nil, nil, "local", nil, "small")
     @InlineData("configured", "gpt-6.1-sol", "provider-native", "configured", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
     @InlineData("gpt-6.1-sol", "gpt-6.1-sol", "provider-native", "provider-native", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
     public func ProviderMetadataUsesBehaviorRowAndDeclaredLimits(
         native string, behavior string?, wire string?, expectedWire string, limit int64?,
-        context int64, prompt int64?, output int64?, profile string?, vision bool, tier string?) {
+        context int64, prompt int64?, output int64?, profile string?, vision bool?, tier string?) {
         let caps = if behavior == nil { default(JsonElement) }
                    else { JsonElement.Parse("{\"supports\":{\"vision\":true},\"limits\":{\"max_output_tokens\":3}}") }
         let config = ProviderConfiguration.Validate(ProviderConfig{
@@ -251,7 +251,7 @@ public class ModelCatalogEntryTests {
         let caps = model.Entry.Capabilities!!
         Assert.Equal(128000L, model.PromptLimit)
         Assert.Null(caps.Limits!!.MaxPromptTokens)
-        Assert.False(caps.Supports!!.Vision)
+        Assert.Null(caps.Supports!!.Vision)
         if hosted {
             Assert.Equal([]string{"low", "medium", "high", "xhigh", "max"}, caps.Supports!!.ReasoningEffort.AsEnumerable())
         } else { Assert.True(caps.Supports!!.ReasoningEffort.IsDefaultOrEmpty) }

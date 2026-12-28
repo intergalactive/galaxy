@@ -261,7 +261,7 @@ internal shared class HistoryPreparation {
                 kept?.Add(part)
                 continue
             }
-            if IsSvg(image.Url) {
+            if IsSvg(image.Url) && (vision || message.Role != MessageRole.User) {
                 if kept == nil { kept = List[ContentPart](parts.Value.Take(i)) }
                 continue
             }
@@ -285,7 +285,7 @@ internal shared class HistoryPreparation {
         url.StartsWith("data:image/svg+xml;", StringComparison.OrdinalIgnoreCase) ||
         url.StartsWith("data:image/svg+xml,", StringComparison.OrdinalIgnoreCase)
 
-    private func ImageOmission() string -> InterfaceStrings.Format("S18-013")
+    private func ImageOmission() string -> InterfaceStrings.Format(StringKeys.S18_013)
 
     private func AppendImageOmission(parts List[ContentPart]) {
         let notice = ImageOmission()

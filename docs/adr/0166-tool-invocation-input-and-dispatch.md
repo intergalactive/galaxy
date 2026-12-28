@@ -48,14 +48,17 @@ list, or spell out which path to quote for incomplete flattened keys. Until
 clarified, preserve inventory order, format the empty join with S08-001, and
 name the missing literal key (`"view_range[1]": Required`). Use dotted paths
 for parsed arrays. Use `Invalid input: Invalid JSON` for malformed JSON at
-this boundary; the provider keeps its own diagnostics. Integral numeric shell
-IDs use invariant decimal digits without rounding, so `10`, `10.0`, and `1e1`
-refer to the same ID. String IDs are unchanged. Fractional numeric IDs retain
-their exact token instead of rounding to a different shell. Retain compact
-exponent notation when expansion would append more than 1,024 zeroes, using
-the same bound as provider JSON. The spec does not define a bound for numeric
-IDs. Shape checks here do not replace
-backend-specific constraints, runtime admission, or mode exceptions.
+this boundary; the provider keeps its own diagnostics. Shape checks here do not
+replace backend-specific constraints, runtime admission, or mode exceptions.
 Workflow concurrency values within the declared integer type can exceed the
 effective 4,096 cap; the workflow engine owns clamping. A schedule `wakeup`
 without a delay ends the self-paced loop. Require a reason only when rearming.
+
+## 2026-12-27 update: Preserve numeric shell IDs
+
+The owner decision in [#602](https://github.com/intergalactive/galaxy/issues/602)
+confirms the interim dispatch behavior except for numeric `shellId` coercion.
+As tracked in [#616](https://github.com/intergalactive/galaxy/issues/616), copy
+the original JSON number token into the string without rounding or reformatting.
+`10`, `10.0`, `1e1`, and `-0` become `"10"`, `"10.0"`, `"1e1"`, and `"-0"`.
+String IDs and number canonicalization elsewhere are unchanged.

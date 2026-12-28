@@ -4370,12 +4370,12 @@ public class ProviderDispatchTests {
     @InlineData("tool_use", "tool_calls", false)
     @InlineData("max_tokens", "length", true)
     public async func SingleAnthropicRefusalDiscardsValidToolCalls(stopReason string, finishReason string, split bool) Task {
-        let open = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+        let start = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
             "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}}\n\n" +
             "event: content_block_stop\ndata: {\"index\":0}\n\n"
         let thinking = "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"Checked\",\"signature\":\"sig\"}}\n\n" +
             "event: content_block_stop\ndata: {\"index\":1}\n\n"
-        let body = open + (if split { thinking } else { "" }) +
+        let body = start + (if split { thinking } else { "" }) +
             "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"$stopReason\",\"refusal\":\"Refused\"}}\n\n" +
             "event: message_stop\ndata: {}\n\n"
         let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))

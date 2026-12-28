@@ -2,6 +2,7 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
@@ -2488,7 +2489,7 @@ public class SessionKernelTests {
     }
 
     @Fact
-    public async func PendingCreateCannotBeResumedOrAttachedBeforeItsReplyFails() Task {
+    public async func PendingCreateCannotBeResumedAttachedOrInspectedBeforeItsReplyFails() Task {
         let beforeReply = CreateSignal()
         let releaseReply = CreateSignal()
         let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
@@ -2514,6 +2515,15 @@ public class SessionKernelTests {
             await StartResume(engine, peer, peerOutput, 2, "{\"sessionId\":\"$name\"}").WaitAsync(watchdog)
             let reply = await ReadCreateFrameAsync(peerFrames)
             let attached = await engine.AttachLiveSessionAsync(name, peer, CancellationToken.None).WaitAsync(watchdog)
+
+            peer.RecordClient(nil, false, true)
+            for method in []string{"session.metadata.snapshot", "session.metadata.isProcessing", "session.metadata.activity"} {
+                let read = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"$method\",\"params\":{\"sessionId\":\"$name\"}}")))
+                await engine.Requests.Start(peer, read, peerOutput).Completion.WaitAsync(watchdog)
+                let error = (await ReadCreateFrameAsync(peerFrames)).GetProperty("error")
+                Assert.Contains("Session not found for sessionId: $name", error.GetProperty("message").GetString())
+            }
 
             releaseReply.SetResult()
             await pending.Completion.WaitAsync(watchdog)
@@ -2850,6 +2860,275 @@ public class SessionKernelTests {
 
         let queued = Assert.Single((await state.Queue.SnapshotAsync().WaitAsync(watchdog)).Items)
         Assert.Equal(id, Assert.IsType[FifoItem.Message](queued.Item).MessageId)
+    }
+
+    @Fact
+    public async func SessionCatalogUsesLiveContextAndLatestQualifyingJournal() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = OpenTestEngine(clock: clock)
+        using let directory = TestTempDirectory("active-listing")
+        let cwd = directory.ChildPath("member-a")
+        let other = directory.ChildPath("member-b")
+        await using let first = engine.OpenSession(CancellationToken.None, publicId: "first", cwd: cwd)
+        clock.Advance(TimeSpan.FromSeconds(1))
+        await using let second = engine.OpenSession(CancellationToken.None, publicId: "second", cwd: other)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let empty = await SessionQueryAsync(connection, "session.getLastId", "{}")
+        Assert.Equal("{}", empty.GetRawText())
+        let found = await SessionQueryAsync(connection, "session.list",
+            "{\"filter\":{\"cwd\":\"${JsonEncodedText.Encode(cwd).ToString()}\"}}")
+        Assert.Equal("first", Assert.Single(found.GetProperty("sessions").EnumerateArray()).GetProperty("sessionId").GetString())
+
+        first.Route!!.Identity.Name = "named"
+        clock.Advance(TimeSpan.FromSeconds(1))
+        let _ = await second.Route!!.Events.EmitAsync("second",
+            EventEmission("user.message", JsonElement.Parse("{\"content\":\"  example\\t request <reminder>excluded\",\"interactionId\":\"run\"}")), CancellationToken.None)
+        let metadata = (await SessionQueryAsync(connection, "session.getMetadata", "{\"sessionId\":\"second\"}")).GetProperty("session")
+        Assert.Equal("example request", metadata.GetProperty("summary").GetString())
+        Assert.Equal("second", (await SessionQueryAsync(connection, "session.getLastId", "{}")).GetProperty("sessionId").GetString())
+        clock.Advance(TimeSpan.FromSeconds(1))
+        let _ = await first.Route!!.Events.EmitAsync("first", FixtureEmission("later"), CancellationToken.None)
+        Assert.Equal("first", (await SessionQueryAsync(connection, "session.getLastId", "{}")).GetProperty("sessionId").GetString())
+    }
+
+    private sealed class CatalogWorkspace(first string, second string) : IResolvedSessionWorkspace, IWorkspaceListingMetadata {
+        public func TargetForPath(path string) ExecutionTargetDescriptor -> throw NotSupportedException()
+
+        public func ReadListing(cwd string) (Galaxy.Contracts.LocalSessionListingContext, Galaxy.Contracts.SessionListingWorkspace?) {
+            let isFirst = cwd == first
+            return (Galaxy.Contracts.LocalSessionListingContext{
+                Cwd: cwd, GitRoot: if isFirst { first } else { second },
+                Repository: if isFirst { "example/first" } else { "example/second" },
+                Branch: if isFirst { "first" } else { "second" }
+            }, Galaxy.Contracts.SessionListingWorkspace{Id: "workspace", Name: "Workspace", Implicit: false})
+        }
+    }
+
+    @Fact
+    public async func SessionFiltersFollowTheCurrentPrimaryWorkspaceMember() Task {
+        await using let engine = OpenTestEngine(clock: ManualTimeProvider())
+        using let directory = TestTempDirectory("catalog-workspace")
+        let first = directory.ChildPath("first")
+        let second = directory.ChildPath("second")
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "workspace", cwd: first)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let work = session.Route!!.WorkingDirectory
+        work.Workspace.SetOrThrow(CatalogWorkspace(first, second))
+        let root = JsonEncodedText.Encode(second).ToString()
+        let filter = "{\"filter\":{\"gitRoot\":\"$root\",\"repository\":\"example/second\",\"branch\":\"second\"}}"
+        Assert.Empty((await SessionQueryAsync(connection, "session.list", filter)).GetProperty("sessions").EnumerateArray())
+        work.Cwd = second
+        let entries = (await SessionQueryAsync(connection, "session.list", filter)).GetProperty("sessions").EnumerateArray()
+        Assert.Equal(second, Assert.Single(entries).GetProperty("context").GetProperty("cwd").GetString())
+        let snapshot = await SessionQueryAsync(connection, "session.metadata.snapshot", "{}", session)
+        Assert.Equal("workspace", snapshot.GetProperty("workspace").GetProperty("id").GetString())
+    }
+
+    @Fact
+    public async func SessionHistoryProjectsPublicEventsAndNamesAnInactiveId() Task {
+        await using let engine = OpenTestEngine(clock: ManualTimeProvider())
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "listed")
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await session.Route!!.Events.EmitAsync("listed", FixtureEmission("public"), CancellationToken.None)
+        let _ = await session.Route!!.Events.EmitAsync("listed", EventEmission("session.context_message",
+            JsonElement.Parse("{\"kind\":\"continuationNudge\",\"role\":\"user\",\"content\":\"internal\",\"source\":\"reasoning-only-continuation\"}")),
+            CancellationToken.None)
+        Assert.Contains(session.Route!!.Events.Read(nil, 20), record -> record.Type == "session.context_message")
+        let reply = await SessionQueryAsync(connection, "session.getMessages", "{\"sessionId\":\"listed\"}")
+        let types = reply.GetProperty("events").EnumerateArray().Select(element -> element.GetProperty("type").GetString()).ToArray()
+        Assert.Contains("session.info", types)
+        Assert.DoesNotContain("session.context_message", types)
+
+        let frames = Channel.CreateUnbounded[JsonElement]()
+        let writer = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(frames), UnexpectedWriterFailure)
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.getMessages\",\"params\":{\"sessionId\":\"inactive\"}}")))
+        await engine.Requests.Start(connection, request, writer).Completion.WaitAsync(watchdog)
+        let error = (await ReadCreateFrameAsync(frames)).GetProperty("error")
+        Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+        let message = error.GetProperty("message").GetString()
+        Assert.Equal("Session not found: inactive", message)
+        Assert.Equal(InterfaceStrings.Format("S02-005", []StringSlot{StringSlot("id", "inactive")}), message)
+
+        connection.RecordClient(nil, false, true)
+        for method in []string{"session.getMetadata", "session.getMessages", "session.setForeground"} {
+            for malformed in []string{"", "invalid/id"} {
+                let invalid = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"$method\",\"params\":{\"sessionId\":\"$malformed\"}}")))
+                await engine.Requests.Start(connection, invalid, writer).Completion.WaitAsync(watchdog)
+                let rejected = (await ReadCreateFrameAsync(frames)).GetProperty("error")
+                Assert.Equal(-32602, rejected.GetProperty("code").GetInt32())
+            }
+        }
+    }
+
+    @Fact
+    public async func ForegroundFollowsTheLastConnectionAndRequiresOptIn() Task {
+        await using let engine = OpenTestEngine(clock: ManualTimeProvider())
+        await using let one = engine.OpenSession(CancellationToken.None, publicId: "one")
+        await using let two = engine.OpenSession(CancellationToken.None, publicId: "two")
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let refused = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            SessionQueryAsync(second, "session.setForeground", "{\"sessionId\":\"two\"}"))
+        Assert.Equal(-32020, refused.Error.Code)
+        first.RecordClient(nil, false, true)
+        second.RecordClient(nil, false, true)
+        let _ = first.AttachSession(one)
+        let _ = first.AttachSession(two)
+        let _ = second.AttachSession(two)
+        let _ = await SessionQueryAsync(first, "session.setForeground", "{\"sessionId\":\"one\"}")
+        Assert.Equal("one", engine.ForegroundSession)
+        let _ = await SessionQueryAsync(second, "session.setForeground", "{\"sessionId\":\"two\"}")
+        first.Dispose()
+        Assert.Equal("two", engine.ForegroundSession)
+        second.Dispose()
+        Assert.Null(engine.ForegroundSession)
+    }
+
+    @Fact
+    public async func MetadataSnapshotUsesLiveTimestampAndParkedWork() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = OpenTestEngine(clock: clock)
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "fresh", suppressStart: true,
+            sessionOptions: JsonElement.Parse("{\"clientName\":\"fixture\"}"), routeMetadata: SessionRouteMetadata(Summary: "summary"))
+        using let connection = engine.OpenConnection(authenticated: true)
+        let snapshot = await SessionQueryAsync(connection, "session.metadata.snapshot", "{}", session)
+        Assert.Equal(clock.GetUtcNow(), snapshot.GetProperty("startTime").GetDateTimeOffset())
+        Assert.Equal(snapshot.GetProperty("startTime").GetString(), snapshot.GetProperty("modifiedTime").GetString())
+        Assert.False(snapshot.GetProperty("isProcessing").GetBoolean())
+        clock.Advance(TimeSpan.FromSeconds(1))
+        let state = session.Route!!.QueueAndTurn
+        let _ = await state.Admission.SendAsync(JsonElement.Parse("{\"prompt\":\"parked\"}"),
+            options: SendAdmissionOptions(DeferInitialProcessing: true)).WaitAsync(watchdog)
+        let item = await session.Route!!.Events.EmitAsync("fresh", FixtureEmission("live") with { Ephemeral = true }, CancellationToken.None)
+        let parked = await SessionQueryAsync(connection, "session.metadata.snapshot", "{}", session)
+        let listed = (await SessionQueryAsync(connection, "session.getMetadata", "{\"sessionId\":\"fresh\"}")).GetProperty("session")
+        for field in []string{"sessionId", "summary", "startTime", "clientName", "lastClientName"} {
+            Assert.Equal(listed.GetProperty(field).GetString(), parked.GetProperty(field).GetString())
+        }
+        Assert.Equal(item.Timestamp, parked.GetProperty("modifiedTime").GetString())
+        Assert.True(parked.GetProperty("isProcessing").GetBoolean())
+        Assert.True((await SessionQueryAsync(connection, "session.metadata.isProcessing", "{}", session)).GetProperty("isProcessing").GetBoolean())
+        Assert.Equal("idle", (await SessionQueryAsync(connection, "session.metadata.activity", "{}", session)).GetProperty("state").GetString())
+    }
+
+    private sealed class MetadataClock : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        internal let BackoffArmed TaskCompletionSource =
+            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            if dueTime == TimeSpan.FromSeconds(7) { let _ = BackoffArmed.TrySetResult() }
+            return timer
+        }
+    }
+
+    private sealed class MetadataRunDriver(run Func[CancellationToken, Task[DrainStep]]) : IRunDriver {
+        public func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] -> run(token)
+    }
+
+    @Fact
+    public async func SessionMetadataActivityFollowsRunToolClientAndRetry() Task {
+        let clock = MetadataClock()
+        await using let engine = OpenTestEngine(clock: clock)
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "activity")
+        using let connection = engine.OpenConnection(authenticated: true)
+        let route = session.Route!!
+        let turn = route.QueueAndTurn
+        using let recorded = route.Events.SubscribeRecorded()
+        let modelDelay = ModelStep.Delay(TimeSpan.FromSeconds(1))
+        let wire = WireError(429, Dictionary[string, []string]{["retry-after"] = []string{"7"}}, nil)
+        let limited = AttemptOutcome.ApiError("api_error", JsonElement.Parse("{}"), nil, nil, false, false, false, nil,
+            "provider failed", wire: wire, responseStatus: 429)
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(limited, []ModelStep{modelDelay}), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let toolStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let allowClient = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let requestOpened = TaskCompletionSource[Guid](TaskCreationOptions.RunContinuationsAsynchronously)
+        let advanceToRetry = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let kind = ExternalToolPendingRequest.Kind
+        let config = ScriptedModelClient.Config()
+        let work = TurnRunWork(config with { RateLimitRetryPolicy = config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 7.0 } },
+            model, ContinuationState(),
+            FinishAttempt: async (context TurnAttemptContext, result ModelAttemptResult) -> {
+                if result.Outcome is not AttemptOutcome.ApiError { return result }
+                let _ = await route.Events.EmitAsync("activity", EventEmission("tool.execution_start",
+                    JsonElement.Parse("{\"toolCallId\":\"call-1\",\"toolName\":\"external_fixture\"}")), session.Tasks.Token)
+                toolStarted.SetResult()
+                await allowClient.Task.WaitAsync(session.Tasks.Token)
+                let opening = session.PendingRequests.Open(kind.Name, "call-1", JsonElement.Parse("{}"))
+                requestOpened.SetResult(opening.Plan.RequestId)
+                let _ = await opening.Response.WaitAsync(session.Tasks.Token)
+                await advanceToRetry.Task.WaitAsync(session.Tasks.Token)
+                let _ = await route.Events.EmitAsync("activity", EventEmission("tool.execution_complete",
+                    JsonElement.Parse("{\"toolCallId\":\"call-1\",\"success\":true}")), session.Tasks.Token)
+                return result
+            })
+        turn.Drainer.Driver.SetOrThrow(MetadataRunDriver(async (_ CancellationToken) -> {
+            using let run = turn.Cancellation.BeginRun()
+            let _ = await route.TurnDriver.RunAsync(work, run)
+            return DrainStep.Continue()
+        }))
+        try {
+            await AssertActivityAsync(connection, session, "idle", clock.GetUtcNow())
+            clock.Advance(TimeSpan.FromSeconds(1))
+            let _ = await turn.Admission.SendAsync(JsonElement.Parse("{\"prompt\":\"run\"}"),
+                options: SendAdmissionOptions(DeferInitialProcessing: true)).WaitAsync(watchdog)
+            let draining = turn.Drainer.TryDrainAsync()
+            let _ = await modelDelay.NextArmingAsync().AsTask().WaitAsync(watchdog)
+            await AssertActivityAsync(connection, session, "model", clock.GetUtcNow())
+            for method in []string{"session.metadata.isProcessing", "session.metadata.snapshot"} {
+                Assert.True((await SessionQueryAsync(connection, method, "{}", session)).GetProperty("isProcessing").GetBoolean())
+            }
+            clock.Advance(TimeSpan.FromSeconds(1))
+            await toolStarted.Task.WaitAsync(watchdog)
+            await AssertActivityAsync(connection, session, "tool", clock.GetUtcNow(), "external_fixture")
+            clock.Advance(TimeSpan.FromSeconds(1))
+            allowClient.SetResult()
+            let request = await requestOpened.Task.WaitAsync(watchdog)
+            await AssertActivityAsync(connection, session, "client", clock.GetUtcNow())
+            Assert.Equal(PendingRequestAnswer.Accepted,
+                session.PendingRequests.TryAnswer(kind.AnswerMethod, request, JsonElement.Parse("{\"result\":\"done\"}")))
+            clock.Advance(TimeSpan.FromSeconds(1))
+            advanceToRetry.SetResult()
+            await clock.BackoffArmed.Task.WaitAsync(watchdog)
+            await AssertActivityAsync(connection, session, "retry", clock.GetUtcNow())
+            clock.Advance(TimeSpan.FromSeconds(7))
+            let _ = await draining.WaitAsync(watchdog)
+            var observedIdle = false
+            while !observedIdle {
+                let item = await recorded.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+                if item.Type == "session.idle" { observedIdle = true }
+            }
+            await AssertActivityAsync(connection, session, "idle", clock.GetUtcNow())
+            Assert.False((await SessionQueryAsync(connection, "session.metadata.isProcessing", "{}", session)).GetProperty("isProcessing").GetBoolean())
+        } finally {
+            let _ = allowClient.TrySetResult()
+            let _ = advanceToRetry.TrySetResult()
+        }
+    }
+
+    private async func AssertActivityAsync(connection ConnectionScope, session SessionScope, state string,
+                                         since DateTimeOffset, toolName string? = nil) Task {
+        let activity = await SessionQueryAsync(connection, "session.metadata.activity", "{}", session)
+        Assert.Equal(state, activity.GetProperty("state").GetString())
+        Assert.Equal(since, activity.GetProperty("since").GetDateTimeOffset())
+        let hasTool = activity.TryGetProperty("toolName", out let tool)
+        Assert.Equal(toolName != nil, hasTool)
+        if hasTool { Assert.Equal(toolName, tool.GetString()) }
+    }
+
+    private async func SessionQueryAsync(connection ConnectionScope, method string, json string, session SessionScope? = nil) Task[JsonElement] {
+        let dispatch = Assert.IsType[NativeResult](connection.Dispatch(method, JsonElement.Parse(json), session, CancellationToken.None))
+        return await dispatch.Response.WaitAsync(watchdog)
     }
 
     @Theory

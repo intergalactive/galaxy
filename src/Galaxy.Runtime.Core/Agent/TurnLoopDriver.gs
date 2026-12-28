@@ -52,8 +52,9 @@ internal abstract class QueueDrainResult {
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
                                     promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                                     flags SessionFeatureFlags? = nil, userMessages UserMessagePreparation? = nil,
-                                     prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, SessionEventCore.RunWriter,
-                                                          string?, CancellationToken, Task[ModelAttemptResult]]? = nil) {
+                                    activity SessionActivity? = nil,
+                                    prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, SessionEventCore.RunWriter,
+                                                         string?, CancellationToken, Task[ModelAttemptResult]]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
@@ -321,7 +322,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 } else { budget.TryRetry(current.Config, plan.Delay.TotalSeconds, processorRecovery: false) }
                 if current.Continuation.RetryBudgetRemaining && next != nil {
                     if plan.Delay > TimeSpan.Zero {
-                        let retry = WaitForRetryAsync(cancellation, plan.Delay)
+                        let retry = WaitForRetryAsync(cancellation, plan.Delay, work.AgentId == nil)
                         waited += await retry.ConfigureAwait(false)
                     }
                     if !cancellation.MainToken.IsCancellationRequested {
@@ -384,8 +385,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return RetryResult.Failed(failure, AttemptResults.ExhaustionMessage(failure), state, waited)
     }
 
-    private async func WaitForRetryAsync(cancellation RunCancellation, delay TimeSpan) Task[TimeSpan] {
+    private async func WaitForRetryAsync(cancellation RunCancellation, delay TimeSpan, root bool) Task[TimeSpan] {
         if let started = cancellation.TryStartBackoff(clock) {
+            using let stage = if root { activity?.Enter(SessionMetadataActivityResultState.Retry) } else { nil }
             let token = cancellation.MainToken
             try {
                 let sleep = RetryDelay.SleepAsync(delay, clock, token)
@@ -512,6 +514,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                      cancellation RunCancellation) Task[AttemptResult] {
         using let attempt = cancellation.BeginAttempt()
         if cancellation.MainToken.IsCancellationRequested { return AttemptResult(Abort(context), Skipped: true) }
+        using let stage = if work.AgentId == nil { activity?.Enter(SessionMetadataActivityResultState.Model) } else { nil }
         let started = clock.GetTimestamp()
         let dispatch = ModelDispatchState(cancellation.MainToken, attempt.InterruptToken)
         try {

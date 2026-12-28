@@ -12,18 +12,31 @@ import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
+import System.Threading
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
                                         readKnob Func[string, string?], windowsFlavor bool? = nil) {
-    private let config JsonElement = CopyOption(options, "systemMessage")
-    private let requestedTools JsonElement = CopyOption(options, "requestedTools")
-    private let externalToolsDigest string? = Digest(Member(options, "tools"))
-    private let features SessionCreateFeatures = SessionCreate.ReadFeatures(if options.ValueKind == JsonValueKind.Object {
-        options
-    } else { JsonElement.Parse("{}") })
+    internal class Configuration(options JsonElement) {
+        internal let Options JsonElement = options
+        internal let SystemMessage JsonElement = CopyOption(options, "systemMessage")
+        internal let RequestedTools JsonElement = CopyOption(options, "requestedTools")
+        internal let ExternalToolsDigest string? = Digest(Member(options, "tools"))
+        internal let Features SessionCreateFeatures = SessionCreate.ReadFeatures(options)
+    }
+
+    private var current Configuration = Configuration(SessionCreate.MergePromptOptions(default(JsonElement), options))
+
+    internal func PrepareResume(options JsonElement) Configuration ->
+        Configuration(SessionCreate.MergePromptOptions(Volatile.Read(in current).Options, options))
+
+    internal func CommitResume(configuration Configuration) -> Volatile.Write(ref current, configuration)
 
     internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil,
                           runStart PromptCapture? = nil) PromptCapture {
+        let currentOptions = Volatile.Read(in current)
+        let config = currentOptions.SystemMessage
+        let requestedTools = currentOptions.RequestedTools
+        let features = currentOptions.Features
         let owner = session.Scope
         let selected = owner.ModelSelection.Identity
         let effective = if runStart != nil { runStart.Model } else { owner.Providers.BindRunModel(selected, work.Config.Model) }
@@ -68,7 +81,11 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             row["subagentOnly"] = JsonValue.Create(available.SubagentOnly)
             models.Insert(models.Count, row)
         }
-        let tools = session.Tools.Policy
+        let toolConfiguration = session.Tools.Configuration
+        let externalToolsDigest = if let inputs = toolConfiguration.Inputs {
+            Digest(inputs.ExternalDefinitions)
+        } else { currentOptions.ExternalToolsDigest }
+        let tools = toolConfiguration.Policy
         let configSources = Strings(owner.Engine.PromptConfigSources)
         let document = JsonObject()
         let variables = JsonObject()
@@ -87,10 +104,12 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["featureFlags"] = flags
         document["capabilities"] = Strings(features.Capabilities.Distinct(StringComparer.Ordinal).OrderBy(name -> name, StringComparer.Ordinal))
         document["ambient"] = Node(features.Ambient)
-        document["allowTools"] = Strings(tools.Available)
+        let allowLists = JsonArray()
+        for list in tools.AllowLists { allowLists.Insert(allowLists.Count, Strings(list)) }
+        document["allowTools"] = allowLists
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
-        if let toolInputs = session.Tools.Inputs {
+        if let toolInputs = toolConfiguration.Inputs?.RefreshMcp() {
             let facts = toolInputs.ResolveFacts(session, effective, windows)
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()

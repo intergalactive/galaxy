@@ -98,6 +98,7 @@ public class ProcessScope {
             Handshake.Register(registry, Redaction)
             ServerShutdown.Register(registry)
             SessionCreate.Register(registry)
+            SessionResume.Register(registry)
             SessionClose.Register(registry)
             SessionQueries.Register(registry)
             FeatureFlagRpc.Register(registry)

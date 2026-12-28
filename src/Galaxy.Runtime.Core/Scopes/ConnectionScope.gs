@@ -23,14 +23,14 @@ internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks
 internal class SessionEventRecipient {
     internal let Target WeakReference[SessionAttachment]
     internal let IsExtension bool
-    private let streaming bool
-    private let includeSubAgentStreamingEvents bool
+    internal let Streaming bool
+    internal let IncludeSubAgentStreamingEvents bool
 
     internal init(target SessionAttachment, extension bool, streaming bool, includeSubAgentStreamingEvents bool) {
         Target = WeakReference[SessionAttachment](target)
         IsExtension = extension
-        this.streaming = streaming
-        this.includeSubAgentStreamingEvents = includeSubAgentStreamingEvents
+        Streaming = streaming
+        IncludeSubAgentStreamingEvents = includeSubAgentStreamingEvents
     }
 
     internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionEventRecipient?) bool {
@@ -38,7 +38,7 @@ internal class SessionEventRecipient {
             return owner != nil && (!owner.IsExtension || Object.ReferenceEquals(owner, this))
         }
         if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
-            return if envelope.AgentId != nil { includeSubAgentStreamingEvents } else { !IsExtension || streaming }
+            return if envelope.AgentId != nil { IncludeSubAgentStreamingEvents } else { !IsExtension || Streaming }
         }
         return true
     }
@@ -48,13 +48,16 @@ internal class SessionAttachment : IDisposable {
     internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
-    internal let EventRecipient SessionEventRecipient
-    internal let CallbackFlags ImmutableHashSet[string]
+    internal prop EventRecipient SessionEventRecipient { get; private set; }
+    internal prop CallbackFlags ImmutableHashSet[string] { get; private set; }
     internal var LastDeliveredSequence int64
+    internal var ResumeGate CreateEventGate? = nil
+    internal var ResumeJoining bool
+    internal var ResumeOverflowed bool
     private var pendingClaims Dictionary[RequestDispatch, CreateEventGate]?
     // The reply batch preserves interleaving; this copy survives a rejected claim as observer traffic.
     private var committedLifecycle CreateEventGate?
-    internal prop IsProvisional bool -> pendingClaims != nil
+    internal prop IsProvisional bool -> pendingClaims != nil || ResumeJoining
 
     internal init(connection ConnectionScope, session SessionScope, borrowed bool,
                   streaming bool, includeSubAgentStreamingEvents bool, callbackFlags ImmutableHashSet[string]? = nil) {
@@ -76,6 +79,21 @@ internal class SessionAttachment : IDisposable {
         claims.Add(dispatch, queue)
         pendingClaims = claims
         Session.PendingCreateClaimsLocked++
+    }
+
+    internal func ApplyResumeOptionsLocked(options JsonElement, callbacks ImmutableHashSet[string]) {
+        let streaming = EventEmissionFields.BooleanOption(options, "streaming", EventRecipient.Streaming)
+        let subagents = EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents",
+            EventRecipient.IncludeSubAgentStreamingEvents)
+        if streaming != EventRecipient.Streaming || subagents != EventRecipient.IncludeSubAgentStreamingEvents {
+            EventRecipient = SessionEventRecipient(this, Connection.IsExtension, streaming, subagents)
+        }
+        let flags = CallbackFlags.ToBuilder()
+        for flag in CallbackFlags {
+            if options.TryGetProperty(flag, out _) { let _ = flags.Remove(flag) }
+        }
+        flags.UnionWith(callbacks)
+        CallbackFlags = flags.ToImmutable()
     }
 
     internal func AppendClaimLocked(dispatch RequestDispatch, frames List[ReadOnlyMemory[uint8]]) {
@@ -256,7 +274,7 @@ internal class ConnectionScope : IDisposable {
                 MoveTo(ConnectionPhase.Active)
                 if CanOwnForCleanupLocked() {
                     for entry in attachments {
-                        if !entry.Value.Borrowed && Engine.IsSessionLiveLocked(entry.Key) {
+                        if !entry.Value.Borrowed && !entry.Value.ResumeJoining && Engine.IsSessionLiveLocked(entry.Key) {
                             let reference = Engine.Routes.TryReference(entry.Key.Route!!.Key)
                             entry.Key.Attachments.SetReference(this, reference)
                             if reference != nil { entry.Key.OwnerAttachedLocked() }
@@ -603,6 +621,9 @@ internal class ConnectionScope : IDisposable {
             if SessionQueries.IsLifecycle(method) && route.Metadata?.EngineHandled == true {
                 return NativeResult(Task.FromResult(SessionQueries.Invoke(this, method, args, token)))
             }
+            if method == SessionResume.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
+                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionResume.ResumeAsync(this, args, token)))
+            }
             return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
@@ -679,14 +700,14 @@ internal class ConnectionScope : IDisposable {
     internal func AddAttachmentLocked(session SessionScope, borrowed bool, constructing bool = false,
                                       dispatch RequestDispatch? = nil, streaming bool = false,
                                       includeSubAgentStreamingEvents bool = true,
-                                      callbackFlags ImmutableHashSet[string]? = nil) SessionAttachment {
+                                      callbackFlags ImmutableHashSet[string]? = nil, deferOwnership bool = false) SessionAttachment {
         if session.AttachmentCloseClaimed { throw ObjectDisposedException(nameof(SessionScope)) }
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
         let handle = SessionAttachment(this, session, borrowed, streaming, includeSubAgentStreamingEvents, callbackFlags)
         if dispatch != nil { handle.ClaimLocked(dispatch) }
-        let owns = !borrowed && CanOwnForCleanupLocked()
+        let owns = !borrowed && !deferOwnership && CanOwnForCleanupLocked()
         let reference = if !owns { nil } else {
             Engine.Routes.TryReference(session.Route!!.Key, constructing: constructing) ?? throw ObjectDisposedException("SessionScope")
         }
@@ -718,10 +739,75 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
+    internal func StageResumeLocked(session SessionScope, options JsonElement, cursor int64) (SessionAttachment?, bool) {
+        if IsDirect { return (nil, false) }
+        let exists = attachments.TryGetValue(session, out let current)
+        let target = current ?? AddAttachmentLocked(session, false,
+            streaming: EventEmissionFields.BooleanOption(options, "streaming", false),
+            includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(options, "includeSubAgentStreamingEvents", true),
+            deferOwnership: true)
+        if target.IsProvisional || target.ResumeGate != nil {
+            throw InvalidOperationException("Session attachment is awaiting its open response.")
+        }
+        target.ResumeGate = CreateEventGate()
+        target.ResumeJoining = !exists
+        target.ResumeOverflowed = false
+        if !exists { target.LastDeliveredSequence = cursor }
+        return (target, !exists)
+    }
+
+    internal func ReserveResumeOwnerLocked(target SessionAttachment?) SessionRouteReference? {
+        if target?.ResumeJoining != true || !CanOwnForCleanupLocked() { return nil }
+        return Engine.Routes.TryReference(target.Session.Route!!.Key) ??
+            throw ObjectDisposedException(nameof(SessionScope))
+    }
+
+    internal func RequiresResumeOwnerLocked(target SessionAttachment?) bool ->
+        target?.ResumeJoining == true && CanOwnForCleanupLocked()
+
+    internal func CommitResumeLocked(target SessionAttachment, options JsonElement, callbacks ImmutableHashSet[string],
+                                     replied bool, reference SessionRouteReference?) {
+        if !replied && writer != nil { target.ResumeGate?.EnqueueTo(writer!!) }
+        target.ApplyResumeOptionsLocked(options, callbacks)
+        if reference != nil {
+            target.Session.Attachments.SetReference(this, reference)
+            target.Session.OwnerAttachedLocked()
+        }
+        target.ResumeGate = nil
+        target.ResumeJoining = false
+    }
+
+    internal func AbortResume(target SessionAttachment, isNew bool) {
+        lock Engine.SessionGate {
+            let buffered = target.ResumeGate
+            if !isNew && !target.ResumeOverflowed {
+                target.ResumeGate = nil
+                if buffered != nil && writer != nil && IsEventRecipientLocked(target) { buffered.EnqueueTo(writer!!) }
+                return
+            }
+        }
+        DetachSession(target.Session, target)
+        lock Engine.SessionGate { target.ResumeGate = nil }
+    }
+
+    internal func AttachLiveSessionLocked(session SessionScope) SessionAttachment {
+        if IsDirect { throw InvalidOperationException("The direct connection does not attach to sessions.") }
+        if !attachments.TryGetValue(session, out let current) { return AddAttachmentLocked(session, false) }
+        if current.IsProvisional || current.ResumeGate != nil {
+            throw InvalidOperationException("Session attachment is awaiting its open response.")
+        }
+        WithdrawSessionEventsLocked(current)
+        let handle = SessionAttachment(this, session, current.Borrowed, current.EventRecipient.Streaming,
+            current.EventRecipient.IncludeSubAgentStreamingEvents, current.CallbackFlags)
+        attachments[session] = handle
+        session.EventDelivery.RoutingChangedLocked()
+        return handle
+    }
+
     internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
         lock Engine.SessionGate {
             if authenticated && CanOwnForCleanupLocked() && attachments.TryGetValue(session, out let current) &&
-               !current.Borrowed && Engine.IsSessionLiveLocked(session) { return current }
+               !current.Borrowed && !current.ResumeJoining && Engine.IsSessionLiveLocked(session) { return current }
             return nil
         }
     }
@@ -731,7 +817,7 @@ internal class ConnectionScope : IDisposable {
             if !authenticated || !CanOwnForCleanupLocked() { return nil }
             // A miss must not depend on whether another connection has this session.
             for entry in attachments {
-                if !entry.Value.Borrowed && entry.Key.PublicId == publicId && Engine.IsSessionLiveLocked(entry.Key) {
+                if !entry.Value.Borrowed && !entry.Value.ResumeJoining && entry.Key.PublicId == publicId && Engine.IsSessionLiveLocked(entry.Key) {
                     return entry.Key
                 }
             }
@@ -811,6 +897,7 @@ internal class ConnectionScope : IDisposable {
                     if ReleaseOwnerLocked(session) { orphaned = ClaimOrphanNoticeLocked(session) }
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
+                    RemoveExternalLocked(session)
                 }
             }
             if failedClaim != nil { retireCreate = session.TryClaimFailedCreateReplyLocked() }
@@ -859,6 +946,7 @@ internal class ConnectionScope : IDisposable {
            !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
             return nil
         }
+        if record.ResumeReplyConnection == ConnectionId { return nil }
         return if target.EventRecipient.IncludesEvent(envelope, owner) { target.EventRecipient } else { nil }
     }
 
@@ -874,6 +962,10 @@ internal class ConnectionScope : IDisposable {
                                             id string, type string, ephemeral bool, clock TimeProvider?, start int64,
                                             configuration bool = false) bool {
         if !IsEventRecipientLocked(target) || ordinal <= target.LastDeliveredSequence { return true }
+        if TryGateResumeLocked(target, ReadOnlyMemory[uint8](body)) {
+            target.LastDeliveredSequence = ordinal
+            return true
+        }
         if target.IsProvisional {
             if configuration || CreateEventGate.Survives(type, ephemeral) {
                 let _ = target.TryGateLocked(ReadOnlyMemory[uint8](body), CreateEventGate.SnapshotKey(type, ephemeral), id)
@@ -905,14 +997,25 @@ internal class ConnectionScope : IDisposable {
 
     internal func HandoffLifecycleLocked(session SessionScope, body ReadOnlyMemory[uint8]) {
         if !ReceivesLifecycleLocked { return }
-        if attachments.TryGetValue(session, out let target) && target.TryGateCommittedLifecycleLocked(body) { return }
+        if attachments.TryGetValue(session, out let target) &&
+            (TryGateResumeLocked(target, body) || target.TryGateCommittedLifecycleLocked(body)) { return }
         if let output = writer { let _ = output.TryEnqueue(body) }
+    }
+
+    private func TryGateResumeLocked(target SessionAttachment, body ReadOnlyMemory[uint8]) bool {
+        guard let resume = target.ResumeGate else { return false }
+        if !target.ResumeOverflowed && !resume.TryAdd(body) { target.ResumeOverflowed = true }
+        return true
     }
 
     internal func CommitObservedLifecycleLocked(session SessionScope, pending CreateEventGate) {
         if !ReceivesLifecycleLocked { return }
         let attachment = attachments.GetValueOrDefault(session)
-        if attachment?.IsProvisional == true {
+        if attachment?.ResumeGate != nil {
+            let frames = List[ReadOnlyMemory[uint8]]()
+            pending.AppendTo(frames)
+            for body in frames { let _ = TryGateResumeLocked(attachment, body) }
+        } else if attachment?.IsProvisional == true {
             attachment.KeepCommittedLifecycleLocked(pending)
         } else if let output = writer { pending.EnqueueTo(output) }
     }
@@ -1045,6 +1148,7 @@ internal class ConnectionScope : IDisposable {
                     let _ = ReleaseOwnerLocked(entry.Session)
                     entry.Session.Attachments.Remove(this)
                     entry.Session.HostEvents.RoutingChanged()
+                    RemoveExternalLocked(entry.Session)
                 } catch (error Exception) {
                     Engine.HostEvents.ReportDeliveryFailure(error)
                 }
@@ -1083,6 +1187,14 @@ internal class ConnectionScope : IDisposable {
             closingOwners[session] = if orphaned { session.ClaimOrphanRetirementLocked() } else { nil }
         }
         return orphaned
+    }
+
+    private func RemoveExternalLocked(session SessionScope) {
+        try {
+            SessionResume.RemoveExternalLocked(session, ConnectionId)
+        } catch (error Exception) {
+            Engine.HostEvents.ReportDeliveryFailure(error)
+        }
     }
 
     private func IsOrphanedLocked(session SessionScope) bool {

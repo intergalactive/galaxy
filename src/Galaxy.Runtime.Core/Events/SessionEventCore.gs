@@ -16,7 +16,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal data class ListingJournalState(LiveTimestamp string?, DurableTimestamp string?, HasContent bool, Detached bool)
+internal data class ListingJournalState(LiveTimestamp string?, DurableTimestamp string?, HasContent bool, Detached bool,
+                                       Summary string?)
 
 internal class SessionEventCore : IDisposable {
     private sealed class UsagePublicationDroppedException : Exception("Assistant usage event was dropped.") {}
@@ -28,6 +29,32 @@ internal class SessionEventCore : IDisposable {
             "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))
 
         private let noPaths JsonElement = JsonElement.Parse("[]")
+
+        private func ListingSummary(content string) string? {
+            var end = content.Length
+            for marker in []string{"<system_reminder>", "<reminder>"} {
+                let index = content.IndexOf(marker, StringComparison.Ordinal)
+                if index >= 0 { end = Math.Min(end, index) }
+            }
+            let normalized = StringBuilder(Math.Min(end, 501))
+            var space = false
+            for i in 0 ... end {
+                let ch = content[i]
+                if char.IsWhiteSpace(ch) {
+                    space = normalized.Length != 0
+                } else if !char.IsControl(ch) {
+                    if space { let _ = normalized.Append(' ') }
+                    let _ = normalized.Append(ch)
+                    space = false
+                    if normalized.Length > 500 {
+                        // Leave a surrogate pair together at the truncation boundary.
+                        normalized.Length = if char.IsHighSurrogate(normalized[499]) { 499 } else { 500 }
+                        return normalized.ToString() + "..."
+                    }
+                }
+            }
+            return if normalized.Length == 0 { nil } else { normalized.ToString() }
+        }
     }
     private let key RegistryKey
     internal prop SessionId string -> key.Id
@@ -72,8 +99,11 @@ internal class SessionEventCore : IDisposable {
     private var latestLiveTimestamp string?
     private var hasListingContent bool
     private var detachedForListing bool
+    private var sawRootUserMessage bool
+    private var listingSummary string?
     private var lastSteeringMessageId string?
-    private let streaming bool
+    private var streaming bool
+    internal func SetStreaming(value bool) -> Volatile.Write(ref streaming, value)
     internal var BeforeIdleCommitForTest Action? = nil
     internal var BeforeEventCommitForTest Action[string]? = nil
     internal var IdlePairPauseForTest (TaskCompletionSource, ManualResetEventSlim)? = nil
@@ -179,6 +209,39 @@ internal class SessionEventCore : IDisposable {
         var reservation PublicationTicket? = nil
         try {
             let record = StageAndCommitStart(start, activate, token, ref reservation)
+            reservation!!.Release(record)
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
+    // The caller holds the session state writer, keeping the drained prefix stable.
+    internal func CommitResume(emission EventEmission, accept Action[ReadOnlyMemory[uint8]], token CancellationToken) {
+        var reservation PublicationTicket? = nil
+        try {
+            var record RecordedSessionEvent
+            lock publicationLock {
+                token.ThrowIfCancellationRequested()
+                if closed || sealedForShutdown { throw ObjectDisposedException(nameof(SessionEventCore)) }
+                if ordinal == int64.MaxValue { throw OverflowException("Session event sequence exhausted.") }
+                let prepared = Prepare(emission)
+                let envelope = prepared.Envelope
+                if FindRecorded(envelope.Id) != nil { throw EventEmissionException("Duplicate resume event ID.") }
+                envelope.ParentId = envelopes.LiveParent()
+                let projected = Project(ReadConversation(), prepared)
+                let frame = if emission.ResumeReplyConnection == nil { ReadOnlyMemory[uint8].Empty } else {
+                    let publicEnvelope = externalizer.History(envelope) ??
+                        throw EventEmissionException("The resume event is not public.")
+                    ReadOnlyMemory[uint8](SessionEventDelivery.Encode(key.Id, publicEnvelope))
+                }
+                let timestamp = clock.GetUtcNow()
+                let ticket = sequencer.Reserve()
+                reservation = ticket
+                BeforeEventCommitForTest?.Invoke(emission.Type)
+                accept(frame)
+                modifiedAt = timestamp
+                record = Record(prepared, ticket, projected)
+            }
             reservation!!.Release(record)
         } finally {
             reservation?.Dispose()
@@ -336,8 +399,9 @@ internal class SessionEventCore : IDisposable {
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
         token.ThrowIfCancellationRequested()
-        if !streaming && CreateEventGate.IsStreamingOnly(emission.Type) { return nil }
-        let enabledReceipt = if !streaming && receipt != nil && CreateEventGate.IsStreamingOnly(receipt.Type) { nil } else { receipt }
+        let streams = Volatile.Read(in streaming)
+        if !streams && CreateEventGate.IsStreamingOnly(emission.Type) { return nil }
+        let enabledReceipt = if !streams && receipt != nil && CreateEventGate.IsStreamingOnly(receipt.Type) { nil } else { receipt }
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
@@ -559,7 +623,7 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets)
+        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets, input.ResumeReplyConnection)
         latestLiveTimestamp = record.Timestamp
         if recordOrdinal == 1L && record.Type == "session.start" {
             detachedForListing = ProjectionField.Text(envelope.Data, "detachedFromSpawningParentSessionId") != nil
@@ -582,6 +646,12 @@ internal class SessionEventCore : IDisposable {
         } else {
             positions.Add(record.Id, durable.Count)
             durable.Add(record)
+            if record.Type == "user.message" && record.AgentId == nil && !sawRootUserMessage {
+                sawRootUserMessage = true
+                if let content = ProjectionField.Text(envelope.Data, "content") {
+                    listingSummary = ListingSummary(content)
+                }
+            }
             if record.Type is not ("session.start" or "session.resume" or "session.info" or "session.model_change" or
                 "session.shutdown" or "system.message" or "session.holder_registered" or "session.run_settled" or
                 "session.usage_checkpoint") { hasListingContent = true }
@@ -767,7 +837,7 @@ internal class SessionEventCore : IDisposable {
         let rootLifecycle = String.IsNullOrEmpty(emission.AgentId) &&
             emission.Type is "session.start" or "session.resume" or "session.model_change"
         if !user && !rootLifecycle { return (emission, nil) }
-        let model = if rootLifecycle { selection?.Invoke() } else { nil }
+        let model = if rootLifecycle { emission.ResumeSelection ?? selection?.Invoke() } else { nil }
         if emission.Type == "session.model_change" && rootLifecycle && model?.Model == nil {
             throw EventEmissionException("Root model changes require authoritative session selection.")
         }
@@ -811,6 +881,7 @@ internal class SessionEventCore : IDisposable {
             Set(fields, "verbosity", model.Verbosity)
             if model.ContextTier.ValueKind != JsonValueKind.Undefined { fields["contextTier"] = model.ContextTier }
         }
+        if emission.JoinedActiveWork { Set(fields, "sessionWasActive", true) }
         return (emission with { Data = EventEmissionFields.Payload(fields) }, controls)
     }
 
@@ -841,7 +912,7 @@ internal class SessionEventCore : IDisposable {
         lock stateLock {
             return ListingJournalState(latestLiveTimestamp,
                 if durable.Count == 0 { nil } else { durable[durable.Count - 1].Timestamp },
-                hasListingContent, detachedForListing)
+                hasListingContent, detachedForListing, listingSummary)
         }
     }
 
@@ -849,6 +920,14 @@ internal class SessionEventCore : IDisposable {
         using let owner = LockOwnerScope.Enter()
         using let held = await writeLock.AcquireReadAsync(token).ConfigureAwait(false)
         return read(ListingJournal())
+    }
+
+    internal func DurableEventCount() int64 {
+        lock stateLock { return int64(durable.Count) }
+    }
+
+    internal func CaptureResumeBaseline() (int64, int64) {
+        lock stateLock { return (ordinal, int64(durable.Count)) }
     }
 
     internal func LastSteeringMessageId() string? {

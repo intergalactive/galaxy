@@ -38,6 +38,13 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         }
     }
 
+    internal override func ResumeLiveSession(connection ConnectionScope, session SessionScope, options JsonElement,
+                                             token CancellationToken) SessionScope {
+        token.ThrowIfCancellationRequested()
+        let _ = session.HostEvents.RegisterForResume(BoundsEventDelivery)
+        return session
+    }
+
     internal override func TryForwardSessionEvent(session SessionScope, delivery ISessionEventDelivery) bool {
         let engine = session.Engine
         lock engine.SessionGate {

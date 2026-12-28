@@ -123,10 +123,11 @@ internal shared class SessionQueries {
 
     private func Entry(route LiveSession) SessionMetadataWire {
         let metadata = route.Identity.Metadata
+        let journal = route.Events.ListingJournal()
         let (context, _) = route.WorkingDirectory.ReadListing()
         return SessionMetadataWire{
             SessionId: route.Key.Id, StartTime: WireTime(route.StartedAt),
-            ModifiedTime: route.Events.LastDurableTimestamp(), Summary: metadata.Summary,
+            ModifiedTime: journal.DurableTimestamp, Summary: metadata.Summary ?? journal.Summary,
             ClientName: route.Identity.CreatingClientName, LastClientName: route.Identity.LastClientName,
             Context: if context == nil { nil } else { SessionListingContext{
                 Cwd: context.Cwd, GitRoot: context.GitRoot, Repository: context.Repository, Branch: context.Branch
@@ -147,7 +148,7 @@ internal shared class SessionQueries {
             let (context, workspace) = route.WorkingDirectory.ReadListing()
             return SessionMetadataSnapshotResult{
                 SessionId: route.Key.Id, StartTime: start, ModifiedTime: journal.LiveTimestamp ?? start,
-                Summary: metadata.Summary, Name: route.Identity.Name,
+                Summary: metadata.Summary ?? journal.Summary, Name: route.Identity.Name,
                 ClientName: route.Identity.CreatingClientName, LastClientName: route.Identity.LastClientName,
                 Context: context, IsDetached: if journal.Detached { true } else { nil }, Workspace: workspace,
                 IsProcessing: route.QueueAndTurn.Drainer.ReadProcessing()

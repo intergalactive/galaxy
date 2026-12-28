@@ -29,9 +29,10 @@ public open class SessionHost {
     internal open func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
                                      operation SessionConstructionOperation, token CancellationToken) SessionScope ->
         throw FallThrough()
-    internal open func ResumeSession(connection ConnectionScope, options JsonElement,
-                                     operation SessionConstructionOperation, token CancellationToken) SessionScope ->
-        throw FallThrough()
+    internal open func ResumeLiveSession(connection ConnectionScope, session SessionScope, options JsonElement,
+                                         token CancellationToken) SessionScope -> session
+    internal open func AllowsResumePermissionMode(session SessionScope, mode InitialPermissionMode) bool ->
+        mode == InitialPermissionMode.Manual
     internal open func ShutdownSessionAsync(session SessionScope, token CancellationToken) Task ->
         session.ReleaseHostResourceAsync(SessionShutdownKind.ServerShutdown, token)
     internal open func DetachSessionAsync(session SessionScope, token CancellationToken) Task ->

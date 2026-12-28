@@ -580,10 +580,19 @@ public class OutboundFrameWriterTests {
         }
 
         public override async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            using let transferCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            transferCancellation.CancelAfter(TimeSpan.FromSeconds(WaitLimitSeconds))
             let duration = stallSecondChunk && Length > 0L ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(10)
-            let transfer = Task.Delay(duration, clock, cancellationToken)
+            let transfer = Task.Delay(duration, clock, transferCancellation.Token)
             Assert.True(Started.Writer.TryWrite(bytes.Length))
-            await transfer
+            try {
+                await transfer
+            } catch (error OperationCanceledException) {
+                if !cancellationToken.IsCancellationRequested {
+                    throw InvalidOperationException("The fixture transfer exceeded its watchdog.", error)
+                }
+                rethrow
+            }
             await base.WriteAsync(bytes, cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
         }
     }

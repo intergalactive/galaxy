@@ -23,43 +23,70 @@ public interface IToolDispatchBackend {
     func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult];
 }
 
-internal shared class ToolDispatch {
-    internal func Prepare(call ToolCall, inventory ToolDispatchInventory) (ToolDispatchRequest?, ToolResult?) {
-        let name = call.Input.Name
-        if string.IsNullOrWhiteSpace(name) {
-            let failure = SessionToolPlanning.MissingName()
-            return (nil, failure with { TextResultForLlm = "Invalid input: " + failure.TextResultForLlm })
-        }
-        let entries = Dictionary[string, ToolMetadataEntry](StringComparer.Ordinal)
-        let names = List[string]()
-        let seen = HashSet[string](StringComparer.Ordinal)
-        Add(inventory.Snapshot, entries, names, seen)
-        Add(inventory.Live, entries, names, seen)
+// The only implementation is in the test assembly; product dispatch has no fixture names.
+internal interface IToolFixtureRoute {
+    func AcceptsFixture(name string) bool;
+}
+
+internal class ToolDispatch {
+    private let entries Dictionary[string, ToolMetadataEntry] = Dictionary[string, ToolMetadataEntry](StringComparer.Ordinal)
+    private let names List[string] = List[string]()
+    private let seen HashSet[string] = HashSet[string](StringComparer.Ordinal)
+    private let known bool
+
+    internal init(inventory ToolDispatchInventory) {
+        known = inventory.Snapshot != nil || inventory.Live != nil || inventory.Projection != nil
+        Add(inventory.Snapshot)
+        Add(inventory.Live)
         if let projection = inventory.Projection {
             for projected in projection {
                 if seen.Add(projected) { names.Add(projected) }
             }
         }
+    }
 
-        let known = inventory.Snapshot != nil || inventory.Live != nil || inventory.Projection != nil
+    internal func Metadata(name string) ToolMetadataEntry? ->
+        if entries.TryGetValue(name, out let entry) { entry } else { nil }
+
+    internal func SearchAlias(name string) string? {
+        if !known || seen.Contains(name) || name is not ("rg" or "grep") { return nil }
+        let alternative = if name == "rg" { "grep" } else { "rg" }
+        return if seen.Contains(alternative) &&
+            Route(alternative, Metadata(alternative)) is ToolDispatchRoute.Search {
+            alternative
+        } else { nil }
+    }
+
+    internal func Prepare(call ToolCall, fixture IToolFixtureRoute? = nil, repaired JsonElement? = nil)
+        (ToolDispatchRequest?, ToolResult?) {
+        let name = call.Input.Name
+        if string.IsNullOrWhiteSpace(name) {
+            let failure = SessionToolPlanning.MissingName()
+            return (nil, failure with { TextResultForLlm = "Invalid input: " + failure.TextResultForLlm })
+        }
         if OfferedToolRoutes.IsOffered(known, seen.Contains(name)) {
-            let metadata = if entries.TryGetValue(name, out let entry) { entry } else { nil }
+            let metadata = Metadata(name)
             if let route = Route(name, metadata) {
-                return ToolInvocationInput.Prepare(call, name, route, metadata)
+                return ToolInvocationInput.Prepare(call, name, route, metadata, repaired)
+            }
+            if FixtureAccepted(name, metadata, fixture) {
+                return ToolInvocationInput.Prepare(call, name, ToolDispatchRoute.Native, metadata, repaired, fixture: true)
             }
         }
         let available = List[string]()
         for offered in names {
             let metadata = if entries.TryGetValue(offered, out let entry) { entry } else { nil }
-            if Route(offered, metadata).HasValue {
+            if Route(offered, metadata).HasValue || FixtureAccepted(offered, metadata, fixture) {
                 available.Add(offered)
             }
         }
         return (nil, ToolResult(OfferedToolRoutes.Unavailable(name, available), ToolResultType.Failure))
     }
 
-    private func Add(source IReadOnlyList[ToolMetadataEntry]?, entries Dictionary[string, ToolMetadataEntry],
-                     names List[string], seen HashSet[string]) {
+    private func FixtureAccepted(name string, metadata ToolMetadataEntry?, fixture IToolFixtureRoute?) bool ->
+        metadata?.Source == ToolSource.Builtin && fixture?.AcceptsFixture(name) == true
+
+    private func Add(source IReadOnlyList[ToolMetadataEntry]?) {
         if source == nil { return }
         let inSource = HashSet[string](StringComparer.Ordinal)
         for entry in source {

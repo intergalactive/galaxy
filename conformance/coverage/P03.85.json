@@ -1,0 +1,20 @@
+{
+  "08a-U026": [
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.PrecomputedFirstThenCompletionOrderWithHistoryInModelOrder"
+  ],
+  "08a-U027": [
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.CancellationDuringPreparationSkipsDispatchAndFinalization",
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.ExternalSearchNameIsNotAnAliasTarget",
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.PrecomputedFirstThenCompletionOrderWithHistoryInModelOrder",
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.RepairRequiresClaudeAndFlagAndKeepsTheOriginalCall"
+  ],
+  "08a-U050": [
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.BusyShellFailsBeforeDispatchAndGenericTimeoutUsesOnlyInjectedClock",
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.CanonicalWritesInAnotherMemberSerializeWhileIndependentWritesOverlap",
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.PrecomputedFirstThenCompletionOrderWithHistoryInModelOrder",
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.QueuedPatchReservesBothPathsBeforeALaterWrite"
+  ],
+  "08a-U052": [
+    "xunit:Galaxy.Base.Tests.ToolPhaseTests.BusyShellFailsBeforeDispatchAndGenericTimeoutUsesOnlyInjectedClock"
+  ]
+}

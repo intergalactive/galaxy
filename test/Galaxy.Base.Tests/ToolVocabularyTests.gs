@@ -3,12 +3,14 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
+import Galaxy.Base.Time
 import Galaxy.Runtime.Tools
 import Galaxy.Testing.Common
 import System
-import System.Collections.Generic
 import System.IO
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class ToolVocabularyTests {
@@ -118,44 +120,54 @@ public class ToolVocabularyTests {
     }
 
     @Fact
-    public func DuplicateIdsDispatchEveryOccurrenceWithoutPreapproval() {
+    public async func DuplicateIdsDispatchEveryOccurrenceWithoutPreapproval() Task {
         using let function = JsonDocument.Parse(
-            "{\"id\":\"same\",\"type\":\"function\",\"function\":{\"name\":\"first\",\"arguments\":\"{}\"}}")
+            "{\"id\":\"same\",\"type\":\"function\",\"function\":{\"name\":\"list_bash\",\"arguments\":\"{}\"}}")
         using let custom = JsonDocument.Parse(
             "{\"id\":\"same\",\"type\":\"custom\",\"custom\":{\"name\":\"second\",\"input\":\"raw\"}," +
             "\"caller\":{\"type\":\"program\",\"callerId\":\"parent\"}}")
+        using let external = JsonDocument.Parse("{\"name\":\"second\",\"description\":\"Fixture\",\"input_schema\":{\"type\":\"object\"}}")
         let calls = []ToolCall{ToolCall.Read(function.RootElement), ToolCall.Read(custom.RootElement)}
-        let dispatched = List[ToolCall]()
-        let phase = ToolPhaseSequencer.Invoke(calls, planned -> {
-            Assert.True(planned.HasDuplicateId)
-            dispatched.Add(planned.Call)
-            return ToolExecutionEnvelope(0, planned.Call, ToolResult(planned.Call.Input.Name!!, ToolResultType.Success))
-        })
-        Assert.Equal(2, dispatched.Count)
-        Assert.Same(calls[0], dispatched[0])
-        Assert.Same(calls[1], dispatched[1])
-        Assert.Equal("{}", Assert.IsType[FunctionInput](dispatched[0].Input).Arguments)
-        Assert.Equal("raw", Assert.IsType[CustomInput](dispatched[1].Input).Input)
-        Assert.Equal("parent", dispatched[1].Caller?.CallerId)
-        Assert.Equal(2, phase.Executions.Count)
-        Assert.Equal("first", phase.Executions[0].ToolResult.TextResultForLlm)
-        Assert.Equal("second", phase.Executions[1].ToolResult.TextResultForLlm)
+        let planned = SessionToolPlanning.PrepareCalls(calls)
+        Assert.Equal(2, planned.Count)
+        Assert.True(planned[0].HasDuplicateId)
+        Assert.True(planned[1].HasDuplicateId)
+        Assert.Same(calls[0], planned[0].Call)
+        Assert.Same(calls[1], planned[1].Call)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](planned[0].Call.Input).Arguments)
+        Assert.Equal("raw", Assert.IsType[CustomInput](planned[1].Call.Input).Input)
+        Assert.Equal("parent", planned[1].Call.Caller?.CallerId)
+
+        let inventory = ToolDispatchInventory([]ToolMetadataEntry{ToolMetadata.FromExternal(external.RootElement)}, nil,
+            []string{"list_bash"})
+        let backend = DispatchFixture()
+        let phase = ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(
+            ToolPhaseBatch([]ToolExecutionEnvelope{}, calls, inventory), SessionToolInvoker(AllowAllFixtureGate()),
+            backend, CancellationToken.None)
+        backend.Complete()
+        let outcome = await phase.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(2, outcome.Executions.Count)
+        Assert.Contains(outcome.Executions, execution -> Object.ReferenceEquals(calls[0], execution.OriginalCall) &&
+            execution.ToolResult.ResultType == ToolResultType.Success)
+        Assert.Contains(outcome.Executions, execution -> Object.ReferenceEquals(calls[1], execution.OriginalCall) &&
+            execution.ToolResult.ResultType == ToolResultType.Success)
     }
 
     @Theory
     @InlineData("{\"id\":\"call\",\"type\":\"function\",\"function\":{\"arguments\":{}}}")
     @InlineData("{\"id\":\"call\",\"type\":\"custom\",\"custom\":{\"name\":\" \",\"input\":null}}")
     @InlineData("{\"id\":\"call\",\"type\":\"function\"}")
-    public func UnresolvableNameFailsWithoutDispatching(input string) {
+    public async func UnresolvableNameFailsWithoutDispatching(input string) Task {
         using let json = JsonDocument.Parse(input)
         let calls = []ToolCall{ToolCall.Read(json.RootElement)}
-        let phase = ToolPhaseSequencer.Invoke(calls, _ -> {
-            throw InvalidOperationException("Nameless calls must not dispatch.")
-        })
+        let backend = DispatchFixture()
+        let phase = await ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(
+            ToolPhaseBatch([]ToolExecutionEnvelope{}, calls, ToolDispatchInventory(nil, nil, nil)),
+            SessionToolInvoker(AllowAllFixtureGate()), backend, CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
+        Assert.Null(backend.Request)
         let result = Assert.Single(phase.Executions).ToolResult
         Assert.Equal(ToolResultType.Failure, result.ResultType)
-        Assert.Equal("Tool call has no resolvable name (missing function.name / custom.name).", result.TextResultForLlm)
-        Assert.Equal(InterfaceStrings.Format("SX-027"), result.TextResultForLlm)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.SX_027), result.TextResultForLlm)
     }
 
     @Theory

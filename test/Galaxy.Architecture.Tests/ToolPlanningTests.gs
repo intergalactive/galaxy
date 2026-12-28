@@ -79,22 +79,23 @@ public class ToolPlanningTests {
         if owner == "System.Convert" {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
         }
-        if caller == "Galaxy.Runtime.Tools.SessionToolInvoker" ||
-            caller.StartsWith("Galaxy.Runtime.Tools.SessionToolInvoker+<InvokeAsync>d__", StringComparison.Ordinal) {
-            // Await only the injected backend future; none of these members starts work or reads a clock.
-            if owner == "System.Threading.CancellationToken" { return target.MethodName == "ThrowIfCancellationRequested" }
-            if owner == "System.Threading.Tasks.Task`1" { return target.MethodName == "ConfigureAwait" }
-            if owner == "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1" { return target.MethodName == "GetAwaiter" }
-            if owner == "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter" {
-                return target.MethodName is "get_IsCompleted" or "GetResult"
-            }
-            if owner == "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1" {
-                return target.MethodName is "Create" or "Start" or "get_Task" or "AwaitUnsafeOnCompleted" or
-                    "SetResult" or "SetException" or "SetStateMachine"
-            }
+        let toolType = caller.Split('+')[0]
+        if toolType is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.PhaseState" or
+            "Galaxy.Runtime.Tools.ToolPhaseLocks" or "Galaxy.Runtime.Tools.SessionToolInvoker" {
+            if AllowedSequencing(target) { return true }
         }
-        if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" {
+        if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" or
+            "Galaxy.Runtime.Tools.ToolBatchPreparation" {
             if owner == "System.ValueTuple`2" { return target.MethodName == ".ctor" }
+        }
+        if caller == "Galaxy.Runtime.Tools.ToolBatchPreparation" {
+            if owner == "System.Text.Encoding" { return target.MethodName is "get_UTF8" or "GetBytes" }
+            if owner == "System.MemoryExtensions" { return target.MethodName == "AsSpan" }
+            if owner == "System.Span`1" { return target.MethodName == "op_Implicit" }
+            if owner is "System.Text.Json.JsonReaderOptions" or "System.Text.Json.JsonDocumentOptions" {
+                return target.MethodName == "set_MaxDepth"
+            }
+            if owner == "System.Text.Json.Utf8JsonReader" { return target.MethodName is ".ctor" or "get_BytesConsumed" }
         }
         if caller == "Galaxy.Runtime.Tools.ToolInvocationInput" {
             if owner == "System.Globalization.CultureInfo" { return target.MethodName == "get_InvariantCulture" }
@@ -131,6 +132,7 @@ public class ToolPlanningTests {
         return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||
             owner.StartsWith("System.Collections.Immutable.ImmutableArray", StringComparison.Ordinal) ||
             (owner is "System.Object" or "System.Enum" or "System.String" or "System.Char" or "System.StringComparer" or
+                      "System.ArgumentException" or
                       "System.Array" or "System.IDisposable" or "System.HashCode" or "System.InvalidOperationException" or
                       "System.Collections.IEnumerator" or
                       "System.ReadOnlyMemory`1" or "System.Nullable`1" or "System.Buffers.ArrayBufferWriter`1" or
@@ -138,5 +140,35 @@ public class ToolPlanningTests {
                       "System.Text.Json.JsonDocument" or "System.Text.Json.JsonElement" or "System.Text.Json.JsonProperty" or
                       "System.Text.Json.JsonElement+ObjectEnumerator" or "System.Text.Json.JsonElement+ArrayEnumerator" or
                       "System.Text.Json.Utf8JsonWriter" or "System.Text.Json.JsonException")
+    }
+
+    private func AllowedSequencing(target CallTarget) bool {
+        let method = target.MethodName
+        return switch target.DeclaringType {
+            case "System.Threading.CancellationToken": method == "ThrowIfCancellationRequested"
+            case "System.Threading.CancellationTokenSource": method is ("CreateLinkedTokenSource" or "get_Token" or
+                "get_IsCancellationRequested" or "Cancel" or "Dispose") ||
+                (method == ".ctor" && target.Signature.Contains("System.TimeProvider", StringComparison.Ordinal))
+            case "System.Threading.Monitor": method is "Enter" or "Exit"
+            case "System.OperatingSystem": method is "IsWindows" or "IsMacOS"
+            case "System.TimeSpan": method == "FromMilliseconds"
+            case "System.Runtime.ExceptionServices.ExceptionDispatchInfo": method is "Capture" or "Throw"
+            case "System.Threading.Tasks.Task" or "System.Threading.Tasks.Task`1": method is "WhenAll" or "ConfigureAwait" or "WaitAsync"
+            case "System.Threading.Tasks.TaskCompletionSource`1": method is ".ctor" or "get_Task" or "SetResult"
+            case "System.Threading.Tasks.ValueTask`1": method == "ConfigureAwait"
+            case "System.Threading.Channels.Channel": method == "CreateUnbounded"
+            case "System.Threading.Channels.Channel`2": method is "get_Reader" or "get_Writer"
+            case "System.Threading.Channels.ChannelReader`1": method == "ReadAsync"
+            case "System.Threading.Channels.ChannelWriter`1": method == "TryWrite"
+            case "System.Runtime.CompilerServices.ConfiguredTaskAwaitable" or "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1"
+              or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1": method == "GetAwaiter"
+            case "System.Runtime.CompilerServices.ConfiguredTaskAwaitable+ConfiguredTaskAwaiter"
+              or "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter"
+              or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter":
+                method is "get_IsCompleted" or "GetResult"
+            case "System.Runtime.CompilerServices.AsyncTaskMethodBuilder" or "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1":
+                method is "Create" or "Start" or "get_Task" or "AwaitUnsafeOnCompleted" or "SetResult" or "SetException" or "SetStateMachine"
+            default: false
+        }
     }
 }

@@ -35,6 +35,8 @@ public shared class StringKeys {
     public let S06_093 string = "S06-093"
     public let S07_001 string = "S07-001"
     public let S08_001 string = "S08-001"
+    public let S08_006 string = "S08-006"
+    public let S08_007 string = "S08-007"
     public let S08_012 string = "S08-012"
     public let S08_164 string = "S08-164"
     public let S11_006 string = "S11-006"
@@ -92,6 +94,7 @@ public shared class StringKeys {
     public let SX_014 string = "SX-014"
     public let SX_019 string = "SX-019"
     public let SX_020 string = "SX-020"
+    public let SX_027 string = "SX-027"
     public let SX_045 string = "SX-045"
 }
 
@@ -269,9 +272,9 @@ public shared class InterfaceStrings {
         StringEntry("S08-004", "Tool result withheld: post-tool processing failed before the result could be finalized."),
         StringEntry("S08-005", "Tool '<name>' must be called directly, outside run_program.", "",
             []SlotBinding{SlotBinding("name", "name value")}),
-        StringEntry("S08-006", "Note: tool '<from>' is not available, so this call ran as '<to>'. Use '<to>' for later searches.", "",
+        StringEntry(StringKeys.S08_006, "Note: tool '<from>' is not available, so this call ran as '<to>'. Use '<to>' for later searches.", "",
             []SlotBinding{SlotBinding("from", "from"), SlotBinding("to", "to")}),
-        StringEntry("S08-007", []string{
+        StringEntry(StringKeys.S08_007, []string{
             "Note: this tool call was repaired before it ran.",
             " Argument '<arg>' was sent as a string and was <how>.",
             "parsed as a JSON array",

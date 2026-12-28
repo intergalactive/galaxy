@@ -16,6 +16,7 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
+internal data class RunHistoryShape(Options HistoryPreparationOptions, StripReasoning bool, StillCurrent Func[bool])
 internal data class ListingJournalState(LiveTimestamp string?, DurableTimestamp string?, HasContent bool, Detached bool,
                                        Summary string?)
 
@@ -61,6 +62,7 @@ internal class SessionEventCore : IDisposable {
     private let writeLock RecursiveReadWriteLock
     private let publicationLock object = Object()
     private let stateLock object = Object()
+    private let historyLease RecursiveReadWriteLock = RecursiveReadWriteLock()
     private let envelopes EventEnvelopeWriter
     private let clock TimeProvider
     private let redaction RedactionFilter?
@@ -71,6 +73,8 @@ internal class SessionEventCore : IDisposable {
     private let durable List[RecordedSessionEvent] = List[RecordedSessionEvent]()
     private var conversation ConversationProjection = ConversationProjection.Empty
     private var workingConversation ConversationProjection?
+    private var currentRunInteractionId string?
+    internal prop CurrentRunInteractionId string? -> Volatile.Read(in currentRunInteractionId)
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
@@ -157,21 +161,55 @@ internal class SessionEventCore : IDisposable {
         lock stateLock { return workingConversation ?? conversation }
     }
 
-    private func BeginConversation() RunConversation {
+    internal func ReadPersistedConversation() ConversationProjection {
+        lock stateLock { return conversation }
+    }
+
+    internal async func RewriteHistoryAsync(rewrite Func[ImmutableList[CanonicalMessage], ImmutableList[CanonicalMessage]],
+                                            token CancellationToken) Task {
+        RejectListenerReentry()
+        using let owner = LockOwnerScope.Enter()
+        using let lease = await historyLease.AcquireWriteAsync("rewrite conversation history", token).ConfigureAwait(false)
+        lock publicationLock {
+            lock stateLock {
+                if workingConversation != nil { throw InvalidOperationException("Cannot rewrite history from its active run.") }
+                conversation = conversation with { ChatMessages = rewrite(conversation.ChatMessages) }
+            }
+        }
+    }
+
+    private func BeginConversation(interactionId string?) RunConversation {
         RejectListenerReentry()
         lock publicationLock {
             lock stateLock {
                 if workingConversation != nil { throw InvalidOperationException("A root conversation is already active.") }
                 workingConversation = conversation with { RequestRun = Object() }
-                return RunConversation(this)
+                let priorInteraction = currentRunInteractionId
+                Volatile.Write(ref currentRunInteractionId, interactionId)
+                return RunConversation(this, priorInteraction)
             }
         }
     }
 
-    internal sealed class RunConversation(core SessionEventCore) : IDisposable {
+    internal sealed class RunConversation(core SessionEventCore, priorInteraction string?) : IDisposable {
         private var closed bool
+        private var nativeDocuments ImmutableHashSet[string]?
 
         internal prop MessageCount int32 -> core.ReadConversation().ChatMessages.Count
+
+        internal func BindNativeDocuments(model UserMessageModel) {
+            nativeDocuments = ImmutableHashSet.CreateRange(StringComparer.OrdinalIgnoreCase, NativeDocumentRouting.Supported(model))
+        }
+
+        internal func ContinuationEffort(model string?) string? {
+            let history = core.ReadConversation().ChatMessages
+            for var index = history.Count - 1; index >= 0; index-- {
+                if let baseline = history[index].ResponsesReasoning {
+                    if model == nil || baseline.Model == model { return baseline.Effort }
+                }
+            }
+            return nil
+        }
 
         internal func AddRetained(message CanonicalMessage) {
             core.RejectListenerReentry()
@@ -189,23 +227,43 @@ internal class SessionEventCore : IDisposable {
         internal func WriteModelMessages(writer Utf8JsonWriter, requestOnly IReadOnlyList[CanonicalMessage]? = nil,
                                          options HistoryPreparationOptions? = nil,
                                          preparedPrefix ImmutableList[CanonicalMessage]? = nil) ->
-            ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options, preparedPrefix)
+            ModelConversation.Write(writer, core.ReadConversation(), requestOnly,
+                if options != nil && nativeDocuments != nil { options with { NativeDocuments = nativeDocuments } } else { options },
+                preparedPrefix)
 
-        internal func BuildRequestMessages(prefix ImmutableList[CanonicalMessage]?) ImmutableList[CanonicalMessage] ->
-            ModelConversation.BuildRequestMessages(core.ReadConversation(), prefix)
+        internal func BuildRequestMessages(prefix ImmutableList[CanonicalMessage]?) ImmutableList[CanonicalMessage] {
+            let messages = ModelConversation.BuildRequestMessages(core.ReadConversation(), prefix)
+            let supported = nativeDocuments
+            return if supported != nil { HistoryPreparation.FilterNativeDocuments(messages, supported) } else { messages }
+        }
 
-        public func Dispose() {
+        internal func Persist(terminalTool bool, reshape RunHistoryShape?) {
+            if closed { return }
+            let snapshot = core.ReadConversation()
+            let reshaped = if reshape != nil {
+                HistoryPreparation.ReshapeForModelSwitch(snapshot.ChatMessages, reshape.Options, reshape.StripReasoning,
+                    rewriteToolCalls: snapshot.PendingToolCalls.IsEmpty)
+            } else { nil }
             lock core.publicationLock {
                 if closed { return }
                 closed = true
                 lock core.stateLock {
-                    // Ending the marker makes these messages history for the next run.
-                    // The run's prefix is assembled separately for each request.
-                    core.conversation = core.workingConversation!! with { RequestRun = nil }
+                    let current = core.workingConversation!!
+                    var messages = if reshaped != nil && object.ReferenceEquals(snapshot, current) &&
+                        reshape!!.StillCurrent() { reshaped } else { current.ChatMessages }
+                    if terminalTool {
+                        // A terminal tool does not promote this run's temporary working context.
+                        messages = messages.RemoveAll(message -> message.Durability == MessageDurability.RunRetained &&
+                            object.ReferenceEquals(message.RequestRun, current.RequestRun))
+                    }
+                    core.conversation = current with { ChatMessages = messages, RequestRun = nil }
                     core.workingConversation = nil
+                    Volatile.Write(ref core.currentRunInteractionId, priorInteraction)
                 }
             }
         }
+
+        public func Dispose() -> Persist(false, nil)
     }
 
     internal func CommitStart(start SessionStartEventBuilder, activate Action, token CancellationToken) {
@@ -299,9 +357,12 @@ internal class SessionEventCore : IDisposable {
     internal sealed class RunWriter(core SessionEventCore, admission AdmissionLease?) : IDisposable {
         private var disposed int32
 
-        internal func BeginConversation() RunConversation {
+        internal func AcquireHistoryAsync(token CancellationToken) Task[ReadLockGuard] ->
+            core.historyLease.AcquireReadAsync(token)
+
+        internal func BeginConversation(interactionId string? = nil) RunConversation {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
-            return core.BeginConversation()
+            return core.BeginConversation(interactionId)
         }
 
         internal func EmitAsync(emission EventEmission) Task[RecordedSessionEvent?] {
@@ -312,6 +373,16 @@ internal class SessionEventCore : IDisposable {
         internal func EmitCompletionAsync(emission EventEmission, token CancellationToken) Task[RecordedSessionEvent?] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAdmittedAsync(emission, token, nil)
+        }
+
+        internal func EmitRunEndAsync(originatingMessageId string, finish Func[string]) Task[RecordedSessionEvent?] {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            let type = "session.run_ended"
+            return core.EmitAdmittedAsync(EventEmission(type, default(JsonElement)), CancellationToken.None, nil,
+                atCommit: () -> EventEmission(type, EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+                    ["originatingMessageId"] = EventEmissionFields.StringValue(originatingMessageId),
+                    ["outcome"] = EventEmissionFields.StringValue(finish())
+                })))
         }
 
         internal prop Redaction RedactionFilter? -> core.redaction
@@ -352,11 +423,12 @@ internal class SessionEventCore : IDisposable {
             }
         }
 
-        internal async func EmitPromptAsync(prompt PromptPublication, agentId string?) Task[RecordedSessionEvent] {
+        internal async func EmitPromptAsync(prompt PromptPublication, agentId string?,
+                                          token CancellationToken) Task[RecordedSessionEvent] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             let builder = prompt.Draft()
             let pending = core.EmitAdmittedAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId),
-                CancellationToken.None, nil, prompt)
+                token, nil, prompt)
             return (await pending.ConfigureAwait(false))!!
         }
 
@@ -364,6 +436,9 @@ internal class SessionEventCore : IDisposable {
             cache.Prepare(inputs, core.redaction?.Snapshot())
 
         internal func RedactPreparationText(text string) string -> core.redaction?.Redact(text) ?? text
+
+        internal func ReportSuppressedRunFailure() ->
+            core.Report(InvalidOperationException("A run error was suppressed because the run was cancelled."))
 
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }
@@ -397,7 +472,8 @@ internal class SessionEventCore : IDisposable {
 
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
                                          receipt EventEmission?, prompt PromptPublication? = nil,
-                                         binaryAssetId string? = nil) Task[RecordedSessionEvent?] {
+                                         binaryAssetId string? = nil,
+                                         atCommit Func[EventEmission]? = nil) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
@@ -413,7 +489,7 @@ internal class SessionEventCore : IDisposable {
                 write.Dispose()
                 return nil
             }
-            let (record, batch) = RecordAndRelease(write, emission, enabledReceipt, token, ref reservation, prompt)
+            let (record, batch) = RecordAndRelease(write, emission, enabledReceipt, token, ref reservation, prompt, atCommit)
             reservation?.Release(batch)
             return record
         } finally {
@@ -428,10 +504,11 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordAndRelease(write WriteLockGuard, emission EventEmission, receipt EventEmission?,
-                                  token CancellationToken, ref reservation PublicationTicket?, prompt PromptPublication?)
+                                  token CancellationToken, ref reservation PublicationTicket?, prompt PromptPublication?,
+                                  atCommit Func[EventEmission]?)
                                   (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
-        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation, prompt: prompt)
+        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation, prompt: prompt, atCommit: atCommit)
         return (record!!, batch)
     }
 
@@ -476,7 +553,7 @@ internal class SessionEventCore : IDisposable {
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
                                   ref reservation PublicationTicket?, tryApply Func[bool]? = nil, claim Func[Func[bool], bool]? = nil,
-                                  prompt PromptPublication? = nil, terminal bool = false)
+                                  prompt PromptPublication? = nil, terminal bool = false, atCommit Func[EventEmission]? = nil)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
@@ -484,7 +561,10 @@ internal class SessionEventCore : IDisposable {
             if !terminal && emission.Type == "session.shutdown" && String.IsNullOrEmpty(emission.AgentId) {
                 throw EventEmissionException("Root session shutdown is reserved for lifecycle close.")
             }
-            let trigger = Prepare(emission, prompt)
+            let trigger = if atCommit == nil { Prepare(emission, prompt) } else {
+                BeforeEventCommitForTest?.Invoke(emission.Type)
+                Prepare(atCommit(), prompt)
+            }
             let envelope = trigger.Envelope
             let existing = FindRecorded(envelope.Id)
             let parent = envelopes.LiveParent()
@@ -529,7 +609,7 @@ internal class SessionEventCore : IDisposable {
                 NotifyRecorded(next, records[1])
                 return (records[0], records.ToArray())
             }
-            BeforeEventCommitForTest?.Invoke(trigger.Input.Type)
+            if atCommit == nil { BeforeEventCommitForTest?.Invoke(trigger.Input.Type) }
             token.ThrowIfCancellationRequested()
             if tryApply?.Invoke() == false { return (nil, []RecordedSessionEvent{}) }
             modifiedAt = timestamp

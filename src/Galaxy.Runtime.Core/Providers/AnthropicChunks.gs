@@ -11,6 +11,8 @@ import System.Threading.Tasks
 internal sealed class AnthropicChunks(response ProviderHttpResponse, reducer AnthropicStreamReducer)
     : IAsyncEnumerable[StreamingChunk] {
     internal var Error WireError?
+    internal var DoneReceived bool
+    internal var EndedAtFrameBoundary bool
     private var opened bool
 
     public func GetAsyncEnumerator(cancellationToken CancellationToken = default(CancellationToken)) IAsyncEnumerator[StreamingChunk] {
@@ -43,6 +45,7 @@ internal sealed class AnthropicChunks(response ProviderHttpResponse, reducer Ant
                     let frame = frames[frameIndex]
                     frameIndex++
                     if frame.Kind == SseEventKind.ApiError { return Finish(frame.Data) }
+                    if frame.Kind == SseEventKind.Done || frame.Name == "message_stop" { owner.DoneReceived = true }
                     chunks = Reduce(frame)
                     chunkIndex = 0
                     continue
@@ -55,7 +58,10 @@ internal sealed class AnthropicChunks(response ProviderHttpResponse, reducer Ant
                     return Finish()
                 }
                 let count = await response.ReadAsync(bytes.AsMemory(), token).ConfigureAwait(false)
-                if count == 0 { return Finish(parser.EndInput()?.Data) }
+                if count == 0 {
+                    owner.EndedAtFrameBoundary = !parser.HasPendingFrame
+                    return Finish(parser.EndInput()?.Data)
+                }
                 LoadFrames(count)
             }
             return false

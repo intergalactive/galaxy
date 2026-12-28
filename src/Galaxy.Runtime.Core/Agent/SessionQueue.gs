@@ -86,7 +86,8 @@ internal sealed class FifoItem {
 }
 
 internal data class FifoWork(Item FifoItem, TurnOptions SendTurnOptions? = nil, Submission SendSubmission? = nil,
-                             Waiter SendDrainWait? = nil, BackgroundDeferred bool = false)
+                             Waiter SendDrainWait? = nil, BackgroundDeferred bool = false,
+                             SetupToken CancellationToken = default(CancellationToken))
 internal data struct FifoStart(Work FifoWork? = nil, PauseBlocked bool = false)
 internal data class ImmediateEntry(Order int64, MessageId string, Options ValidatedSend,
     Class ImmediateClass, Delivery ImmediateDelivery?, Interrupt bool, WaitForNextTurn bool,

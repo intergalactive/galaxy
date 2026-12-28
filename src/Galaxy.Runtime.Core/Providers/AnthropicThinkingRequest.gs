@@ -24,7 +24,7 @@ internal data class AnthropicThinkingRequest(Type string? = nil, Effort string? 
     }
 
     internal func AddBetas(betas List[string], policy AnthropicThinkingPolicy?, rejectedBinding bool) {
-        if HasBinding(policy, rejectedBinding) { betas.Add("thinking-binding-controls-2026-08-01") }
+        if HasBinding(policy, rejectedBinding) { betas.Add(AnthropicRequest.BindingBeta) }
         if Display == "updates" { betas.Add("thinking-display-updates-2026-08-18") }
     }
 

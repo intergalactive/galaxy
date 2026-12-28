@@ -19,6 +19,7 @@ public shared class StringKeys {
     public let S05_007 string = "S05-007"
     public let S05_008 string = "S05-008"
     public let S05_009 string = "S05-009"
+    public let S05_011 string = "S05-011"
     public let S05_012 string = "S05-012"
     public let S05_033 string = "S05-033"
     public let S05_034 string = "S05-034"
@@ -222,6 +223,7 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
         StringEntry.Literal(StringKeys.S05_008, "Response was interrupted due to a server error. Retrying..."),
         StringEntry.Literal(StringKeys.S05_009, "Request failed due to a transient API error. Retrying..."),
+        StringEntry(StringKeys.S05_011, "Request failed (<reason>). Retrying...", "", []SlotBinding{SlotBinding("reason", "reason")}),
         StringEntry(StringKeys.S05_012, "Execution failed: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal(StringKeys.S05_034, "The model returned a tool call without an id."),

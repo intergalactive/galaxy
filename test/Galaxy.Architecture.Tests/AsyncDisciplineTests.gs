@@ -271,6 +271,30 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             []string{"${originalSwap.Key} | Fixture: only the original discard was reviewed."})
         Assert.Contains(changedSwap.Report(), swappedReport)
         Assert.Contains("StaleAsyncSuppression: ${originalSwap.Key}", swappedReport)
+
+        let originalCollision = TaskFactoryFindings(originalDiagnostics, "CollidingTaskFactory")
+        let changedCollision = TaskFactoryFindings(rebuiltDiagnostics, "CollidingTaskFactory")
+        Assert.Equal(2, originalCollision.Length)
+        Assert.Equal(2, changedCollision.Length)
+        let collisions = []string{
+            "${originalCollision[0].Key} | Fixture: reviewed first marker.",
+            "${originalCollision[1].Key} | Fixture: reviewed second marker."
+        }
+        Assert.Empty(AsyncSuppressions.Apply(originalCollision, collisions))
+        let collisionReport = AsyncSuppressions.Apply(changedCollision, collisions)
+        Assert.Equal(4, collisionReport.Length)
+        for finding in originalCollision {
+            Assert.Contains("StaleAsyncSuppression: ${finding.Key}", collisionReport)
+        }
+        for finding in changedCollision {
+            Assert.Contains(finding.Report(), collisionReport)
+        }
+
+        let originalLocal = Assert.Single(TaskFactoryFindings(originalDiagnostics, "RenumberedLocalTaskFactory"))
+        let changedLocal = Assert.Single(TaskFactoryFindings(rebuiltDiagnostics, "RenumberedLocalTaskFactory"))
+        Assert.NotEqual(DelayArgumentSlot(original), DelayArgumentSlot(rebuilt))
+        Assert.Empty(AsyncSuppressions.Apply([]AsyncDiagnostic{changedLocal},
+            []string{"${originalLocal.Key} | Fixture: unrelated local slot added."}))
     }
 
     @Fact
@@ -444,6 +468,21 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     private func TaskFactoryFindings(diagnostics []AsyncDiagnostic, method string) []AsyncDiagnostic {
         return diagnostics.Where(v -> v.Text.StartsWith("DiscardedTask:", StringComparison.Ordinal) &&
                 v.Text.Contains("|$method(", StringComparison.Ordinal)).ToArray()
+    }
+
+    private func DelayArgumentSlot(assembly ManagedAssembly) int32 {
+        let methods = assembly.Metadata.MethodDefinitions.Select(handle -> assembly.Metadata.GetMethodDefinition(handle))
+        let method = Assert.Single(methods.Where(m -> assembly.Metadata.GetString(m.Name) == "RenumberedLocalTaskFactory"))
+        let instructions = ILDecoder.Decode(assembly, method)!!.Instructions
+        let names = UninstantiatedTypeNames(assembly)
+        for i in 1 ... instructions.Length {
+            let inst = instructions[i]
+            if inst.IsCall && names.ResolveCallTarget(inst.Token)?.MethodName == "Delay" {
+                Assert.True(instructions[i - 1].IsLocalLoad)
+                return instructions[i - 1].LocalOrArgIndex
+            }
+        }
+        throw InvalidOperationException("Missing Delay call in slot fixture.")
     }
 
     private func MethodToken(assembly ManagedAssembly, name string) int32 {

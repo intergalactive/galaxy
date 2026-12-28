@@ -22,25 +22,32 @@ independent changes to rewrite the same suppression lines and rerun CI
   all calls of that identity in the body. For a callee that occurs more
   than once, also hash a bounded window of its straight-line argument and
   receiver producers, the call itself and its next instruction in the
-  block. Resolve metadata operands to names where possible and omit branch
-  displacements. This catches a swap of inline arguments even when the
-  call's ordinal and offset stay the same. The migrated file has 57 of 479
-  entries in this repeated-callee form.
+  block. Resolve metadata operands to names where possible, omit branch
+  displacements, and hash only the operation family for local and argument
+  loads and stores. Inserting an unrelated local need not change a key.
+  The window catches a swap of inline arguments even when the call's
+  ordinal and offset stay the same. If two or more calls to the same
+  callee have identical fingerprints, append their IL offsets to their
+  keys. Include calls that have no finding when detecting collisions.
+  Of the 479 migrated entries, 57 use a repeated-callee fingerprint,
+  including 16 that also use an IL offset.
 - The specific diagnostic event and an ordinal distinguish multiple
   findings at one call. For findings without a resolved call, use the
   diagnostic event and its occurrence among like findings in the body.
   Keep [ADR-0149](0149-stable-async-closure-suppressions.md)'s creator path
   and body fingerprints for closures, with event ordinals within the
-  fingerprinted body. Offsets remain in diagnostic messages.
+  fingerprinted body. Diagnostics retain offsets for locating findings.
 - Require exactly one current finding and a reason for each key. Fail on
   duplicate, ambiguous, stale, and unsorted entries. A count limit would
   let one approval cover interchangeable calls; one entry per call keeps
   reasons separate and detects when a different existing call starts
   producing a finding. The bounded window avoids churning suppressions on
   edits that only move a call, but does not track values loaded from outside
-  the window or across control-flow joins. Review affected suppressions
-  when changing those inputs or inserting, deleting, or reordering calls
-  to the same callee.
+  the window or across control-flow joins. Colliding windows can churn
+  when their offsets move, and cannot distinguish a reorder that leaves
+  the same fingerprints at the same offsets. Review affected suppressions
+  when changing those inputs or inserting, deleting, or reordering calls to
+  the same callee.
 
 ## Regeneration
 

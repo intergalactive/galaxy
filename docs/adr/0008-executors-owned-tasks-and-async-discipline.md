@@ -140,7 +140,8 @@ The key uses the rule ID, assembly, full declaring metadata type and method
 signature, and a stable site identity within the body. For async state machines
 it uses the originating method's signature. See
 [ADR-0177](0177-stable-async-discipline-suppression-keys.md) for the key format
-and regeneration command. IL offsets appear in diagnostics, not in keys.
+and regeneration command. IL offsets appear in diagnostics and only in keys
+whose repeated call sites have colliding fingerprints.
 Review suppressions like code. Missing reasons, duplicate entries, and entries
 matching zero or multiple findings fail the gate. The existing blocking/polling
 allowlist still records intentional exceptions to those rules.

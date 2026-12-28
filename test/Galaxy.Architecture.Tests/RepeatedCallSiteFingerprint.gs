@@ -45,6 +45,17 @@ internal class RepeatedCallSiteFingerprint {
                 default: 3
             }
         }
+
+        private func SlotFamily(inst ILInstruction) ILOpCode? {
+            if inst.IsLocalLoad || inst.IsLocalAddressLoad { return ILOpCode.Ldloc }
+            if inst.IsLocalStore { return ILOpCode.Stloc }
+            return switch inst.OpCode {
+                case ILOpCode.Ldarg or ILOpCode.Ldarg_s or ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or
+                     ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or ILOpCode.Ldarga or ILOpCode.Ldarga_s: ILOpCode.Ldarg
+                case ILOpCode.Starg or ILOpCode.Starg_s: ILOpCode.Starg
+                default: nil
+            }
+        }
     }
 
     internal func Create(method MethodDefinition, body DecodedMethodBody, flow IlExceptionFlow, index int32) string {
@@ -88,6 +99,10 @@ internal class RepeatedCallSiteFingerprint {
         canonical.Write(fullSlice)
         for i in first ... (last + 1) {
             let inst = instructions[i]
+            if let family = SlotFamily(inst) {
+                canonical.Write(int32(family))
+                continue
+            }
             let _ = ILDecoder.TryGetOperandEncoding(inst.OpCode, out let encoding)
             canonical.Write(int32(inst.OpCode))
             if inst.OpCode == ILOpCode.Ldstr {

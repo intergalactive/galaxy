@@ -210,33 +210,42 @@ internal class AsyncDiscipline {
         let callSites = Dictionary[int32, string]()
         if origin != nil && !isLambda {
             let targets = Dictionary[int32, string]()
-            let counts = Dictionary[string, int32](StringComparer.Ordinal)
-            let findingOffsets = HashSet[int32]()
-            for violation in violations {
-                if let offset = violation.Offset {
-                    let _ = findingOffsets.Add(offset)
-                }
-            }
-            for instruction in decoded.Instructions {
+            let byTarget = Dictionary[string, List[int32]](StringComparer.Ordinal)
+            for i in 0 ... decoded.Instructions.Length {
+                let instruction = decoded.Instructions[i]
                 if instruction.IsCall {
                     if let target = signatures.CallSiteMethod(instruction.Token) {
                         targets.Add(instruction.Offset, target)
-                        let _ = NextOrdinal(counts, target)
+                        if byTarget.TryGetValue(target, out let sites) {
+                            sites.Add(i)
+                        } else {
+                            byTarget.Add(target, List[int32]([]int32{i}))
+                        }
                     }
                 }
             }
-            let calls = Dictionary[string, int32](StringComparer.Ordinal)
             let fingerprints = RepeatedCallSiteFingerprint(assembly, typeNames, closures)
-            for i in 0 ... decoded.Instructions.Length {
-                let offset = decoded.Instructions[i].Offset
-                if targets.TryGetValue(offset, out let target) {
-                    let ordinal = NextOrdinal(calls, target)
-                    if findingOffsets.Contains(offset) {
-                        let discriminator = if counts[target] == 1 { "" } else {
-                            let fingerprint = fingerprints.Create(method, decoded, flow, i)
-                            "@$fingerprint"
+            let done = HashSet[string](StringComparer.Ordinal)
+            for violation in violations {
+                if let offset = violation.Offset {
+                    if targets.TryGetValue(offset, out let target) && done.Add(target) {
+                        let sites = byTarget[target]
+                        if sites.Count == 1 {
+                            callSites.Add(offset, "call:$target#1")
+                            continue
                         }
-                        callSites.Add(offset, "call:$target#$ordinal$discriminator")
+                        // A currently safe call can collide too: count every site of this callee.
+                        let hashes = sites.Select(i -> fingerprints.Create(method, decoded, flow, i)).ToArray()
+                        let counts = Dictionary[string, int32](StringComparer.Ordinal)
+                        for hash in hashes {
+                            let _ = NextOrdinal(counts, hash)
+                        }
+                        for ordinal in 0 ... sites.Count {
+                            let callOffset = decoded.Instructions[sites[ordinal]].Offset
+                            let hash = hashes[ordinal]
+                            let collision = if counts[hash] > 1 { "@IL_${callOffset:X4}" } else { "" }
+                            callSites.Add(callOffset, "call:$target#${ordinal + 1}@$hash$collision")
+                        }
                     }
                 }
             }
@@ -245,7 +254,7 @@ internal class AsyncDiscipline {
         let legacy = Dictionary[string, int32](StringComparer.Ordinal)
         for violation in violations.OrderBy(v -> v.Offset ?? -1).ThenBy(v -> v.Text, StringComparer.Ordinal) {
             let id = violation.Text.Substring(0, violation.Text.IndexOf(':'))
-            // Offsets locate instructions and support migration; they never enter the active key.
+            // Only colliding call fingerprints need offsets in active keys.
             let location = if let offset = violation.Offset { "IL_${offset:X4}" } else { "method" }
             let diagnosticSite = "$id:$location"
             let legacyOrdinal = NextOrdinal(legacy, diagnosticSite)

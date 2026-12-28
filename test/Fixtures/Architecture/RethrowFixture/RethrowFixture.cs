@@ -334,6 +334,40 @@ public static class RethrowFixture
 #endif
     }
 
+    public static void CollidingTaskFactory(object marker)
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("second");
+        GC.KeepAlive(marker);
+        _ = Task.Delay(1);
+#endif
+        GC.KeepAlive("first");
+        _ = Task.Delay(1);
+        GC.KeepAlive(marker);
+#if !INSERT_UNRELATED
+        GC.KeepAlive("second");
+        GC.KeepAlive(marker);
+        _ = Task.Delay(1);
+#endif
+    }
+
+    private static void KeepSlot(ref int value) => GC.KeepAlive(value);
+
+    public static Task RenumberedLocalTaskFactory()
+    {
+#if INSERT_UNRELATED
+        int other = 5;
+        KeepSlot(ref other);
+#endif
+        int delay = 7;
+        KeepSlot(ref delay);
+        _ = Task.Delay(delay);
+#if INSERT_UNRELATED
+        KeepSlot(ref other);
+#endif
+        return Task.Delay(3);
+    }
+
     public static bool DropsWaitAsyncTask() => Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(1)).IsCompleted;
 
     public static Task ReturnsOnlyOriginalTask()

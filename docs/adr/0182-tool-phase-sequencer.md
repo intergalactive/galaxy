@@ -42,12 +42,14 @@ no generic deadline; the file, shell and search drivers own their
 operation-specific deadlines. This phase does not change external request
 ownership or pending request IDs, and does not interpret glob patterns.
 
-## Specification gaps
+## Open specification questions
 
-- 08 §8.3 specifies the generic deadline but gives no corresponding
+- [intergalactive/galaxy#648](https://github.com/intergalactive/galaxy/issues/648):
+  08 §8.3 specifies the generic deadline but gives no corresponding
   interface-string ID or timeout-result wording. The phase returns `timeout`,
   a duration of 30,000 ms, and a short message stating the elapsed budget.
-- 08 §7.2 does not define “plain string” for the array fallback. Here a string
+- [intergalactive/galaxy#649](https://github.com/intergalactive/galaxy/issues/649):
+  08 §7.2 does not define “plain string” for the array fallback. Here a string
   that starts with `[` or `{` after leading whitespace is treated as a
   container attempt; invalid or wrong-kind attempts remain unmodified rather
   than being wrapped as literal array items.

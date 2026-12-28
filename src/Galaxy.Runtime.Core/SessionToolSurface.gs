@@ -63,9 +63,18 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
         SessionToolInputs(requested, external, agent, mcp, instructions, ExternalDefinitions, discoverMcp)
 
     internal func RefreshMcp() SessionToolInputs ->
-        if let discover = discoverMcp {
-            SessionToolInputs(requested, external, agent, discover(ExternalDefinitions), builtinInstructions, ExternalDefinitions, discover)
-        } else { this }
+        if HasMcpDiscovery { WithDiscoveredMcp(DiscoverMcp()) } else { this }
+
+    internal func DiscoverMcp() ImmutableArray[SessionTool] -> (discoverMcp!!)(ExternalDefinitions)
+
+    // A live session's host discovery callback has fixed session and selector arguments.
+    internal func MatchesMcpDiscovery(snapshot SessionToolInputs) bool ->
+        HasMcpDiscovery && ExternalDefinitions.ValueKind == snapshot.ExternalDefinitions.ValueKind &&
+            (ExternalDefinitions.ValueKind == JsonValueKind.Undefined ||
+                JsonElement.DeepEquals(ExternalDefinitions, snapshot.ExternalDefinitions))
+
+    internal func WithDiscoveredMcp(tools ImmutableArray[SessionTool]) SessionToolInputs ->
+        SessionToolInputs(requested, external, agent, tools, builtinInstructions, ExternalDefinitions, discoverMcp)
 
     internal func WithExternal(definitions ImmutableArray[SessionTool]) SessionToolInputs ->
         SessionToolInputs(requested, definitions, agent, mcp, builtinInstructions,

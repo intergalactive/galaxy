@@ -264,7 +264,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 writer.ReportSuppressedRunFailure()
             }
             return await FinishPreparationFailureAsync(work, writer,
-                setupToken.IsCancellationRequested).ConfigureAwait(false)
+                setupToken.IsCancellationRequested, (error as McpDiscoveryChurnException)?.Message).ConfigureAwait(false)
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
         let captured = preparedRun.Capture
@@ -305,6 +305,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     if refreshed.Fingerprint != prompt?.Fingerprint { prompt = refreshed }
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return CancelledRun(state)
+                } catch (error McpDiscoveryChurnException) {
+                    return await FinishPreparationFailureAsync(work with { Continuation = state }, writer,
+                        cancellation.MainToken.IsCancellationRequested, error.Message).ConfigureAwait(false)
                 }
             }
             number++
@@ -407,13 +410,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter,
-                                                     cancelled bool) Task[RunResult] {
+                                                     cancelled bool, safeMessage string? = nil) Task[RunResult] {
         // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
+        let diagnostic = safeMessage ?? "User-message preparation failed."
         let failure FailedRun = if cancelled {
             FailedRun.AbortedRun(AttemptOutcome.UserAbort(nil, InterfaceStrings.Format(StringKeys.S05_006), TurnCancellationSource.Main))
-        } else { FailedRun.InternalRunError(AttemptOutcome.NonRetryableError("internal", "User-message preparation failed.")) }
+        } else { FailedRun.InternalRunError(AttemptOutcome.NonRetryableError("internal", diagnostic)) }
         let message = if let abort = failure.LastAttempt as AttemptOutcome.UserAbort { AbortMessage(abort) }
-            else { "User-message preparation failed." }
+            else { diagnostic }
         let input = TerminalErrorPlanner.FromAttempt(failure.LastAttempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
         if let builder = plan.Event(input, work.OriginatingMessageId) {
@@ -459,6 +463,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     }
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return FinishRetry(Abort(current).Outcome, current.Continuation, budget, waited)
+                } catch (error McpDiscoveryChurnException) {
+                    return FinishRetry(AttemptOutcome.NonRetryableError("internal", error.Message), current.Continuation, budget, waited)
                 }
             }
             let retryAllowed = budget.TryRetry(current.Config, ResponseClassification.EmptyDelaySeconds, processorRecovery: false) != nil

@@ -16,8 +16,14 @@ import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
 
+internal sealed class McpDiscoveryChurnException : InvalidOperationException {
+    internal init() : base("External tool definitions kept changing during MCP discovery. Retry after tool updates settle.") {}
+}
+
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
                                         readKnob Func[string, string?], windowsFlavor bool? = nil) {
+    private const MaxMcpDiscoveryAttempts int32 = 3
+
     internal class Configuration(options JsonElement) {
         internal let Options JsonElement = options
         internal let SystemMessage JsonElement = CopyOption(options, "systemMessage")
@@ -53,6 +59,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
     internal async func CaptureAsync(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
                                      runStart PromptCapture?, token CancellationToken) Task[PromptCapture] {
         using let owner = LockOwnerScope.Enter()
+        var attempts = 0
         for {
             var configuration SessionToolConfiguration
             {
@@ -67,15 +74,23 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
                 }
             }
             // Host discovery can synchronously reenter session operations.
-            let discovered = configuration.Inputs!!.RefreshMcp()
+            let snapshot = configuration.Inputs!!
+            let discovered = snapshot.DiscoverMcp()
+            attempts++
             token.ThrowIfCancellationRequested()
             let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
             using let read = await pending.ConfigureAwait(false)
             lock session.Scope.Engine.SessionGate {
                 token.ThrowIfCancellationRequested()
-                if Object.ReferenceEquals(configuration, session.Tools.ReadConfiguration(session)) {
-                    return CaptureLocked(work, flagSnapshot, runStart, configuration, discovered)
+                let latest = session.Tools.ReadConfiguration(session)
+                let inputs = latest.Inputs
+                if inputs == nil || !inputs.HasMcpDiscovery {
+                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs)
                 }
+                if inputs.MatchesMcpDiscovery(snapshot) {
+                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs.WithDiscoveredMcp(discovered))
+                }
+                if attempts == MaxMcpDiscoveryAttempts { throw McpDiscoveryChurnException() }
             }
         }
     }

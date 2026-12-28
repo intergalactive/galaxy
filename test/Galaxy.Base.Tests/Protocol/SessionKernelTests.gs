@@ -477,7 +477,7 @@ public class SessionKernelTests {
     }
 
     @Fact
-    public async func PromptMcpDiscoveryReleasesBothLocksAndRetriesStaleInputs() Task {
+    public async func PromptMcpDiscoveryReleasesBothLocksAndUsesTheLatestPolicy() Task {
         let tools = DiscoverableMcpTools()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(
             RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
@@ -514,8 +514,54 @@ public class SessionKernelTests {
             Assert.False(capture.IsCompleted)
         } finally { release.TrySetResult() }
         let result = await capture.WaitAsync(TestWatchdog.Timeout)
-        Assert.Equal(2, calls)
+        Assert.Equal(1, calls)
         Assert.Equal("mcp:server/*", Assert.Single(result.Document.GetProperty("denyTools").EnumerateArray()).GetString())
+    }
+
+    @Theory
+    @InlineData("identical", 2)
+    @InlineData("changes-once", 3)
+    @InlineData("setup-churn", 3)
+    @InlineData("refresh-churn", 4)
+    public async func PromptMcpDiscoveryMakesProgressWhenHostRepublishesTools(scenario string, expectedCalls int32) Task {
+        let tools = DiscoverableMcpTools()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"republished-discovery\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("republished-discovery")!!
+        let route = session.Route!!
+        let definition Func[string, string] = description ->
+            "{\"tools\":[{\"name\":\"lookup\",\"description\":\"$description\"}]}"
+        let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, definition("original"))
+        var calls = 0
+        tools.Discovering = id -> {
+            Assert.Equal(session.PublicId, id)
+            let attempt = Interlocked.Increment(ref calls)
+            Assert.True(attempt <= expectedCalls, "Unexpected extra MCP discovery attempt.")
+            let description = switch scenario {
+                case "changes-once": "updated"
+                case "setup-churn": "updated-$attempt"
+                case "refresh-churn" when attempt > 1: "updated-$attempt"
+                default: "original"
+            }
+            let _ = ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, definition(description))
+                .WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+        }
+        let model = ScriptedModelClient(engine.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let result = await Task.Run[RunResult](() -> route.TurnDriver.RunAsync(work, run)).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(expectedCalls, calls)
+        if scenario is ("setup-churn" or "refresh-churn") {
+            let failed = Assert.IsType[RunResult.Failed](result)
+            Assert.Contains("External tool definitions kept changing during MCP discovery", failed.Message)
+            Assert.Empty(model.Calls)
+        } else {
+            Assert.IsType[RunResult.Completed](result)
+            Assert.Single(model.Calls)
+        }
     }
 
     private class DiscoverableMcpTools : IToolHandlers {

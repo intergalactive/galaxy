@@ -26,8 +26,10 @@ completed work without exposing new events on public session streams.
 - Keep a separate asynchronous history read lease from capture through
   persistence; history rewrites take its write side. Capture live prompt inputs
   under a cancellable asynchronous session state read lock. Release the state
-  lock and the engine session gate before calling host MCP discovery; discard
-  and retry discovery if its tool configuration changed. The canonical
+  lock and the engine session gate before calling host MCP discovery. Compare
+  external definitions by value and compose with the latest tool policy.
+  If the definitions keep changing across three attempts, fail the run
+  rather than dispatching with stale tools. The canonical
   conversation takes over the current interaction ID and restores it at commit.
 - Reuse the [request-slot builder](0173-request-slot-layout.md) and provider preparation. Repair tool pairs
   only in the outgoing copy, seed continuation effort from recorded history,

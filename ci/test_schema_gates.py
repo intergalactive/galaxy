@@ -39,7 +39,7 @@ class SchemaGatePushTests(unittest.TestCase):
         self.before = self.git(self.origin, "rev-parse", "HEAD")
         (self.checkout / "README.md").write_text("Only docs changed since the rewritten tip's parent.")
         (self.checkout / "ci").mkdir()
-        for script in ("classify_changes.py", "checkpoint_p02.py"):
+        for script in ("audit_rid_platform.py", "classify_changes.py", "checkpoint_p02.py"):
             (self.checkout / "ci" / script).write_bytes((ROOT / "ci" / script).read_bytes())
         self.commit(self.checkout)
         self.git(self.checkout, "remote", "add", "origin", self.origin.as_uri())

@@ -1,4 +1,5 @@
 from fnmatch import fnmatchcase
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from xml.etree import ElementTree
 
+from audit_rid_platform import SOURCE_SUFFIXES, findings
 from checkpoint_p02 import RIDS
 
 
@@ -20,9 +22,15 @@ DOC_TREES = ("docs/adr/", "docs/checkpoints/", "docs/protocol/", "docs/runtime/"
 # This document ships in the SDK package.
 DOC_BUILD_INPUTS = {"docs/sdk/connections.md"}
 PROJECT_SUFFIXES = (".gsproj", ".csproj")
-PRODUCT_PROJECT = re.compile(r"(?:src|test|bench)/Galaxy\.[A-Za-z0-9.]+/Galaxy\.[A-Za-z0-9.]+\.(?:gsproj|csproj)")
-PATH_COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
-PINNED_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+DATA_SUFFIXES = {".md", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".sse"}
+LINK_PATH = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*")
+FULL_DIRECTORIES = {"native", "packaging", "package", "runtimes", "rid-assets", *RIDS}
+ADVISORY_GRAPH = "ci/project-graph.json"
+MAX_AUDIT_BYTES = 16 * 1024 * 1024
+PINNED_VERSION = re.compile(
+    r"[0-9]+(?:\.[0-9]+){2,3}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
 
 
 def lightweight(path):
@@ -62,33 +70,29 @@ def matching(path, patterns, recursive=False):
 
 def load_rid_map(path):
     mapping = json.loads(path.read_text(encoding="utf-8"))
-    if (set(mapping) != {"shadow_full", "reduced", "compile_links"} or
-            not isinstance(mapping["shadow_full"], list) or
-            any(not isinstance(glob, str) or not glob for glob in mapping["shadow_full"])):
+    if (not isinstance(mapping, dict) or set(mapping) != {"shadow_full", "full_paths"} or
+            any(not isinstance(globs, list) or not globs or
+                any(not isinstance(glob, str) or not glob for glob in globs) for globs in mapping.values())):
         raise ValueError("Invalid RID change map")
-    reduced, links = mapping["reduced"], mapping["compile_links"]
-    for entries in (reduced, links):
-        if (not isinstance(entries, list) or not entries or
-                any(not isinstance(name, str) or
-                    not all(PATH_COMPONENT.fullmatch(part) for part in name.split("/"))
-                    for name in entries) or sorted(set(entries)) != entries):
-            raise ValueError("Expected sorted, unique literal RID paths")
-    if any(not path.startswith("src/Shared/") or not path.endswith((".gs", ".cs"))
-           or path not in reduced for path in links):
-        raise ValueError("Compile-link targets must be explicitly allowlisted shared sources")
-    if any(path.startswith((".github/", "ci/")) and path != "ci/project-graph.json" or
-           path.endswith(PROJECT_SUFFIXES) for path in reduced):
-        raise ValueError("CI and project policy files cannot be in the portable allowlist")
     return mapping
+
+
+def path_requires_full(path, full_paths):
+    if path == ADVISORY_GRAPH:
+        return False
+    directories = path.lower().split("/")[:-1]
+    return (any(part in FULL_DIRECTORIES for part in directories)
+            or matching(path, full_paths, recursive=True)
+            or Path(path).suffix not in SOURCE_SUFFIXES | DATA_SUFFIXES | set(PROJECT_SUFFIXES))
 
 
 def select_rids(paths, labels, requires_full=None):
     if not paths or "ci:full" in labels:
         return RIDS
-    portable = set(load_rid_map(RID_MAP)["reduced"])
+    full_paths = load_rid_map(RID_MAP)["full_paths"]
     product = [path for path in paths if not lightweight(path)]
-    if any(path not in portable and (requires_full is None or not PRODUCT_PROJECT.fullmatch(path))
-           for path in product):
+    if any(path_requires_full(path, full_paths) or
+           (requires_full is None and path.endswith(PROJECT_SUFFIXES)) for path in paths):
         return RIDS
     if requires_full is not None and requires_full(paths):
         return RIDS
@@ -98,14 +102,13 @@ def select_rids(paths, labels, requires_full=None):
     return tuple(rid for rid in RIDS if rid in requested)
 
 
-def project_shape(path, xml, approved_links):
+def project_shape(path, xml):
     xml = xml.decode("utf-8")
     if "\0" in xml or "<!DOCTYPE" in xml:
         raise ValueError("Project encoding or DTD is outside the reviewed edits")
     root = ElementTree.fromstring(xml)
     if root.tag != "Project":
         raise ValueError("Unrecognized project file")
-    link_targets = {posixpath.relpath(target, posixpath.dirname(path)): target for target in approved_links}
     versions, links = [], {}
     for group_index, group in enumerate(root):
         if group.tag != "ItemGroup" or group.attrib or (group.text or "").strip():
@@ -119,20 +122,31 @@ def project_shape(path, xml, approved_links):
                 pins = [(name, attrs[name]) for name in ("Version", "VersionOverride") if name in attrs]
                 if (len(pins) == 1 and version is None and override is None
                         and PINNED_VERSION.fullmatch(pin := pins[0][1])):
-                    versions.append(tuple(map(int, pin.split("."))))
+                    versions.append(pin)
                     attrs[pins[0][0]] = "<reviewed-version>"
                 elif (not pins and override is None and version is not None and len(item.findall("Version")) == 1
                       and not version.attrib and not len(version)
                       and PINNED_VERSION.fullmatch(version.text or "")):
-                    versions.append(tuple(map(int, version.text.split("."))))
+                    versions.append(version.text)
                     version.text = "<reviewed-version>"
-            if (item.tag == "Compile" and len(item) == 0 and not (item.text or "").strip()
-                    and not (item.tail or "").strip()
-                    and (target := link_targets.get(include))):
-                if attrs == {"Include": include, "Link": posixpath.basename(target)}:
-                    link = (group_index, target)
+            if item.tag == "Compile" and not (item.text or "").strip() and not (item.tail or "").strip():
+                virtual = attrs.get("Link", "")
+                if not len(item) and set(attrs) == {"Include", "Link"}:
+                    pass
+                elif (len(item) == 1 and set(attrs) == {"Include"} and item[0].tag == "Link"
+                      and not item[0].attrib and not len(item[0]) and not (item[0].tail or "").strip()):
+                    virtual = item[0].text or ""
+                else:
+                    continue
+                include, virtual = include.replace("\\", "/"), virtual.replace("\\", "/")
+                directory = posixpath.dirname(path)
+                target = posixpath.normpath(posixpath.join(directory, include))
+                if (LINK_PATH.fullmatch(target) and LINK_PATH.fullmatch(virtual)
+                        and include == posixpath.relpath(target, directory)
+                        and Path(target).suffix in SOURCE_SUFFIXES):
+                    link = (group_index, target, virtual)
                     if link in links:
-                        raise ValueError("Duplicate reviewed compile link")
+                        raise ValueError("Duplicate compile link")
                     links[link] = (group, item)
     for element in root.iter():
         if (len(element) or element.tag == "ItemGroup") and not (element.text or "").strip():
@@ -142,52 +156,118 @@ def project_shape(path, xml, approved_links):
     return root, versions, links
 
 
-def project_change_is_portable(path, before, after, approved_links):
+def changed_project_links(path, before, after):
     try:
-        old, old_versions, old_links = project_shape(path, before, approved_links)
-        new, new_versions, new_links = project_shape(path, after, approved_links)
+        old, old_versions, old_links = project_shape(path, before)
+        new, new_versions, new_links = project_shape(path, after)
     except (ElementTree.ParseError, ValueError):
-        return False
-    for own, other in ((old_links, new_links), (new_links, old_links)):
-        for key in own.keys() - other.keys():
+        return None
+    targets = []
+    for root, own, other in ((old, old_links, new_links), (new, new_links, old_links)):
+        changed = own.keys() - other.keys()
+        targets.append({target for _, target, _ in changed})
+        for key in changed:
             group, item = own[key]
             group.remove(item)
-    return (ElementTree.canonicalize(ElementTree.tostring(old)) ==
+            if not len(group) and not group.attrib and not (group.text or "").strip():
+                root.remove(group)
+    if (ElementTree.canonicalize(ElementTree.tostring(old)) !=
             ElementTree.canonicalize(ElementTree.tostring(new))
-            and len(old_versions) == len(new_versions)
-            and all(a <= b for a, b in zip(old_versions, new_versions))
-            and (old_versions != new_versions or old_links.keys() != new_links.keys()))
+            or not (old_versions != new_versions or any(targets))):
+        return None
+    return targets
+
+
+def git_blobs(oids, cwd):
+    oids = sorted(set(oids))
+    if not oids:
+        return {}
+    request = b"\n".join(oids) + b"\n"
+    objects = subprocess.check_output(
+        ["git", "cat-file", "--batch-check"], input=request, cwd=cwd, timeout=30,
+    ).splitlines()
+    size_total = 0
+    if len(objects) != len(oids):
+        raise ValueError("Incomplete changed blob list")
+    for oid, obj in zip(oids, objects):
+        found, kind, size = obj.split()
+        if found != oid or kind != b"blob":
+            raise ValueError("Unable to read a changed blob")
+        size_total += int(size)
+    if size_total > MAX_AUDIT_BYTES:
+        raise ValueError("Changed blobs exceed the whole-source audit budget")
+    batch = BytesIO(subprocess.check_output(
+        ["git", "cat-file", "--batch"], input=request, cwd=cwd, timeout=30,
+    ))
+    blobs = {}
+    for oid in oids:
+        found, kind, size = batch.readline().split()
+        if found != oid or kind != b"blob":
+            raise ValueError("Unable to read a changed blob")
+        blobs[oid] = batch.read(int(size))
+        if batch.read(1) != b"\n":
+            raise ValueError("Incomplete changed blob")
+    return blobs
+
+
+def source_requires_full(blob):
+    try:
+        return b"\0" in blob or bool(findings(blob.decode("utf-8")))
+    except UnicodeError:
+        return True
 
 
 def git_requires_full(base, head, paths, *, cwd=None):
-    # Inspect only entry modes and structured project metadata, never product source.
     modes = subprocess.check_output(
-        ["git", "diff", "--raw", "-z", "--no-renames", base, head, "--"], cwd=cwd,
+        ["git", "diff", "--raw", "--no-abbrev", "-z", "--no-renames", base, head, "--"], cwd=cwd,
     ).split(b"\0")
     if set(map(os.fsdecode, modes[1::2])) != set(paths):
         return True
-    for record in modes[:-1:2]:
-        before, after, *_ = record.split()
+    source, projects = set(), {}
+    for record, raw_path in zip(modes[::2], modes[1::2]):
+        before, after, old, new, _ = record.split()
         if before[1:] not in {b"000000", b"100644"} or after not in {b"000000", b"100644"}:
             return True
-    projects = [path for path in paths if PRODUCT_PROJECT.fullmatch(path)]
-    if not projects:
-        return False
-    approved_links = load_rid_map(RID_MAP)["compile_links"]
-    for revision in (base, head):
-        if not approved_links:
-            break
-        entries = subprocess.check_output(["git", "ls-tree", "-rz", revision, "--", *approved_links], cwd=cwd)
-        regular = {os.fsdecode(name) for entry in entries.split(b"\0") if entry
-                   for metadata, name in [entry.split(b"\t", 1)] if metadata.startswith(b"100644 blob ")}
-        approved_links = [path for path in approved_links if path in regular]
-    for path in projects:
-        before, after = (subprocess.run(["git", "show", f"{revision}:{path}"], cwd=cwd, capture_output=True)
-                         for revision in (base, head))
-        if before.returncode or after.returncode or not project_change_is_portable(
-                path, before.stdout, after.stdout, approved_links):
+        path = os.fsdecode(raw_path)
+        if path.endswith(PROJECT_SUFFIXES):
+            if before != b":100644" or after != b"100644":
+                return True
+            projects[path] = (old, new)
+        elif Path(path).suffix in SOURCE_SUFFIXES:
+            source.update(oid for mode, oid in ((before[1:], old), (after, new)) if mode == b"100644")
+    blobs = git_blobs(source | {oid for pair in projects.values() for oid in pair}, cwd)
+    if any(source_requires_full(blobs[oid]) for oid in source):
+        return True
+    old_targets, new_targets = set(), set()
+    for path, (old, new) in projects.items():
+        targets = changed_project_links(path, blobs[old], blobs[new])
+        if targets is None:
             return True
-    return False
+        old_targets.update(targets[0])
+        new_targets.update(targets[1])
+    links = old_targets | new_targets
+    if not links:
+        return False
+    full_paths = load_rid_map(RID_MAP)["full_paths"]
+    if any(path_requires_full(path, full_paths) for path in links):
+        return True
+    linked_blobs = set()
+    for revision, required in ((base, old_targets), (head, new_targets)):
+        entries = subprocess.check_output(
+            ["git", "--literal-pathspecs", "ls-tree", "-rz", revision, "--", *sorted(links)], cwd=cwd,
+        )
+        found = set()
+        for entry in filter(None, entries.split(b"\0")):
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, oid = metadata.split()
+            if mode != b"100644" or kind != b"blob":
+                return True
+            found.add(os.fsdecode(name))
+            linked_blobs.add(oid)
+        if not required <= found:
+            return True
+    blobs.update(git_blobs(linked_blobs - blobs.keys(), cwd))
+    return any(source_requires_full(blobs[oid]) for oid in linked_blobs)
 
 
 def pr_labels():

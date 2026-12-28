@@ -374,13 +374,12 @@ class PromptRidShadowTests(unittest.TestCase):
                              prompt_safe=lambda files: prompt_inputs_safe(ROOT, "HEAD", "HEAD", files))
         self.assertEqual(PROMPT_RID_REASON, selected["reason"])
         self.assertEqual(["linux-x64", "linux-musl-arm64", "win-x64"], selected["rids"])
-        self.assertEqual(list(RIDS), deployed["rids"])
+        self.assertEqual(selected["rids"], deployed["rids"])
         self.assertEqual(selected["catalog_suites"], selected["suites"])
         self.assertEqual("full", selected["compile"])
         self.assertTrue(selected["wire"])
         self.assertIn("junit-conformance-wire", selected["reports"])
-        self.assertEqual({"rids": ["linux-arm64", "linux-musl-x64", "osx-arm64", "win-arm64"],
-                          "publish": {"osx-arm64": ["aot"]}}, prompt_omissions(deployed, selected))
+        self.assertEqual({"rids": [], "publish": {}}, prompt_omissions(deployed, selected))
 
     def test_risk_guard_and_existing_label_controls_still_apply(self):
         def select(paths, labels=(), safe=True):
@@ -477,7 +476,7 @@ class PromptRidShadowTests(unittest.TestCase):
             self.assertEqual(broad["reason"], forced["candidates"][BROAD_CANDIDATE]["without_full_label"]["reason"])
             rid_map = root / "ci/rid-change-map.json"
             rid_rules = json.loads(rid_map.read_text())
-            rid_rules["reduced"].remove(PROMPT_ASSEMBLER)
+            rid_rules["full_paths"].append(PROMPT_ASSEMBLER)
             rid_map.write_text(json.dumps(rid_rules))
             (root / PROJECT_GRAPH).write_text(json.dumps({
                 **json.loads((root / PROJECT_GRAPH).read_text()), "suites": list(reversed(GRAPH["suites"])),

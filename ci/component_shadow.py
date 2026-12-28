@@ -27,7 +27,7 @@ RID_MAP_PATH = "ci/rid-change-map.json"
 GRAPH_VERSION = 2
 GRAPH_FIX = "MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py generate"
 POLICY = ("ci/component-map.json", RID_MAP_PATH, PROJECT_GRAPH, RID_DEFINITION,
-          "ci/classify_changes.py", "ci/component_shadow.py")
+          "ci/audit_rid_platform.py", "ci/classify_changes.py", "ci/component_shadow.py")
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_PUBLISH_RIDS = ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")
 PLATFORM_SOURCE = (

@@ -6,36 +6,36 @@ import tempfile
 from textwrap import dedent
 import unittest
 
-from audit_rid_allowlist import check_allowlist, findings
 import classify_changes
-from classify_changes import DEFAULT_PR_RIDS, RIDS, classify, select_rids, toolchain_spikes
+from classify_changes import DEFAULT_PR_RIDS, RIDS, classify, select_rids, source_requires_full, toolchain_spikes
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ClassifyChangesTests(unittest.TestCase):
-    def test_selects_defaults_only_for_reviewed_low_risk_paths(self):
+    def test_reduces_typical_p03_inputs_without_path_approval(self):
+        sources = [
+            "src/Galaxy.Base/Ids/IdTable.gs", "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs",
+            "src/Galaxy.Runtime.Core/Agent/ContinuationNudge.gs",
+            "src/Galaxy.Contracts/Generated/RpcTypes.g.gs", "tools/Galaxy.StringCatalog/Program.gs",
+        ]
         self.assertEqual(DEFAULT_PR_RIDS, select_rids([
-            "src/Galaxy.Base/Ids/IdTable.gs", "docs/adr/example.md",
-            "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs",
-            "src/Galaxy.Runtime.Core/Agent/ContinuationNudge.gs", "schema/api.schema.json",
-            "src/Galaxy.Contracts/Generated/NativeRouter.g.gs", "tools/Galaxy.SchemaGen/WireEmitter.gs",
-        ], []))
+            *sources, "src/New/OrdinaryManagedType.gs", "docs/adr/example.md", "schema/api.schema.json",
+            "ci/project-graph.json", "strings/strings.map.json",
+            "test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt",
+        ], [], lambda _: any(source_requires_full((ROOT / path).read_bytes()) for path in sources)))
+
+    def test_full_paths_and_unknown_types_override_a_clean_audit(self):
         for path in (
-            "src/Galaxy.Base/Network/IByteStream.gs", "src/Galaxy.Base/IO/Atomics.gs",
-            "src/Galaxy.Base/Processes/Command.gs", "src/Galaxy.Base/Ids/WindowsToken.gs",
-            "src/Galaxy.Base/Ids/NewSubtree/Interop.gs", "src/New/Unmapped.gs",
-            "src/Galaxy.Base/Ids/Directory.Config", "src/Galaxy.Base/Ids/Compile.targets",
+            "src/Galaxy.Base/native/Info.json", "src/Galaxy.Base/runtimes/win-x64/Info.json",
+            "src/Galaxy.Base/Ids/Unrecognized.data", "src/Galaxy.Base/Ids/Compile.targets",
             "tools/Package/README.md", ".github/workflows/toolchain-checks.yml",
-            "ci/arbitrary-data.json", "src/Galaxy.Runtime.Core/Hosting/EmbeddedHostStart.gs",
-            "tools/IdentityProbe/Program.gs", "test/Galaxy.Base.Tests/StandaloneTcpTests.gs",
-            "schema/subtree/unknown.json",
+            "ci/arbitrary-data.json", "test/Fixtures/TestChildFixture/Metadata.json",
         ):
             with self.subTest(path=path):
-                self.assertEqual(RIDS, select_rids(["src/Galaxy.Base/Ids/IdTable.gs", path], []))
+                self.assertEqual(RIDS, select_rids([path], [], lambda _: False))
         self.assertEqual(RIDS, select_rids([], []))
-        self.assertEqual(DEFAULT_PR_RIDS, select_rids(["ci/project-graph.json"], []))
 
     def test_docs_and_exact_maintainer_labels(self):
         docs = ["docs/adr/example.md", "README.md"]
@@ -63,15 +63,18 @@ class ClassifyChangesTests(unittest.TestCase):
 
             git("init", "-q")
             (root / "ci").mkdir()
-            for name in ("classify_changes.py", "rid-change-map.json", "checkpoint_p02.py"):
+            for name in ("classify_changes.py", "rid-change-map.json", "audit_rid_platform.py", "checkpoint_p02.py"):
                 (root / "ci" / name).write_bytes((classifier.parent / name).read_bytes())
             directory = root / "src/Galaxy.Base/Ids"
             directory.mkdir(parents=True)
             gated = directory / "IdTable.gs"
-            gated.write_text("example before\n")
-            risky = root / "unknown.gs"
+            os_line = '@OsFact(TestOs.MacOS, "platform")\n'
+            gated.write_text(os_line + "\n" * 8 + "example before\n")
+            risky = root / "unknown.data"
             risky.write_text("test bytes\n")
             base = commit()
+            gated.write_text(os_line + "\n" * 8 + "unrelated edit\n")
+            untouched = commit()
             gated.write_text("example\n")
             untagged = commit()
             risky.rename(directory / "Moved.gs")
@@ -95,7 +98,7 @@ class ClassifyChangesTests(unittest.TestCase):
                 return results
 
             for before, after, expected in (
-                (base, untagged, ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")),
+                (base, untouched, RIDS), (untouched, untagged, RIDS),
                 (untagged, renamed, RIDS),
                 (renamed, head, ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")),
             ):
@@ -124,19 +127,16 @@ class ClassifyChangesTests(unittest.TestCase):
             source_in_docs.unlink()
             for before, after in ((inputs, renamed_notice), (renamed_notice, commit())):
                 result = plan(before, after)
-                self.assertEqual(list(RIDS), json.loads(result["selected_rids"]))
+                expected = RIDS if before == inputs else DEFAULT_PR_RIDS
+                self.assertEqual(list(expected), json.loads(result["selected_rids"]))
                 self.assertEqual("false", result["docs_only"])
 
             git("checkout", "--detach", renamed)
             map_path = root / "ci/rid-change-map.json"
             policy = json.loads(map_path.read_text())
-            policy["reduced"].remove("src/Galaxy.Base/Ids/IdTable.gs")
+            policy["full_paths"].append("src/Galaxy.Base/Ids/IdTable.gs")
             map_path.write_text(json.dumps(policy))
             self.assertEqual(list(RIDS), json.loads(plan(commit(), head)["selected_rids"]))
-
-    def test_committed_portable_paths_pass_required_audit(self):
-        failures = check_allowlist(ROOT, classify_changes.load_rid_map(classify_changes.RID_MAP))
-        self.assertFalse(failures, "\n".join(failures))
 
     def test_review_paths_remain_full_even_for_edits_far_from_platform_constructs(self):
         for path in (
@@ -152,28 +152,27 @@ class ClassifyChangesTests(unittest.TestCase):
             "src/Galaxy.Runtime.Replay/ReplayPathTokens.gs",
         ):
             with self.subTest(path=path):
-                self.assertTrue((ROOT / path).is_file())
-                self.assertEqual(RIDS, select_rids([path], [], lambda _: False))
-                self.assertTrue(findings(path, (ROOT / path).read_text()))
+                blob = (ROOT / path).read_bytes()
+                self.assertEqual(RIDS, select_rids([path], [], lambda _: source_requires_full(blob)))
 
-    def test_audit_rejects_host_mechanisms_added_to_an_allowlisted_file(self):
-        path = "src/Galaxy.Base/Ids/IdTable.gs"
-        mapping = classify_changes.load_rid_map(classify_changes.RID_MAP)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / path).parent.mkdir(parents=True)
-            for text in ('request.HeadersTimeoutOnly = true',
-                         'let result = await body.ReadAsync(buffer, linked.Token)',
-                         'Environment.GetEnvironmentVariable("USERPROFILE")',
-                         'RuntimeInformation.RuntimeIdentifier',
-                         'facts.IsWindows', 'Environment.NewLine',
-                         'Path\n   .GetFullPath(input)', 'File.SetUnixFileMode(path, mode)',
-                         '@DllImport("kernel32")', 'let client = Socket(address)'):
-                with self.subTest(text=text):
-                    (root / path).write_text(text)
-                    self.assertTrue(check_allowlist(root, {**mapping, "reduced": [path]}))
+    def test_managed_http_timeout_and_cancellation_are_not_platform_signals(self):
+        self.assertFalse(source_requires_full(b"""\
+            import System.Net.Http
+            request.HeadersTimeoutOnly = true
+            client.Timeout = Timeout.InfiniteTimeSpan
+            deadline.CancelAfter(duration)
+            let result = await body.ReadAsync(buffer, linked.Token)
+        """))
 
-    def test_only_pinned_version_bumps_and_reviewed_links_can_reduce(self):
+    def test_audit_flags_os_apis_with_wrapped_syntax(self):
+        for text in (b'OperatingSystem\n .IsAndroid()', b'Path\n .GetFullPath(input)',
+                     b'File.SetUnixFileMode(path, mode)', b'extern static void SetMode();',
+                     b'let listener = TcpListener(address)', b'let tls = SslStream(stream)',
+                     b'Environment\n .NewLine', b'Console.ReadKey()'):
+            with self.subTest(text=text):
+                self.assertTrue(source_requires_full(text))
+
+    def test_only_package_versions_and_portable_compile_links_can_reduce(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
@@ -201,6 +200,7 @@ class ClassifyChangesTests(unittest.TestCase):
             (root / project).write_text(xml.format(initial))
             base = commit()
             (root / graph).write_text('{"reported-entry":"System.Net.Sockets.Socket"}')
+            graph_update = commit()
             bumped = initial.replace("1.2.3", "1.2.4")
             link = '<Compile Include="../Shared/JsonNesting.gs" Link="JsonNesting.gs" />'
             reference = '<ProjectReference Include="../Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj" />'
@@ -213,7 +213,12 @@ class ClassifyChangesTests(unittest.TestCase):
                 return select_rids(paths, [], lambda paths: classify_changes.git_requires_full(
                     before, after, paths, cwd=root))
 
-            for allowed in (bumped, initial + link, bumped + link):
+            self.assertEqual(DEFAULT_PR_RIDS, plan(base, graph_update))
+            base = graph_update
+            for allowed in (bumped, initial + link, bumped + link,
+                            initial.replace("1.2.3", "1.2.2"),
+                            initial.replace("1.2.3", "1.3.0-preview.1"),
+                            initial + link.replace('Link="JsonNesting.gs"', 'Link="Json/JsonNesting.gs"')):
                 (root / project).write_text(xml.format(allowed))
                 self.assertEqual(DEFAULT_PR_RIDS, plan(base, commit()))
             (root / project).write_text(xml.format(initial.replace("Version=", "VersionOverride=")))
@@ -223,15 +228,16 @@ class ClassifyChangesTests(unittest.TestCase):
             for rejected in (
                 initial + native_link, bumped + reference,
                 bumped + '<PackageReference Include="Other" Version="1.2.3" />',
-                initial.replace("1.2.3", "1.2.2"), initial.replace("Example", "Other"),
+                initial.replace("Example", "Other"), initial.replace("1.2.3", "1.*"),
                 initial + link.replace("Link=", 'Condition="true" Link='),
                 initial + link.replace('../Shared/', '../Shared/../Shared/'),
-                initial + link.replace('Link="JsonNesting.gs"', 'Link="Windows.gs"'),
                 initial + link + link,
             ):
                 with self.subTest(rejected=rejected):
                     (root / project).write_text(xml.format(rejected))
-                    self.assertEqual(RIDS, plan(base, commit()))
+                    changed = commit()
+                    self.assertEqual(RIDS, plan(base, changed))
+                    self.assertEqual(RIDS, plan(changed, base))
             (root / project).unlink()
             self.assertEqual(RIDS, plan(base, commit()))
             (root / project).write_text(xml.format(initial + link))
@@ -266,7 +272,8 @@ class ClassifyChangesTests(unittest.TestCase):
                      ".github/pull_request_template.md", "test/Fixtures/Architecture/missing-r3.md"):
             with self.subTest(path=path):
                 self.assertTrue(classify([path])[0])
-                self.assertEqual(RIDS, select_rids([path], []))
+                expected = RIDS if "/native/" in path or path.startswith(("ci/", ".github/")) else DEFAULT_PR_RIDS
+                self.assertEqual(expected, select_rids([path], []))
 
     def test_catalog_metadata_only_change_runs_tests_without_publishing(self):
         for path in ["strings/strings.index.json", "strings/strings.map.json",

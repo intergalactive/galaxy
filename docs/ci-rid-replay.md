@@ -8,7 +8,7 @@ available values, not a historical event timeline. The starting policy is
 `86b4a327`. The rule counts below count distinct PRs within the 36
 explicit-full cases; rules overlap, so their counts do not sum to 36.
 The following trigger lists and judgments describe the historical
-policies, not the [current exact-path policy](#reviewed-exact-path-replay).
+policies, not the [current whole-source audit](#whole-source-audit-replay).
 
 ## Explicit-full triggers in the starting policy
 
@@ -174,9 +174,32 @@ only the project file changes. At the historical median the single
 eligible merge represents about **106 runner-minutes** saved across this
 sample, not a hosted post-change guarantee.
 
-To re-audit the committed inventory, run `python3 ci/audit_rid_allowlist.py`
-from the repository root. The initial candidate scan used the globs at
-`14df6c66` with `--candidates-from`; that mode lists candidates but never
-approves paths. Before adding a path, review its behavior and dependencies
-in full. If approved source gains host-sensitive behavior, remove the path
-in the same PR. The map edit itself forces the full matrix.
+## Whole-source audit replay
+
+| Result | Deployed baseline | Exact-path policy | Whole-source audit |
+| --- | ---: | ---: | ---: |
+| Full | 60 | 59 | 51 |
+| Reduced | 0 | 1 | 9 |
+| Reduced among the 28 P03-titled merges | 0 | 0 | 3 |
+
+The nine reduced merges were #539, #551, #554, #581, #610, #619, #623,
+#625, and #631. Each omitted `linux-arm64`, `linux-musl-x64`, `osx-arm64`,
+and `win-arm64`. At the historical median of 106 runner-minutes per
+eligible PR, the replay models **954 runner-minutes saved**, or **848
+more** than the exact-path policy. This is not an observed hosted saving.
+
+Of the 51 full runs, 18 matched a hard path or file-type rule, 31
+triggered the whole-source audit, one changed project metadata outside
+the safe cases, and one was forced by `ci:full`. Source files with real
+platform behavior force full even when the patch touches unrelated lines:
+`ProviderDispatchTests.gs` contains real sockets and TLS tests;
+`SessionPromptInputs.gs` selects OS-specific home variables; and
+`ProviderHttpClient.gs` maps socket exceptions. The audit no longer
+treats suppressions, new paths with recognized file types, or
+ordinary managed deadlines and cancellation as platform signals.
+
+The replay reads each merge commit and its first parent with the current
+[classifier](../ci/classify_changes.py) and
+[platform audit](../ci/audit_rid_platform.py). It compares Git's
+rename-disabled path list with GitHub's merged PR file list before
+applying the captured labels.

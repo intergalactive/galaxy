@@ -32,7 +32,7 @@ async func Main(args []string) Task[int32] {
             options.Add(key, "")
         } else if (key == "--root" || (args[0] == "validate" && key == "--coverage-fragment") ||
                    (run && (key == "--driver" || key == "--sdk" || key == "--junit" || key == "--peer" ||
-                            key == "--tier" || key == "--step-timeout-ms")) ||
+                            key == "--tier" || key == "--runtime" || key == "--step-timeout-ms")) ||
                    (selftest && (key == "--driver" || key == "--peer" || key == "--junit" || key == "--scenario" || key == "--schema-bundle"))) &&
                   i < args.Length && !string.IsNullOrWhiteSpace(args[i]) && !args[i].StartsWith("--", StringComparison.Ordinal) {
             options.Add(key, args[i])
@@ -73,6 +73,12 @@ async func Main(args []string) Task[int32] {
     if tier != nil && tier != "wire" && tier != "runtime" {
         return Usage()
     }
+    let runtimePath = options.GetValueOrDefault("--runtime")
+    if (tier == "runtime" && runtimePath == nil) || (tier == "wire" && runtimePath != nil) {
+        return Usage()
+    }
+    let runtime = if runtimePath != nil { RuntimeLaunchOptions(Path.GetFullPath(runtimePath), suite.RecordingsDirectory) }
+                  else { nil }
     let peer = if options.TryGetValue("--peer", out let path) { PeerLaunchOptions(path, nil) } else { nil }
     var stepTimeout TimeSpan? = nil
     if options.TryGetValue("--step-timeout-ms", out let rawTimeout) {
@@ -80,7 +86,7 @@ async func Main(args []string) Task[int32] {
            milliseconds <= 0 { return Usage() }
         stepTimeout = TimeSpan.FromMilliseconds(milliseconds)
     }
-    return await RunWithCancellationAsync(token -> RunSuite(suite, driver, supervisor, sdk, report, peer, tier, token, stepTimeout))
+    return await RunWithCancellationAsync(token -> RunSuite(suite, driver, supervisor, sdk, report, peer, tier, token, stepTimeout, runtime))
 }
 
 func ResolveSupervisor(executable string?) ContainmentLaunch? {
@@ -146,7 +152,7 @@ async func ReportExitAsync(run Task[int32]) Task[int32] {
 func Usage() int32 {
     Console.Error.WriteLine("golden --update <capture.json> <name.request.golden.json>")
     Console.Error.WriteLine("validate [--root conformance] [--write-coverage [--coverage-fragment <slice>.json]] [--strict-coverage]")
-    Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] [--step-timeout-ms <ms>] --junit <file>")
+    Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] [--runtime <path>] [--step-timeout-ms <ms>] --junit <file>")
     Console.Error.WriteLine("selftest [--root conformance] --driver <path> --peer <path> [--scenario <path>] [--schema-bundle <path>] --junit <file>")
     return 2
 }

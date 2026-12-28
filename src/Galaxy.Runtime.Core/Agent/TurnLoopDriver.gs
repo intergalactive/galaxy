@@ -89,6 +89,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private var draining int32
     internal var BeforeFinishAttemptForTest Action[AttemptOutcome]? = nil
     private let promptCache PreparedPromptCache = PreparedPromptCache()
+    internal var ChangePreparedPromptForTest Func[PreparedPromptContext, PreparedPromptContext]?
     private let preparation UserMessagePreparation = userMessages ?? UserMessagePreparation(clock)
 
     internal func TryEnqueue(work TurnRunWork) bool -> queue.Writer.TryWrite(work)
@@ -407,9 +408,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let recorded = await writer.EmitPromptAsync(publication, work.AgentId, token).ConfigureAwait(false)
             let prepared = publication.Prepared!!
             let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
-            prompt = if published == prepared.SystemMessage { prepared } else {
+            let resolved = if published == prepared.SystemMessage { prepared } else {
                 prepared with { SystemMessage = published, Blocks = nil }
             }
+            prompt = ChangePreparedPromptForTest?.Invoke(resolved) ?? resolved
         }
         await preparation.SessionStartAsync(identity).ConfigureAwait(false)
         preparation.Complete(cwd, model, work.AgentId == nil)

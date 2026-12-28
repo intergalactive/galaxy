@@ -251,8 +251,10 @@ public class ConformanceSuite {
     }
     }
 
+    internal prop RecordingsDirectory string -> Path.GetFullPath(Path.Combine(root, "recordings"))
+
     private func CheckRecording(name string) {
-        let dir = DirectoryInfo(Path.Combine(root, "recordings"))
+        let dir = DirectoryInfo(RecordingsDirectory)
         let file = FileInfo(Path.Combine(dir.FullName, name))
         if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
            Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||

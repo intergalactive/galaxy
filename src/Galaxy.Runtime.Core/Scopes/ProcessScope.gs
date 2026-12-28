@@ -74,9 +74,11 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenEngineForReplayTest(launch LaunchConfiguration, replay IModelReplayFactory,
-        dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]) EngineScope ->
-        OpenEngine(launch, replayOverride: replay, dialOverride: dial)
+    internal func OpenEngineForReplayTest(launch LaunchConfiguration, replay IModelReplayFactory?,
+        dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]],
+        resolve Func[string, CancellationToken, Task[[]IPAddress]]) EngineScope ->
+        OpenEngine(launch, startupProxy: FetchProxyEnvironment(nil, nil, nil),
+            replayOverride: replay, dialOverride: dial, resolveOverride: resolve)
 
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
@@ -89,7 +91,8 @@ public class ProcessScope {
                              openPersistentSecrets Func[SecretStoreKind, ISecretStore]? = nil,
                              executionLaunchers ExecutionLaunchers? = nil,
                              replayOverride IModelReplayFactory? = nil,
-                             dialOverride Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil) EngineScope {
+                             dialOverride Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
+                             resolveOverride Func[string, CancellationToken, Task[[]IPAddress]]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let secrets = RuntimeSecrets.Open(launch, Redaction, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
@@ -131,7 +134,7 @@ public class ProcessScope {
         let replay = FeatureHooks.ModelReplay.Lookup()
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
             startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock),
-            dial: dialOverride,
+            dial: dialOverride, resolve: resolveOverride,
             replayFactory: replayOverride ?? (if replay.IsCompiledOut { nil } else { replay.Provider }))
         var engine EngineScope
         try {

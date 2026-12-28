@@ -5,23 +5,28 @@ import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
+
+public data class RuntimeLaunchOptions(Path string, RecordingsDirectory string)
 
 public class ScenarioRunner {
     private let sdk string
     private let clock TimeProvider
     private let peer PeerLaunchOptions?
     private let stepTimeout TimeSpan?
+    private let runtime RuntimeLaunchOptions?
 
     public init(sdk string) {
         this.sdk = sdk
         this.clock = TimeProvider.System
     }
 
-    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil, stepTimeout TimeSpan? = nil) {
+    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil, stepTimeout TimeSpan? = nil,
+                runtime RuntimeLaunchOptions? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.peer = peer
@@ -29,6 +34,7 @@ public class ScenarioRunner {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero)
         }
         this.stepTimeout = stepTimeout
+        this.runtime = runtime
     }
 
     public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string,
@@ -45,7 +51,8 @@ public class ScenarioRunner {
 
     private func RunExecutionAsync(scenario JsonElement, driver IDriver, dataDirectory string, start int64,
                                    token CancellationToken, peerSession PeerRunSession?) Task[ScenarioResult] {
-        let execution = Execution(sdk, clock, driver, dataDirectory, stepTimeout, peerSession)
+        let launch = if SuiteJson.Text(scenario, "tier") == "runtime" { runtime } else { nil }
+        let execution = Execution(sdk, clock, driver, dataDirectory, stepTimeout, peerSession, launch)
         return ScenarioResultAsync(execution.RunAsync(scenario, token), execution, scenario, start, token)
     }
 
@@ -231,6 +238,11 @@ internal class Execution {
     private let dataDirectory string
     private let peerSession PeerRunSession?
     private let stepTimeout TimeSpan?
+    private let runtime RuntimeLaunchOptions?
+    private let events List[JsonElement] = List[JsonElement]()
+    private let streamingTypes Dictionary[(string, string), HashSet[string]] =
+        Dictionary[(string, string), HashSet[string]]()
+    private var captureEvents bool
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -238,19 +250,21 @@ internal class Execution {
     internal var Current string = "driver"
 
     internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string,
-                  stepTimeout TimeSpan?, peerSession PeerRunSession? = nil) {
+                  stepTimeout TimeSpan?, peerSession PeerRunSession? = nil, runtime RuntimeLaunchOptions? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.driver = driver
         this.dataDirectory = dataDirectory
         this.peerSession = peerSession
         this.stepTimeout = stepTimeout
+        this.runtime = runtime
     }
 
     private func OperationBudget() TimeSpan -> stepTimeout ?? Budget()
 
     internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
+        captureEvents = scenario.TryGetProperty("golden", out let golden)
         let steps = scenario.GetProperty("steps")
         let names = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -280,7 +294,14 @@ internal class Execution {
             await FinishWithBudgetAsync(id, step, cancellation)
         }
         await ShutdownAsync(cancellation)
+        if captureEvents {
+            Current = "event golden"
+            let expected = SuiteJson.Parse("[" + string.Join(",", golden.EnumerateArray().Select(EventType)) + "]")
+            EventOrderGolden.Matches(SuiteJson.Text(scenario, "id"), expected, events)
+        }
     }
+
+    private func EventType(type JsonElement) string -> "{\"type\":" + type.GetRawText() + "}"
 
     private async func StepAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
         Current = "$id ($op)"
@@ -380,6 +401,7 @@ internal class Execution {
         writer.WriteString("op", op)
         writer.WriteBoolean("async", step.TryGetProperty("async", out let start) && start.GetBoolean())
         writer.WriteStartObject("args")
+        let runtimeClient = op == "client.new" && runtime != nil
         if op == "wire.open" || op == "runtime.open" {
             writer.WriteString("dataDirectory", dataDirectory)
         }
@@ -392,7 +414,8 @@ internal class Execution {
             }
         }
         for key, value in args {
-            if op == "client.new" && key == "connection" && peerSession != nil {
+            if (op == "client.new" && key == "connection" && peerSession != nil) ||
+               (runtimeClient && (key == "connection" || key == "testing" || key == "runtimeEvents")) {
                 continue
             }
             writer.WritePropertyName(key)
@@ -402,6 +425,23 @@ internal class Execution {
             if let session = peerSession {
                 let _ = args.TryGetValue("connection", out let existing)
                 WriteWireConnection(writer, existing, session)
+            } else if let launch = runtime {
+                writer.WriteStartObject("connection")
+                writer.WriteString("kind", "stdio")
+                writer.WriteString("path", launch.Path)
+                writer.WriteStartArray("args")
+                writer.WriteStringValue("--offline")
+                writer.WriteEndArray()
+                writer.WriteEndObject()
+                if scenario.TryGetProperty("recording", out let recording) {
+                    writer.WriteStartObject("testing")
+                    writer.WriteStartObject("replay")
+                    writer.WriteString("file", Path.Combine(launch.RecordingsDirectory, recording.GetString()!!))
+                    writer.WriteString("mode", "replay")
+                    writer.WriteEndObject()
+                    writer.WriteEndObject()
+                }
+                writer.WriteBoolean("runtimeEvents", true)
             }
         }
         writer.WriteEndObject()
@@ -657,9 +697,13 @@ internal class Execution {
                 return true
             }
             case "event" {
-                let _ = DriverText(item, "session")
-                if DriverField(item, "event").ValueKind != JsonValueKind.Object {
+                let session = DriverText(item, "session")
+                let event = DriverField(item, "event")
+                if event.ValueKind != JsonValueKind.Object {
                     throw InvalidDataException("event must be an object")
+                }
+                if captureEvents {
+                    CaptureEventType(session, event)
                 }
             }
             case "callback" {
@@ -679,6 +723,25 @@ internal class Execution {
         }
         notifications.Enqueue((item, timestamp))
         return true
+    }
+
+    private func CaptureEventType(session string, event JsonElement) {
+        let type = DriverText(event, "type")
+        let agent = if event.TryGetProperty("agentId", out let value) && value.ValueKind == JsonValueKind.String {
+            value.GetString()!!
+        } else { "" }
+        let streamKey = (session, agent)
+        if type is "assistant.message_start" or "assistant.message" {
+            let _ = streamingTypes.Remove(streamKey)
+        } else if type is "assistant.message_delta" or "assistant.streaming_delta" {
+            // Replay placeholder expansion and HTTP read boundaries can change the number of chunks.
+            if !streamingTypes.TryGetValue(streamKey, out var seen) {
+                seen = HashSet[string](StringComparer.Ordinal)
+                streamingTypes.Add(streamKey, seen)
+            }
+            if !seen.Add(type) { return }
+        }
+        events.Add(SuiteJson.Parse(EventType(event.GetProperty("type"))))
     }
 
     private func CheckError(item JsonElement) {

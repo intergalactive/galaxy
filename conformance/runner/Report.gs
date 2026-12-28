@@ -130,7 +130,7 @@ public shared class JUnit {
 
 async func RunSuite(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
                     sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken,
-                    stepTimeout TimeSpan?) Task[int32] {
+                    stepTimeout TimeSpan?, runtime RuntimeLaunchOptions?) Task[int32] {
     let skips = suite.Skips[sdk]
     let selected = List[KeyValuePair[string, JsonElement]]()
     for id, scenario in suite.Scenarios {
@@ -140,9 +140,12 @@ async func RunSuite(suite ConformanceSuite, driver string, supervisor Containmen
         if peer == nil && !skips.ContainsKey(id) && PeerRunSession.ScenarioRequiresPeer(scenario) {
             throw InvalidOperationException("--peer <path> is required to run wire-tier scenario '$id' with a peer script")
         }
+        if runtime == nil && !skips.ContainsKey(id) && SuiteJson.Text(scenario, "tier") == "runtime" {
+            throw InvalidOperationException("--runtime <path> is required to run runtime-tier scenario '$id'")
+        }
         selected.Add(KeyValuePair[string, JsonElement](id, scenario))
     }
-    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token, stepTimeout)
+    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token, stepTimeout, runtime)
 }
 
 async func RunSelfTest(scenarioPath string, root string, driver string, supervisor ContainmentLaunch, report string,
@@ -154,10 +157,11 @@ async func RunSelfTest(scenarioPath string, root string, driver string, supervis
 
 async func RunSelectedAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
                             driver string, supervisor ContainmentLaunch, sdk string, report string,
-                            peer PeerLaunchOptions?, token CancellationToken, stepTimeout TimeSpan? = nil) Task[int32] {
+                            peer PeerLaunchOptions?, token CancellationToken, stepTimeout TimeSpan? = nil,
+                            runtime RuntimeLaunchOptions? = nil) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
-    let runner = ScenarioRunner(sdk, clock, peer, stepTimeout)
+    let runner = ScenarioRunner(sdk, clock, peer, stepTimeout, runtime)
     let retained = RetainedDrivers()
     await RunCasesAsync(CollectCasesAsync(scenarios, skips, runner, driver, supervisor, cases, retained, token), retained)
     let unsuccessful = JUnit.Write(report, sdk, cases)

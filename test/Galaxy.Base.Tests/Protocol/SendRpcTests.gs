@@ -3,7 +3,9 @@ package Galaxy.Base.Tests.Protocol
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
+import Galaxy.Base.Replay
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Conformance.Patterns
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -18,6 +20,7 @@ import System.IO
 import System.IO.Pipelines
 import System.Linq
 import System.Net
+import System.Net.Sockets
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -28,27 +31,95 @@ import Xunit.Sdk
 
 public class SendRpcTests {
     private let directory string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens")
+    private let a0Recording string = Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
+    private const A0Send string = "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\",\"wait\":true}"
 
     @Fact
+    @Trait("Scenario", "p03-a0")
     public async func StreamedSendMatchesCanonicalAndRequestGoldens() Task {
-        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
+        await using let fixture = Fixture(a0Recording)
         let session = await fixture.ConnectAsync()
         let core = session.Route!!.Events
-        let (snapshot, feed) = core.SubscribeForGoldenTest()
-        using let subscription = feed
         var id string? = nil
-        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, () ->
+        let actual = await CaptureA0Async(core, () ->
             fixture.Capture.Requests.RunAsync(Path.Combine(directory, "streamed-send.requests.golden.json"), async () -> {
-                let reply = await fixture.SendAsync("session.send",
-                    "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\",\"wait\":true}")
+                let reply = await fixture.SendAsync("session.send", A0Send)
                 Assert.True(reply.TryGetProperty("result", out let result), reply.GetRawText())
                 id = result.GetProperty("messageId").GetString()
-            }), record -> JsonElement.Parse("{\"type\":\"" + record.Type + "\"}"))
+            }))
         let user = Assert.Single(core.Read(nil, 100), record -> record.Type == "user.message")
         Assert.Equal(id, user.Snapshot().Data.GetProperty("messageId").GetString())
-        let idleIndex = Array.FindIndex(actual, item -> item.GetProperty("type").ValueEquals("session.idle"))
-        Assert.InRange(idleIndex, 0, actual.Length - 2)
-        Assert.Equal("session.run_settled", actual[idleIndex + 1].GetProperty("type").GetString())
+        MatchA0Golden(actual, true)
+        Assert.Equal(0, fixture.Outbound)
+        Assert.Equal(0, fixture.Lookups)
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public async func A0OfflineLoopbackSseMatchesReplaySequence() Task {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        using let listener = TcpListener(IPAddress.Loopback, 0)
+        listener.Start()
+        let port = Assert.IsType[IPEndPoint](listener.LocalEndpoint).Port
+        let root = RepoPaths.FindRepoRoot()
+        let shell = BuiltinToolPlan.ShellName(OperatingSystem.IsWindows())
+        let mappings = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[]}").Mappings
+        let context = ReplayReplyContext("claude-sonnet-4.6", true,
+            ReplayRenderMappings(root, shell, "read_$shell", mappings), ReplayReplyConversation())
+        let recorded = RecordingReader.Parse(File.ReadAllBytes(a0Recording)).Conversations[1].Messages[3]
+        let sse = ReplayReplyRenderers.Find("anthropic")!!.Render(recorded, context)
+        let server = ServeA0Async(listener, sse.Body, watchdog.Token)
+        try {
+            await using let fixture = Fixture(nil, loopbackPort: port)
+            let session = await fixture.ConnectAsync(baseUrl: "http://127.0.0.1:$port", options:
+                ",\"workingDirectory\":\"${JsonEncodedText.Encode(root)}\"")
+            let core = session.Route!!.Events
+            let actual = await CaptureA0Async(core, async () -> {
+                let reply = await fixture.SendAsync("session.send", A0Send)
+                Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText())
+            })
+            await server
+            MatchA0Golden(actual)
+            Assert.Equal(1, fixture.Outbound)
+            Assert.Equal(0, fixture.Lookups)
+        } finally {
+            await watchdog.CancelAsync()
+            try { await server } catch (OperationCanceledException) when (watchdog.IsCancellationRequested) {}
+        }
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public async func A0ChangedSystemPromptShapeMissesReplay() Task {
+        await using let fixture = Fixture(a0Recording)
+        let session = await fixture.ConnectAsync()
+        let route = session.Route!!
+        route.TurnDriver.ChangePreparedPromptForTest = prompt ->
+            prompt with { SystemMessage = "Different system instructions for this test.", Blocks = nil }
+        let expected = InterfaceStrings.Format(StringKeys.S16_001)
+        let timeline = await CaptureA0Async(route.Events, async () -> {
+            let reply = await fixture.SendAsync("session.send", A0Send)
+            Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText())
+        })
+        let records = route.Events.Read(nil, 100)
+        let error = Assert.Single(records, item -> item.Type == "session.error").Snapshot().Data
+        Assert.Equal("replay", error.GetProperty("errorType").GetString())
+        Assert.Equal(expected, error.GetProperty("message").GetString())
+        Assert.DoesNotContain(records, item -> item.Type == "assistant.message")
+        let mismatch = Assert.Throws[InvalidDataException](() -> MatchA0Golden(timeline))
+        Assert.Contains("Event-order mismatch", mismatch.Message)
+        Assert.Equal(0, fixture.Outbound)
+        Assert.Equal(0, fixture.Lookups)
+    }
+
+    private async func CaptureA0Async(core SessionEventCore, send Func[Task]) Task[[]JsonElement] {
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let subscription = feed
+        return await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, send,
+            record -> JsonElement.Parse("{\"type\":\"" + record.Type + "\"}"))
+    }
+
+    private func MatchA0Golden(actual []JsonElement, allowUpdate bool = false) {
         let streamed = HashSet[string](StringComparer.Ordinal)
         let timeline = actual.Where(item -> {
             let type = item.GetProperty("type").GetString()!!
@@ -57,9 +128,37 @@ public class SendRpcTests {
                 (!(type is "assistant.message_delta" or "assistant.streaming_delta") || streamed.Add(type))
         }).ToArray()
         let path = Path.Combine(directory, "streamed-send.events.golden.json")
-        if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, timeline) }
+        if allowUpdate && EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, timeline) }
         EventOrderGolden.MatchesFile(path, timeline)
-        Assert.Equal(0, fixture.Outbound)
+        let idleIndex = Array.FindIndex(actual, item -> item.GetProperty("type").ValueEquals("session.idle"))
+        Assert.InRange(idleIndex, 0, actual.Length - 2)
+        Assert.Equal("session.run_settled", actual[idleIndex + 1].GetProperty("type").GetString())
+    }
+
+    private async func ServeA0Async(listener TcpListener, body []uint8, token CancellationToken) Task {
+        using let client = await listener.AcceptTcpClientAsync(token)
+        using let stream = client.GetStream()
+        let header = StringBuilder()
+        let one = [1]uint8
+        while header.Length < 16_384 {
+            await stream.ReadExactlyAsync(one.AsMemory(), token)
+            let _ = header.Append(Convert.ToChar(one[0]))
+            if header.Length >= 4 && header.ToString(header.Length - 4, 4) == "\r\n\r\n" { break }
+        }
+        let lines = header.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
+        Assert.StartsWith("POST /v1/messages", lines[0])
+        let length = Assert.Single(lines, line -> line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+        let bytes = int32.Parse(length.Substring(length.IndexOf(':') + 1))
+        Assert.InRange(bytes, 1, 1_048_576)
+        let request = GC.AllocateArray[uint8](bytes)
+        await stream.ReadExactlyAsync(request.AsMemory(), token)
+        let json = JsonElement.Parse(request)
+        Assert.Equal("claude-sonnet-4.6", json.GetProperty("model").GetString())
+        Assert.True(json.GetProperty("stream").GetBoolean())
+        let response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+            "Content-Length: ${body.Length}\r\nConnection: close\r\n\r\n")
+        await stream.WriteAsync(response.AsMemory(), token)
+        await stream.WriteAsync(body.AsMemory(), token)
     }
 
     @Fact
@@ -342,40 +441,71 @@ public class SendRpcTests {
         private let data TestTempDirectory = TestTempDirectory()
         private let engine EngineScope
         private let primary RpcPeer
+        private let allowedLoopbackPort int32?
         private var outbound int32
+        private var lookups int32
         internal let Capture ReplayCapture
         internal prop Outbound int32 -> Volatile.Read(in outbound)
+        internal prop Lookups int32 -> Volatile.Read(in lookups)
 
-        internal init(recording string, beforeReply Action[int32]? = nil, host IHostProtocolEngine? = nil) {
-            let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(data),
-                "--replay", recording, "--offline"})
+        internal init(recording string?, beforeReply Action[int32]? = nil, host IHostProtocolEngine? = nil, loopbackPort int32? = nil) {
+            let args = List[string]{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(data), "--offline"}
+            if recording != nil {
+                args.Add("--replay")
+                args.Add(recording)
+            }
+            let (launch, error, _) = LaunchArguments.Parse(args.ToArray())
             Assert.Null(error)
+            allowedLoopbackPort = loopbackPort
             Capture = ReplayCapture(beforeReply)
             let process = ProcessScope(if host == nil { FeatureRegistrationCatalog.CreateRegistry() }
                 else { HostScopeFixture.CreateRegistry(host) })
-            engine = process.OpenEngineForReplayTest(launch!!, Capture, (_ []IPAddress, _ int32, _ CancellationToken) -> {
-                let _ = Interlocked.Increment(ref outbound)
-                throw InvalidOperationException("Unexpected outbound socket dial.")
-            })
+            let replay IModelReplayFactory? = if recording != nil { Capture } else { nil }
+            engine = process.OpenEngineForReplayTest(launch!!, replay, DialForTest, ResolveForTest)
             primary = OpenPeer()
+        }
+
+        private func DialForTest(addresses []IPAddress, port int32, token CancellationToken) ValueTask[Stream] {
+            let _ = Interlocked.Increment(ref outbound)
+            if allowedLoopbackPort == nil || port != allowedLoopbackPort || addresses.Length != 1 ||
+                !IPAddress.Loopback.Equals(addresses[0]) {
+                throw InvalidOperationException("Unexpected outbound socket dial.")
+            }
+            return ValueTask[Stream](DialA0Async(port, token))
+        }
+
+        private func ResolveForTest(host string, token CancellationToken) Task[[]IPAddress] {
+            let _ = Interlocked.Increment(ref lookups)
+            throw InvalidOperationException("Unexpected DNS lookup.")
         }
 
         internal func OpenPeer() RpcPeer -> RpcPeer(engine)
 
         internal async func ConnectAsync(experimental bool = false, peer RpcPeer? = nil,
-                                        options string = "") Task[SessionScope] {
+                                        options string = "", baseUrl string = "https://provider.invalid") Task[SessionScope] {
             let client = peer ?? primary
             let connected = await client.SendAsync("connect", if experimental { "{\"experimental\":true}" } else { "{}" })
             Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
                 item -> item.ValueEquals("sendAndWait"))
             let created = await client.SendAsync("session.create", "{\"sessionId\":\"fixture\",\"availableTools\":[]," +
-                "\"streaming\":true,\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\"," +
+                "\"streaming\":true,\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"$baseUrl\"," +
                 "\"apiKey\":\"test-only\"}" + options + "}")
             Assert.True(created.TryGetProperty("result", out _), created.GetRawText())
             return engine.FindSession("fixture")!!
         }
 
         internal func SendAsync(method string, args string) Task[JsonElement] -> primary.SendAsync(method, args)
+
+        private async func DialA0Async(port int32, token CancellationToken) Task[Stream] {
+            let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+            try {
+                await socket.ConnectAsync(IPAddress.Loopback, port, token)
+                return NetworkStream(socket, ownsSocket: true)
+            } catch {
+                socket.Dispose()
+                rethrow
+            }
+        }
 
         public async func DisposeAsync() ValueTask {
             primary.Dispose()

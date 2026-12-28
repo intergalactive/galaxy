@@ -10,6 +10,7 @@
     <ProjectReference Include="../../conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj" />
     <ProjectReference Include="../../conformance/runner/Galaxy.Conformance.Runner.gsproj" />
     <ProjectReference Include="../../conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj" />
+    <ProjectReference Include="../../src/galaxy-runtime/galaxy-runtime.gsproj" />
     <ProjectReference Include="../Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" />
     <ProjectReference Include="../Fixtures/ConformanceDriver/ConformanceDriver.gsproj" />
     <ProjectReference Include="../Fixtures/DotnetDriver/DotnetDriver.gsproj" />

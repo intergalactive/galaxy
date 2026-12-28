@@ -311,7 +311,16 @@ internal class EventValidationEmitter {
         let version = VersionedEventArray(schema)
         if version != nil {
             let check = QueueNode(version.VersionSchema)
-            source.Line("        if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(${Quote(version.Member)}, out _) {")
+            source.Line("        if value.ValueKind == JsonValueKind.Object && (${HasEventVersion(version)}) {")
+            if let member = version.AdditionalMember {
+                for marker in []string{version.Member, member} {
+                    let name = Quote(marker)
+                    let local = "version_" + marker
+                    source.Line("            if value.TryGetProperty($name, out let $local) && $local.ValueKind == JsonValueKind.Null {")
+                    source.Line("                return \"Expected integer at '\" + path + \".\" + $name + \"'.\"")
+                    source.Line("            }")
+                }
+            }
             source.Line("            if let err = $check(value, path) { return err }")
             source.Line("        }")
         }
@@ -324,6 +333,13 @@ internal class EventValidationEmitter {
 
         source.Line("        return nil")
         source.Line("    }\n")
+    }
+
+    private func HasEventVersion(version EventArrayVersion) string {
+        let prior = "value.TryGetProperty(${Quote(version.Member)}, out _)"
+        return if let next = version.AdditionalMember {
+            "$prior || value.TryGetProperty(${Quote(next)}, out _)"
+        } else { prior }
     }
 
     private func ExactNumericBound(schema JsonElement) string? {
@@ -559,7 +575,7 @@ internal class EventValidationEmitter {
         let sub = QueueNode(propSchema, representation, publicItems: usePublicItems)
         if !usePublicItems && version != nil && version.ArrayName == wire {
             let legacy = QueueNode(version.LegacyArray)
-            source.Line("${indent}let error = if value.TryGetProperty(${Quote(version.Member)}, out _) { $sub($valueVar, $pathExpr) }")
+            source.Line("${indent}let error = if ${HasEventVersion(version)} { $sub($valueVar, $pathExpr) }")
             source.Line("${indent}    else { $legacy($valueVar, $pathExpr) }")
             source.Line("${indent}if error != nil { return error }")
         } else {

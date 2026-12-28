@@ -225,6 +225,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                     Volatile.Write(ref attachmentCloseClaimed, true)
                     Route!!.TurnDriver.StopAccepting()
                     requests.Close()
+                    Route!!.Events.SealSendWatches()
                 } else if pending == nil {
                     orphaned = connection.DetachLifecycleAttachmentLocked(target)
                 }
@@ -358,6 +359,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             let abort = TurnCancellation.AbortAsync()
             await AwaitCloseStepAsync(abort, token).ConfigureAwait(false)
         }
+        // A paused queue cannot settle the send RPCs that hold request leases.
+        Route?.Events.SealSendWatches()
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         var failure ExceptionDispatchInfo? = nil
         if !resourceReleased {
@@ -480,6 +483,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             PendingCreateLifecycleLocked = nil
         }
         Route?.TurnDriver.StopAccepting()
+        Route?.Events.SealSendWatches(includeStarted: true)
         return true
     }
 

@@ -60,8 +60,10 @@ internal shared class SessionSendRpc {
             let _ = await route.QueueAndTurn.Admission.SendAsync(args, token, SendAdmissionOptions(MessageId: id,
                 Experimental: Experimental(connection), CompletionWaiter: waiter)).ConfigureAwait(false)
             let finished = await completion.WaitAsync(token).ConfigureAwait(false)
-            await DrainCompletionAsync(session, waiter,
-                finished.Terminal != nil && EventEmissionFields.BooleanOption(args, "wait", false), token).ConfigureAwait(false)
+            if finished.Terminal != nil {
+                await DrainCompletionAsync(session, waiter, EventEmissionFields.BooleanOption(args, "wait", false), token)
+                    .ConfigureAwait(false)
+            }
             let terminal = finished.Terminal?.Snapshot()
             let aborted = terminal == nil || EventEmissionFields.BooleanOption(terminal.Data, "aborted", false)
             let response = if let assistant = finished.Response {

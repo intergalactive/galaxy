@@ -268,6 +268,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 setupToken.IsCancellationRequested, (error as McpDiscoveryChurnException)?.Message).ConfigureAwait(false)
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
+        if let missing = MissingRequiredTool(work.Input?.Item, preparedRun.Prompt?.Surface) {
+            return await FinishPreparationFailureAsync(work, writer, setupToken.IsCancellationRequested,
+                "Required tool '$missing' is not available.").ConfigureAwait(false)
+        }
         let captured = preparedRun.Capture
         let model = captured?.Model
         if work.Config.Model == nil && model != nil {
@@ -425,6 +429,30 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
         }
         return RunResult.Failed(failure, message, work.Continuation, plan.Outcome)
+    }
+
+    private func MissingRequiredTool(item FifoItem?, surface SessionToolSurface?) string? {
+        if let single = item as FifoItem.Message {
+            let name = EventEmissionFields.Text(single.ParamsJson, "requiredTool")
+            if name != nil && !HasRequiredTool(surface, name) { return name }
+        }
+        if let batch = item as FifoItem.Messages {
+            for entry in batch.Items {
+                if let name = entry.Options.RequiredTool {
+                    if !HasRequiredTool(surface, name) { return name }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func HasRequiredTool(surface SessionToolSurface?, name string) bool {
+        if surface != nil {
+            for tool in surface.Tools {
+                if tool.Name == name { return true }
+            }
+        }
+        return false
     }
 
     private async func DriveTurnAsync(work TurnRunWork, context TurnAttemptContext,

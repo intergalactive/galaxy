@@ -58,6 +58,7 @@ internal class SessionEventDelivery(session SessionScope) {
     internal var BeforeHandoffForTest Action[SessionAttachment]? = nil
     internal var BetweenFanoutBatchesForTest Action? = nil
     internal var BeforeFailureCloseForTest Action? = nil
+    internal var AfterDispatchBarrierQueuedForTest Action? = nil
     // Callers hold the session gate.
     internal prop PendingRecipientsForTest int32 -> pending.Count
     internal var MaxPendingEntries int32 = EventCoreLimits.PendingDeliveryEntries
@@ -145,6 +146,7 @@ internal class SessionEventDelivery(session SessionScope) {
                 return Task.CompletedTask
             }
         }
+        AfterDispatchBarrierQueuedForTest?.Invoke()
         return barrier.Task
     }
 

@@ -12,6 +12,8 @@ import System
 import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.IO
+import System.Net
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -73,8 +75,8 @@ public class ProcessScope {
 
     @ProcessGlobalMutator
     internal func OpenEngineForReplayTest(launch LaunchConfiguration, replay IModelReplayFactory,
-        buildClient Func[FetchClientKey, System.Net.Http.HttpMessageInvoker]) EngineScope ->
-        OpenEngine(launch, replayOverride: replay, httpClientOverride: buildClient)
+        dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]) EngineScope ->
+        OpenEngine(launch, replayOverride: replay, dialOverride: dial)
 
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
@@ -87,7 +89,7 @@ public class ProcessScope {
                              openPersistentSecrets Func[SecretStoreKind, ISecretStore]? = nil,
                              executionLaunchers ExecutionLaunchers? = nil,
                              replayOverride IModelReplayFactory? = nil,
-                             httpClientOverride Func[FetchClientKey, System.Net.Http.HttpMessageInvoker]? = nil) EngineScope {
+                             dialOverride Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let secrets = RuntimeSecrets.Open(launch, Redaction, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
@@ -129,7 +131,7 @@ public class ProcessScope {
         let replay = FeatureHooks.ModelReplay.Lookup()
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
             startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock),
-            buildClient: httpClientOverride,
+            dial: dialOverride,
             replayFactory: replayOverride ?? (if replay.IsCompiledOut { nil } else { replay.Provider }))
         var engine EngineScope
         try {

@@ -20,6 +20,8 @@ internal class MessageCompletionTracker : IDisposable {
             TaskCompletionSource[MessageCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Started bool
         internal var Finished bool
+        internal var RpcWatch bool
+        internal var AutopilotOwned bool
         internal var Response RecordedSessionEvent?
     }
 
@@ -27,12 +29,14 @@ internal class MessageCompletionTracker : IDisposable {
     private let requests Dictionary[string, Request] = Dictionary[string, Request](StringComparer.Ordinal)
     private let completed Queue[string] = Queue[string]()
     private var closed bool
+    private var rpcWatchesSealed bool
 
-    internal func Accept(messageId string) {
+    internal func Accept(messageId string, autopilotOwned bool = false) {
         ArgumentException.ThrowIfNullOrEmpty(messageId)
         lock gate {
             if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
-            let _ = GetOrAccept(messageId)
+            let request = GetOrAccept(messageId)
+            if autopilotOwned { request.AutopilotOwned = true }
         }
     }
 
@@ -50,16 +54,34 @@ internal class MessageCompletionTracker : IDisposable {
     internal func Watch(messageId string) Task[MessageCompletion] {
         lock gate {
             if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
-            return GetOrAccept(messageId).Completion.Task
+            if rpcWatchesSealed { throw SessionSendAdmission.QueueCleared() }
+            let request = GetOrAccept(messageId)
+            request.RpcWatch = true
+            return request.Completion.Task
+        }
+    }
+
+    internal func SealRpcWatches(includeStarted bool) {
+        lock gate {
+            rpcWatchesSealed = true
+            let removed = List[string]()
+            for entry in requests {
+                if entry.Value.RpcWatch && !entry.Value.Finished && (includeStarted || !entry.Value.Started) {
+                    removed.Add(entry.Key)
+                }
+            }
+            for id in removed { RemoveLocked(id) }
         }
     }
 
     internal func Remove(messageId string) {
-        lock gate {
-            if requests.TryGetValue(messageId, out let entry) && !entry.Finished {
-                let _ = requests.Remove(messageId)
-                entry.Completion.SetResult(MessageCompletion(nil, nil))
-            }
+        lock gate { RemoveLocked(messageId) }
+    }
+
+    private func RemoveLocked(messageId string) {
+        if requests.TryGetValue(messageId, out let entry) && !entry.Finished {
+            let _ = requests.Remove(messageId)
+            entry.Completion.SetResult(MessageCompletion(nil, nil))
         }
     }
 
@@ -95,7 +117,7 @@ internal class MessageCompletionTracker : IDisposable {
                 started.Started = true
                 if record.Type == "assistant.message" { started.Response = record }
             }
-            let idle = record.Type == "session.idle" && EventEmissionFields.Text(data, "mode") != "autopilot"
+            let idle = record.Type == "session.idle"
             if !idle && record.Type != "session.error" && request == nil { return }
             for entry in requests {
                 let id = entry.Key
@@ -106,7 +128,8 @@ internal class MessageCompletionTracker : IDisposable {
                         EventEmissionFields.Text(record.Snapshot().Data, "message") ?? "Session request failed.", record.Id))
                     // Acceptance does not imply a waiter will attach.
                     let _ = outcome.Task.Exception
-                } else if (idle && entry.Value.Started && (origin == nil || origin == id)) || request == id {
+                } else if (idle && !entry.Value.AutopilotOwned &&
+                    entry.Value.Started && (origin == nil || origin == id)) || request == id {
                     outcome.SetResult(MessageCompletion(record, entry.Value.Response))
                 } else { continue }
                 entry.Value.Finished = true

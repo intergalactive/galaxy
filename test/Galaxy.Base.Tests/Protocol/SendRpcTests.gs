@@ -5,6 +5,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Conformance.Patterns
+import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
@@ -16,6 +17,7 @@ import System.Collections.Concurrent
 import System.IO
 import System.IO.Pipelines
 import System.Linq
+import System.Net
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -44,6 +46,9 @@ public class SendRpcTests {
             }), record -> JsonElement.Parse("{\"type\":\"" + record.Type + "\"}"))
         let user = Assert.Single(core.Read(nil, 100), record -> record.Type == "user.message")
         Assert.Equal(id, user.Snapshot().Data.GetProperty("messageId").GetString())
+        let idleIndex = Array.FindIndex(actual, item -> item.GetProperty("type").ValueEquals("session.idle"))
+        Assert.InRange(idleIndex, 0, actual.Length - 2)
+        Assert.Equal("session.run_settled", actual[idleIndex + 1].GetProperty("type").GetString())
         let streamed = HashSet[string](StringComparer.Ordinal)
         let timeline = actual.Where(item -> {
             let type = item.GetProperty("type").GetString()!!
@@ -59,13 +64,23 @@ public class SendRpcTests {
 
     @Fact
     public async func SendAndWaitReturnsTheRootReplyAndCorrelatedTerminal() Task {
-        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
+        let callback = HeldIdleCallback()
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"),
+            host: callback)
         let session = await fixture.ConnectAsync()
         let core = session.Route!!.Events
         let (_, feed) = core.SubscribeForGoldenTest()
         using let subscription = feed
-        let reply = await fixture.SendAsync("session.sendAndWait",
+        let barrierQueued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.AfterDispatchBarrierQueuedForTest = () -> { let _ = barrierQueued.TrySetResult() }
+        let pending = fixture.SendAsync("session.sendAndWait",
             "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\",\"wait\":true}")
+        try {
+            await callback.Entered.Task.WaitAsync(TestWatchdog.Timeout)
+            await barrierQueued.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.False(pending.IsCompleted)
+        } finally { let _ = callback.Release.TrySetResult() }
+        let reply = await pending
         let result = reply.GetProperty("result")
         Assert.False(result.GetProperty("aborted").GetBoolean())
         let response = result.GetProperty("response")
@@ -76,6 +91,64 @@ public class SendRpcTests {
         Assert.Equal(result.GetProperty("messageId").GetString(), assistant.Data.GetProperty("originatingMessageId").GetString())
         let idle = await ReadEventAsync(feed.Reader, "session.idle")
         Assert.Equal(idle.Id, result.GetProperty("completionEventId").GetString())
+    }
+
+    @Theory
+    @InlineData("session.destroy")
+    @InlineData("session.detach")
+    public async func LastOwnerClosesWhileAnotherConnectionWaitsOnPausedQueue(method string) Task {
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        let _ = await route.QueueAndTurn.Queue.SetPauseAsync(QueuePause.Suspend, true)
+        let (_, feed) = route.Events.SubscribeForGoldenTest()
+        using let subscription = feed
+        let pending = fixture.SendAsync("session.sendAndWait",
+            "{\"sessionId\":\"fixture\",\"prompt\":\"paused\",\"wait\":true}")
+        let _ = await ReadEventAsync(feed.Reader, "pending_messages.modified")
+        Assert.False(pending.IsCompleted)
+        let closed = await owner.SendAsync(method, "{\"sessionId\":\"fixture\"}")
+        Assert.True(closed.GetProperty("result").GetProperty("success").GetBoolean())
+        let result = (await pending).GetProperty("result")
+        Assert.True(result.GetProperty("aborted").GetBoolean())
+        Assert.False(result.TryGetProperty("completionEventId", out _))
+        Assert.Null(session.Engine.FindSession("fixture"))
+        Assert.Empty(fixture.Capture.Calls)
+    }
+
+    @Fact
+    public async func AutopilotModeWithoutOwnedRequestCompletesAtIdle() Task {
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
+        let session = await fixture.ConnectAsync(options: ",\"mode\":\"autopilot\"")
+        let (_, feed) = session.Route!!.Events.SubscribeForGoldenTest()
+        using let subscription = feed
+        let reply = await fixture.SendAsync("session.sendAndWait",
+            "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\"}")
+        let idle = await ReadEventAsync(feed.Reader, "session.idle")
+        Assert.Equal("autopilot", idle.Snapshot().Data.GetProperty("mode").GetString())
+        let result = reply.GetProperty("result")
+        Assert.Equal(idle.Id, result.GetProperty("completionEventId").GetString())
+        Assert.False(result.GetProperty("aborted").GetBoolean())
+    }
+
+    @Fact
+    public async func MissingRequiredToolFailsBeforeSendingToTheProvider() Task {
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
+        let session = await fixture.ConnectAsync(experimental: true)
+        let core = session.Route!!.Events
+        let (_, feed) = core.SubscribeForGoldenTest()
+        using let subscription = feed
+        let reply = await fixture.SendAsync("session.sendAndWait",
+            "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\",\"requiredTool\":\"view\",\"wait\":true}")
+        let error = await ReadEventAsync(feed.Reader, "session.error")
+        let user = Assert.Single(core.Read(nil, 100), item -> item.Type == "user.message")
+        Assert.Equal(user.Snapshot().Data.GetProperty("messageId").GetString(),
+            error.Snapshot().Data.GetProperty("originatingMessageId").GetString())
+        Assert.Contains("view", error.Snapshot().Data.GetProperty("message").GetString())
+        Assert.Equal(error.Id, reply.GetProperty("error").GetProperty("data").GetProperty("completionEventId").GetString())
+        Assert.Empty(fixture.Capture.Calls)
     }
 
     @Fact
@@ -162,7 +235,7 @@ public class SendRpcTests {
     private func InCanonicalSequence(type string) bool ->
         type is "pending_messages.modified" or "user.message" or "system.message" or "assistant.turn_start" or
             "assistant.message_start" or "assistant.streaming_delta" or "assistant.message_delta" or "assistant.usage" or
-            "assistant.message" or "assistant.turn_end" or "assistant.idle" or "session.idle"
+            "assistant.message" or "assistant.turn_end" or "assistant.idle" or "session.idle" or "session.run_settled"
 
     private func WireEffort(call ModelReplayRequest) string? {
         let body = JsonElement.Parse(call.WireRequest.Body.Span)
@@ -201,40 +274,63 @@ public class SendRpcTests {
     private sealed class Fixture : IAsyncDisposable {
         private let data TestTempDirectory = TestTempDirectory()
         private let engine EngineScope
-        private let connection ConnectionScope
-        private let frames Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
-        private let output OutboundFrameWriter
-        private var requestId int32
+        private let primary RpcPeer
         private var outbound int32
         internal let Capture ReplayCapture
         internal prop Outbound int32 -> Volatile.Read(in outbound)
 
-        internal init(recording string, beforeReply Action[int32]? = nil) {
+        internal init(recording string, beforeReply Action[int32]? = nil, host IHostProtocolEngine? = nil) {
             let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(data),
                 "--replay", recording, "--offline"})
             Assert.Null(error)
             Capture = ReplayCapture(beforeReply)
-            let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-            engine = process.OpenEngineForReplayTest(launch!!, Capture, (_ FetchClientKey) -> {
+            let process = ProcessScope(if host == nil { FeatureRegistrationCatalog.CreateRegistry() }
+                else { HostScopeFixture.CreateRegistry(host) })
+            engine = process.OpenEngineForReplayTest(launch!!, Capture, (_ []IPAddress, _ int32, _ CancellationToken) -> {
                 let _ = Interlocked.Increment(ref outbound)
-                throw InvalidOperationException("Unexpected outbound HTTP client.")
+                throw InvalidOperationException("Unexpected outbound socket dial.")
             })
+            primary = OpenPeer()
+        }
+
+        internal func OpenPeer() RpcPeer -> RpcPeer(engine)
+
+        internal async func ConnectAsync(experimental bool = false, peer RpcPeer? = nil,
+                                        options string = "") Task[SessionScope] {
+            let client = peer ?? primary
+            let connected = await client.SendAsync("connect", if experimental { "{\"experimental\":true}" } else { "{}" })
+            Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
+                item -> item.ValueEquals("sendAndWait"))
+            let created = await client.SendAsync("session.create", "{\"sessionId\":\"fixture\",\"availableTools\":[]," +
+                "\"streaming\":true,\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\"," +
+                "\"apiKey\":\"test-only\"}" + options + "}")
+            Assert.True(created.TryGetProperty("result", out _), created.GetRawText())
+            return engine.FindSession("fixture")!!
+        }
+
+        internal func SendAsync(method string, args string) Task[JsonElement] -> primary.SendAsync(method, args)
+
+        public async func DisposeAsync() ValueTask {
+            primary.Dispose()
+            await engine.DisposeAsync()
+            data.Dispose()
+        }
+    }
+
+    private sealed class RpcPeer : IDisposable {
+        private let engine EngineScope
+        private let connection ConnectionScope
+        private let frames Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
+        private let output OutboundFrameWriter
+        private var requestId int32
+
+        internal init(engine EngineScope) {
+            this.engine = engine
             connection = engine.OpenConnection()
             output = connection.StartWriter(NdjsonCodec(Pipe().Reader), InProcessFrameSink(frame -> {
                 let message = JsonElement.Parse(frame.Span)
                 if message.TryGetProperty("id", out _) { let _ = frames.Writer.TryWrite(message) }
             }), error -> frames.Writer.TryComplete(error))
-        }
-
-        internal async func ConnectAsync(experimental bool = false) Task[SessionScope] {
-            let connected = await SendAsync("connect", if experimental { "{\"experimental\":true}" } else { "{}" })
-            Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
-                item -> item.ValueEquals("sendAndWait"))
-            let created = await SendAsync("session.create", "{\"sessionId\":\"fixture\",\"availableTools\":[],\"streaming\":true," +
-                "\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\"," +
-                "\"apiKey\":\"test-only\"}}")
-            Assert.True(created.TryGetProperty("result", out _), created.GetRawText())
-            return engine.FindSession("fixture")!!
         }
 
         internal async func SendAsync(method string, args string) Task[JsonElement] {
@@ -246,10 +342,25 @@ public class SendRpcTests {
             return await frames.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)
         }
 
-        public async func DisposeAsync() ValueTask {
-            connection.Dispose()
-            await engine.DisposeAsync()
-            data.Dispose()
+        public func Dispose() -> connection.Dispose()
+    }
+
+    private sealed class HeldIdleCallback : SessionHost, IHostProtocolEngine {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public prop FeatureId string -> "held-idle-test"
+        public func CreateSessionHost() SessionHost -> this
+
+        internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+            operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+            SessionCreate.Construct(connection, settings, operation, token)
+
+        internal override func DispatchRecordedEventCallbacks(session SessionScope, record RecordedSessionEvent,
+            envelope SessionEventEnvelope) {
+            if envelope.Type != "session.idle" { return }
+            Entered.SetResult()
+            Release.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
         }
     }
 }

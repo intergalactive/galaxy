@@ -484,15 +484,36 @@ This update supersedes the 2026-12-27 serial Windows x64 update. Windows x64
 again runs up to two MSBuild test projects when the runner reports at least
 four logical CPUs. Windows ARM64 stays serial.
 
-The serial update required tests that do not depend on short real-time
-bounds. Three fixes meet that bar. [#638](https://github.com/intergalactive/galaxy/pull/638)
-removed the startup-timing dependencies behind both failures that update
-cites: the event-order drain bound and the provider-variable child launch.
-[#642](https://github.com/intergalactive/galaxy/pull/642) closed the stdio
-stage-channel race behind an accept reset. [#643](https://github.com/intergalactive/galaxy/pull/643)
-replaced the peer drain's wall-clock wait with completion signals.
-Deterministic tests use a shared hang watchdog instead.
+The serial update asked for tests that don't depend on short real-time
+bounds. These changes address the failures it cites and the Windows flakes
+found since:
 
-Enable overlap only after three green overlapped `win-x64` runs on this
-change. Return to serial scheduling if a `main` run fails on Windows x64
-from contention.
+- [#638](https://github.com/intergalactive/galaxy/pull/638) removed the
+  event-order golden's 15-second drain cutoff. It also stopped the provider
+  audit from launching an unrelated containment helper. It removed those
+  dependencies but did not establish why the in-process startup returned
+  server ID zero under contention. A recurrence of that symptom is a signal
+  to return to serial scheduling.
+- [#642](https://github.com/intergalactive/galaxy/pull/642) closed the stdio
+  stage-channel accept race.
+- [#643](https://github.com/intergalactive/galaxy/pull/643) replaced the peer
+  drain's wall-clock wait with completion signals.
+
+Some Windows tests still bound real work with short wall-clock limits:
+
+- the native peer deadline tests (5 s and 8 s), which intentionally check
+  product deadlines;
+- conformance wire-tier and runner subprocess scenarios (5–10 s);
+- the SDK inherit-all probe (8 s);
+- the containment fixture and its embedded-host stop check (4–5 s);
+- the native regex worker (5 s).
+
+These ran with overlap on Linux, musl and macOS without failures in the
+sampled runs. They remain the most likely contention failures on Windows.
+Track any that fail as P1 flakes, and convert them to completion signals
+with the shared watchdog as a backstop.
+
+Keep overlap only after three green same-head `win-x64` runs whose logs show
+two MSBuild test workers. Validate with full workflow reruns, because the
+required gate checks every selected RID in the same attempt. Return to
+serial scheduling if a `main` run fails on Windows x64 from contention.

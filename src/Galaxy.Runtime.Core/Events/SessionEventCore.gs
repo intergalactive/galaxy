@@ -123,7 +123,7 @@ internal class SessionEventCore : IDisposable {
         lock publicationLock {
             lock stateLock {
                 if workingConversation != nil { throw InvalidOperationException("A root conversation is already active.") }
-                workingConversation = conversation
+                workingConversation = conversation with { RequestRun = Object() }
                 return RunConversation(this)
             }
         }
@@ -141,7 +141,7 @@ internal class SessionEventCore : IDisposable {
                 lock core.stateLock {
                     let state = core.workingConversation!!
                     core.workingConversation = state with {
-                        ChatMessages = state.ChatMessages.Add(message with { Durability = MessageDurability.RunRetained })
+                        ChatMessages = state.ChatMessages.Add(state.Attribute(message with { Durability = MessageDurability.RunRetained }))
                     }
                 }
             }
@@ -157,9 +157,9 @@ internal class SessionEventCore : IDisposable {
                 if closed { return }
                 closed = true
                 lock core.stateLock {
-                    // Only chat is carried forward; the prefix is assembled separately
-                    // and private attribution never leaves the working messages.
-                    core.conversation = core.workingConversation!!
+                    // Ending the marker makes these messages history for the next run.
+                    // The run's prefix is assembled separately for each request.
+                    core.conversation = core.workingConversation!! with { RequestRun = nil }
                     core.workingConversation = nil
                 }
             }
@@ -502,7 +502,10 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func Project(state ConversationProjection, prepared Prepared) ConversationProjection {
-        try { return ConversationReducer.Apply(state, prepared.Envelope, rejectRenderedAttachments: true) }
+        try {
+            return ConversationReducer.Apply(state, prepared.Envelope, rejectRenderedAttachments: true,
+                userSlot: prepared.Input.UserSlot)
+        }
         catch (error JsonException) { throw EventEmissionException("Cannot project event data.", error) }
         catch (error InvalidOperationException) { throw EventEmissionException("Cannot project event data.", error) }
     }

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Providers
 import Galaxy.Base.Ids
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -75,12 +76,12 @@ internal shared class HistoryPreparation {
         for field in body.EnumerateObject() {
             writer.WritePropertyName(field.Name)
             if field.NameEquals("messages") && (field.Value.ValueKind == JsonValueKind.Array || publishedPrompt != nil) {
-                let messages = ImmutableList.CreateBuilder[CanonicalMessage]()
-                messages.AddRange(prefix)
+                let messages = RequestSlotLayout()
+                for message in prefix { messages.Add(RequestSlot.A, message) }
                 if field.Value.ValueKind == JsonValueKind.Array {
-                    for message in field.Value.EnumerateArray() { messages.Add(CanonicalMessageJson.Read(message)) }
+                    for message in field.Value.EnumerateArray() { messages.Add(RequestSlot.C, CanonicalMessageJson.Read(message)) }
                 }
-                WriteMessages(writer, messages.ToImmutable(), options)
+                WriteMessages(writer, messages.Build(), options)
             } else if field.NameEquals("tools") && (usePreparedTools || field.Value.ValueKind == JsonValueKind.Array) {
                 WriteTools(writer, if usePreparedTools { preparedTools } else { field.Value }, options.Wire)
             } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
@@ -90,7 +91,11 @@ internal shared class HistoryPreparation {
             if conversation != nil {
                 conversation.WriteModelMessages(writer, options: options,
                     preparedPrefix: if publishedPrompt != nil { prefix } else { nil })
-            } else { WriteMessages(writer, prefix, options) }
+            } else {
+                let messages = RequestSlotLayout()
+                for message in prefix { messages.Add(RequestSlot.A, message) }
+                WriteMessages(writer, messages.Build(), options)
+            }
         }
         if !hasTools && usePreparedTools {
             writer.WritePropertyName("tools")
@@ -190,9 +195,10 @@ internal shared class HistoryPreparation {
             } else { rest.Add(message) }
         }
         if system.Count > 0 {
+            let slot = system[0].Slot
             let text = string.Join("\n\n", system.Select(message -> InstructionText(message.Content)))
             system.Clear()
-            system.Add(CanonicalMessage(MessageRole.System, TextContent(text), Durability: MessageDurability.RequestOnly))
+            system.Add(CanonicalMessage(MessageRole.System, TextContent(text), Durability: MessageDurability.RequestOnly) with { Slot = slot })
         }
         system.AddRange(rest)
         return system

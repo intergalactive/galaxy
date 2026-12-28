@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base
 import Galaxy.Base.Protocol
+import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
@@ -13,7 +14,7 @@ import System.Text.Json
 import System.Text.Json.Nodes
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
-                                        readKnob Func[string, string?]) {
+                                        readKnob Func[string, string?], windowsFlavor bool? = nil) {
     private let config JsonElement = CopyOption(options, "systemMessage")
     private let requestedTools JsonElement = CopyOption(options, "requestedTools")
     private let externalToolsDigest string? = Digest(Member(options, "tools"))
@@ -30,7 +31,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
         let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
         let providerConfig = model?.SystemMessage ?? default(JsonElement)
-        let windows = OperatingSystem.IsWindows()
+        let windows = windowsFlavor ?? OperatingSystem.IsWindows()
         let assembler = JsonObject()
         assembler["version"] = JsonValue.Create(BuildIdentity.Version)
         assembler["currentWorkingDirectory"] = JsonValue.Create(session.WorkingDirectory.Cwd ?? "")
@@ -91,7 +92,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
         if let toolInputs = session.Tools.ReadInputs(session) {
-            let facts = toolInputs.ResolveFacts(session, effective)
+            let facts = toolInputs.ResolveFacts(session, effective, windows)
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()
             inputs["descriptors"] = JsonValue.Create(toolInputs.Fingerprint)
@@ -122,7 +123,10 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             UserMessageModel(route, mimeTypes, model?.Entry.Capabilities?.Supports?.Vision)
         } else { nil }
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
-            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel)
+            JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel,
+            ModelReplayEnvironment(session.WorkingDirectory.Cwd ?? "", session.LocalContext?.StatePath ?? "",
+                ShellToolName: BuiltinToolPlan.ShellName(windows), WindowsPathFlavor: windows,
+                Session: session.Model.Replay))
     }
 
     shared {

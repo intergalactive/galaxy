@@ -4,6 +4,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import System
 import System.Buffers
 import System.Collections.Immutable
 import System.Text.Json
@@ -55,8 +56,8 @@ internal shared class ExternalToolRpc {
         if let inputs = route.Tools.ReadInputs(route) {
             let selected = session.ModelSelection.Identity
             let model = route.Tools.EffectiveModel ?? (if selected == nil { nil } else { session.Providers.BindModel(selected) })
-            let (surface, _) = inputs.Build(inputs.ResolveFacts(route, model), route.Tools.Policy, route.AgentTree.Depth == 0,
-                diagnostics: false)
+            let (surface, _) = inputs.Build(inputs.ResolveFacts(route, model, OperatingSystem.IsWindows()), route.Tools.Policy,
+                route.AgentTree.Depth == 0, diagnostics: false)
             return Task.FromResult(WriteMetadata(surface.Tools))
         }
         return Task.FromResult(WriteMetadata(ImmutableArray[SessionTool].Empty))

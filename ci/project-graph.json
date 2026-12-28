@@ -10,7 +10,7 @@
     "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
     "version.props"
   ],
-  "inputs": "fc02917cf38ce88a7a3fad525b83600691980f77f96aeef5f5f4c4aa58e0eb62",
+  "inputs": "6801943598d679720b09e1859acf0c56b09f4879ab940acfe90bc35b694e986c",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -28,6 +28,7 @@
       "src/Galaxy.Base/Galaxy.Base.gsproj",
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
       "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
       "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
       "src/galaxy-runtime/galaxy-runtime.gsproj",
@@ -191,6 +192,7 @@
       "src/Galaxy.Base/Galaxy.Base.gsproj",
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
     ],
     "src/Galaxy.Sdk/Galaxy.Sdk.gsproj": [
@@ -204,6 +206,7 @@
       "src/Galaxy.Base/Galaxy.Base.gsproj",
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
       "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
     ],
@@ -248,6 +251,7 @@
       "src/Galaxy.Base/Galaxy.Base.gsproj",
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
       "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
     ],
@@ -270,6 +274,7 @@
       "src/Galaxy.Base/Galaxy.Base.gsproj",
       "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
       "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
       "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
       "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
       "src/galaxy-runtime/galaxy-runtime.gsproj",

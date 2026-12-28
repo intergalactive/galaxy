@@ -59,6 +59,7 @@ internal sealed class SessionModelState(providers ProviderRegistry, selectedMode
     // Providers own the runtime-only ProviderCredential, never the incoming JSON.
     internal let Providers ProviderRegistry = providers
     internal let SelectedModel string? = selectedModel
+    internal let Replay ModelReplaySession = ModelReplaySession()
     internal var InitialSelection EventModelSelection? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
@@ -181,7 +182,8 @@ internal sealed class SessionToolState {
 
     internal func OfferedBuiltinsLocked(route LiveSession, model ModelIdentity?) SessionToolSurface {
         let basis = baseInputs ?? throw SessionCreate.Invalid("Session tools have not been initialized.")
-        let (surface, _) = basis.Build(basis.ResolveFacts(route, model), Policy, route.AgentTree.Depth == 0, diagnostics: false)
+        let (surface, _) = basis.Build(basis.ResolveFacts(route, model, OperatingSystem.IsWindows()),
+            Policy, route.AgentTree.Depth == 0, diagnostics: false)
         return surface
     }
 
@@ -430,6 +432,7 @@ internal sealed class LiveSession : IDisposable {
     }
 
     public func Dispose() {
+        Model.Replay.Close()
         try { Events.Dispose() }
         finally { lifecycle.Dispose() }
     }

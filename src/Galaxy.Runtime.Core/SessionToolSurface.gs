@@ -57,9 +57,9 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
     internal func WithExternal(definitions ImmutableArray[SessionTool]) SessionToolInputs ->
         SessionToolInputs(requested, definitions, agent, mcp, builtinInstructions)
 
-    internal func ResolveFacts(route LiveSession, model ModelIdentity?) BuiltinToolFacts {
+    internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool) BuiltinToolFacts {
         return SessionToolComposition.ResolveFacts(route.Model.Providers, model,
-            route.Scope.Engine.Fetch.Admission.Offline, requested)
+            route.Scope.Engine.Fetch.Admission.Offline, windows, requested)
     }
 
     internal func Build(facts BuiltinToolFacts, sessionPolicy SessionToolPolicy, root bool, diagnostics bool = true)
@@ -98,34 +98,35 @@ internal shared class SessionToolComposition {
         "session_artifacts", "get_context_remaining", "session_history", "new_context", "update_todo"
     }
 
-    internal func ResolveFacts(providers ProviderRegistry, model ModelIdentity?, offline bool,
+    internal func ResolveFacts(providers ProviderRegistry, model ModelIdentity?, offline bool, windows bool,
                                requested ImmutableArray[string] = default(ImmutableArray[string])) BuiltinToolFacts {
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = if model != nil && model.Provider != nil {
             let provider = providers.Resolve(model.Provider)
             provider.Configuration.ResolvePolicy(model.BehaviorId, nil, provider.FindRow(model)).Policy
         } else { policies.ResolveProfile("default") }
-        return Facts(policies, policy, offline, requested)
+        return Facts(policies, policy, offline, windows, requested)
     }
 
     internal func ResolveServerFacts(providers ProviderRegistry, model ModelIdentity?, offline bool) BuiltinToolFacts {
-        if model == nil || model.Provider != nil { return ResolveFacts(providers, model, offline) }
+        let windows = OperatingSystem.IsWindows()
+        if model == nil || model.Provider != nil { return ResolveFacts(providers, model, offline, windows) }
         let (row, _) = ModelCatalog.BuiltIn.FindBehaviorMatch(model.BehaviorId)
-        if row == nil { return ResolveFacts(providers, model, offline) }
+        if row == nil { return ResolveFacts(providers, model, offline, windows) }
         let type = switch row.Line {
             case CatalogVendor.Anthropic: ProviderType.Anthropic
             case CatalogVendor.Google: ProviderType.Google
             default: ProviderType.OpenAi
         }
         let policies = ModelPolicyCatalog.BuiltIn
-        return Facts(policies, policies.Resolve(model.BehaviorId, type, row.Line).Policy, offline,
+        return Facts(policies, policies.Resolve(model.BehaviorId, type, row.Line).Policy, offline, windows,
             default(ImmutableArray[string]))
     }
 
-    private func Facts(policies ModelPolicyCatalog, policy ModelPolicy, offline bool,
+    private func Facts(policies ModelPolicyCatalog, policy ModelPolicy, offline bool, windows bool,
                        requested ImmutableArray[string]) BuiltinToolFacts {
         let variant = policies.ToolVariantFor(policy)
-        return BuiltinToolFacts(OperatingSystem.IsWindows(), offline, variant.EditingToolsStyle, variant.GrepToolName,
+        return BuiltinToolFacts(windows, offline, variant.EditingToolsStyle, variant.GrepToolName,
             policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True, requested)
     }
 

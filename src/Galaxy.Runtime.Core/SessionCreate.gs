@@ -68,7 +68,7 @@ internal sealed class SessionCreatePlan(
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
                     else { model }
         let baseInputs = readToolInputs()
-        let facts = baseInputs.ResolveFacts(route, bound)
+        let facts = baseInputs.ResolveFacts(route, bound, OperatingSystem.IsWindows())
         let root = route.AgentTree.Depth == 0
         if !external.Tools.IsEmpty {
             let (offered, _) = baseInputs.Build(facts, Tools, root, diagnostics: false)

@@ -749,6 +749,18 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LoginHasThreeLinesAndOpaqueSlotValues"
   },
+  "S16-001": {
+    "sliceId": "P03.60",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ReplayMissEmitsExactTerminalErrorWithoutRetry"
+  },
+  "S16-002": {
+    "sliceId": "P03.60",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ReplayRefusesNonTransportProviderInEveryMode"
+  },
   "S16-005": {
     "sliceId": "P02.19",
     "testAssembly": "Galaxy.Sdk.Tests",

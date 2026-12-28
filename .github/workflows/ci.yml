@@ -342,10 +342,21 @@ jobs:
           pattern: trx-*
           path: trx-results
 
+      - name: Download built OS coverage verifier
+        id: os-coverage-tool
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
+        with:
+          name: os-coverage-tool-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-coverage-tool
+
       - name: Verify OS-gated tests for the selected families
         shell: bash
         env:
           SELECTED_RIDS: ${{ needs.changes.outputs.selected_rids }}
+          REUSED_VERIFIER: ${{ steps.os-coverage-tool.outcome == 'success' && format('{0}/os-coverage-tool/galaxy-oscoverage', runner.temp) || '' }}
         run: |
           absent=$(jq -rn --argjson selected "${SELECTED_RIDS:-$PRODUCT_RIDS}" '
             {"linux":"linux-", "macos":"osx-", "windows":"win-"}
@@ -357,7 +368,12 @@ jobs:
           while read -r family; do
             if [[ -n "$family" ]]; then args+=(--defer-os "$family"); fi
           done <<< "$absent"
-          dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- "${args[@]}"
+          if [[ -n "$REUSED_VERIFIER" && -f "$REUSED_VERIFIER.dll" &&
+                -f "$REUSED_VERIFIER.runtimeconfig.json" && -f "$REUSED_VERIFIER.deps.json" ]]; then
+            dotnet "$REUSED_VERIFIER.dll" "${args[@]}"
+          else
+            dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- "${args[@]}"
+          fi
 
   spikecheck:
     name: Runner and verdict checks

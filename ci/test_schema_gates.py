@@ -1,3 +1,4 @@
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,8 @@ BASE_SHA = "1" * 40
 def ci_step(name):
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     step = workflow.split(f"      - name: {name}\n", 1)[1]
-    return dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+    body = step.split("        run: |\n", 1)[1]
+    return dedent("\n".join(takewhile(lambda line: not line or line.startswith("        "), body.splitlines())))
 
 
 class SchemaGatePushTests(unittest.TestCase):
@@ -39,7 +41,7 @@ class SchemaGatePushTests(unittest.TestCase):
         self.before = self.git(self.origin, "rev-parse", "HEAD")
         (self.checkout / "README.md").write_text("Only docs changed since the rewritten tip's parent.")
         (self.checkout / "ci").mkdir()
-        for script in ("classify_changes.py", "checkpoint_p02.py"):
+        for script in ("audit_rid_platform.py", "classify_changes.py", "checkpoint_p02.py"):
             (self.checkout / "ci" / script).write_bytes((ROOT / "ci" / script).read_bytes())
         self.commit(self.checkout)
         self.git(self.checkout, "remote", "add", "origin", self.origin.as_uri())
@@ -200,6 +202,38 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
         self.assertTrue(self.require_results(GITHUB_EVENT_NAME="merge_group"))
         self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="false", WIRE_RESULT="skipped"))
         self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="true", WIRE_RESULT="skipped"))
+
+
+class OsCoverageInvocationTests(unittest.TestCase):
+    def test_reuse_and_source_fallback_preserve_arguments_and_status(self):
+        artifacts = ROOT / "artifacts"
+        artifacts.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix="os-coverage-tool-", dir=artifacts) as directory:
+            tool = Path(directory) / "galaxy-oscoverage"
+            tool.with_suffix(".dll").touch()
+            tool.with_suffix(".runtimeconfig.json").touch()
+            deps = tool.with_suffix(".deps.json")
+            args = ["--trx-dir", "trx-results", "--defer-os", "macos"]
+            source = ["run", "--project", "tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj", "-c", "Release", "--"]
+            script = 'dotnet() { printf "%s\\n" "$@"; return "$VERIFIER_STATUS"; }\n'
+            script += ci_step("Verify OS-gated tests for the selected families")
+            for reused, complete, status, invocation in [
+                (True, True, "0", [str(tool.with_suffix(".dll"))]),
+                (True, True, "1", [str(tool.with_suffix(".dll"))]),
+                (True, False, "0", source),
+                (False, True, "0", source),
+            ]:
+                with self.subTest(reused=reused, complete=complete, status=status):
+                    if complete:
+                        deps.touch()
+                    else:
+                        deps.unlink(missing_ok=True)
+                    env = dict(os.environ, REUSED_VERIFIER=str(tool) if reused else "",
+                               SELECTED_RIDS='["linux-x64","win-x64"]', VERIFIER_STATUS=status)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                                            env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(int(status), result.returncode, result.stderr)
+                    self.assertEqual(invocation + args, result.stdout.splitlines())
 
 
 class SpikeCompileTests(unittest.TestCase):

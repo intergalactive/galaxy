@@ -28,9 +28,11 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       canonicalBody JsonElement,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
                                                 FetchCancellation.Registration?, ModelDispatchState?,
-                                                Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil,
+                                                bool, FetchHeader?, Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil,
                                       dispatchState ModelDispatchState? = nil, projectedTools JsonElement = default(JsonElement),
-                                      hasBinaryParts bool = false) {
+                                      hasBinaryParts bool = false, originalInput JsonElement = default(JsonElement),
+                                      freshConnection bool = false, imageParts int32 = 0,
+                                      preparedCredential FetchHeader? = nil, originalMessages ImmutableList[CanonicalMessage]? = nil) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -41,12 +43,25 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
     internal let ProjectedTools JsonElement = projectedTools
     internal let HasBinaryParts bool = hasBinaryParts
+    internal let ImageParts int32 = imageParts
+    internal let Input JsonElement = originalInput
+    internal let Messages ImmutableList[CanonicalMessage]? = originalMessages
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
         token.ThrowIfCancellationRequested()
         if Interlocked.Exchange(ref opened, 1) != 0 { throw InvalidOperationException("The provider attempt has already started.") }
-        return send(Url, Method, headers, body, token, registration, dispatchState)
+        return send(Url, Method, headers, body, token, registration, dispatchState, freshConnection, preparedCredential)
+    }
+
+    internal func Repeat(state ModelDispatchState?, credential FetchHeader?) ProviderAttempt {
+        let requestId = Guid.NewGuid().ToString("N")
+        let repeatedHeaders = Array.ConvertAll(headers, header -> if string.Equals(header.Name, "X-Request-Id",
+            StringComparison.OrdinalIgnoreCase) { FetchHeader(header.Name, requestId) } else { header })
+        return ProviderAttempt(Metadata with { RequestId = requestId, CorrelationId = Guid.NewGuid().ToString("N") },
+            Url, Method, repeatedHeaders, body, CanonicalBody, send, InlineSystemIndices, state, ProjectedTools,
+            HasBinaryParts, Input, freshConnection: true, imageParts: ImageParts, preparedCredential: credential,
+            originalMessages: Messages)
     }
 }
 
@@ -77,6 +92,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let ReplayProxy ModelReplayProxy? = replayProxy
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
+    private var credentialRefreshAttempted bool
+    private var refreshedCredential AcquiredProviderCredential?
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
 
     internal func EstimateTokens(canonicalRequest JsonElement, sampleBudget int32 = 0) ModelTokenEstimate ->
@@ -100,9 +117,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         rejectedThinkingBindings[(provider.Key, Model.WireModel)] = true
     }
 
-    internal func RefreshCredentialAsync(token CancellationToken) Task[AcquiredProviderCredential?] ->
-        if replay || provider.Configuration.ApiKeyCommand == nil { Task.FromResult[AcquiredProviderCredential?](nil) }
-        else { RequireClient().AcquireAsync(provider.Configuration, endpoint.Resolve(provider.ResolveBaseUrl()), token) }
+    internal func RefreshCredentialAsync(token CancellationToken) Task[AcquiredProviderCredential?] {
+        if replay || provider.Configuration.ApiKeyCommand == nil { return Task.FromResult[AcquiredProviderCredential?](nil) }
+        let active = RequireClient()
+        let refreshed = Interlocked.Exchange(ref refreshedCredential, nil)
+        return if refreshed != nil { Task.FromResult[AcquiredProviderCredential?](refreshed) }
+            else { active.AcquireAsync(provider.Configuration, endpoint.Resolve(provider.ResolveBaseUrl()), token) }
+    }
 
     internal func PrepareHistory(request JsonElement, conversation SessionEventCore.RunConversation?) JsonElement ->
         PrepareHistory(request, conversation, nil)
@@ -164,7 +185,9 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  observe Action[ModelRequestStep]? = nil, interceptDispatch bool = false,
                                  turnOptions TurnLoopConfig? = nil, interactionType string = "conversation-agent",
                                  dispatchState ModelDispatchState? = nil,
-                                 refreshedCredential FetchHeader? = nil) ProviderAttempt {
+                                 originalInput JsonElement = default(JsonElement), freshConnection bool = false,
+                                 refreshedCredential FetchHeader? = nil,
+                                 originalMessages ImmutableList[CanonicalMessage]? = nil) ProviderAttempt {
         if replay && !interceptDispatch { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
@@ -204,13 +227,12 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         let body = ProviderRequestJson.Serialize(wire, stream, modelVisible: true,
             messagesWire: Route.ClientKind == ClientKind.Anthropic, wireModel: Model.WireModel)
-        let send = (url Uri, method HttpMethod, fields []FetchHeader, payload []uint8, token CancellationToken,
-                    registration FetchCancellation.Registration?, state ModelDispatchState?) ->
-            RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, fields, payload.AsMemory(), token,
-                registration, state, refreshedCredential)
-        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, send, inlineSystem,
-            dispatchState, ProjectionField.Member(wire, "tools"),
-            RequestSizeRecovery.Supports(Route.ClientKind) && RequestSizeRecovery.HasBinaryParts(wire))
+        let (hasBinaries, images) = if RequestSizeRecovery.Supports(Route.ClientKind) {
+            RequestSizeRecovery.BinaryParts(wire)
+        } else { (false, 0) }
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
+            dispatchState, ProjectionField.Member(wire, "tools"), hasBinaries, originalInput, freshConnection, images,
+            refreshedCredential, originalMessages)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
@@ -269,10 +291,28 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             AnthropicBetas: betas, AnthropicEffortRequested: anthropic && requested?.Effort != nil && resolved != nil)
     }
 
+    internal async func TryRefreshCredentialAsync(url Uri, response ProviderHttpResponse,
+                                                  token CancellationToken) Task[bool] {
+        if credentialRefreshAttempted || response.RejectedCommandCredential == nil { return false }
+        credentialRefreshAttempted = true
+        let pending = RequireClient().RefreshCredentialAsync(provider.Configuration, url, response, token)
+        refreshedCredential = await pending.ConfigureAwait(false)
+        return refreshedCredential != nil
+    }
+
+    private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
+                           token CancellationToken, registration FetchCancellation.Registration?,
+                           dispatchState ModelDispatchState?, freshConnection bool, credential FetchHeader?) Task[ProviderHttpResponse] ->
+        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token,
+            registration, dispatchState, freshConnection, credential)
+
     internal func ResolveEffort(options ProviderReasoningOptions?) CatalogEffort? ->
         options?.EffectiveEffort ?? Policy.Reasoning.ResolveEffort(options?.Effort)
 
     private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
 
-    public func Dispose() { let _ = Interlocked.Exchange(ref turnClient, nil) }
+    public func Dispose() {
+        let _ = Interlocked.Exchange(ref turnClient, nil)
+        Interlocked.Exchange(ref refreshedCredential, nil)?.Dispose()
+    }
 }

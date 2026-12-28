@@ -142,7 +142,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_broad_candidate_keeps_risky_paths_full_and_tracks_owned_components(self):
         path = "src/Galaxy.Runtime.Core/Agent/Portable.gs"
-        globs = json.loads((ROOT / "ci/rid-change-map.json").read_text())["full"]
+        globs = json.loads((ROOT / "ci/rid-change-map.json").read_text())["shadow_full"]
         def select(paths, *, risk=False, labels=()):
             return candidate(GRAPH, POLICY, paths, labels, lambda _: risk, broad_full=globs)
 
@@ -152,7 +152,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual("changed-input", broad["components"]["src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj"])
         for paths, risk, reason in (
             ([path], True, "platform-or-full-rid"),
-            (["src/Galaxy.Runtime.Core/Hosting/Portable.gs"], False, "full-input"),
+            (["src/Galaxy.Runtime.Core/Network/FetchStream.gs"], False, "full-input"),
             (["src/Galaxy.Runtime.Core/Agent/Linux/Portable.gs"], False, "platform-path"),
             (["src/Unknown/Portable.gs"], False, "unknown-or-ambiguous-owner"),
             ([path, "ci/checkpoint_p02.py"], False, "full-owner:ci"),
@@ -367,20 +367,19 @@ class GraphFreshnessTests(unittest.TestCase):
 
 
 class PromptRidShadowTests(unittest.TestCase):
-    def test_changes_keep_every_suite_and_verify_wire_without_changing_deployed_rids(self):
+    def test_candidate_keeps_every_suite_and_records_omissions_against_deployed_rids(self):
         paths = POLICY["prompt-rid-pilot"]
         deployed = existing_coverage(paths, [], lambda _: False)
         selected = candidate(GRAPH, POLICY, paths, [], lambda _: False,
                              prompt_safe=lambda files: prompt_inputs_safe(ROOT, "HEAD", "HEAD", files))
         self.assertEqual(PROMPT_RID_REASON, selected["reason"])
-        self.assertEqual(list(RIDS), deployed["rids"])
         self.assertEqual(["linux-x64", "linux-musl-arm64", "win-x64"], selected["rids"])
+        self.assertEqual(selected["rids"], deployed["rids"])
         self.assertEqual(selected["catalog_suites"], selected["suites"])
         self.assertEqual("full", selected["compile"])
         self.assertTrue(selected["wire"])
         self.assertIn("junit-conformance-wire", selected["reports"])
-        self.assertEqual({"rids": ["linux-arm64", "linux-musl-x64", "osx-arm64", "win-arm64"],
-                          "publish": {"osx-arm64": ["aot"]}}, prompt_omissions(deployed, selected))
+        self.assertEqual({"rids": [], "publish": {}}, prompt_omissions(deployed, selected))
 
     def test_risk_guard_and_existing_label_controls_still_apply(self):
         def select(paths, labels=(), safe=True):
@@ -470,14 +469,14 @@ class PromptRidShadowTests(unittest.TestCase):
             self.assertNotIn("would_skip", forced)
             self.assertEqual(ordinary["would_skip"], forced["would_skip_without_full_label"])
             self.assertEqual(ordinary["rids"], forced["without_full_label"]["rids"])
-            self.assertEqual({"osx-arm64": ["aot"]}, ordinary["would_skip"]["publish"])
+            self.assertEqual({}, ordinary["would_skip"]["publish"])
             self.assertEqual(["src/Galaxy.Runtime.Core/Prompts"], ordinary["product_directories"])
             broad = ordinary["candidates"][BROAD_CANDIDATE]
             self.assertEqual(broad["policy"], forced["candidates"][BROAD_CANDIDATE]["policy"])
             self.assertEqual(broad["reason"], forced["candidates"][BROAD_CANDIDATE]["without_full_label"]["reason"])
             rid_map = root / "ci/rid-change-map.json"
             rid_rules = json.loads(rid_map.read_text())
-            rid_rules["reduced"].append("src/Galaxy.Runtime.Core/Agent/*.gs")
+            rid_rules["full_paths"].append(PROMPT_ASSEMBLER)
             rid_map.write_text(json.dumps(rid_rules))
             (root / PROJECT_GRAPH).write_text(json.dumps({
                 **json.loads((root / PROJECT_GRAPH).read_text()), "suites": list(reversed(GRAPH["suites"])),
@@ -493,7 +492,7 @@ class PromptRidShadowTests(unittest.TestCase):
         with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
             root = Path(temp)
             fixture_git(root, "init", "-q")
-            path = "src/Galaxy.Base.Strings/InterfaceStrings.gs"
+            path = "src/Galaxy.Base.Strings/PromptStrings.gs"
             for policy_file in DIGEST_INPUTS:
                 (root / policy_file).parent.mkdir(parents=True, exist_ok=True)
                 (root / policy_file).write_bytes((ROOT / policy_file).read_bytes())

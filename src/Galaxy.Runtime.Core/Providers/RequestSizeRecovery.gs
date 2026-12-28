@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Events
 import System
@@ -8,9 +9,12 @@ import System.Text.Json
 
 internal data class SizeRecoveryState(Shape RequestHistoryShape, ReactiveStage int32 = 0)
 
-internal data class SizeRecoveryCandidate(Bytes int32, RemovableBinaries int32, RemovedBinaries int32)
+internal data class SizeRecoveryCandidate(Bytes int32, RemovableBinaries int32, RemovedBinaries int32, ImageParts int32 = 0)
 
-internal data class SizeRecoveryDecision(State SizeRecoveryState, RemovedBinaries int32, Notice string? = nil)
+internal data class SizeRecoveryDecision(State SizeRecoveryState, RemovedBinaries int32, Notice string? = nil,
+                                         Reason string = RequestSizeRecovery.Reason)
+
+internal data class UploadRetry(Stage int32, Repeat ProviderAttempt? = nil, Reduction SizeRecoveryDecision? = nil)
 
 internal shared class RequestSizeRecovery {
     internal const Reason string = "request_too_large"
@@ -18,23 +22,47 @@ internal shared class RequestSizeRecovery {
 
     internal func Supports(wire string?) bool -> wire is (ClientKind.Chat or ClientKind.Anthropic)
 
-    internal func HasBinaryParts(wire JsonElement) bool {
+    internal func IsStructuredUploadTimeout(provider ProviderKind, status int32, error WireError) bool ->
+        provider == ProviderKind.GitHubCopilot && status == 408 &&
+            (error.Code == "user_request_timeout" || error.DetailsCode == "user_request_timeout")
+
+    internal func BinaryParts(wire JsonElement) (bool, int32) {
         let messages = ProjectionField.Member(wire, "messages")
-        if messages.ValueKind != JsonValueKind.Array { return false }
+        if messages.ValueKind != JsonValueKind.Array { return (false, 0) }
+        var hasFile = false
+        var images = 0
         for message in messages.EnumerateArray() {
-            if HasBinaryContent(ProjectionField.Member(message, "content")) { return true }
+            CountContent(ProjectionField.Member(message, "content"), ref hasFile, ref images)
         }
-        return false
+        return (hasFile || images != 0, images)
     }
 
-    private func HasBinaryContent(content JsonElement) bool {
-        if content.ValueKind != JsonValueKind.Array { return false }
+    private func CountContent(content JsonElement, ref hasFile bool, ref images int32) {
+        if content.ValueKind != JsonValueKind.Array { return }
         for part in content.EnumerateArray() {
             let kind = ProjectionField.Text(part, "type")
-            if kind is ("image_url" or "file" or "image" or "document") { return true }
-            if kind == "tool_result" && HasBinaryContent(ProjectionField.Member(part, "content")) { return true }
+            if kind is ("image_url" or "image") { images++ }
+            else if kind is ("file" or "document") { hasFile = true }
+            else if kind == "tool_result" { CountContent(ProjectionField.Member(part, "content"), ref hasFile, ref images) }
         }
-        return false
+    }
+
+    internal func CorruptImages(state SizeRecoveryState, images int32,
+                                build Func[RequestHistoryShape, SizeRecoveryCandidate]) SizeRecoveryDecision? {
+        if images == 0 || state.Shape.OmitCorruptImages { return nil }
+        let shape = state.Shape with { OmitCorruptImages = true }
+        return if build(shape).ImageParts < images {
+            SizeRecoveryDecision(state with { Shape = shape }, 0, Reason: "image_error")
+        } else { nil }
+    }
+
+    internal func IsCorruptImage(status int32, error WireError) bool {
+        if status != 400 { return false }
+        let message = error.StructuredMessage ?? error.TopLevelMessage
+        return message != nil && (message.Contains("does not represent a valid image", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("could not process image", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("image media type not supported", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("invalid image data: the image could not be decoded", StringComparison.OrdinalIgnoreCase))
     }
 
     internal func PreSend(state SizeRecoveryState, limit int32, bytes int32, chat bool, hasBinary bool,
@@ -50,6 +78,27 @@ internal shared class RequestSizeRecovery {
             let target = if i == 0 { ProviderSizeLimits.VertexBytes } else { ProviderSizeLimits.BedrockBytes }
             let next = Fit(state with { ReactiveStage = i + 1 }, target, bytes, false, hasResizer, build, preSend: false)
             if next != nil { return next }
+        }
+        return nil
+    }
+
+    internal func Upload(stage int32, state SizeRecoveryState, bytes int32,
+                         build Func[RequestHistoryShape, SizeRecoveryCandidate]) UploadRetry? {
+        let original = state.Shape
+        if stage < 2 && original.OmitBinaryCount < int32.MaxValue {
+            let shape = original with { OmitBinaryCount = int32.MaxValue }
+            let result = build(shape)
+            let removed = result.RemovedBinaries - original.OmitBinaryCount
+            if removed > 0 && result.Bytes < bytes {
+                return UploadRetry(2, Reduction: SizeRecoveryDecision(state with { Shape = shape }, removed))
+            }
+        }
+        if stage < 3 && !original.StripReasoning {
+            let shape = original with { StripReasoning = true }
+            if build(shape).Bytes < bytes {
+                return UploadRetry(3, Reduction: SizeRecoveryDecision(state with { Shape = shape }, 0,
+                    "Removed reasoning from earlier turns."))
+            }
         }
         return nil
     }

@@ -48,7 +48,7 @@ public shared class RetryDelay {
         return Capped(Math.Max(TimeSpan.TicksPerSecond, ticks * (1 + 0.2 * sample)), cap)
     }
 
-    private func TryReadRetryAfter(milliseconds string?, retryAfter string?, clock TimeProvider, out ticks float64) bool {
+    internal func TryReadRetryAfter(milliseconds string?, retryAfter string?, clock TimeProvider, out ticks float64) bool {
         if Number(milliseconds, out let ms) {
             ticks = ms * TimeSpan.TicksPerMillisecond
         } else if Number(retryAfter, out let seconds) {

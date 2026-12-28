@@ -118,11 +118,18 @@ public sealed class WorkspaceStat {
     public let Kind WorkspaceEntryKind
     public let Length int64?
     public let LastWriteUtc DateTimeOffset
+    // Optional trusted count for this exact stat snapshot, supplied by the selected target.
+    public let LineCount int32?
 
-    public init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset) {
+    public convenience init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset) {
+        init(kind, length, lastWriteUtc, nil)
+    }
+
+    public init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?) {
         Kind = kind
         Length = length
         LastWriteUtc = lastWriteUtc
+        LineCount = lineCount
     }
 }
 

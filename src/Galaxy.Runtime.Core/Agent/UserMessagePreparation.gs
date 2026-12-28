@@ -159,7 +159,7 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
     }
 
     private func Payload(builder UserMessageEventBuilder, message SendMessageOptions) JsonElement {
-        // Preserve attachment metadata and the runtime-owned shape marker without re-reading paths.
+        // Preserve the prepared attachments and their rendering version without re-reading paths.
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting})
         writer.WriteStartObject()

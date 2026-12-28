@@ -38,3 +38,21 @@ The path and non-title GitHub reference fields render verbatim. Reject
 structural delimiters in those fields on new sends until the contract
 defines an encoding; see [galaxy#582](https://github.com/intergalactive/galaxy/issues/582).
 This does not modify any recorded tagged-file line.
+
+## Update — 2026-12-27
+
+New messages with attachments record `attachmentXmlVersion: 2`. Tagged-file
+and GitHub reference fields escape XML characters and their line and field
+delimiters once; frozen lines and historical rendering stay unchanged. Single,
+batch, and immediate sends discard any schema-valid client `taggedFilesEntry`
+before preparation. Only the runtime freezes the line.
+
+At publication, render a redacted path from its source text before XML
+escaping, then redact the complete rebuilt line with the same publication
+snapshot. Keep the intake or staging suffix, and use the original path
+for filesystem access.
+
+A selected target may supply a trusted line count with its stat snapshot.
+Use it for `line N of T lines` or `lines A-B of T lines`; with no trusted
+count, keep the structured range and use the path alone unless an error or
+size label applies. Intake never opens a file to count lines.

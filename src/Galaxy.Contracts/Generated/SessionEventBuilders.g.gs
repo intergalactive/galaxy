@@ -7809,6 +7809,11 @@ public partial class UserMessageEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithAttachmentXmlVersion(value int64?) UserMessageEventBuilder {
+        data.AttachmentXmlVersion = value
+        return this
+    }
+
     public func BuildData() UserMessageData {
         if !hasContent {
             throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "user.message" + "'.")

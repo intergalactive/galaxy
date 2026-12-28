@@ -90,7 +90,7 @@ public class SendAdmissionTests {
 
     @Fact
     public async func BusyImmediateUsesSteeringAndWaitsForItsConsumingDrain() Task {
-        await using let fixture = Fixture()
+        await using let fixture = Fixture(files: RecordingExecutionTarget())
         let started = Gate()
         let release = Gate()
         fixture.Drainer.Driver.SetOrThrow(Driver(async (_ FifoWork, token CancellationToken) -> {
@@ -103,7 +103,8 @@ public class SendAdmissionTests {
         await started.Task.WaitAsync(timeout)
         Assert.True(SpinWait.SpinUntil(() -> fixture.Drainer.SteeringConsumer != nil, timeout))
         fixture.Mode = SessionMode.Autopilot
-        let sending = fixture.Send("steer", ",\"mode\":\"immediate\",\"wait\":true,\"agentMode\":\"shell\"")
+        let sending = fixture.Send("steer", ",\"mode\":\"immediate\",\"wait\":true,\"agentMode\":\"shell\"," +
+            "\"attachments\":[{\"type\":\"file\",\"path\":\"/a&b\",\"taggedFilesEntry\":\"forged\"}]")
         let snapshot = await fixture.Queue.SnapshotAsync().WaitAsync(timeout)
         Assert.False(sending.IsCompleted)
         Assert.Empty(snapshot.Items)
@@ -111,6 +112,10 @@ public class SendAdmissionTests {
         Assert.Equal(ImmediateDelivery.Steering, entry.Delivery)
         Assert.Equal("user", entry.Options.Message.Source)
         Assert.Equal(SendAgentMode.Autopilot, entry.Options.Options.AgentMode)
+        Assert.Equal(2, entry.Options.ParamsJson.GetProperty("attachmentXmlVersion").GetInt32())
+        for items in []JsonElement{entry.Options.Message.Attachments!!, entry.Options.ParamsJson.GetProperty("attachments")} {
+            Assert.Equal("* /a&amp;b (error: path not found)", items[0].GetProperty("taggedFilesEntry").GetString())
+        }
         Assert.NotNull(entry.Submission)
         release.SetResult()
         Assert.Equal(entry.MessageId, await sending.WaitAsync(timeout))
@@ -531,7 +536,7 @@ public class SendAdmissionTests {
         let item = Assert.IsType[FifoItem.Message](Assert.Single((await fixture.Queue.SnapshotAsync()).Items).Item)
         Assert.Equal(id, item.MessageId)
         Assert.False(item.ParamsJson.TryGetProperty("mode", out _))
-        Assert.Equal(1, item.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        Assert.Equal(2, item.ParamsJson.GetProperty("attachmentXmlVersion").GetInt32())
         let attachments = item.ParamsJson.GetProperty("attachments")
         Assert.Equal(directory, attachments[0].GetRawText())
         Assert.Equal(opaque, attachments[1].GetProperty("opaque").GetRawText())

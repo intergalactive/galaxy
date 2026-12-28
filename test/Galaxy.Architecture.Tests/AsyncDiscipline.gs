@@ -181,7 +181,7 @@ internal class AsyncDiscipline {
                     lockAnalyzer.Analyze(body, flow, violations)
                 }
                 if violations.Count > 0 {
-                    AddDiagnostics(violations, findings, site, methodHandle, methodDef, body, isMoveNext)
+                    AddDiagnostics(violations, findings, site, methodHandle, methodDef, body, flow, isMoveNext)
                 }
             }
         }
@@ -194,7 +194,7 @@ internal class AsyncDiscipline {
     private func AddDiagnostics(
         violations List[AsyncFinding], findings List[AsyncDiagnostic], site MethodOrigin,
         handle MethodDefinitionHandle, method MethodDefinition,
-        decoded DecodedMethodBody, isMoveNext bool
+        decoded DecodedMethodBody, flow IlExceptionFlow, isMoveNext bool
     ) {
         let signature = site.FullSignature ?? signatures.FullMethod(method)
         let fullSite = MethodOrigin(site.TypeName, site.MethodName, site.Signature, signature)
@@ -209,12 +209,34 @@ internal class AsyncDiscipline {
         let body = if isMoveNext { "async" } else { "body" }
         let callSites = Dictionary[int32, string]()
         if origin != nil && !isLambda {
-            let calls = Dictionary[string, int32](StringComparer.Ordinal)
+            let targets = Dictionary[int32, string]()
+            let counts = Dictionary[string, int32](StringComparer.Ordinal)
+            let findingOffsets = HashSet[int32]()
+            for violation in violations {
+                if let offset = violation.Offset {
+                    let _ = findingOffsets.Add(offset)
+                }
+            }
             for instruction in decoded.Instructions {
                 if instruction.IsCall {
                     if let target = signatures.CallSiteMethod(instruction.Token) {
-                        let ordinal = NextOrdinal(calls, target)
-                        callSites.Add(instruction.Offset, "call:$target#$ordinal")
+                        targets.Add(instruction.Offset, target)
+                        let _ = NextOrdinal(counts, target)
+                    }
+                }
+            }
+            let calls = Dictionary[string, int32](StringComparer.Ordinal)
+            let fingerprints = RepeatedCallSiteFingerprint(assembly, typeNames, closures)
+            for i in 0 ... decoded.Instructions.Length {
+                let offset = decoded.Instructions[i].Offset
+                if targets.TryGetValue(offset, out let target) {
+                    let ordinal = NextOrdinal(calls, target)
+                    if findingOffsets.Contains(offset) {
+                        let discriminator = if counts[target] == 1 { "" } else {
+                            let fingerprint = fingerprints.Create(method, decoded, flow, i)
+                            "@$fingerprint"
+                        }
+                        callSites.Add(offset, "call:$target#$ordinal$discriminator")
                     }
                 }
             }

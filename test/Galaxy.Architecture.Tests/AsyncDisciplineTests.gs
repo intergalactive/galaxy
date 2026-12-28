@@ -229,7 +229,7 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
-    public async func SuppressionsSurviveUnrelatedEditsButRejectAnExtraIdenticalCallee() Task {
+    public async func SuppressionsSurviveUnrelatedEditsButRejectExtraAndSwappedCalls() Task {
         using let artifacts = TestTempDirectory("suppression-rebuild")
         let project = Path.ChangeExtension(FixtureTools.Project("RethrowFixture"), ".csproj")
         let _ = await FixtureTools.Run(RepoPaths.ResolveDotnetPath(), []string{
@@ -256,13 +256,21 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
             .OrderBy(line -> line, StringComparer.Ordinal).ToArray()
         Assert.Empty(AsyncSuppressions.Apply(after, lines))
 
-        let originalDiscard = Assert.Single(RepeatedTaskFindings(originalDiagnostics))
-        let rebuiltDiscards = RepeatedTaskFindings(rebuiltDiagnostics)
+        let originalDiscard = Assert.Single(TaskFactoryFindings(originalDiagnostics, "RepeatedTaskFactory"))
+        let rebuiltDiscards = TaskFactoryFindings(rebuiltDiagnostics, "RepeatedTaskFactory")
         Assert.Equal(2, rebuiltDiscards.Length)
         let newDiscard = Assert.Single(rebuiltDiscards.Where(v -> v.Key != originalDiscard.Key))
         let reviewed = []string{"${originalDiscard.Key} | Fixture: one reviewed discard."}
         Assert.Equal(newDiscard.Report(), Assert.Single(AsyncSuppressions.Apply(rebuiltDiscards, reviewed)))
         Assert.Contains("StaleAsyncSuppression: ${originalDiscard.Key}", AsyncSuppressions.Apply([]AsyncDiagnostic{}, reviewed))
+
+        let originalSwap = Assert.Single(TaskFactoryFindings(originalDiagnostics, "SwappedTaskFactory"))
+        let changedSwap = Assert.Single(TaskFactoryFindings(rebuiltDiagnostics, "SwappedTaskFactory"))
+        Assert.Equal(originalSwap.LegacyKey, changedSwap.LegacyKey)
+        let swappedReport = AsyncSuppressions.Apply([]AsyncDiagnostic{changedSwap},
+            []string{"${originalSwap.Key} | Fixture: only the original discard was reviewed."})
+        Assert.Contains(changedSwap.Report(), swappedReport)
+        Assert.Contains("StaleAsyncSuppression: ${originalSwap.Key}", swappedReport)
     }
 
     @Fact
@@ -433,9 +441,9 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
                  v.Text.Contains("|AwaitsProxyOnly(", StringComparison.Ordinal))).ToArray()
     }
 
-    private func RepeatedTaskFindings(diagnostics []AsyncDiagnostic) []AsyncDiagnostic {
+    private func TaskFactoryFindings(diagnostics []AsyncDiagnostic, method string) []AsyncDiagnostic {
         return diagnostics.Where(v -> v.Text.StartsWith("DiscardedTask:", StringComparison.Ordinal) &&
-                v.Text.Contains("|RepeatedTaskFactory(", StringComparison.Ordinal)).ToArray()
+                v.Text.Contains("|$method(", StringComparison.Ordinal)).ToArray()
     }
 
     private func MethodToken(assembly ManagedAssembly, name string) int32 {

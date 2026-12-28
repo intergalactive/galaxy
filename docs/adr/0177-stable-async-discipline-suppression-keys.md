@@ -19,20 +19,28 @@ independent changes to rewrite the same suppression lines and rerun CI
   same parameter types alone need not distinguish metadata signatures.
 - Anchor call findings to the callee's metadata type, name and signature,
   including generic instantiation, and the call's one-based ordinal among
-  all calls of that identity in the body. The specific diagnostic event
-  and an ordinal distinguish multiple findings at one call. For findings
-  without a resolved call, use the diagnostic event and its occurrence
-  among like findings in the body. Keep [ADR-0149](0149-stable-async-closure-suppressions.md)'s
-  creator path and body fingerprints for closures, with event ordinals
-  within the fingerprinted body. Offsets remain in diagnostic messages.
+  all calls of that identity in the body. For a callee that occurs more
+  than once, also hash a bounded window of its straight-line argument and
+  receiver producers, the call itself and its next instruction in the
+  block. Resolve metadata operands to names where possible and omit branch
+  displacements. This catches a swap of inline arguments even when the
+  call's ordinal and offset stay the same. The migrated file has 57 of 479
+  entries in this repeated-callee form.
+- The specific diagnostic event and an ordinal distinguish multiple
+  findings at one call. For findings without a resolved call, use the
+  diagnostic event and its occurrence among like findings in the body.
+  Keep [ADR-0149](0149-stable-async-closure-suppressions.md)'s creator path
+  and body fingerprints for closures, with event ordinals within the
+  fingerprinted body. Offsets remain in diagnostic messages.
 - Require exactly one current finding and a reason for each key. Fail on
   duplicate, ambiguous, stale, and unsorted entries. A count limit would
   let one approval cover interchangeable calls; one entry per call keeps
   reasons separate and detects when a different existing call starts
-  producing a finding. Neither approach can distinguish arbitrary edits
-  that replace one call with an identical callee at the same ordinal.
-  Inserting, deleting, or reordering calls to the same callee can shift
-  those ordinals, so review the affected suppressions alongside such edits.
+  producing a finding. The bounded window avoids churning suppressions on
+  edits that only move a call, but does not track values loaded from outside
+  the window or across control-flow joins. Review affected suppressions
+  when changing those inputs or inserting, deleting, or reordering calls
+  to the same callee.
 
 ## Regeneration
 

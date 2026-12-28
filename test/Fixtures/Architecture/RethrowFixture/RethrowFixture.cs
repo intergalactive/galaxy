@@ -313,11 +313,25 @@ public static class RethrowFixture
 
     public static Task RepeatedTaskFactory()
     {
+#if INSERT_UNRELATED
+        GC.KeepAlive("unrelated");
+#endif
         _ = Task.Delay(1);
 #if INSERT_UNRELATED
         _ = Task.Delay(2);
 #endif
         return Task.Delay(3);
+    }
+
+    public static Task SwappedTaskFactory()
+    {
+#if INSERT_UNRELATED
+        _ = Task.Delay(3);
+        return Task.Delay(1);
+#else
+        _ = Task.Delay(1);
+        return Task.Delay(3);
+#endif
     }
 
     public static bool DropsWaitAsyncTask() => Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(1)).IsCompleted;

@@ -14,12 +14,14 @@ import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
 import System.IO.Pipelines
 import System.Linq
 import System.Reflection
+import System.Runtime.CompilerServices
 import System.Text
 import System.Text.Json
 import System.Text.Json.Serialization.Metadata
@@ -827,6 +829,436 @@ public class SessionKernelTests {
             Assert.Equal(expected, Assert.Single(offered.EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
             Assert.Equal(expected, Assert.Single(active.EnumerateArray()).GetString())
         }
+    }
+
+    @Theory
+    @InlineData("[{\"name\":\"twice\",\"description\":\"first\"},{\"name\":\"twice\",\"description\":\"second\"}]",
+        "Duplicate external tool name 'twice'.")
+    @InlineData("[{\"name\":\"a b\",\"description\":\"invalid\"}]",
+        "External tool name must be non-empty and contain only ASCII letters, digits, '_' or '-'.")
+    @InlineData("[{\"name\":\"view\",\"description\":\"conflict\"}]",
+        "External tool \"view\" conflicts with a built-in tool of the same name. Set overridesBuiltInTool: true to explicitly override it.")
+    public async func InvalidExternalToolCreateLeavesNoRoute(tools string, message string) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let id = "bad-tool"
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() -> CreateAsync(connection,
+            "{\"sessionId\":\"$id\",\"availableTools\":[\"builtin:view\",\"custom:*\"],\"tools\":$tools}"))
+        Assert.Equal(message, error.Message)
+        Assert.Null(engine.FindSession(id))
+        Assert.Empty(engine.SnapshotSessionsForShutdown())
+        let retried = await CreateAsync(connection, "{\"sessionId\":\"$id\",\"availableTools\":[]}")
+        Assert.Equal(id, retried.GetProperty("sessionId").GetString())
+    }
+
+    @Fact
+    public async func ExperimentalToolMethodsRejectClientsWithoutOptInBeforeMutation() Task {
+        using let directory = TestTempDirectory("tool-opt-in")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            await WriteFlagFrameAsync(pipe.Writer, 0, "connect", "{}")
+            Assert.True((await ReadFlagReplyAsync(replies.Reader)).GetProperty("result").GetProperty("ok").GetBoolean())
+            await WriteFlagFrameAsync(pipe.Writer, 1, "session.create",
+                "{\"sessionId\":\"tool-opt-in\",\"availableTools\":[\"custom:*\"]," +
+                "\"tools\":[{\"name\":\"lookup\",\"description\":\"Keep this tool\"}]}")
+            let _ = AssertCreateReply(await ReadFlagReplyAsync(replies.Reader), 1)
+            AssertSessionEvent(await ReadFlagReplyAsync(replies.Reader), "tool-opt-in", "session.start")
+            let methods = []string{"session.tools.set", "session.tools.getCurrentMetadata", "tools.list"}
+            let bodies = []string{"{\"sessionId\":\"tool-opt-in\",\"tools\":[]}", "{\"sessionId\":\"tool-opt-in\"}", "{}"}
+            for index in 0 ... methods.Length {
+                await WriteFlagFrameAsync(pipe.Writer, index + 2, methods[index], bodies[index])
+                let reply = await ReadFlagReplyAsync(replies.Reader)
+                Assert.Equal(index + 2, reply.GetProperty("id").GetInt32())
+                Assert.Equal(-32020, reply.GetProperty("error").GetProperty("code").GetInt32())
+            }
+            let session = engine.FindSession("tool-opt-in")!!
+            let metadata = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+            Assert.Equal("lookup", Assert.Single(metadata.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+            Assert.DoesNotContain(session.Route!!.Events.TailEphemeral(), entry -> entry.Type == "session.tools_updated")
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func UnboundToolUpdateInvalidatesMetadataWhileToolListingUsesConfiguredDefault() Task {
+        using let directory = TestTempDirectory("unbound-tool-default")
+        File.WriteAllText(directory.ChildPath("settings.json"), "{\"model\":\"test/gpt-6.3-astra\"}")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path,
+            configSources: []string{directory.Path})
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"unbound-tools\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("unbound-tools")!!
+        Assert.Null(session.ModelSelection.Identity)
+
+        // The server reads the new provider configuration without binding the existing session.
+        File.WriteAllText(directory.ChildPath("providers.json"),
+            "{\"providers\":[{\"name\":\"test\",\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}]," +
+            "\"models\":[{\"provider\":\"test\",\"id\":\"chat-latest\"},{\"provider\":\"test\",\"id\":\"gpt-6.3-astra\"}]}")
+        let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"lookup\",\"description\":\"New external tool\"}]}")
+        let update = Assert.Single(session.Route!!.Events.TailEphemeral().Where(entry -> entry.Type == "session.tools_updated"))
+        Assert.Equal("", update.Snapshot().Data.GetProperty("model").GetString())
+        let metadata = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Equal("lookup", Assert.Single(metadata.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+
+        let defaultList = await ExternalToolCall(connection, nil, "tools.list", "{}")
+        let explicitList = await ExternalToolCall(connection, nil, "tools.list", "{\"model\":\"test/gpt-6.3-astra\"}")
+        let otherList = await ExternalToolCall(connection, nil, "tools.list", "{\"model\":\"test/chat-latest\"}")
+        Assert.True(JsonElement.DeepEquals(explicitList, defaultList))
+        Assert.False(JsonElement.DeepEquals(otherList, defaultList))
+    }
+
+    @Fact
+    public async func ExternalToolReplacementIsAtomicAndScopedToItsConnection() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let provider = providerOptions.GetProperty("provider").GetRawText()
+        let _ = await CreateAsync(first, "{\"sessionId\":\"external-owners\",\"availableTools\":[\"custom:*\"]," +
+            "\"model\":\"gpt-4o\",\"provider\":$provider,\"tools\":[{\"name\":\"lookup\",\"description\":\"first\"}]}")
+        let session = engine.FindSession("external-owners")!!
+        using let attached = second.AttachSession(session)
+        let pending = ExternalToolCall(second, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"also\",\"description\":\"candidate\"},{\"name\":\"lookup\",\"description\":\"second\"}]}")
+        let rejected = await Assert.ThrowsAsync[StructuredRequestException](() -> pending)
+        Assert.Contains("already owned by another client", rejected.Message)
+        let before = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Equal("first", Assert.Single(before.GetProperty("tools").EnumerateArray()).GetProperty("description").GetString())
+        let removed = await ExternalToolCall(first, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}")
+        Assert.Equal("{}", removed.GetRawText())
+        let update = Assert.Single(session.Route!!.Events.TailEphemeral().Where(record -> record.Type == "session.tools_updated"))
+        Assert.Equal("gpt-4o", update.Snapshot().Data.GetProperty("model").GetString())
+        let after = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Empty(after.GetProperty("tools").EnumerateArray())
+        let _ = await ExternalToolCall(second, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"lookup\",\"description\":\"second\"}]}")
+        attached.Dispose()
+        let detached = await ExternalToolCall(first, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Empty(detached.GetProperty("tools").EnumerateArray())
+    }
+
+    @Fact
+    public async func WarmResumeAndLiveCreateKeepExternalOwnersAndApplyEveryAllowlist() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let peer = engine.OpenConnection(authenticated: true)
+        let id = "warm-external-tools"
+        let token = CancellationToken.None
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"$id\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession(id)!!
+        let _ = await ExternalToolCall(owner, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"owned\",\"description\":\"first\"}]}")
+        using let attached = (await engine.AttachLiveSessionAsync(id, peer, token)).Handle!!
+        let _ = await ExternalToolCall(peer, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"peer\",\"description\":\"second\"}]}")
+        using let refreshed = (await engine.AttachLiveSessionAsync(id, peer, token)).Handle!!
+        Assert.False(attached.IsAttached)
+        let create = "{\"sessionId\":\"$id\",\"availableTools\":[\"custom:*\"]}"
+        let adopted = await CreateAsync(peer, create)
+        Assert.Equal("[\"owned\",\"peer\"]", adopted.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
+
+        let _ = await SessionResume.ResumeAsync(peer, JsonElement.Parse(
+            "{\"sessionId\":\"$id\",\"disableResume\":true,\"availableTools\":[\"custom:owned\"]}"), token)
+        let narrowed = await CreateAsync(owner, create)
+        Assert.Equal("[\"owned\"]", narrowed.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
+        let clash = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            SessionResume.ResumeAsync(peer, JsonElement.Parse("{\"sessionId\":\"$id\",\"disableResume\":true," +
+                "\"tools\":[{\"name\":\"owned\",\"description\":\"takeover\"}]}"), token))
+        Assert.Contains("already owned by another client", clash.Message)
+        let route = session.Route!!
+        lock engine.SessionGate {
+            Assert.NotNull(route.Tools.ClaimExternalLocked(route, "owned", owner.ExternalToolOwnerId))
+            Assert.NotNull(route.Tools.ClaimExternalLocked(route, "peer", peer.ExternalToolOwnerId))
+        }
+        let _ = await ExternalToolCall(owner, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}")
+        let removed = await CreateAsync(peer, create)
+        Assert.Empty(removed.GetProperty("sessionConfiguration").GetProperty("activeTools").EnumerateArray())
+    }
+
+    @Fact
+    public async func ExternalToolSetDropsReferencesAndNormalizesPatchMetadata() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"normalize-tool\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("normalize-tool")!!
+        let definitions = "{\"tools\":[" +
+            "{\"name\":\"bad_ref\",\"description\":\"reference\",\"parameters\":{\"type\":\"object\",\"allOf\":[{\"$$dynamicRef\":\"#x\"}]}}," +
+            "{\"name\":\"bad_flag\",\"description\":\"flag\",\"isTerminal\":\"false\"}," +
+            "{\"name\":\"bad_defer\",\"description\":\"defer\",\"overridesBuiltInTool\":true,\"defer\":\"later\"}," +
+            "{\"name\":\"apply_patch\",\"description\":\"patch\",\"overridesBuiltInTool\":true," +
+            "\"parameters\":{\"description\":\"patch text\",\"type\":\"string\"},\"namespace\":{\"name\":\"bad name\"},\"metadata\":42}]}"
+        let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, definitions)
+        let current = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+        let patch = Assert.Single(current.GetProperty("tools").EnumerateArray())
+        Assert.Equal("apply_patch", patch.GetProperty("name").GetString())
+        Assert.False(patch.TryGetProperty("metadata", out _))
+        Assert.False(patch.TryGetProperty("namespace", out _))
+        Assert.Equal("never", patch.GetProperty("defer").GetString())
+        let schema = patch.GetProperty("input_schema")
+        Assert.Equal("object", schema.GetProperty("type").GetString())
+        Assert.Equal("input", Assert.Single(schema.GetProperty("required").EnumerateArray()).GetString())
+        Assert.Equal("{\"description\":\"patch text\",\"type\":\"string\"}",
+            schema.GetProperty("properties").GetProperty("input").GetRawText())
+        let warnings = session.Route!!.Events.TailEphemeral().Where(item -> item.Type == "session.info")
+            .Select(item -> item.Snapshot().Data.GetProperty("message").GetString())
+        Assert.Contains(warnings, text -> text != nil && text.Contains("'bad_ref' was dropped"))
+        Assert.Contains(warnings, text -> text == "External tool 'bad_flag' was dropped: isTerminal must be a boolean.")
+        Assert.Contains(warnings, text -> text == "External tool 'bad_defer' was dropped: defer must be 'auto' or 'never'.")
+        Assert.Contains(warnings, text -> text != nil && text.Contains("'apply_patch' has an invalid namespace"))
+        let rejected = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            ExternalToolCall(connection, session, ExternalToolRpc.SetMethod,
+                "{\"tools\":[{\"name\":\"run_program\",\"description\":\"reserved\",\"defer\":\"later\"}]}"))
+        Assert.Equal("External tool name 'run_program' is reserved.", rejected.Message)
+        let retained = await ExternalToolCall(connection, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Equal("apply_patch", Assert.Single(retained.GetProperty("tools").EnumerateArray()).GetProperty("name").GetString())
+    }
+
+    @Fact
+    public async func ExternalToolReplacementIsFifoWithoutBlockingAnotherSession() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(first, "{\"sessionId\":\"fifo-tools\",\"availableTools\":[\"custom:*\"]}")
+        let _ = await CreateAsync(second, "{\"sessionId\":\"other-tools\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("fifo-tools")!!
+        let other = engine.FindSession("other-tools")!!
+        using let attachment = second.AttachSession(session)
+        using let hold = engine.Requests.ReserveToolSet(session.PublicId)
+        let install = "{\"tools\":[{\"name\":\"lookup\",\"description\":\"candidate\"}]}"
+        let add = ExternalToolCall(first, session, ExternalToolRpc.SetMethod, install)
+        let remove = ExternalToolCall(first, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}")
+        let claim = ExternalToolCall(second, session, ExternalToolRpc.SetMethod, install)
+        Assert.False(add.IsCompleted)
+        Assert.False(claim.IsCompleted)
+        let _ = await ExternalToolCall(second, other, ExternalToolRpc.SetMethod, install)
+        hold.Dispose()
+        let _ = await add
+        let _ = await remove
+        let _ = await claim
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            ExternalToolCall(first, session, ExternalToolRpc.SetMethod, install))
+        Assert.Contains("already owned by another client", error.Message)
+    }
+
+    @Fact
+    public async func ExternalToolOwnersArePrunedWhenClosedOrCollected() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let keeper = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(keeper, "{\"sessionId\":\"live-tools\",\"availableTools\":[\"custom:*\"]}")
+        let session = engine.FindSession("live-tools")!!
+        let tools = "{\"tools\":[{\"name\":\"direct_tool\",\"description\":\"direct\"}]}"
+        using let direct = engine.OpenDirectConnection()
+        let _ = await ExternalToolCall(direct, session, ExternalToolRpc.SetMethod, tools)
+        direct.Dispose()
+        let weak = RegisterAndAbandonTools(engine, session)
+        using let timeout = CancellationTokenSource(watchdog)
+        while weak.IsAlive {
+            GC.Collect()
+            if weak.IsAlive { await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token) }
+        }
+        let current = await ExternalToolCall(keeper, session, "session.tools.getCurrentMetadata", "{}")
+        Assert.Empty(current.GetProperty("tools").EnumerateArray())
+        let _ = await ExternalToolCall(keeper, session, ExternalToolRpc.SetMethod,
+            "{\"tools\":[{\"name\":\"direct_tool\",\"description\":\"taken\"},{\"name\":\"collected_tool\",\"description\":\"taken\"}]}")
+        Assert.Same(session, engine.FindSession("live-tools"))
+    }
+
+    @Fact
+    public async func ToolsListWithoutModelUsesTheConfiguredInitialModel() Task {
+        using let directory = TestTempDirectory("tool-model")
+        File.WriteAllText(directory.ChildPath("settings.json"), "{\"model\":\"test/gpt-5.6-sol\"}")
+        File.WriteAllText(directory.ChildPath("providers.json"),
+            "{\"providers\":[{\"name\":\"test\",\"type\":\"openai\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}]," +
+            "\"models\":[{\"provider\":\"test\",\"id\":\"gpt-5.6-sol\",\"wireModel\":\"gpt-5.6-sol\"}]}")
+        await using let engine = OpenTestEngine(configSources: []string{directory.Path})
+        using let connection = engine.OpenConnection(authenticated: true)
+        let result = Assert.IsType[NativeResult](connection.Dispatch("tools.list", JsonElement.Parse("{}"), nil, CancellationToken.None))
+        let tools = (await result.Response.WaitAsync(watchdog)).GetProperty("tools")
+        Assert.Contains(tools.EnumerateArray(), item -> item.GetProperty("name").GetString() == "rg")
+    }
+
+    @MethodImpl(MethodImplOptions.NoInlining)
+    private func RegisterAndAbandonTools(engine EngineScope, session SessionScope) WeakReference {
+        let connection = engine.OpenConnection(authenticated: true)
+        let _ = connection.AttachSession(session)
+        let pending = Assert.IsType[NativeResult](connection.Dispatch(ExternalToolRpc.SetMethod,
+            JsonElement.Parse("{\"tools\":[{\"name\":\"collected_tool\",\"description\":\"weak\"}]}"), session, CancellationToken.None))
+        let _ = pending.Response.WaitAsync(watchdog).GetAwaiter().GetResult()
+        return WeakReference(connection)
+    }
+
+    @Fact
+    public async func SessionTeardownClearsDirectRegistrationsOnlyForThatSession() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let direct = engine.OpenDirectConnection()
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"disposed-tools\",\"availableTools\":[\"custom:*\"]}")
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"retained-tools\",\"availableTools\":[\"custom:*\"]}")
+        let disposed = engine.FindSession("disposed-tools")!!
+        let retained = engine.FindSession("retained-tools")!!
+        let route = disposed.Route!!
+        let tools = "{\"tools\":[{\"name\":\"direct_tool\",\"description\":\"direct\"}]}"
+        let _ = await ExternalToolCall(direct, disposed, ExternalToolRpc.SetMethod, tools)
+        let _ = await ExternalToolCall(direct, retained, ExternalToolRpc.SetMethod, tools)
+        await disposed.DisposeAsync().AsTask().WaitAsync(watchdog)
+        lock engine.SessionGate {
+            Assert.Null(route.Tools.ClaimExternalLocked(route, "direct_tool", direct.ExternalToolOwnerId))
+            let retainedRoute = retained.Route!!
+            Assert.NotNull(retainedRoute.Tools.ClaimExternalLocked(retainedRoute, "direct_tool", direct.ExternalToolOwnerId))
+        }
+    }
+
+    @Theory
+    @InlineData("remove", "External tool 'view' is no longer available")
+    @InlineData("takeover", "External tool 'view' is no longer available")
+    @InlineData("keep", "External tool 'view' has no available handler.")
+    @InlineData("update", "External tool 'view' has no available handler.")
+    @InlineData("late", "Tool 'lookup' does not exist. Available tools that can be called are view.")
+    public async func ExternalOverrideIsClaimedAtCallStartAndNeverFallsThrough(change string, message string) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let peer = engine.OpenConnection(authenticated: true)
+        let definition = "{\"name\":\"view\",\"description\":\"client override\",\"overridesBuiltInTool\":true}"
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"removed-override\",\"availableTools\":[\"builtin:view\",\"custom:*\"]," +
+            "\"tools\":[$definition]}")
+        let session = engine.FindSession("removed-override")!!
+        using let attached = peer.AttachSession(session)
+        let route = session.Route!!
+        let owner = switch change {
+            case "remove": nil
+            case "takeover": peer.ExternalToolOwnerId
+            default: connection.ExternalToolOwnerId
+        }
+        let model = ExternalOverrideModel(owner, registeredAfterRequest: change == "late")
+        let ready = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        route.TurnDriver.BeforeFinishAttemptForTest = outcome -> {
+            if outcome is AttemptOutcome.ToolCallsReady {
+                ready.SetResult()
+                Assert.True(release.Wait(watchdog))
+            }
+        }
+        let finish Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]] = (_, result) -> {
+            if let response = result.Response {
+                Assert.Empty(response.RunnableTools)
+                Assert.IsType[AttemptOutcome.ContinuationAdded](result.Outcome)
+            }
+            return Task.FromResult(result)
+        }
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), FinishAttempt: finish)
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let pending = Task.Run[RunResult](async () -> { return await route.TurnDriver.RunAsync(work, run) })
+        try {
+            await ready.Task.WaitAsync(watchdog)
+            if change is ("remove" or "takeover") {
+                let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, "{\"tools\":[]}")
+            }
+            if change == "takeover" {
+                let _ = await ExternalToolCall(peer, session, ExternalToolRpc.SetMethod, "{\"tools\":[$definition]}")
+            } else if change == "update" {
+                let updated = definition.Replace("client override", "updated override")
+                let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod, "{\"tools\":[$updated]}")
+            } else if change == "late" {
+                let _ = await ExternalToolCall(peer, session, ExternalToolRpc.SetMethod,
+                    "{\"tools\":[{\"name\":\"lookup\",\"description\":\"late registration\"}]}")
+            }
+        } finally { release.Set() }
+        let completed = await pending.WaitAsync(watchdog)
+        Assert.IsType[RunResult.Completed](completed)
+        let record = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete"))
+        let data = record.Snapshot().Data
+        Assert.False(data.GetProperty("success").GetBoolean())
+        Assert.Equal(message, data.GetProperty("error").GetProperty("message").GetString())
+    }
+
+    private sealed class ExternalOverrideModel(nextOwner string?, registeredAfterRequest bool) : IModelClient {
+        private var requests int32
+
+        public func AttemptAsync(context TurnAttemptContext, _ Func[StreamingChunk, ValueTask],
+                                       token CancellationToken) Task[ModelAttemptResult] {
+            token.ThrowIfCancellationRequested()
+            let prompt = context.PreparedPrompt!!
+            let tools = prompt.Tools.GetValueOrDefault().EnumerateArray()
+            let offered = Assert.Single(tools.Where(tool ->
+                tool.GetProperty("function").GetProperty("name").GetString() == "view")).GetProperty("function")
+            if requests != 0 {
+                Assert.Equal(nextOwner, Assert.Single(prompt.Surface!!.Tools.Where(tool -> tool.Name == "view")).ExternalOwnerId)
+                Assert.Equal(registeredAfterRequest, prompt.Surface!!.Tools.Any(tool -> tool.Name == "lookup"))
+                return Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation))
+            }
+            requests++
+            Assert.Equal("client override", offered.GetProperty("description").GetString())
+            let call = ToolCall("removed", FunctionInput(if registeredAfterRequest { "lookup" } else { "view" }, "{}"))
+            let response = ModelCompletionResult(CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{}, nil,
+                ProviderReportedUsage()), []EventEmission{}, []ToolCall{call}, []CanonicalMessage{})
+            return Task.FromResult(ModelAttemptResult(AttemptOutcome.ToolCallsReady(nil, ImmutableArray.Create(call.Id), 0),
+                context.Continuation, Response: response))
+        }
+    }
+
+    @Fact
+    public async func NextModelRequestPairsExternalFailureWithItsDuplicateCallOccurrence() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"duplicate-calls\",\"availableTools\":[\"builtin:view\",\"custom:*\"]," +
+            "\"tools\":[{\"name\":\"lookup\",\"description\":\"external\"}]}")
+        let route = engine.FindSession("duplicate-calls")!!.Route!!
+        let finish Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]] = (_, result) -> {
+            if let response = result.Response {
+                Assert.Equal("view", Assert.Single(response.RunnableTools).Input.Name)
+            }
+            return Task.FromResult(result)
+        }
+        let model = DuplicateExternalCallModel()
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), FinishAttempt: finish)
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        Assert.IsType[RunResult.Completed](await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog))
+        Assert.Equal(2, model.Requests)
+    }
+
+    private sealed class DuplicateExternalCallModel : IModelClient {
+        internal var Requests int32
+
+        public func AttemptAsync(context TurnAttemptContext, _ Func[StreamingChunk, ValueTask],
+                                 token CancellationToken) Task[ModelAttemptResult] {
+            token.ThrowIfCancellationRequested()
+            Requests++
+            if Requests == 2 {
+                let buffer = ArrayBufferWriter[uint8]()
+                using let writer = Utf8JsonWriter(buffer)
+                context.Conversation!!.WriteModelMessages(writer)
+                writer.Flush()
+                let tools = JsonElement.Parse(buffer.WrittenSpan).EnumerateArray()
+                    .Where(item -> item.GetProperty("role").GetString() == "tool").ToArray()
+                Assert.Equal(2, tools.Length)
+                Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), tools[0].GetProperty("content").GetString())
+                Assert.Equal("External tool 'lookup' has no available handler.", tools[1].GetProperty("content").GetString())
+                return Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation))
+            }
+            let view = ToolCall("same-id", FunctionInput("view", "{}"))
+            let lookup = ToolCall("same-id", FunctionInput("lookup", "{}"))
+            let calls = []ToolCall{view, lookup}
+            let choice = CompletionChoice(0, CanonicalMessage(MessageRole.Assistant, NullContent(), ToolCalls: calls), "tool_calls")
+            let completion = CanonicalCompletion("response", "fixture", 0L, []CompletionChoice{choice}, nil, ProviderReportedUsage())
+            let buffered = AnthropicStreamResult(default(JsonElement), completion,
+                []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, view), CheckedToolCall(ToolArgumentStatus.Ready, lookup)},
+                calls, []CanonicalMessage{}, []AnthropicToolMetadata{
+                    AnthropicToolMetadata("view", nil, false), AnthropicToolMetadata("lookup", nil, false)
+                })
+            return Task.FromResult(ProviderModelClient.CompleteResponse(buffered, context, context.CallId!!))
+        }
+    }
+
+    private async func ExternalToolCall(connection ConnectionScope, session SessionScope?, method string, args string) Task[JsonElement] {
+        let result = Assert.IsType[NativeResult](connection.Dispatch(method, JsonElement.Parse(args), session, CancellationToken.None))
+        return await result.Response.WaitAsync(watchdog)
     }
 
     @Fact

@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -104,6 +105,36 @@ public class HistoryPreparationTests {
             RequestSizeRecovery.Reactive(SizeRecoveryState(initial), candidate.Bytes, 413, true, false, build))
         Assert.Equal(3, decision.RemovedBinaries)
         Assert.Equal(28_000_000, build(decision.State.Shape).Bytes)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func SlottedHistoryKeepsCurrentBatchAttachmentsDuringSizeRecovery(finalRetry bool) {
+        let layout = RequestSlotLayout()
+        let old = List[ContentPart]()
+        for i in 0 ... 50 { old.Add(ImagePart("https://images.invalid/$i.png", nil)) }
+        let currentImage = ImagePart("https://images.invalid/current.png", nil)
+        let currentFile = FilePart("current.pdf", "data:application/pdf;base64,QQ==")
+        layout.Add(RequestSlot.C, CanonicalMessage(MessageRole.User, PartsContent(old)))
+        layout.Add(RequestSlot.C, CanonicalMessage(MessageRole.Assistant, TextContent("prior answer")))
+        layout.Add(RequestSlot.D1, CanonicalMessage(MessageRole.User, PartsContent([]ContentPart{currentFile})))
+        layout.Add(RequestSlot.D5, CanonicalMessage(MessageRole.User, PartsContent([]ContentPart{currentImage})))
+        let history = layout.Build()
+        var removed = 0
+        let outgoing = HistoryPreparation.Prepare(history,
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", true,
+                OmitHistoricalBinaries: finalRetry, SizeShape: RequestHistoryShape(OmitBinaryCount: 50),
+                OnBinaryRemoval: (count int32) -> { removed = count }))
+        Assert.Equal(50, removed)
+        Assert.Equal([]string{"C", "C", "D1", "D5"}, outgoing.Select(message -> message.Slot?.ToString() ?? "").ToArray())
+        Assert.Same(currentFile, Assert.Single(Assert.IsType[PartsContent](outgoing[2].Content).Value))
+        if finalRetry {
+            Assert.Same(currentImage, Assert.Single(Assert.IsType[PartsContent](outgoing[3].Content).Value))
+        } else {
+            Assert.Equal("", Assert.IsType[TextContent](outgoing[3].Content).Value)
+        }
+        Assert.Same(currentImage, Assert.Single(Assert.IsType[PartsContent](history[3].Content).Value))
     }
 
     @Theory

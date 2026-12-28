@@ -34,7 +34,9 @@ public class NativeDocumentStageTests {
     @InlineData("name_only", 0, 0, 0)
     public async func OnlyVerifiedAuthorizedFilesAreInterned(scenario string, opens int32, reads int32, records int32) Task {
         let pdf = if scenario == "xref_stream" { NativeDocumentFixture.XrefStreamPdf() } else { NativeDocumentFixture.Pdf() }
-        let path = if scenario is "metadata" or "name_only" { "/work/document.bin" } else { "/work/document.pdf" }
+        let path = if scenario is "metadata" or "name_only" { "/work/document.bin" } else { "/work/document&(draft).pdf" }
+        let pathLine = if scenario is "metadata" or "name_only" { "* /work/document.bin" }
+            else { "* /work/document&amp;&#40;draft&#41;.pdf" }
         let content = if scenario == "mislabeled" { Encoding.UTF8.GetBytes("%PDF-1.4\nmisleading header and %%EOF") }
                       else if scenario == "growth" {
                           let longer = [pdf.Length + 1]uint8
@@ -60,7 +62,7 @@ public class NativeDocumentStageTests {
         if scenario != "unsupported" { supported.Add("application/pdf") }
         if scenario == "missing_detector" { supported.Add("application/example") }
         let extra = if scenario == "range" { ",\"lineRange\":{\"start\":1,\"end\":2}" } else { "" }
-        let frozen = if scenario == "intake_denied" { "* $path (error: access denied)" } else { "* $path" }
+        let frozen = if scenario == "intake_denied" { "$pathLine (error: access denied)" } else { pathLine }
         let attachments = JsonElement.Parse("[{\"type\":\"file\",\"path\":\"$path\",\"displayName\":\"x.pdf\",\"taggedFilesEntry\":\"$frozen\"$extra}]")
         var resolutions = 0
         let stage = NativeDocumentStage((_ string, _ CancellationToken) -> {
@@ -91,7 +93,7 @@ public class NativeDocumentStageTests {
             Assert.Empty(prepared.FallbackPaths)
         } else {
             Assert.False(attachment.TryGetProperty("assetId", out _))
-            Assert.Equal(if scenario is "denied" or "intake_denied" { "* $path (error: access denied)" } else { "* $path" },
+            Assert.Equal(if scenario is "denied" or "intake_denied" { "$pathLine (error: access denied)" } else { pathLine },
                 attachment.GetProperty("taggedFilesEntry").GetString())
             if scenario == "name_only" { Assert.Empty(prepared.FallbackPaths) }
             else { Assert.Equal(path, Assert.Single(prepared.FallbackPaths)) }

@@ -2,8 +2,7 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
-import ToolNames = Galaxy.Runtime.Tools.ToolNames
-import ToolNameValidation = Galaxy.Runtime.Tools.ToolNameValidation
+import Galaxy.Shared
 import System
 import System.Buffers.Text
 import System.Collections.Generic

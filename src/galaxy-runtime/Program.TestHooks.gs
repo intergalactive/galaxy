@@ -120,12 +120,14 @@ internal shared class WrapperProbe {
     private func FinishObservation(waitForPeer bool = false) {
         using let client = observer
         if client == nil { return }
+        // A half-closed TcpClient refuses GetStream(), so take the stream first.
+        let stream = client.GetStream()
         lock gate {
             // Send EOF after the last stage instead of letting process teardown reset the socket.
             client.Client.Shutdown(SocketShutdown.Send)
             events = nil
         }
-        if waitForPeer && client.GetStream().ReadByte() != -1 {
+        if waitForPeer && stream.ReadByte() != -1 {
             throw IOException("Expected EOF from the test observer.")
         }
         observer = nil

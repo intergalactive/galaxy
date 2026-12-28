@@ -25,3 +25,20 @@ and child narrowing share a pure helper. The warm-resume handler is unchanged.
 When overlapping MCP selectors cannot be represented as a flat entry without
 widening either policy, the helper drops the ambiguous overlap pending
 [intergalactive/galaxy#587](https://github.com/intergalactive/galaxy/issues/587).
+
+## Update — 2026-12-27
+
+The decision in intergalactive/galaxy#587 supersedes the flat intersection
+above (spec 08 §6.5). Keep each allowlist as a separate clause and require
+the same concrete tool to match all clauses, with exclusions taking
+precedence. For MCP, test every clause against the same server identity and
+actual tool name. Discovery supplies unfiltered candidates; recompose the
+offered tools and prompt as their catalog or the exact policy changes.
+Live-ID create refreshes `activeTools` from the same catalog snapshot path
+without reconstructing the session. An allowlist already implied by the
+live policy adds no clause or prompt cache key input. The flat report
+still considers supplied entries first. Containment can rule out an MCP
+tool by name across clauses but does not assume distinct server selectors
+cannot be aliases.
+Flat reports keep only whole entries provably covered by every clause, and
+do not govern discovery, child inheritance, or enforcement.

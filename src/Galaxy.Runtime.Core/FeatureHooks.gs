@@ -43,7 +43,8 @@ public interface INotificationPayloads : IFeatureHook { }
 public interface ILsp : IFeatureHook { }
 public interface IToolHandlers : IFeatureHook {
     func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement);
-    // Supplies ordered MCP candidates: name, server, serverTool, optional serverDisplayName, and wire definition.
+    // Supplies current ordered MCP candidates: name, server, serverTool, optional serverDisplayName, and wire definition.
+    // The runtime requests all MCP candidates and applies the session's exact policy itself.
     func BuildSessionToolSurface(sessionId string, available IReadOnlyList[string], excluded IReadOnlyList[string],
                                  external JsonElement) JsonElement;
 }

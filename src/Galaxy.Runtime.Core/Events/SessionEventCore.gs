@@ -536,8 +536,8 @@ internal class SessionEventCore : IDisposable {
         } finally { reservation?.Dispose() }
     }
 
-    internal async func PublishPendingRequestAsync(emission EventEmission, claim Func[bool],
-                                                  token CancellationToken) Task[RecordedSessionEvent?] {
+    internal async func TryEmitClaimedAsync(emission EventEmission, claim Func[bool],
+                                          token CancellationToken) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
         using let owner = LockOwnerScope.Enter()
@@ -546,7 +546,7 @@ internal class SessionEventCore : IDisposable {
             var record RecordedSessionEvent?
             var batch []RecordedSessionEvent
             {
-                using let write = await writeLock.AcquireWriteAsync("publish pending request", token).ConfigureAwait(false)
+                using let write = await writeLock.AcquireWriteAsync("commit claimed event", token).ConfigureAwait(false)
                 let (committed, records) = RecordUnderWrite(emission, nil, token, ref reservation, tryApply: claim)
                 record = committed
                 batch = records

@@ -379,7 +379,7 @@ internal sealed class LiveSession : IDisposable {
     internal async func PublishPendingRequestAsync(kind string, plan PendingRequestPlan, token CancellationToken) Task[RecordedSessionEvent] {
         var published RecordedSessionEvent?
         try {
-            published = await Events.PublishPendingRequestAsync(EventEmission(plan.Event.Type, plan.Event.Data),
+            published = await Events.TryEmitClaimedAsync(EventEmission(plan.Event.Type, plan.Event.Data),
                 () -> PendingRequests.Store.TryClaimPublication(kind, plan.RequestId), token).ConfigureAwait(false)
         } catch {
             let _ = await PendingRequests.Store.CancelAsync(kind, plan.RequestId, "Requested event publication failed").ConfigureAwait(false)

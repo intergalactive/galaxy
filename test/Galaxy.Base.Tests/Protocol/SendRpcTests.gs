@@ -57,7 +57,7 @@ public class SendRpcTests {
             let kind = ExternalToolPendingRequest.Kind.Name
             let store = route.PendingRequests.Store
             let pending = store.Open(kind, "external", JsonElement.Parse("{}"))
-            let _ = await route.PublishPendingRequestAsync(kind, pending.Plan, CancellationToken.None)
+            let _ = await route.PublishPendingRequestAsync(kind, pending.Plan!!, CancellationToken.None)
             let queue = route.QueueAndTurn.Queue
             let earlier = queue.ReserveFifoPosition(route.Key.Generation)
             let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -75,7 +75,7 @@ public class SendRpcTests {
             } finally { queue.FinishPreparation(earlier) }
             let cancelled = await pending.Response.WaitAsync(TestWatchdog.Timeout)
             Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033), cancelled.CancellationReason)
-            Assert.Equal(pending.Plan.RequestId, cancelled.Event.Data.GetProperty("requestId").GetGuid())
+            Assert.Equal(pending.Plan!!.RequestId, cancelled.Event!!.Data.GetProperty("requestId").GetGuid())
             let result = (await send).GetProperty("result")
             Assert.True(result.GetProperty("aborted").GetBoolean())
             Assert.False(result.TryGetProperty("response", out _))
@@ -150,8 +150,10 @@ public class SendRpcTests {
         }
     }
 
-    @Fact
-    public async func AbortRetiresBeforeCancellationCallbacksFinish() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AbortRetiresBeforeCancellationCallbacksFinish(linkedSetup bool) Task {
         let atRunEnd = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let resumeRun = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let inCallback = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -168,11 +170,17 @@ public class SendRpcTests {
             let _ = atRunEnd.TrySetResult()
             return resumeRun.Task
         }
-        using let callback = turn.Cancellation.BeginLifecycleWork().Register(() -> {
+        let callback Action = () -> {
             inCallback.SetResult()
             try { resumeCallback.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult() }
             finally { callbackDone.SetResult() }
-        })
+        }
+        var registration = default(CancellationTokenRegistration)
+        if linkedSetup {
+            route.TurnDriver.SetupTokenForTest = (token CancellationToken) -> { registration = token.Register(callback) }
+        } else {
+            registration = turn.Cancellation.BeginLifecycleWork().Register(callback)
+        }
         let send = fixture.SendAsync("session.sendAndWait",
             WaitingSendArgs("session.sendAndWait", "\"prompt\":\"Where should I run the example?\""))
         try {
@@ -188,6 +196,7 @@ public class SendRpcTests {
         } finally {
             let _ = resumeRun.TrySetResult()
             let _ = resumeCallback.TrySetResult()
+            let _ = registration.Unregister()
         }
         await callbackDone.Task.WaitAsync(TestWatchdog.Timeout)
     }
@@ -216,13 +225,13 @@ public class SendRpcTests {
         try {
             await snapshot.Task.WaitAsync(TestWatchdog.Timeout)
             let late = store.Open(kind, "after", payload)
-            let _ = await Assert.ThrowsAsync[EventEmissionException](async () -> {
-                let _ = await route.PublishPendingRequestAsync(kind, late.Plan, CancellationToken.None)
-            })
+            Assert.Null(late.Plan)
             Assert.True((await fixture.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}"))
                 .GetProperty("result").GetProperty("success").GetBoolean())
-            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033),
-                (await late.Response.WaitAsync(TestWatchdog.Timeout)).CancellationReason)
+            let response = await late.Response.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033), response.CancellationReason)
+            Assert.Equal("Session aborted", response.CancellationReason)
+            Assert.Null(response.Event)
             Assert.False(store.HasPending)
         } finally { let _ = release.TrySetResult() }
         Assert.True((await abort.WaitAsync(TestWatchdog.Timeout)).GetProperty("result").GetProperty("success").GetBoolean())
@@ -231,6 +240,8 @@ public class SendRpcTests {
         let _ = await ReadEventAsync(feed.Reader, "session.run_settled")
         await turn.Drainer.WaitForReservationReleaseAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Single(route.Events.Read(nil, 100), record -> record.Type == "abort")
+        Assert.DoesNotContain(route.Events.Read(nil, 100).Concat(route.Events.TailEphemeral()),
+            record -> record.Type is "external_tool.requested" or "external_tool.completed")
         Assert.False(store.Open(kind, "next", payload).Response.IsCompleted)
     }
 

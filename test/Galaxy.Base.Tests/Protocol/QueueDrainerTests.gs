@@ -710,6 +710,41 @@ public class QueueDrainerTests {
     }
 
     @Fact
+    public async func AbortBetweenRateLimitPauseAndNoticeDoesNotPublishStaleNotice() Task {
+        let clock = ObservedClock()
+        await using let fixture = Fixture(pauseClock: clock)
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let installed = Gate()
+        let publish = Gate()
+        fixture.Drainer.BeforeRateLimitNoticeForTest = () -> {
+            installed.SetResult()
+            return publish.Task
+        }
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, _ CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.TurnCompleted(outcome:
+                RunOutcome(ErrorCode: RunOutcome.RateLimitedCode, RetryAfterSeconds: 7)))))
+        let drain = fixture.Drainer.TryDrainAsync()
+        try {
+            await installed.Task.WaitAsync(timeout)
+            Assert.True(fixture.Queue.IsPaused)
+            await fixture.Events.CommitAbortAsync("user_initiated", () -> {
+                let _ = fixture.Queue.ClearForAbortLocked()
+                return true
+            }, _ -> {}, CancellationToken.None)
+            Assert.False(fixture.Queue.IsPaused)
+        } finally { let _ = publish.TrySetResult() }
+        Assert.True(await drain.WaitAsync(timeout))
+        await fixture.Events.DrainAsync().WaitAsync(timeout)
+        let records = TakeEvents(feed)
+        Assert.Single(records, item -> item.Type == "abort")
+        Assert.DoesNotContain(records, item -> item.Type == "session.info" &&
+            item.Snapshot().Data.GetProperty("infoType").ValueEquals("rate_limit_pause"))
+        Assert.False(clock.Armed.Task.IsCompleted)
+    }
+
+    @Fact
     public async func CancelledRateLimitTimerCannotReleaseANewerPause() Task {
         let newTimer = Gate()
         let clock = ObservedClock((due TimeSpan) -> {

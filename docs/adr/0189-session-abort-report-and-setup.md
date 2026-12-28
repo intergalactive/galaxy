@@ -35,12 +35,15 @@ also race an answer or publication.
 - Claim pending interactions before signalling cancellation. An interaction
   whose request reached the event log gets its completion event before its
   waiter is released; an unpublished request gets no orphan completion event.
-  An open during the claim completes cancelled without entering the store.
+  An open during the claim completes cancelled without entering the store or
+  receiving a publication plan or a completion event.
   Request IDs, publication, and waiters remain one-to-one.
 - Use the drainer's existing idle epoch and coupled settlement receipt even
   when there is no active drain. Wait for required settlement before claiming
-  idle, but observe cancellation callbacks separately: a callback can itself
-  be waiting for retirement. Rate-limit timers can release only the pause
-  they installed. Background leases and newer work retain their ordinary idle
-  checks. Session-owned hooks can add lifecycle queues, compaction, background
-  teardown, autopilot settlement, and notification waits as they gain owners.
+  idle, but observe cancellation callbacks separately and unlink foreground
+  setup without waiting: a callback can itself be waiting for retirement.
+  A rate-limit pause notice is committed only while its pause is still owned,
+  and a timer can release only the pause it installed. Background leases and
+  newer work retain their ordinary idle checks. Session-owned hooks can add
+  lifecycle queues, compaction, background teardown, autopilot settlement, and
+  notification waits as they gain owners.

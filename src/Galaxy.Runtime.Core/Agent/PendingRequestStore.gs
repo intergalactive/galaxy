@@ -14,8 +14,8 @@ internal data class PendingRequestKind(Name string, RequestedEvent string, Compl
 internal data class PendingRequestResponder(ConnectionId uint32, ResponderId string? = nil)
 internal data class PendingRequestEvent(Type string, Data JsonElement)
 internal data class PendingRequestPlan(RequestId Guid, Event PendingRequestEvent)
-internal data class PendingRequestOpening(Plan PendingRequestPlan, Response Task[PendingRequestCompletion])
-internal data class PendingRequestCompletion(Answer JsonElement?, CancellationReason string?, Event PendingRequestEvent)
+internal data class PendingRequestOpening(Plan PendingRequestPlan?, Response Task[PendingRequestCompletion])
+internal data class PendingRequestCompletion(Answer JsonElement?, CancellationReason string?, Event PendingRequestEvent?)
 internal data class PendingRequestInfo(RequestId Guid, ToolCallId string?, Payload JsonElement, HasDirectResponder bool)
 
 internal enum PendingRequestAnswer { Accepted, NotPending, Invalid }
@@ -81,16 +81,15 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
         }
         let id = Guid.NewGuid()
         let fields = BuildRequestData(payload, id, toolCallId)
-        let completed = JsonElement.Parse("{\"requestId\":\"$id\"}")
         lock gate {
             ObjectDisposedException.ThrowIf(disposed, this)
             let state = kinds[kind]
-            let plan = PendingRequestPlan(id, PendingRequestEvent(state.Kind.RequestedEvent, fields))
-            let completion = PendingRequestEvent(state.Kind.CompletedEvent, completed)
             if AbortInProgress?.Invoke() == true {
-                return PendingRequestOpening(plan, Task.FromResult(
-                    PendingRequestCompletion(nil, InterfaceStrings.Format(StringKeys.S05_033), completion)))
+                return PendingRequestOpening(nil, Task.FromResult(
+                    PendingRequestCompletion(nil, InterfaceStrings.Format(StringKeys.S05_033), nil)))
             }
+            let plan = PendingRequestPlan(id, PendingRequestEvent(state.Kind.RequestedEvent, fields))
+            let completion = PendingRequestEvent(state.Kind.CompletedEvent, JsonElement.Parse("{\"requestId\":\"$id\"}"))
             let entry = Entry(PendingRequestInfo(id, toolCallId, fields, hasDirectResponder), responder, ownerSessionId,
                 completion,
                 if ownerSessionId == nil { Activity?.Enter(Galaxy.Contracts.SessionMetadataActivityResultState.Client) } else { nil })

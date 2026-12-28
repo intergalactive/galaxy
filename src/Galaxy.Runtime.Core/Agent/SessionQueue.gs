@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
@@ -398,6 +399,14 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             Volatile.Write(ref paused, pauses.Count)
             return PendingMessageChange[object?](owner)
         }, token)
+
+    internal func PublishRateLimitPauseAsync(owner object, token CancellationToken) Task[RecordedSessionEvent?] {
+        let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.RateLimitPause),
+            "Queued work is paused because the model provider is rate limiting requests.")
+        return events.TryEmitClaimedAsync(EventEmission(notice.EventType, notice.BuildRawData(),
+            if notice.IsAlwaysEphemeral { true } else { nil }),
+            () -> object.ReferenceEquals(rateLimitOwner, owner), token)
+    }
 
     internal async func ReleaseRateLimitPauseAsync(owner object, token CancellationToken) Task {
         let released = await events.ChangePendingMessagesAsync[bool](() -> {

@@ -87,6 +87,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private let activeRun AsyncLocal[RunFrame?] = AsyncLocal[RunFrame?]()
     internal var RunEndBoundaryForTest Func[bool, Task]? = nil
+    internal var SetupTokenForTest Action[CancellationToken]? = nil
     private let queue Channel[TurnRunWork] = Channel.CreateUnbounded[TurnRunWork](UnboundedChannelOptions{
         SingleReader: true, AllowSynchronousContinuations: false
     })
@@ -154,15 +155,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let configured = ConfigureRun(work)
         let root = string.IsNullOrEmpty(configured.AgentId)
         if root { await writer.EmitAsync(RunStart(configured)).ConfigureAwait(false) }
-        using let setup = CancellationTokenSource.CreateLinkedTokenSource(run.MainToken, reservationToken)
+        using let setup = TurnCancellationSignal()
+        using let mainLink = setup.Link(run.MainToken)
+        using let reservationLink = setup.Link(reservationToken)
+        SetupTokenForTest?.Invoke(setup.Token)
         var result RunResult? = nil
         var fault ExceptionDispatchInfo? = nil
         try {
             let completed = await RunWithHistoryAsync(configured, root, run, writer, setup.Token).ConfigureAwait(false)
-            let settled = if setup.IsCancellationRequested { PreferCancellation(completed, writer) } else { completed }
+            let settled = if setup.Token.IsCancellationRequested { PreferCancellation(completed, writer) } else { completed }
             result = settled
             if let settle = configured.Settle { await settle(settled).ConfigureAwait(false) }
-            if !setup.IsCancellationRequested && (settled as RunResult.Completed)?.Flags.UserHalted == true {
+            if !setup.Token.IsCancellationRequested && (settled as RunResult.Completed)?.Flags.UserHalted == true {
                 if let clear = clearPending { await clear().ConfigureAwait(false) }
                 while queue.Reader.TryRead(out _) {}
             }

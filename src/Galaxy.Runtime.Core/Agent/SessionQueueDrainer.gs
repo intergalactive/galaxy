@@ -123,6 +123,7 @@ internal sealed class SessionQueueDrainer {
     internal let Driver SetOnce[IRunDriver] = SetOnce[IRunDriver]()
     internal let Hooks SetOnce[DrainHooks] = SetOnce[DrainHooks]()
     internal var RateLimitReleaseForTest Func[bool, Task]? = nil
+    internal var BeforeRateLimitNoticeForTest Func[Task]? = nil
 
     internal init(queue SessionQueue, events SessionEventCore, tasks OwnedTaskScope,
                   isCurrent Func[bool], turnActive Func[bool], mode Func[string?],
@@ -761,8 +762,9 @@ internal sealed class SessionQueueDrainer {
             seconds
         } else { 120.0 }
         try {
-            let _ = await events.EmitInfoAsync(SessionInfoType.RateLimitPause,
-                "Queued work is paused because the model provider is rate limiting requests.", nil, token).ConfigureAwait(false)
+            if let boundary = BeforeRateLimitNoticeForTest { await boundary().ConfigureAwait(false) }
+            let notice = await queue.PublishRateLimitPauseAsync(owner, token).ConfigureAwait(false)
+            if notice == nil { return }
             let _ = tasks.StartInline(lifetime -> ReleaseRateLimitPauseAsync(owner, delay, abortPause, lifetime))
         } catch (Exception) {
             if !token.IsCancellationRequested { await queue.ReleaseRateLimitPauseAsync(owner, token).ConfigureAwait(false) }

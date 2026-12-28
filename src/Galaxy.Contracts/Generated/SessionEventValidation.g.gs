@@ -1062,18 +1062,16 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "requestId" + "'."
             }
             if let err = ValidateNode_87(req_0, path + "." + "requestId") { return err }
-            if !value.TryGetProperty("sessionId", out let req_1) {
-                return "Missing required field '" + path + "." + "sessionId" + "'."
-            }
-            if let err = ValidateNode_88(req_1, path + "." + "sessionId") { return err }
-            if !value.TryGetProperty("toolCallId", out let req_2) {
+            if !value.TryGetProperty("toolCallId", out let req_1) {
                 return "Missing required field '" + path + "." + "toolCallId" + "'."
             }
-            if let err = ValidateNode_89(req_2, path + "." + "toolCallId") { return err }
-            if !value.TryGetProperty("toolName", out let req_3) {
-                return "Missing required field '" + path + "." + "toolName" + "'."
+            if let err = ValidateNode_88(req_1, path + "." + "toolCallId") { return err }
+            if value.TryGetProperty("sessionId", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_89(opt_2, path + "." + "sessionId") { return err }
             }
-            if !(req_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "toolName" + "'." }
+            if value.TryGetProperty("toolName", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
+                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "toolName" + "'." }
+            }
             if value.TryGetProperty("hasHandler", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_4)) { return "Expected boolean at '" + path + "." + "hasHandler" + "'." }
             }

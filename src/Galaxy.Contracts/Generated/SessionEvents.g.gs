@@ -5453,17 +5453,10 @@ public partial class ExternalToolRequestedData {
         }
     }
 
-    private var _v_SessionId string
-    internal var _hasSessionId bool
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(1)
-    public prop SessionId string {
-        get -> _v_SessionId
-        set {
-            _v_SessionId = value
-            _hasSessionId = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionId string?
 
     private var _v_ToolCallId string
     internal var _hasToolCallId bool
@@ -5477,17 +5470,10 @@ public partial class ExternalToolRequestedData {
         }
     }
 
-    private var _v_ToolName string
-    internal var _hasToolName bool
     @JsonPropertyName("toolName")
     @JsonPropertyOrder(3)
-    public prop ToolName string {
-        get -> _v_ToolName
-        set {
-            _v_ToolName = value
-            _hasToolName = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolName string?
 
     @JsonPropertyName("arguments")
     @JsonPropertyOrder(4)
@@ -5522,12 +5508,10 @@ public partial class ExternalToolRequestedData {
     public init() {
         _v_RequestId = ""
         _hasRequestId = false
-        _v_SessionId = ""
-        _hasSessionId = false
+        SessionId = nil
         _v_ToolCallId = ""
         _hasToolCallId = false
-        _v_ToolName = ""
-        _hasToolName = false
+        ToolName = nil
         Arguments = default(JsonElement)
         HasHandler = nil
         ProviderId = nil

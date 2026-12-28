@@ -13,6 +13,19 @@ import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import BuiltinToolDescriptor = Galaxy.Runtime.Tools.BuiltinToolDescriptor
+import ToolDispatchInventory = Galaxy.Runtime.Tools.ToolDispatchInventory
+import ToolExecutionEnvelope = Galaxy.Runtime.Tools.ToolExecutionEnvelope
+import ToolMetadata = Galaxy.Runtime.Tools.ToolMetadata
+import ToolMetadataEntry = Galaxy.Runtime.Tools.ToolMetadataEntry
+import ToolPhaseBatch = Galaxy.Runtime.Tools.ToolPhaseBatch
+import ToolPhaseCall = Galaxy.Runtime.Tools.ToolCall
+import ToolPhaseEvent = Galaxy.Runtime.Tools.ToolPhaseEvent
+import ToolPhaseFunctionInput = Galaxy.Runtime.Tools.FunctionInput
+import ToolPhaseSequencer = Galaxy.Runtime.Tools.ToolPhaseSequencer
+import ToolResultImagePolicy = Galaxy.Runtime.Tools.ToolResultImagePolicy
+import ToolResultPostProcessing = Galaxy.Runtime.Tools.ToolResultPostProcessing
+import SessionToolInvoker = Galaxy.Runtime.Tools.SessionToolInvoker
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
@@ -36,9 +49,9 @@ public class TurnLoopDriverTests {
     public async func ToolStartsFollowAssistantInRequestOrderBeforeHandoff() Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
-        let invalid = ToolCall("invalid", FunctionInput("read", "{}"))
-        let first = Response("tool_calls", calls: []ToolCall{ToolCall("first", FunctionInput("read", "{\"path\":\"a\"}")),
-            ToolCall("second", FunctionInput("read", "{\"path\":\"b\"}")), invalid})
+        let invalid = ToolCall("invalid", FunctionInput("echo", "{}"))
+        let first = Response("tool_calls", calls: []ToolCall{ToolCall("first", FunctionInput("echo", "{\"path\":\"a\"}")),
+            ToolCall("second", FunctionInput("echo", "{\"path\":\"b\"}")), invalid})
         let response = first.Response!!
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             first with { Response = response with { RunnableTools = response.RunnableTools.Take(2).ToArray(),
@@ -46,7 +59,8 @@ public class TurnLoopDriverTests {
                     ToolCallId: invalid.Id)} } },
             Response("stop", "done")
         })
-        let result = await rig.Driver.RunAsync(Work(model) with { FinishAttempt = (_, attempt) -> {
+        var dispatched = false
+        let result = await rig.Driver.RunAsync(Work(model) with { FinishAttempt = async (context, attempt) -> {
             if attempt.Outcome is AttemptOutcome.ToolCallsReady {
                 let recorded = rig.Events.Read(nil, 100).Where(row ->
                     row.Type is ("assistant.message" or "tool.execution_start" or "tool.execution_complete")).ToArray()
@@ -57,15 +71,75 @@ public class TurnLoopDriverTests {
                 Assert.Equal("b", recorded[2].Snapshot().Data.GetProperty("arguments").GetProperty("path").GetString())
                 Assert.Equal("failure", recorded[4].Snapshot().Data.GetProperty("error").GetProperty("code").GetString())
                 Assert.False(recorded[4].Snapshot().Data.TryGetProperty("result", out _))
+                let backend = PhaseFixture(inlineCompletions: true)
+                let batches = List[ToolPhaseEvent]()
+                let callbacks = ToolResultPostProcessing(context.TurnId, nil, attempt.Response!!.Completion.Model,
+                    rig.Events.CurrentRunInteractionId, ToolResultImagePolicy(false), _ -> {}, batches.Add)
+                let inventory = ToolDispatchInventory(
+                    []ToolMetadataEntry{ToolMetadata.FromBuiltin(BuiltinToolDescriptor("echo", "", false, false))}, nil, nil)
+                let runnable = attempt.Response!!.RunnableTools.Select(call -> {
+                    let function = (call.Input as FunctionInput)!!
+                    return ToolPhaseCall(call.Id, ToolPhaseFunctionInput(function.Name, function.Arguments))
+                }).ToArray()
+                let pending = ToolPhaseSequencer(rig.Clock).InvokeAsync(
+                    ToolPhaseBatch([]ToolExecutionEnvelope{}, runnable, inventory),
+                    SessionToolInvoker(AllowAllFixtureGate()), backend, CancellationToken.None, callbacks)
+                Assert.Equal("first", (await backend.NextAsync()).Call.Id)
+                Assert.Equal("second", (await backend.NextAsync()).Call.Id)
+                await Task.Run(() -> {
+                    backend.Finish("first")
+                    backend.Finish("second")
+                }).WaitAsync(TestWatchdog.Timeout)
+                let _ = await pending.WaitAsync(TestWatchdog.Timeout)
+                Assert.Equal(2, batches.Count)
+                for completion in batches {
+                    let _ = await rig.Events.EmitAsync("turns", EventEmission(completion.Type, completion.Data), CancellationToken.None)
+                }
+                dispatched = true
                 let golden = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens", "tool-turn.events.golden.json")
-                let envelopes = recorded.Select(row -> JsonSerializer.SerializeToElement(row.Snapshot(),
+                let envelopes = rig.Events.Read(nil, 100).Where(row ->
+                    row.Type is ("assistant.message" or "tool.execution_start" or "tool.execution_complete")).Select(row ->
+                    JsonSerializer.SerializeToElement(row.Snapshot(),
                     SessionEventsJsonContext.Default.SessionEventEnvelope)).ToArray()
                 if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(golden, envelopes) }
                 EventOrderGolden.MatchesFile(golden, envelopes)
             }
-            return Task.FromResult(attempt)
+            return attempt
         } }, run).WaitAsync(TestWatchdog.Timeout)
         Assert.IsType[RunResult.Completed](result)
+        Assert.True(dispatched)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AssistantAndStartsCommitAllOrNoneWhenAbortedAtTheBoundary(afterCommit bool) Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{ToolCall("a", FunctionInput("read", "{}")),
+                ToolCall("b", FunctionInput("read", "{}"))})
+        })
+        if afterCommit {
+            rig.Driver.BeforeFinishAttemptForTest = _ -> rig.Cancellation.AbortAsync().GetAwaiter().GetResult()
+        } else {
+            rig.Events.BeforeEventCommitForTest = type -> {
+                if type == "assistant.message" { rig.Cancellation.AbortAsync().GetAwaiter().GetResult() }
+            }
+        }
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { FinishAttempt = (_, attempt) -> Task.FromResult(attempt) }))
+        let result = await rig.Driver.DrainQueueAsync().WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[QueueDrainResult.Aborted](result)
+        let rows = rig.Events.Read(nil, 100)
+        let starts = rows.Where(row -> row.Type == "tool.execution_start").ToArray()
+        if afterCommit {
+            let assistant = Assert.Single(rows, row -> row.Type == "assistant.message")
+            Assert.Equal(2, starts.Length)
+            Assert.Equal(assistant.Ordinal + 1L, starts[0].Ordinal)
+            Assert.Equal(assistant.Ordinal + 2L, starts[1].Ordinal)
+        } else {
+            Assert.DoesNotContain(rows, row -> row.Type == "assistant.message")
+            Assert.Empty(starts)
+        }
     }
 
     @Theory

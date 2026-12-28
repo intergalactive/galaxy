@@ -6,6 +6,8 @@ import System
 import System.Buffers
 import System.Buffers.Text
 import System.Collections.Generic
+import System.Globalization
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -20,10 +22,15 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
     images ToolResultImagePolicy, publishMessage Action[ToolPhaseMessage], publishEvent Action[ToolPhaseEvent],
     rewrite Func[ToolExecutionEnvelope, CancellationToken, Task[ToolResult]]? = nil,
     occurrence Func[ToolCall, string?]? = nil, reset Action? = nil,
-    finalize Func[CancellationToken, Task[ToolPhaseFinalization]]? = nil) : IToolPhaseCallbacks {
+    finalize Func[CancellationToken, Task[ToolPhaseFinalization]]? = nil,
+    settleAccepted Action[ToolCall, IReadOnlyList[ToolFileEdit]]? = nil) : IToolPhaseCallbacks {
     private const ImageIntakeLimit int32 = 20 * 1024 * 1024
 
     public func ResetResponseThrottle() { reset?.Invoke() }
+
+    internal func Settle(execution ToolExecutionEnvelope) {
+        settleAccepted?.Invoke(execution.OriginalCall, execution.CommittedFileEdits ?? Array.Empty[ToolFileEdit]())
+    }
 
     public async func PostProcessAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[ToolExecutionEnvelope] {
         let native = execution.ToolResult
@@ -94,44 +101,143 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         let mime = ToolPhaseProjection.Text(entry, "mimeType")
         if mime == nil || !mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
             ToolPhaseProjection.Text(entry, "omittedReason") != nil { return nil }
-        if ToolPhaseProjection.Text(entry, "url") != nil && ToolPhaseProjection.Text(entry, "data") == nil { return nil }
-        let bytes = ToolPhaseProjection.Text(entry, "data")
-        var length = 0
         let mediaType = mime.ToLowerInvariant()
         let supported = mediaType is ("image/png" or "image/jpeg" or "image/webp" or "image/gif") &&
             (images.SupportedMediaTypes?.Contains(mediaType) ?? true)
-        let valid = bytes != nil && Base64.IsValid(bytes, out length) && HasImageSignature(bytes, mediaType)
         let limit = Math.Min(images.MaxBytes ?? ImageIntakeLimit, ImageIntakeLimit)
-        if supported && valid && length <= limit { return nil }
-        if supported && valid && images.Resize is Func[JsonElement, JsonElement?] resize {
+        let url = ToolPhaseProjection.Text(entry, "url")
+        var length = 0
+        let reason = if supported { ImageIssue(entry, mediaType, limit, out length) } else { "unsupported_format" }
+        if reason == nil { return nil }
+        if reason == "too_large" && length <= ImageIntakeLimit && images.Resize is Func[JsonElement, JsonElement?] resize {
             let resized = resize(entry)
-            let data = ToolPhaseProjection.Text(resized, "data")
-            let resizedMime = ToolPhaseProjection.Text(resized, "mimeType")
-            if data != nil && resizedMime == mime && Base64.IsValid(data, out let size) &&
-                size <= limit && HasImageSignature(data, mediaType) {
+            if resized is JsonElement candidate && ToolPhaseProjection.Text(candidate, "mimeType") == mime &&
+                ImageIssue(candidate, mediaType, limit, out let size) == nil && size > 0 {
                 LogImage(toolCallId, "Tool result image resized to the model limit.")
                 return resized
             }
         }
-        let reason string = if !supported { "unsupported_format" } else if !valid { "invalid_data" } else { "too_large" }
         LogImage(toolCallId, "Tool result image withheld: $reason.")
-        return ToolPhaseProjection.Build(writer -> ToolPhaseProjection.WriteOmission(writer, entry, length, reason))
+        return ToolPhaseProjection.Build(writer -> ToolPhaseProjection.WriteOmission(writer, entry, length, reason,
+            omitUrl: url?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true))
     }
 
-    private func HasImageSignature(data string, mime string) bool {
-        let header = [12]uint8
-        if !Convert.TryFromBase64Chars(data.AsSpan(0, Math.Min(16, data.Length)), header, out let length) { return false }
+    private func ImageIssue(entry JsonElement, mime string, limit int32, out length int32) string? {
+        length = 0
+        let url = ToolPhaseProjection.Text(entry, "url")
+        let data = ToolPhaseProjection.Text(entry, "data")
+        var encoded ReadOnlySpan[char]
+        if url != nil {
+            if data != nil { return "invalid_data" }
+            if !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase) {
+                return if url.Length <= 8192 && Uri.TryCreate(url, UriKind.Absolute, out let address) &&
+                    (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp) &&
+                    address.Host.Length != 0 && address.UserInfo.Length == 0 { nil } else { "invalid_data" }
+            }
+            let marker = "data:$mime;base64,"
+            if !url.StartsWith(marker, StringComparison.OrdinalIgnoreCase) { return "invalid_data" }
+            encoded = url.AsSpan(marker.Length)
+        } else if data != nil { encoded = data.AsSpan() }
+        else { return "invalid_data" }
+        if encoded.Length > ((ImageIntakeLimit + 2) / 3) * 4 {
+            length = ImageIntakeLimit + 1
+            return "too_large"
+        }
+        if !Base64.IsValid(encoded, out length) { return "invalid_data" }
+        if length > ImageIntakeLimit { return "too_large" }
+        let bytes = [length]uint8
+        if !Convert.TryFromBase64Chars(encoded, bytes, out _) || !IsFramedImage(bytes, mime) { return "invalid_data" }
+        return if length > limit { "too_large" } else { nil }
+    }
+
+    private func IsFramedImage(bytes []uint8, mime string) bool {
+        let size = bytes.Length
+        if size < 14 { return false }
         return switch mime {
-            case "image/png": length >= 8 && header[0] == 137 && header[1] == 80 && header[2] == 78 &&
-                header[3] == 71 && header[4] == 13 && header[5] == 10 && header[6] == 26 && header[7] == 10
-            case "image/jpeg": length >= 3 && header[0] == 255 && header[1] == 216 && header[2] == 255
-            case "image/gif": length >= 6 && header[0] == 71 && header[1] == 73 && header[2] == 70 &&
-                header[3] == 56 && (header[4] == 55 || header[4] == 57) && header[5] == 97
-            case "image/webp": length == 12 && header[0] == 82 && header[1] == 73 && header[2] == 70 &&
-                header[3] == 70 && header[8] == 87 && header[9] == 69 && header[10] == 66 && header[11] == 80
+            case "image/png": IsPng(bytes)
+            case "image/jpeg": bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 &&
+                bytes[size - 2] == 255 && bytes[size - 1] == 217 && IsJpegScan(bytes)
+            case "image/gif": bytes[0] == 71 && bytes[1] == 73 && bytes[2] == 70 &&
+                bytes[3] == 56 && (bytes[4] == 55 || bytes[4] == 57) && bytes[5] == 97 &&
+                (bytes[6] != 0 || bytes[7] != 0) && (bytes[8] != 0 || bytes[9] != 0) && IsGif(bytes)
+            case "image/webp": IsWebP(bytes)
             default: false
         }
     }
+
+    private func IsPng(bytes []uint8) bool {
+        if bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 ||
+            bytes[4] != 13 || bytes[5] != 10 || bytes[6] != 26 || bytes[7] != 10 { return false }
+        var index = 8
+        var hasData = false
+        while index <= bytes.Length - 12 {
+            let length = uint32(bytes[index]) << 24 | uint32(bytes[index + 1]) << 16 |
+                uint32(bytes[index + 2]) << 8 | uint32(bytes[index + 3])
+            if length > uint32(bytes.Length - index - 12) { return false }
+            let tag = Little32(bytes, index + 4)
+            if index == 8 && (tag != 0x52444849U || length != 13U) { return false }
+            if tag == 0x54414449U && length != 0U { hasData = true }
+            if tag == 0x444E4549U { return hasData && length == 0U && index + 12 == bytes.Length }
+            index += int32(length) + 12
+        }
+        return false
+    }
+
+    private func IsJpegScan(bytes []uint8) bool {
+        var index = 2
+        var frame = false
+        while index < bytes.Length - 4 && bytes[index] == 255 {
+            while index < bytes.Length - 4 && bytes[index] == 255 { index++ }
+            let marker = bytes[index]
+            let size = int32(bytes[index + 1]) * 256 + int32(bytes[index + 2])
+            if size < 2 || size > bytes.Length - index - 3 { return false }
+            if marker == 218 { return frame && size >= 6 && index + size + 1 < bytes.Length - 2 }
+            if marker >= 192 && marker <= 207 && marker is not (196 or 200 or 204) { frame = size >= 8 }
+            index += size + 1
+        }
+        return false
+    }
+
+    private func IsGif(bytes []uint8) bool {
+        var index = 13
+        if (bytes[10] & 128) != 0 { index += 3 * (2 << (bytes[10] & 7)) }
+        var frame = false
+        while index < bytes.Length {
+            let tag = bytes[index++]
+            if tag == 59 { return frame && index == bytes.Length }
+            if tag == 44 {
+                if index + 9 >= bytes.Length { return false }
+                let flags = bytes[index + 8]
+                index += 9
+                if (flags & 128) != 0 { index += 3 * (2 << (flags & 7)) }
+                if index + 1 >= bytes.Length || bytes[index] < 2 || bytes[index] > 8 || bytes[index + 1] == 0 { return false }
+                frame = true
+            } else if tag != 33 { return false }
+            index++
+            while index < bytes.Length && bytes[index] != 0 { index += 1 + bytes[index] }
+            index++
+        }
+        return false
+    }
+
+    private func IsWebP(bytes []uint8) bool {
+        if Little32(bytes, 0) != 0x46464952U || Little32(bytes, 4) != uint32(bytes.Length - 8) ||
+            Little32(bytes, 8) != 0x50424557U { return false }
+        var index = 12
+        var image = false
+        while index <= bytes.Length - 8 {
+            let tag = Little32(bytes, index)
+            let length = Little32(bytes, index + 4)
+            if length > uint32(bytes.Length - index - 8) { return false }
+            if (tag == 0x20385056U && length >= 10U) || (tag == 0x4C385056U && length >= 5U) ||
+                (tag == 0x464D4E41U && length > 16U) { image = true }
+            index += 8 + int32(length + (length & 1U))
+        }
+        return image && index == bytes.Length
+    }
+
+    private func Little32(bytes []uint8, index int32) uint32 ->
+        uint32(bytes[index]) | uint32(bytes[index + 1]) << 8 | uint32(bytes[index + 2]) << 16 | uint32(bytes[index + 3]) << 24
 
     private func LogImage(toolCallId string, text string) {
         publishEvent(ToolPhaseEvent("model.log", ToolPhaseProjection.Build(writer -> {
@@ -163,7 +269,7 @@ internal shared class ToolPhaseProjection {
         writer.WriteBoolean("success", success)
         if !success {
             writer.WriteStartObject("error")
-            writer.WriteString("message", error)
+            WriteBackendText(writer, "message", error)
             writer.WriteString("code", result.ResultType.ToString().ToLowerInvariant())
             Write(writer, "remediation", result.Remediation)
             writer.WriteEndObject()
@@ -171,9 +277,9 @@ internal shared class ToolPhaseProjection {
         if success || result.TextResultForLlm != error || result.Contents != nil ||
             result.StructuredContent != nil || result.McpResultMeta != nil || result.ToolReferences?.Count > 0 {
             writer.WriteStartObject("result")
-            writer.WriteString("content", result.TextResultForLlm)
+            WriteBackendText(writer, "content", result.TextResultForLlm)
             if success {
-                writer.WriteString("detailedContent",
+                WriteBackendText(writer, "detailedContent",
                     if call.Input.Name == "skill" { result.TextResultForLlm } else { result.DetailedContent() })
                 WriteCompletionBinaries(writer, result.BinaryResultsForLlm)
             }
@@ -182,7 +288,7 @@ internal shared class ToolPhaseProjection {
             Write(writer, "mcpResultMeta", result.McpResultMeta)
             if let references = result.ToolReferences {
                 writer.WriteStartArray("toolReferences")
-                for name in references { writer.WriteStringValue(name) }
+                for name in references { WriteBackendText(writer, nil, name) }
                 writer.WriteEndArray()
             }
             writer.WriteEndObject()
@@ -210,7 +316,7 @@ internal shared class ToolPhaseProjection {
             for name in references {
                 writer.WriteStartObject()
                 writer.WriteString("type", "tool_reference")
-                writer.WriteString("tool_name", name)
+                WriteBackendText(writer, "tool_name", name)
                 writer.WriteEndObject()
             }
             writer.WriteEndArray()
@@ -220,15 +326,38 @@ internal shared class ToolPhaseProjection {
             writer.WriteStartArray("content")
             writer.WriteStartObject()
             writer.WriteString("type", "text")
-            writer.WriteString("text", result.TextResultForLlm)
+            WriteBackendText(writer, "text", result.TextResultForLlm)
             writer.WriteEndObject()
             for entry in binaries.EnumerateArray() { WriteImage(writer, entry) }
             writer.WriteEndArray()
         } else {
-            writer.WriteString("content", result.TextResultForLlm)
+            WriteBackendText(writer, "content", result.TextResultForLlm)
         }
         writer.WriteEndObject()
     })
+
+    private func WriteBackendText(writer Utf8JsonWriter, name string?, value string) {
+        if name != nil { writer.WritePropertyName(name) }
+        var index = 0
+        while index < value.Length {
+            let unit = value[index]
+            if char.IsHighSurrogate(unit) && index + 1 < value.Length && char.IsLowSurrogate(value[index + 1]) {
+                index += 2
+                continue
+            }
+            if char.IsSurrogate(unit) {
+                let raw = StringBuilder().Append('"')
+                for item in value {
+                    let _ = raw.Append("\\u").Append(int32(item).ToString("X4", CultureInfo.InvariantCulture))
+                }
+                let _ = raw.Append('"')
+                writer.WriteRawValue(raw.ToString(), true)
+                return
+            }
+            index++
+        }
+        writer.WriteStringValue(value)
+    }
 
     private func WriteImage(writer Utf8JsonWriter, entry JsonElement) {
         let mime = Text(entry, "mimeType")
@@ -265,18 +394,24 @@ internal shared class ToolPhaseProjection {
         writer.WriteStartArray("binaryResultsForLlm")
         for entry in entries.EnumerateArray() {
             if entry.ValueKind != JsonValueKind.Object { continue }
-            let data = Text(entry, "data")
-            if data != nil && data.Length > InlineBinaryLimit && Base64.IsValid(data, out let size) && size > InlineBinaryLimit {
-                WriteOmission(writer, entry, size, "too_large")
+            let url = Text(entry, "url")
+            var inline = false
+            let data = if url != nil && url.StartsWith("data:", StringComparison.OrdinalIgnoreCase) {
+                inline = true
+                url.AsSpan(url.IndexOf(',') + 1)
+            } else { (Text(entry, "data") ?? "").AsSpan() }
+            if data.Length > InlineBinaryLimit && Base64.IsValid(data, out let size) && size > InlineBinaryLimit {
+                WriteOmission(writer, entry, size, "too_large", omitUrl: inline)
             } else { entry.WriteTo(writer) }
         }
         writer.WriteEndArray()
     }
 
-    internal func WriteOmission(writer Utf8JsonWriter, entry JsonElement, length int32, reason string) {
+    internal func WriteOmission(writer Utf8JsonWriter, entry JsonElement, length int32, reason string, omitUrl bool = false) {
         writer.WriteStartObject()
         for field in entry.EnumerateObject() {
-            if !field.NameEquals("data") && !field.NameEquals("byteLength") && !field.NameEquals("omittedReason") {
+            if !field.NameEquals("data") && !field.NameEquals("byteLength") && !field.NameEquals("omittedReason") &&
+                (!omitUrl || !field.NameEquals("url")) {
                 field.WriteTo(writer)
             }
         }

@@ -270,6 +270,11 @@ internal class EventBuilderEmitter {
         source.Line("        if validation.Status == SessionEventPayloadStatus.Invalid {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + (validation.Reason ?? \"schema validation failed\"))")
         source.Line("        }")
+        if ev.Tag == "external_tool.requested" {
+            source.Line("        if let name = ContractValidation.MissingExternalToolRequestField(raw) {")
+            source.Line("            throw InvalidOperationException(\"Missing required field '\" + name + \"' on event 'external_tool.requested'.\")")
+            source.Line("        }")
+        }
         source.Line("        return ContractWire.Read(raw, SessionEventsJsonContext.Default.${ev.PayloadName})")
         source.Line("    }\n")
 

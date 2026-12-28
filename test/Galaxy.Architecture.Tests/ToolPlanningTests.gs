@@ -149,15 +149,19 @@ public class ToolPlanningTests {
         if AllowedSequencing(target) { return true }
         let method = target.MethodName
         return switch target.DeclaringType {
-            case "System.Action`1": method is ".ctor" or "Invoke"
+            case "System.Action`1" or "System.Action`2": method is ".ctor" or "Invoke"
             case "System.Func`2" or "System.Func`3": method == "Invoke"
             case "System.Buffers.Text.Base64": method == "IsValid"
             case "System.Convert": method == "TryFromBase64Chars"
+            case "System.Globalization.CultureInfo": method == "get_InvariantCulture"
+            case "System.Int32": method == "ToString"
             case "System.Math": method == "Min"
             case "System.MemoryExtensions": method == "AsSpan"
+            case "System.ReadOnlySpan`1": method == "get_Length"
             case "System.Span`1": method == "op_Implicit"
             case "System.Text.Json.JsonDocumentOptions" or "System.Text.Json.JsonWriterOptions": method == "set_MaxDepth"
             case "System.Threading.Tasks.Task": method == "FromResult"
+            case "System.Uri": method is "TryCreate" or "get_Scheme" or "get_Host" or "get_UserInfo"
             default: false
         }
     }

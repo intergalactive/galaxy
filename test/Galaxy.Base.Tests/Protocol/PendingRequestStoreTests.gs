@@ -20,6 +20,25 @@ public class PendingRequestStoreTests {
     private let payload JsonElement = JsonElement.Parse("{\"sessionId\":\"session\",\"toolName\":\"client_tool\",\"arguments\":{}}")
     private let answer JsonElement = JsonElement.Parse("{\"result\":\"first\"}")
 
+    @Fact
+    public func ReadsLegacyExternalRequestsButRejectsThemAsNewWrites() {
+        let data = "{\"requestId\":\"req\",\"toolCallId\":\"one\"}"
+        let raw = JsonElement.Parse("{\"type\":\"external_tool.requested\",\"data\":" + data +
+            ",\"id\":\"bc623624-f568-4f2f-8011-b186c8c5201e\",\"timestamp\":\"2026-12-24T00:00:00.000Z\",\"parentId\":null}")
+        let reader = EventEnvelopeReader()
+        let recorded = reader.ClassifyDurable(raw, 1L)
+        Assert.Equal(RecordClassification.Keep, recorded.Classification)
+        Assert.Equal(EnvelopeStatus.Valid, reader.Read(raw, 1L).Status)
+        Assert.IsType[ExternalToolRequestedEvent](recorded.Event)
+        Assert.Equal(data, recorded.Envelope!!.Data.GetRawText())
+        let writer = EventEnvelopeWriter(TimeProvider.System)
+        Assert.Throws[ArgumentException](() -> { let _ = writer.Create("external_tool.requested", JsonElement.Parse(data)) })
+        Assert.Throws[InvalidOperationException](() -> { let _ = ExternalToolRequestedEventBuilder("req", "one").BuildRawData() })
+        let fresh = writer.Create("external_tool.requested",
+            JsonElement.Parse("{\"requestId\":\"req\",\"toolCallId\":\"one\",\"sessionId\":\"session\",\"toolName\":\"read\"}"))
+        Assert.False(fresh.Ephemeral == true)
+    }
+
     private class ImmediateScheduler : TaskScheduler {
         protected override func QueueTask(task Task) { let _ = TryExecuteTask(task) }
         protected override func TryExecuteTaskInline(task Task, taskWasPreviouslyQueued bool) bool -> false
@@ -168,7 +187,8 @@ public class PendingRequestStoreTests {
         let store = route.PendingRequests.Store
         let pending = store.Open(External, "tool-call", payload)
         let _ = await route.PublishPendingRequestAsync(External, pending.Plan, CancellationToken.None)
-        let bad = store.Open(External, "tool-call", JsonElement.Parse("{\"\\uD800\\u0070ending-name-canary\":0}"))
+        let bad = store.Open(External, "tool-call",
+            JsonElement.Parse("{\"sessionId\":\"session\",\"toolName\":\"read\",\"\\uD800\\u0070ending-name-canary\":0}"))
         Assert.False(await store.CancelAsync("unknown-kind", bad.Plan.RequestId, "Wrong kind"))
         await Assert.ThrowsAsync[EventEmissionException](async () -> {
             let _ = await route.PublishPendingRequestAsync(External, bad.Plan, CancellationToken.None)

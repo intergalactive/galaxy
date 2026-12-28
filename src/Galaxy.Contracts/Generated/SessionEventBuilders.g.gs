@@ -260,23 +260,11 @@ public partial class ExternalToolRequestedData {
         if RequestId == nil {
             return "Missing required field '" + path + "." + "requestId" + "'."
         }
-        if !_hasSessionId {
-            return "Missing required field '" + path + "." + "sessionId" + "'."
-        }
-        if SessionId == nil {
-            return "Missing required field '" + path + "." + "sessionId" + "'."
-        }
         if !_hasToolCallId {
             return "Missing required field '" + path + "." + "toolCallId" + "'."
         }
         if ToolCallId == nil {
             return "Missing required field '" + path + "." + "toolCallId" + "'."
-        }
-        if !_hasToolName {
-            return "Missing required field '" + path + "." + "toolName" + "'."
-        }
-        if ToolName == nil {
-            return "Missing required field '" + path + "." + "toolName" + "'."
         }
         return nil
     }
@@ -6330,18 +6318,14 @@ public partial class ExternalToolCompletedEventBuilder : SessionEventBuilder {
 
 public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
     private var hasRequestId bool = false
-    private var hasSessionId bool = false
     private var hasToolCallId bool = false
-    private var hasToolName bool = false
     private let data ExternalToolRequestedData = ExternalToolRequestedData()
 
     public init() : base("external_tool.requested", false) { }
 
-    public init($requestId string, $sessionId string, $toolCallId string, $toolName string) : base("external_tool.requested", false) {
+    public init($requestId string, $toolCallId string) : base("external_tool.requested", false) {
         let _ = WithRequestId($requestId)
-        let _ = WithSessionId($sessionId)
         let _ = WithToolCallId($toolCallId)
-        let _ = WithToolName($toolName)
     }
 
     public func WithRequestId(value string) ExternalToolRequestedEventBuilder {
@@ -6351,10 +6335,8 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
         return this
     }
 
-    public func WithSessionId(value string) ExternalToolRequestedEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithSessionId(value string?) ExternalToolRequestedEventBuilder {
         data.SessionId = value
-        hasSessionId = true
         return this
     }
 
@@ -6365,10 +6347,8 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
         return this
     }
 
-    public func WithToolName(value string) ExternalToolRequestedEventBuilder {
-        if value == nil { throw ArgumentNullException("value") }
+    public func WithToolName(value string?) ExternalToolRequestedEventBuilder {
         data.ToolName = value
-        hasToolName = true
         return this
     }
 
@@ -6406,14 +6386,8 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
         if !hasRequestId {
             throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "external_tool.requested" + "'.")
         }
-        if !hasSessionId {
-            throw InvalidOperationException("Missing required field '" + "sessionId" + "' on event '" + "external_tool.requested" + "'.")
-        }
         if !hasToolCallId {
             throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on event '" + "external_tool.requested" + "'.")
-        }
-        if !hasToolName {
-            throw InvalidOperationException("Missing required field '" + "toolName" + "' on event '" + "external_tool.requested" + "'.")
         }
         if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + missing)
@@ -6422,6 +6396,9 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
         let validation = SessionEventRecordValidator.ValidatePayload("external_tool.requested", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        if let name = ContractValidation.MissingExternalToolRequestField(raw) {
+            throw InvalidOperationException("Missing required field '" + name + "' on event 'external_tool.requested'.")
         }
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.ExternalToolRequestedData)
     }

@@ -81,6 +81,27 @@ internal shared class ContractValidation {
                 parameter
             )
         }
+        if tag == "external_tool.requested" {
+            if let name = MissingExternalToolRequestField(data) {
+                throw ArgumentException("Invalid payload for event '$tag': Missing required field 'data.$name'.", parameter)
+            }
+        }
+    }
+
+    // The public read contract permits historic requests without these members.
+    internal func MissingExternalToolRequestField(data JsonElement) string? {
+        var session = false
+        var tool = false
+        for field in data.EnumerateObject() {
+            try {
+                if field.NameEquals("sessionId") { session = true }
+                if field.NameEquals("toolName") { tool = true }
+                if session && tool { return nil }
+            } catch (InvalidOperationException) {
+                // An undecodable property name is not a required field.
+            }
+        }
+        return if !session { "sessionId" } else { "toolName" }
     }
 
     internal func ReadString(value JsonElement) string? {

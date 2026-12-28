@@ -2,7 +2,8 @@
 
 A baseline is an unmodified [v1 report](../report.schema.json) collected with
 `--runtime`, `--diff true`, `--request-build true`, `--image-stage true`,
-`--size-recovery true` and `--tool-result-ownership true`, named `<rid>.json`.
+`--size-recovery true`, named `<rid>.json`. The nightly pinned run additionally
+measures `--tool-result-ownership true` for reporting, not enforcement.
 Keeping the whole report preserves the source
 commit, runner label, build form, sampling settings and individual samples.
 The Linux x64 measurement in `advisory/` includes image staging and size

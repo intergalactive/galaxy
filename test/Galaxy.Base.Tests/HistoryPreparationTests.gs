@@ -40,9 +40,11 @@ public class HistoryPreparationTests {
 
         let encodeText = (text string) -> "{\"type\":\"text\",\"text\":" + JsonSerializer.Serialize(text) + "}"
         let parts = if vision {
-            let capped = InterfaceStrings.Format(StringKeys.S06_001) + "\n\n" +
-                InterfaceStrings.Format(StringKeys.S18_015, []StringSlot{StringSlot("max images", "1")})
-            let external = InterfaceStrings.Format(StringKeys.S18_016, []StringSlot{StringSlot("url", inaccessible)})
+            let cap = "You've reached the maximum number of images you can view (1) so I can't provide the image for you to see."
+            let external = "Here is the image url: $inaccessible\n\nI can't provide this external image for you to see directly."
+            Assert.Equal(cap, InterfaceStrings.Format(StringKeys.S18_015, []StringSlot{StringSlot("max images", "1")}))
+            Assert.Equal(external, InterfaceStrings.Format(StringKeys.S18_016, []StringSlot{StringSlot("url", inaccessible)}))
+            let capped = InterfaceStrings.Format(StringKeys.S06_001) + "\n\n" + cap
             encodeText("output") + ",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"$png\"}}," +
                 encodeText(capped) + "," + encodeText(external)
         } else { encodeText("output\n" + InterfaceStrings.Format(StringKeys.S18_013)) }

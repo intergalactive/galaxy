@@ -312,11 +312,18 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
                 failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
             }
         }
-        if callbacks is ToolResultPostProcessing {
-            if turnToken.IsCancellationRequested { return failure }
-            if !process || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
+        try {
+            if let publication = callbacks as ToolResultPostProcessing {
+                Settle(effective)
+                publication.Settle(effective)
+                if turnToken.IsCancellationRequested { return failure }
+                if !process || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
+                messages[index] = publication.Deliver(effective)
+            } else {
+                messages[index] = callbacks?.Deliver(effective)
+                Settle(effective)
+            }
         }
-        try { Deliver(index, effective) }
         catch (error Exception) {
             stop?.Invoke()
             failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
@@ -324,8 +331,7 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
         return failure
     }
 
-    private func Deliver(index int, result ToolExecutionEnvelope) {
-        messages[index] = callbacks?.Deliver(result)
+    private func Settle(result ToolExecutionEnvelope) {
         Results.Add(result)
         if result.ToolResult.ResultType == ToolResultType.Rejected { userHalted = true }
         if result.ToolResult.ResultType == ToolResultType.Success && result.OriginalCall.Input.Name is string name &&

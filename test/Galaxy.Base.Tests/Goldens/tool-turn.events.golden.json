@@ -91,5 +91,37 @@
     "id": "__id_12__",
     "parentId": "__id_10__",
     "type": "tool.execution_complete"
+  },
+  {
+    "data": {
+      "interactionId": "__id_11__",
+      "model": "fixture",
+      "result": {
+        "content": "first",
+        "detailedContent": "first"
+      },
+      "success": true,
+      "toolCallId": "__id_2__",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_13__",
+    "parentId": "__id_12__",
+    "type": "tool.execution_complete"
+  },
+  {
+    "data": {
+      "interactionId": "__id_11__",
+      "model": "fixture",
+      "result": {
+        "content": "second",
+        "detailedContent": "second"
+      },
+      "success": true,
+      "toolCallId": "__id_3__",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_14__",
+    "parentId": "__id_13__",
+    "type": "tool.execution_complete"
   }
 ]

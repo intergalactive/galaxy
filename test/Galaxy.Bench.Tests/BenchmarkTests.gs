@@ -246,8 +246,7 @@ public class BenchmarkTests {
             let value = samples[0]!!.GetValue[float64]()
             Assert.True(value > 0, id)
             // Use a deterministic regression instead of assuming timings from two runs are comparable.
-            if id is ("image_stage.allocated_bytes" or "oversized_request_recovery.allocated_bytes" or
-                "post_tool_use_result_ownership.allocated_bytes") {
+            if id == "post_tool_use_result_ownership.allocated_bytes" {
                 let worse = value * 1.2
                 samples[0] = JsonValue.Create(worse)
                 for field in []string{"min", "median", "p95"} {
@@ -258,8 +257,15 @@ public class BenchmarkTests {
         File.WriteAllText(report, node.ToJsonString())
         using let advisory = StringWriter()
         using let enforced = StringWriter()
-        Assert.Equal(0, StartupComparison.Compare(report, baselines, tolerances, false, advisory))
-        Assert.Contains("REGRESSION (report only)", advisory.ToString())
+        Assert.Equal(0, StartupComparison.Compare(report, baselines, tolerances, true, advisory))
+        Assert.Contains("Tool result ownership is report only", advisory.ToString())
+        Assert.Contains("post_tool_use_result_ownership.allocated_bytes p50:", advisory.ToString())
+        let image = hot["image_stage.allocated_bytes"]!!.AsObject()
+        let samples = image["samples"]!!.AsArray()
+        let worse = samples[0]!!.GetValue[float64]() * 1.2
+        samples[0] = JsonValue.Create(worse)
+        for field in []string{"min", "median", "p95"} { image[field] = JsonValue.Create(worse) }
+        File.WriteAllText(report, node.ToJsonString())
         Assert.Equal(1, StartupComparison.Compare(report, baselines, tolerances, true, enforced))
         Assert.Contains("request_build.allocated_bytes p50:", enforced.ToString())
         Assert.Contains("request_build.cold_start p95:", enforced.ToString())

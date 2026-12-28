@@ -48,6 +48,17 @@ public class ToolResultTests {
         Assert.Equal(char(0xDC00).ToString(), result.Error)
         Assert.Equal(char(0xD801).ToString(), result.SessionLog)
         Assert.Equal(char(0xD802).ToString(), Assert.Single(result.ToolReferences!!))
+        let events = System.Collections.Generic.List[ToolPhaseEvent]()
+        let publisher = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false), _ -> {}, events.Add)
+        let call = ToolCall("one", FunctionInput("echo", "{}"))
+        let message = publisher.Deliver(ToolExecutionEnvelope(0, call, result with { ToolReferences = nil })).Value
+        Assert.Contains("\\uD800", message.GetProperty("content").GetRawText())
+        let failed = Assert.Single(events).Data
+        Assert.Contains("\\uD800", failed.GetProperty("result").GetProperty("content").GetRawText())
+        Assert.Contains("\\uDC00", failed.GetProperty("error").GetProperty("message").GetRawText())
+        events.Clear()
+        publisher.Deliver(ToolExecutionEnvelope(0, call, bare with { SessionLog = result.SessionLog }))
+        Assert.Contains("\\uD801", Assert.Single(events).Data.GetProperty("result").GetProperty("detailedContent").GetRawText())
     }
 
     @Theory

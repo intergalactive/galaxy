@@ -113,9 +113,10 @@ public class ToolPhaseTests {
     @Fact
     public async func OversizedToolImagesUseTheResizePolicyAndLogTheDecision() Task {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC"
-        let size = Convert.FromBase64String(png).Length
-        let binary = Json("[{\"mimeType\":\"image/png\",\"data\":\"${png}AAAA\"},{\"mimeType\":\"image/png\",\"data\":\"Zm9v\"}]")
-        let shrunk = Json("{\"mimeType\":\"image/png\",\"data\":\"$png\"}")
+        let smaller = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+        let size = Convert.FromBase64String(smaller).Length
+        let binary = Json("[{\"mimeType\":\"image/png\",\"data\":\"$png\"},{\"mimeType\":\"image/png\",\"data\":\"Zm9v\"}]")
+        let shrunk = Json("{\"mimeType\":\"image/png\",\"data\":\"$smaller\"}")
         let resize Func[JsonElement, JsonElement?] = _ -> shrunk
         let events = List[ToolPhaseEvent]()
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil,
@@ -127,6 +128,26 @@ public class ToolPhaseTests {
         Assert.Equal("invalid_data", processed[1].GetProperty("omittedReason").GetString())
         Assert.Equal(2, events.Count)
         Assert.All(events, emission -> Assert.Equal("model.log", emission.Type))
+    }
+
+    @Fact
+    public async func ValidatesInlineImageUrlsAndRejectsTruncatedImages() Task {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC"
+        let truncated = png.Substring(0, png.Length - 8)
+        let binary = Json("[{\"mimeType\":\"image/png\",\"url\":\"data:image/png;base64,$png\"}," +
+            "{\"mimeType\":\"image/png\",\"url\":\"data:image/png;base64,$truncated\"}," +
+            "{\"mimeType\":\"image/png\",\"data\":\"$truncated\"}," +
+            "{\"mimeType\":\"image/png\",\"url\":\"data:image/jpeg;base64,$png\"}]")
+        let callbacks = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(true), _ -> {}, _ -> {})
+        let result = await callbacks.PostProcessAsync(ToolExecutionEnvelope(0, Call("one", "view"),
+            ToolResult("image", ToolResultType.Success, BinaryResultsForLlm: binary)), CancellationToken.None)
+        let images = result.ToolResult.BinaryResultsForLlm.Value
+        Assert.True(JsonElement.DeepEquals(binary[0], images[0]))
+        for i in 1 ... 4 {
+            Assert.Equal("invalid_data", images[i].GetProperty("omittedReason").GetString())
+            Assert.False(images[i].TryGetProperty("url", out _))
+            Assert.False(images[i].TryGetProperty("data", out _))
+        }
     }
 
     @Fact
@@ -329,15 +350,21 @@ public class ToolPhaseTests {
         Assert.False(callbacks.Finalized)
     }
 
-    @Fact
-    public async func AbortCancelsBlockedPostProcessingAndDrainsAlreadyPublishedWritesInOrder() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AbortCancelsBlockedPostProcessingAndDrainsAlreadyPublishedWritesInOrder(concrete bool) Task {
         using let stop = CancellationTokenSource()
         let backend = PhaseFixture(inlineCompletions: true)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let callbacks = PhaseCallbacks(pause: (id string, token CancellationToken) -> if id == "anchor" {
+        let pause Func[string, CancellationToken, Task] = (id, token) -> if id == "anchor" {
             entered.SetResult()
             Task.Delay(Timeout.InfiniteTimeSpan, token)
-        } else { Task.CompletedTask })
+        } else { Task.CompletedTask }
+        let calls = PhaseCallbacks(pause: pause)
+        let edits = List[string]()
+        let events = List[ToolPhaseEvent]()
+        let callbacks = DrainCallbacks(concrete, calls, pause, edits, events)
         let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
             []ToolCall{Create("anchor", "a"), Create("first", "b"), Create("second", "c"), Create("late", "d")},
             Offered([]string{"create"}))
@@ -346,18 +373,24 @@ public class ToolPhaseTests {
         for id in []string{"anchor", "first", "second", "late"} {
             Assert.Equal(id, (await backend.NextAsync()).Call.Id)
         }
-        backend.Finish("anchor")
+        backend.Finish("anchor", committedPath: "anchor")
         await entered.Task.WaitAsync(TestLiveness.Watchdog)
-        await PublishAsync(backend, []string{"second", "first"})
+        await PublishAsync(backend, []string{"second", "first"}, true)
         stop.Cancel()
         Assert.True(backend.OperationToken("late").IsCancellationRequested)
         backend.Finish("late")
-        Assert.Equal("anchor", await callbacks.NextAsync())
-        Assert.Equal("second", await callbacks.NextAsync())
-        Assert.Equal("first", await callbacks.NextAsync())
+        if !concrete {
+            Assert.Equal("anchor", await calls.NextAsync())
+            Assert.Equal("second", await calls.NextAsync())
+            Assert.Equal("first", await calls.NextAsync())
+        }
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
-        Assert.False(callbacks.HasConsumed())
-        Assert.False(callbacks.Finalized)
+        Assert.False(calls.HasConsumed())
+        Assert.False(calls.Finalized)
+        if concrete {
+            Assert.Equal[string]([]string{"anchor", "second", "first"}, edits)
+            Assert.Empty(events)
+        }
     }
 
     @Fact
@@ -389,42 +422,71 @@ public class ToolPhaseTests {
         Assert.False(callbacks.Finalized)
     }
 
-    @Fact
-    public async func PostProcessingFailureDeliversQueuedSiblingBeforeRethrowing() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PostProcessingFailureDeliversQueuedSiblingBeforeRethrowing(concrete bool) Task {
         let backend = PhaseFixture(inlineCompletions: true)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let failure = InvalidOperationException("post-processing failed")
         var processedSibling = false
-        let callbacks = PhaseCallbacks(pause: (id string, _ CancellationToken) -> if id == "throw" {
+        let pause Func[string, CancellationToken, Task] = (id, _) -> if id == "throw" {
             entered.SetResult()
             release.Task
         } else {
             processedSibling = true
             Task.CompletedTask
-        })
+        }
+        let calls = PhaseCallbacks(pause: pause)
+        let edits = List[string]()
+        let events = List[ToolPhaseEvent]()
+        let callbacks = DrainCallbacks(concrete, calls, pause, edits, events)
         let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
             []ToolCall{Create("throw", "a"), Create("sibling", "b")}, Offered([]string{"create"}))
         let pending = Run(batch, backend, callbacks)
         Assert.Equal("throw", (await backend.NextAsync()).Call.Id)
         Assert.Equal("sibling", (await backend.NextAsync()).Call.Id)
-        backend.Finish("throw")
+        backend.Finish("throw", committedPath: "throw")
         await entered.Task.WaitAsync(TestLiveness.Watchdog)
-        await PublishAsync(backend, []string{"sibling"})
+        await PublishAsync(backend, []string{"sibling"}, true)
         release.SetException(failure)
         let reported = await Assert.ThrowsAsync[InvalidOperationException](() -> pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Same(failure, reported)
-        Assert.Equal("throw", await callbacks.NextAsync())
-        Assert.Equal("sibling", await callbacks.NextAsync())
+        if concrete {
+            Assert.Equal[string]([]string{"throw", "sibling"}, edits)
+            Assert.Equal(2, events.Count)
+            Assert.Equal("sibling", events[1].Data.GetProperty("toolCallId").GetString())
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S08_004),
+                events[1].Data.GetProperty("error").GetProperty("message").GetString())
+        } else {
+            Assert.Equal("throw", await calls.NextAsync())
+            Assert.Equal("sibling", await calls.NextAsync())
+        }
         Assert.False(processedSibling)
-        Assert.False(callbacks.HasConsumed())
-        Assert.False(callbacks.Finalized)
+        Assert.False(calls.HasConsumed())
+        Assert.False(calls.Finalized)
     }
 
-    private func PublishAsync(backend PhaseFixture, ids []string) Task ->
+    private func DrainCallbacks(concrete bool, generic PhaseCallbacks, pause Func[string, CancellationToken, Task],
+                                edits List[string], events List[ToolPhaseEvent]) IToolPhaseCallbacks {
+        if !concrete { return generic }
+        let settle Action[ToolCall, IReadOnlyList[ToolFileEdit]] = (call, paths) -> {
+            Assert.Equal(call.Id, Assert.Single(paths).After?.Path)
+            edits.Add(call.Id)
+        }
+        let rewrite Func[ToolExecutionEnvelope, CancellationToken, Task[ToolResult]] = async (execution, token) -> {
+            await pause(execution.OriginalCall.Id, token)
+            return execution.ToolResult
+        }
+        return ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false),
+            _ -> {}, events.Add, rewrite: rewrite, settleAccepted: settle)
+    }
+
+    private func PublishAsync(backend PhaseFixture, ids []string, commit bool = false) Task ->
         // Default scheduler and inline fixture completions make this a publication signal.
         Task.Run(() -> {
-            for id in ids { backend.Finish(id) }
+            for id in ids { backend.Finish(id, committedPath: if commit { id } else { nil }) }
         }).WaitAsync(TestLiveness.Watchdog)
 
     @Theory
@@ -552,8 +614,9 @@ internal class PhaseFixture(inlineCompletions bool = false, readAgentClock TimeP
     internal func HasStarted() bool -> started.Reader.TryPeek(out let _)
     internal func OperationToken(id string) CancellationToken -> operations[id].Token
 
-    internal func Finish(id string, result ToolResultType = ToolResultType.Success) {
-        operations[id].Completion.SetResult(ToolBackendResult(0, ToolResult(id, result)))
+    internal func Finish(id string, result ToolResultType = ToolResultType.Success, committedPath string? = nil) {
+        let edits = if committedPath != nil { []ToolFileEdit{ToolFileEdit(nil, ToolFileSnapshot(committedPath, "written"))} } else { nil }
+        operations[id].Completion.SetResult(ToolBackendResult(0, ToolResult(id, result), edits))
     }
 }
 

@@ -169,9 +169,9 @@ does not measure image validation or resizing.
 The `--tool-result-ownership true` flag measures delivery of an accepted tool
 result to the internal message sink and durable completion-event sink. It
 records steady-state time, managed allocations, and the first delivery in a
-fresh process. PR runs report all three; the pinned workflow records all three
-in its baseline artifact and enforces the approved tolerances against a
-reviewed pinned baseline.
+fresh process. The nightly pinned workflow records all three in its baseline
+artifact. The workload does not run on PRs and stays report-only until a
+reproducible pinned baseline is reviewed and committed.
 
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 

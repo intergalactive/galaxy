@@ -15,6 +15,8 @@ class ClassifyChangesTests(unittest.TestCase):
         self.assertEqual(DEFAULT_PR_RIDS, select_rids([
             "src/Galaxy.Base/Ids/IdTable.gs", "docs/adr/example.md",
             "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs",
+            "src/Galaxy.Runtime.Core/Agent/ContinuationNudge.gs", "schema/api.schema.json",
+            "src/Galaxy.Contracts/Generated/NativeRouter.g.gs", "tools/Galaxy.SchemaGen/Parser.gs",
         ], []))
         for path in (
             "src/Galaxy.Base/Network/IByteStream.gs", "src/Galaxy.Base/IO/Atomics.gs",
@@ -22,6 +24,9 @@ class ClassifyChangesTests(unittest.TestCase):
             "src/Galaxy.Base/Ids/NewSubtree/Interop.gs", "src/New/Unmapped.gs",
             "src/Galaxy.Base/Ids/Directory.Config", "src/Galaxy.Base/Ids/Compile.targets",
             "tools/Package/README.md", ".github/workflows/toolchain-checks.yml",
+            "ci/project-graph.json", "src/Galaxy.Runtime.Core/Hosting/EmbeddedHostStart.gs",
+            "tools/IdentityProbe/Program.gs", "test/Galaxy.Base.Tests/StandaloneTcpTests.gs",
+            "schema/subtree/unknown.json",
         ):
             with self.subTest(path=path):
                 self.assertEqual(RIDS, select_rids(["src/Galaxy.Base/Ids/IdTable.gs", path], []))
@@ -138,6 +143,40 @@ class ClassifyChangesTests(unittest.TestCase):
             policy["full"].append("src/Galaxy.Base/Ids/*")
             map_path.write_text(json.dumps(policy))
             self.assertEqual(list(RIDS), json.loads(plan(commit(), head)["selected_rids"]))
+
+    def test_fixture_reads_and_unchanged_metadata_are_not_platform_edits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+            def commit():
+                git("add", ".")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            test = Path("test/Galaxy.Base.Tests/TurnLoopDriverTests.gs")
+            metadata = Path("test/Galaxy.Architecture.Tests/core-exposed.txt")
+            for path in (test, metadata):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+            read = 'let fixture = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "fixture.sse"))'
+            (root / test).write_text("import System.IO.Pipelines\n" + read + "\n")
+            (root / metadata).write_text("Unchanged signature: System.Net.Sockets.Socket\n")
+            base = commit()
+            (root / metadata).write_text((root / metadata).read_text() + "New managed member\n")
+            (root / test).write_text(read + '\nAssert.Equal("expected", result)\n')
+            revised = commit()
+            paths = [str(test), str(metadata)]
+            self.assertFalse(classify_changes.git_platform_source(base, revised, paths, cwd=root))
+
+            (root / test).write_text(read + '\nFile.SetUnixFileMode(path, mode)\n')
+            native = commit()
+            self.assertTrue(classify_changes.git_platform_source(revised, native, paths, cwd=root))
+            self.assertTrue(classify_changes.git_platform_source(native, revised, paths, cwd=root))
+
+            (root / metadata).write_text("Changed signature: System.Net.Sockets.Socket\n")
+            self.assertTrue(classify_changes.git_platform_source(native, commit(), [str(metadata)], cwd=root))
 
     def test_required_markdown_fixture_deletion_runs_tests_without_publishing(self):
         # A deletion is reported by git diff --name-only as the fixture's path.

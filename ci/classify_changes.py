@@ -20,11 +20,29 @@ DOC_BUILD_INPUTS = {"docs/sdk/connections.md"}
 OS_NAME = re.compile(r"windows|macos|linux|osx", re.IGNORECASE)
 PLATFORM_SOURCE = (
     r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
-    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.|System\.Net\.Sockets|System\.Net\.Security|"
+    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.(Pipes|MemoryMappedFiles)|System\.Net\.Sockets|System\.Net\.Security|"
     r"(^|[^a-zA-Z0-9_])(FileInfo|DirectoryInfo|FileStream|FileSystemInfo|FileSystemWatcher|SafeFileHandle|"
     r"UnixFileMode|Process|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
     r"(^|[^a-zA-Z0-9_])(File|Directory|Path)[[:space:]]*\."
 )
+FIXTURE_READERS = {
+    "test/Galaxy.Architecture.Tests/EventSubscriptionTests.gs",
+    "test/Galaxy.Base.Tests/AnthropicStreamTests.gs",
+    "test/Galaxy.Base.Tests/Protocol/ConversationProjectionTests.gs",
+    "test/Galaxy.Base.Tests/ToolDispatchTests.gs",
+    "test/Galaxy.Base.Tests/ToolVocabularyTests.gs",
+    "test/Galaxy.Base.Tests/TurnLoopDriverTests.gs",
+    "test/Galaxy.StringCatalog.Tests/VerificationTests.gs",
+}
+FIXTURE_PATH_CALL = re.compile(
+    r"\b(?:(?:File\s*\.\s*(?:OpenRead|Read(?:AllBytes|AllLines|AllText|Lines)(?:Async)?)|"
+    r"Path\s*\.\s*Combine)(?=\s*\()|DirectoryInfo\(AppContext\.BaseDirectory\)\.Parent!!\.Name)"
+)
+FIXTURE_ROOT = re.compile(r'\b(?:RepoPaths\.FindRepoRoot\(\)|AppContext\.BaseDirectory|FileName\("strings\.)')
+METADATA_BASELINES = {
+    "test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt",
+    "test/Galaxy.Architecture.Tests/core-exposed.txt",
+}
 
 
 def lightweight(path):
@@ -89,15 +107,36 @@ def select_rids(paths, labels, platform_source=lambda _: False):
 
 
 def git_platform_source(base, head, paths, *, cwd=None):
-    # Inspect the old and new blobs, including deleted tags and rename sources.
-    result = subprocess.run(
-        ["git", "--literal-pathspecs", "grep", "-q", "-a", "-E",
-         PLATFORM_SOURCE, base, head, "--", *paths],
-        check=False, cwd=cwd,
-    )
-    if result.returncode not in (0, 1):
-        result.check_returncode()
-    return result.returncode == 0
+    def grep(candidates, quiet):
+        result = subprocess.run(
+            ["git", "--literal-pathspecs", "grep", "-q" if quiet else "-h", "-a", "-E",
+             PLATFORM_SOURCE, base, head, "--", *candidates],
+            check=False, cwd=cwd, capture_output=not quiet,
+        )
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+        return result
+
+    ordinary = [p for p in paths if p not in FIXTURE_READERS | METADATA_BASELINES]
+    if ordinary and grep(ordinary, True).returncode == 0:
+        return True
+
+    platform = re.compile(PLATFORM_SOURCE.replace("[[:space:]]", r"\s"))
+    fixtures = [p for p in paths if p in FIXTURE_READERS]
+    if fixtures and any(platform.search(FIXTURE_PATH_CALL.sub("", line) if FIXTURE_ROOT.search(line) else line)
+                        for line in os.fsdecode(grep(fixtures, False).stdout).splitlines()):
+        return True
+
+    metadata = [p for p in paths if p in METADATA_BASELINES]
+    if metadata:
+        diff = subprocess.check_output(
+            ["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+             "--unified=0", base, head, "--", *metadata], cwd=cwd,
+        )
+        # Unchanged platform signatures in a baseline do not imply a platform change.
+        return any(platform.search(line[1:]) for line in os.fsdecode(diff).splitlines()
+                   if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
+    return False
 
 
 def pr_labels():

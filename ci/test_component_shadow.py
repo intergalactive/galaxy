@@ -360,20 +360,19 @@ class GraphFreshnessTests(unittest.TestCase):
 
 
 class PromptRidShadowTests(unittest.TestCase):
-    def test_changes_keep_every_suite_and_verify_wire_without_changing_deployed_rids(self):
+    def test_changes_keep_every_suite_and_verify_wire_on_the_deployed_reduced_rids(self):
         paths = POLICY["prompt-rid-pilot"]
         deployed = existing_coverage(paths, [], lambda _: False)
         selected = candidate(GRAPH, POLICY, paths, [], lambda _: False,
                              prompt_safe=lambda files: prompt_inputs_safe(ROOT, "HEAD", "HEAD", files))
         self.assertEqual(PROMPT_RID_REASON, selected["reason"])
-        self.assertEqual(list(RIDS), deployed["rids"])
         self.assertEqual(["linux-x64", "linux-musl-arm64", "win-x64"], selected["rids"])
+        self.assertEqual(selected["rids"], deployed["rids"])
         self.assertEqual(selected["catalog_suites"], selected["suites"])
         self.assertEqual("full", selected["compile"])
         self.assertTrue(selected["wire"])
         self.assertIn("junit-conformance-wire", selected["reports"])
-        self.assertEqual({"rids": ["linux-arm64", "linux-musl-x64", "osx-arm64", "win-arm64"],
-                          "publish": {"osx-arm64": ["aot", "r2r"]}}, prompt_omissions(deployed, selected))
+        self.assertEqual({"rids": [], "publish": {}}, prompt_omissions(deployed, selected))
 
     def test_risk_guard_and_existing_label_controls_still_apply(self):
         def select(paths, labels=(), safe=True):
@@ -463,14 +462,14 @@ class PromptRidShadowTests(unittest.TestCase):
             self.assertNotIn("would_skip", forced)
             self.assertEqual(ordinary["would_skip"], forced["would_skip_without_full_label"])
             self.assertEqual(ordinary["rids"], forced["without_full_label"]["rids"])
-            self.assertEqual({"osx-arm64": ["aot", "r2r"]}, ordinary["would_skip"]["publish"])
+            self.assertEqual({}, ordinary["would_skip"]["publish"])
             self.assertEqual(["src/Galaxy.Runtime.Core/Prompts"], ordinary["product_directories"])
             broad = ordinary["candidates"][BROAD_CANDIDATE]
             self.assertEqual(broad["policy"], forced["candidates"][BROAD_CANDIDATE]["policy"])
             self.assertEqual(broad["reason"], forced["candidates"][BROAD_CANDIDATE]["without_full_label"]["reason"])
             rid_map = root / "ci/rid-change-map.json"
             rid_rules = json.loads(rid_map.read_text())
-            rid_rules["reduced"].append("src/Galaxy.Runtime.Core/Agent/*.gs")
+            rid_rules["reduced"].append("src/Galaxy.Runtime.Core/Logging/*.gs")
             rid_map.write_text(json.dumps(rid_rules))
             (root / PROJECT_GRAPH).write_text(json.dumps({
                 **json.loads((root / PROJECT_GRAPH).read_text()), "suites": list(reversed(GRAPH["suites"])),

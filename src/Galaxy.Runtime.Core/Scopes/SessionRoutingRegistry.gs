@@ -123,6 +123,22 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         }
     }
 
+    internal func SnapshotActive() List[LiveSession] {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            using let read = mapLock.TryAcquireRead()!!
+            let snapshot = List[LiveSession](routes.Count)
+            for entry in routes.Values {
+                if entry.Phase == LiveSessionPhase.LiveUnsaved && !entry.Retiring && !entry.Scope.IsClosing &&
+                    !entry.Scope.Tasks.IsShuttingDown && !entry.Scope.AttachmentCloseClaimed &&
+                    entry.Scope.CreateGenerationLocked == CreateGeneration.Committed {
+                    snapshot.Add(entry)
+                }
+            }
+            return snapshot
+        }
+    }
+
     internal func IsCurrent(expected RegistryKey) bool -> Find(expected.Id)?.Key.Generation == expected.Generation
 
     internal func FindForDelivery(expected RegistryKey) LiveSession? {

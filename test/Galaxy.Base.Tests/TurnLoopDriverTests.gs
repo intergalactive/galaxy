@@ -1454,6 +1454,21 @@ public class TurnLoopDriverTests {
     }
 
     @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func Authorized401UsesStatusBackoffAndFinalRetryShrink(configured bool) {
+        let config = ScriptedModelClient.Config() with {
+            MaxRetries = 3U,
+            ErrorCodesToRetry = if configured { ImmutableArray.Create(RetryStatusRange(401, 401)) } else { ImmutableArray[RetryStatusRange].Empty }
+        }
+        let api = ApiError(401, "x-should-retry", if configured { nil } else { "true" })
+        let plan = ApiRetryPolicy.Plan(config, TurnRetryBudget(2U), api, ManualTimeProvider())
+        Assert.NotNull(plan)
+        Assert.InRange(plan.Value.Delay.TotalSeconds, 1.6, 2.4)
+        Assert.True(plan.Value.ShrinkHistoricalBinaries)
+    }
+
+    @Theory
     @InlineData("cyber_policy", false)
     @InlineData("content_policy_violation", false)
     @InlineData("invalid_prompt", false)

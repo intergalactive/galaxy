@@ -34,42 +34,51 @@ internal shared class HistoryPreparation {
         writer.WriteEndArray()
     }
 
+    internal func RequestMessages(body JsonElement, conversation SessionEventCore.RunConversation?,
+                                  publishedPrompt MessageContent?, systemMessages SystemMessageKind) ImmutableList[CanonicalMessage]? {
+        if body.ValueKind != JsonValueKind.Object { return nil }
+        let hasMessages = body.TryGetProperty("messages", out let raw)
+        if hasMessages && raw.ValueKind != JsonValueKind.Array && publishedPrompt == nil { return nil }
+        if !hasMessages && conversation == nil && publishedPrompt == nil { return nil }
+        let prefix = SystemPrefix(publishedPrompt, systemMessages)
+        if !hasMessages && conversation != nil {
+            return conversation.BuildRequestMessages(if publishedPrompt != nil { prefix } else { nil })
+        }
+        let messages = RequestSlotLayout()
+        for message in prefix { messages.Add(RequestSlot.A, message) }
+        if raw.ValueKind == JsonValueKind.Array {
+            for message in raw.EnumerateArray() { messages.Add(RequestSlot.C, CanonicalMessageJson.Read(message)) }
+        }
+        return messages.Build()
+    }
+
     internal func PrepareRequest(body JsonElement, conversation SessionEventCore.RunConversation?,
                                  options HistoryPreparationOptions, publishedPrompt MessageContent? = nil,
                                  systemMessages SystemMessageKind = SystemMessageKind.Unspecified,
-                                 preparedTools JsonElement = default(JsonElement)) JsonElement {
+                                 preparedTools JsonElement = default(JsonElement)) JsonElement ->
+        BuildRequest(body, RequestMessages(body, conversation, publishedPrompt, systemMessages), options, preparedTools)
+
+    internal func BuildRequest(body JsonElement, messages ImmutableList[CanonicalMessage]?,
+                               options HistoryPreparationOptions, preparedTools JsonElement) JsonElement {
         if body.ValueKind != JsonValueKind.Object { return body }
         let hasMessages = body.TryGetProperty("messages", out _)
         let hasTools = body.TryGetProperty("tools", out _)
         let usePreparedTools = preparedTools.ValueKind == JsonValueKind.Array
-        if !hasMessages && conversation == nil && publishedPrompt == nil && !hasTools && !usePreparedTools { return body }
-        let prefix = SystemPrefix(publishedPrompt, systemMessages)
+        if messages == nil && !hasTools && !usePreparedTools { return body }
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()
         for field in body.EnumerateObject() {
             writer.WritePropertyName(field.Name)
-            if field.NameEquals("messages") && (field.Value.ValueKind == JsonValueKind.Array || publishedPrompt != nil) {
-                let messages = RequestSlotLayout()
-                for message in prefix { messages.Add(RequestSlot.A, message) }
-                if field.Value.ValueKind == JsonValueKind.Array {
-                    for message in field.Value.EnumerateArray() { messages.Add(RequestSlot.C, CanonicalMessageJson.Read(message)) }
-                }
-                WriteMessages(writer, messages.Build(), options)
+            if field.NameEquals("messages") && messages != nil {
+                WriteMessages(writer, messages, options)
             } else if field.NameEquals("tools") && (usePreparedTools || field.Value.ValueKind == JsonValueKind.Array) {
                 WriteTools(writer, if usePreparedTools { preparedTools } else { field.Value }, options.Wire)
             } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
         }
-        if !hasMessages && (conversation != nil || publishedPrompt != nil) {
+        if !hasMessages && messages != nil {
             writer.WritePropertyName("messages")
-            if conversation != nil {
-                conversation.WriteModelMessages(writer, options: options,
-                    preparedPrefix: if publishedPrompt != nil { prefix } else { nil })
-            } else {
-                let messages = RequestSlotLayout()
-                for message in prefix { messages.Add(RequestSlot.A, message) }
-                WriteMessages(writer, messages.Build(), options)
-            }
+            WriteMessages(writer, messages, options)
         }
         if !hasTools && usePreparedTools {
             writer.WritePropertyName("tools")

@@ -60,19 +60,17 @@ internal sealed class ProviderHttpClient {
                                            requestRegistration FetchCancellation.Registration? = nil,
                                            dispatchState ModelDispatchState? = nil,
                                            freshConnection bool = false,
-                                           refreshedCredential AcquiredProviderCredential? = nil) Task[ProviderHttpResponse] {
-        using let refreshed = refreshedCredential
+                                           refreshedCredential FetchHeader? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         RequireLive()
         fetch.Admission.Demand(url)
-        using let acquired = if refreshed == nil {
-            await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
-        } else { nil }
-        let credential = refreshed ?? acquired
+        using let acquired = await (if refreshedCredential == nil { AcquireAsync(config, url, token, requestRegistration) }
+            else { Task.FromResult[AcquiredProviderCredential?](nil) }).ConfigureAwait(false)
+        let credential = refreshedCredential ?? acquired?.Header
         let requestHeaders = if credential == nil { headers } else {
             let updated = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
             ProviderHeaders.Apply(updated, headers)
-            updated[credential.Header.Name] = credential.Header
+            updated[credential.Name] = credential
             updated.Values.ToArray()
         }
         let registration = config.RegisterRequestCredentials(requestHeaders)
@@ -80,7 +78,7 @@ internal sealed class ProviderHttpClient {
             let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState,
                 freshConnection)
             let response = await pending.ConfigureAwait(false)
-            response.RetainCredentials(registration, if response.Status == 401 { credential?.Header.Value } else { nil })
+            response.RetainCredentials(registration, if response.Status == 401 { credential?.Value } else { nil })
             return response
         } catch (Exception) {
             registration.Dispose()
@@ -96,8 +94,6 @@ internal sealed class ProviderHttpClient {
                                                 token CancellationToken) Task[AcquiredProviderCredential?] {
         let rejected = response.RejectedCommandCredential
         if rejected == nil { return nil }
-        config.RequireRequestOrigin(url)
-        fetch.Admission.Demand(url)
         token.ThrowIfCancellationRequested()
         var candidate AcquiredProviderCredential? = nil
         try {
@@ -115,9 +111,12 @@ internal sealed class ProviderHttpClient {
         return nil
     }
 
-    private async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
-                                    registration FetchCancellation.Registration?) Task[AcquiredProviderCredential?] {
+    internal async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
+                                     registration FetchCancellation.Registration? = nil) Task[AcquiredProviderCredential?] {
         if config.ApiKeyCommand == nil { return nil }
+        config.RequireRequestOrigin(url)
+        RequireLive()
+        fetch.Admission.Demand(url)
         let command = credentialCommand ?? throw ProviderCredentialCommand.Failure()
         using let lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, registration?.Token ?? CancellationToken.None)
         return await command.AcquireAsync(config, url, lifetime.Token).ConfigureAwait(false)

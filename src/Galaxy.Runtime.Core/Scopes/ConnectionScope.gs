@@ -620,6 +620,9 @@ internal class ConnectionScope : IDisposable {
             if method == SessionCreate.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
                 return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token)))
             }
+            if SessionQueries.IsLifecycle(method) && route.Metadata?.EngineHandled == true {
+                return NativeResult(Task.FromResult(SessionQueries.Invoke(this, method, args, token)))
+            }
             if method == SessionResume.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
                 return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionResume.ResumeAsync(this, args, token)))
             }
@@ -663,7 +666,7 @@ internal class ConnectionScope : IDisposable {
             if let error = RequestAdmission.CheckShutdown(Engine.ShutdownPhase, this, method) {
                 throw StructuredRequestException(error)
             }
-            if !Engine.IsSessionLiveLocked(session) {
+            if !Engine.IsSessionRequestVisibleLocked(session, method) {
                 if ownerOnly { throw StructuredRequestException(RequestAdmission.Unhandled(method)) }
                 throw StructuredRequestException(SessionPreparation.UnknownSession(method, session.PublicId))
             }
@@ -1137,6 +1140,7 @@ internal class ConnectionScope : IDisposable {
         // Fence registrations without closing request admission during fatal drain.
         for attachment in attachments.Values { WithdrawSessionEventsLocked(attachment) }
         closeReason = reason
+        Engine.ClearForegroundLocked(this)
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true
     }

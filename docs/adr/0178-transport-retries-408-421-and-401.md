@@ -35,12 +35,15 @@ upload require different recovery.
   credential renewals are outside this decision.
 - Header-preparation network failures are connection errors and retry after
   one second. HTTP connect-stage errors retain their separate backoff.
-  On 401, try cancellable command credential acquisition once per turn.
+  On 401, classify the error before trying cancellable command credential
+  acquisition once per turn. Permanent errors do not launch a refresh.
   Only a changed credential can use the shared processor recovery credit;
   send that credential without running the command again. Otherwise the
-  credential is acquired per request, with at most two retries within budget.
-  Honor server retry vetoes and the delay cap. Without a server delay,
-  the bounded fallback waits one second. A persistent 401 or 403 uses the
+  credential is acquired per request. A 401 authorized by status policy
+  follows its backoff and final-retry attachment removal; other 401s get
+  at most two one-second fallback retries within budget. Honor server retry
+  vetoes and the delay cap. If refresh is cancelled, report the completed
+  API failure once, then abort without a resend. A persistent 401 or 403 uses the
   authentication diagnostic; retry exhaustion elsewhere keeps its existing
   canonical diagnostic.
 - For a documented image-data or unsupported-image-media-type 400, retry with image placeholders

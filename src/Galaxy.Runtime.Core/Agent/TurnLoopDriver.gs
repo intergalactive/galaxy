@@ -52,7 +52,8 @@ internal abstract class QueueDrainResult {
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation, clock TimeProvider,
                                     promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                                     flags SessionFeatureFlags? = nil, userMessages UserMessagePreparation? = nil,
-                                     prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, ModelAttemptResult]? = nil) {
+                                    activity SessionActivity? = nil,
+                                    prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, ModelAttemptResult]? = nil) {
     private data class QueuedRun(Result RunResult, MainCancelled bool)
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
@@ -335,7 +336,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     }
                     let reduction = upload?.Reduction ?? api?.SizeRecovery
                     if plan.Delay > TimeSpan.Zero {
-                        let retry = WaitForRetryAsync(cancellation, plan.Delay)
+                        let retry = WaitForRetryAsync(cancellation, plan.Delay, work.AgentId == nil)
                         waited += await retry.ConfigureAwait(false)
                     }
                     if !cancellation.MainToken.IsCancellationRequested {
@@ -400,8 +401,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return RetryResult.Failed(failure, AttemptResults.ExhaustionMessage(failure), state, waited)
     }
 
-    private async func WaitForRetryAsync(cancellation RunCancellation, delay TimeSpan) Task[TimeSpan] {
+    private async func WaitForRetryAsync(cancellation RunCancellation, delay TimeSpan, root bool) Task[TimeSpan] {
         if let started = cancellation.TryStartBackoff(clock) {
+            using let stage = if root { activity?.Enter(SessionMetadataActivityResultState.Retry) } else { nil }
             let token = cancellation.MainToken
             try {
                 let sleep = RetryDelay.SleepAsync(delay, clock, token)
@@ -441,7 +443,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if attempt.Skipped { return attempt }
         let outcome = if attempt.ProviderDispatched { attempt.Result.Outcome }
             else { ApplyAbort(context, cancellation, attempt.Result.Outcome) }
-        let failure = FailureEvent(work, outcome, attempt)
+        let failure = FailureEvent(work, attempt.CompletedApiFailure ?? outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
         let mainToken = cancellation.MainToken
         if !mainToken.IsCancellationRequested && attempt.Result.Response is ModelCompletionResult response {
@@ -527,6 +529,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                      cancellation RunCancellation) Task[AttemptResult] {
         using let attempt = cancellation.BeginAttempt()
         if cancellation.MainToken.IsCancellationRequested { return AttemptResult(Abort(context), Skipped: true) }
+        using let stage = if work.AgentId == nil { activity?.Enter(SessionMetadataActivityResultState.Model) } else { nil }
         let started = clock.GetTimestamp()
         let dispatch = ModelDispatchState(cancellation.MainToken, attempt.InterruptToken)
         try {
@@ -544,7 +547,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
             return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
                 ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved,
-                ResponseOrigin: dispatch.ResponseOrigin)
+                ResponseOrigin: dispatch.ResponseOrigin, CompletedApiFailure: dispatch.CompletedApiFailure)
         }
     }
 
@@ -610,7 +613,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
                                      Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false,
-                                     ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil)
+                                     ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil,
+                                     CompletedApiFailure AttemptOutcome.ApiError? = nil)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

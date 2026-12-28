@@ -125,12 +125,47 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal prop HasIdleBlockingWork bool -> fifo.Count != 0 || runningOrder != nil ||
         immediate.Any(entry -> entry.Class != ImmediateClass.Memory && !entry.WaitForNextTurn)
 
+    // Abort sees parked immediate items too; the idle claim intentionally does not.
+    internal prop HasAbortableWork bool -> runningOrder != nil || HasAbortablePending
+    internal prop HasReservedItem bool -> runningOrder != nil
+    private prop HasAbortablePending bool -> fifo.Count != 0 || immediate.Any(entry -> entry.Class != ImmediateClass.Memory)
+
+    internal func ClearForAbortLocked() bool {
+        InvalidateAdmissions()
+        let _ = pauses.Remove(QueuePause.RateLimit)
+        Volatile.Write(ref paused, pauses.Count)
+        if !HasAbortablePending { return false }
+        RemoveAbortablePendingLocked()
+        return true
+    }
+
+    internal func ClearPendingForAbortAsync(token CancellationToken) Task[bool] ->
+        events.ChangePendingMessagesAsync[bool](() -> if HasAbortablePending {
+            PendingMessageChange[bool](true, RemoveAbortablePendingLocked)
+        } else { PendingMessageChange[bool](false) }, token)
+
+    private func RemoveAbortablePendingLocked() {
+        for work in fifo { work.Waiter?.Clear() }
+        fifo.Clear()
+        restoreAfter = nil
+        var node = immediate.First
+        while node != nil {
+            let next = node.Next
+            if node.Value.Class != ImmediateClass.Memory {
+                node.Value.Waiter?.Clear()
+                immediate.Remove(node)
+            }
+            node = next
+        }
+    }
+
     internal func CaptureAdmissionFence(registryGeneration uint64) SendAdmissionFence ->
         SendAdmissionFence(registryGeneration, LastFullClear.Generation)
 
-    internal func ReserveFifoPosition(registryGeneration uint64 = 0UL) LinkedListNode[FifoPosition] {
+    internal func ReserveFifoPosition(registryGeneration uint64 = 0UL, fence SendAdmissionFence? = nil)
+                                     LinkedListNode[FifoPosition] {
         lock admissionGate {
-            return preparing.AddLast(FifoPosition(CaptureAdmissionFence(registryGeneration),
+            return preparing.AddLast(FifoPosition(fence ?? CaptureAdmissionFence(registryGeneration),
                 TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)))
         }
     }
@@ -221,9 +256,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     }
 
     internal async func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken),
-                                             waiter SendDrainWait? = nil)
+                                             waiter SendDrainWait? = nil, fence SendAdmissionFence? = nil,
+                                             isCurrent Func[uint64, bool]? = nil)
                                       Task[FifoItem.Messages] {
-        let position = ReserveFifoPosition()
+        let position = ReserveFifoPosition(fence: fence)
         try {
             let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
             for item in request.Messages {
@@ -233,7 +269,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let messages = items.MoveToImmutable()
             let options = request.Options
             return await AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
-                options.Prepend, token, position: position, waiter: waiter).ConfigureAwait(false)
+                options.Prepend, token, position: position, waiter: waiter, isCurrent: isCurrent).ConfigureAwait(false)
         } finally { FinishPreparation(position) }
     }
 
@@ -244,12 +280,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     private async func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
                                                   options SendTurnOptions? = nil,
                                                   position LinkedListNode[FifoPosition]? = nil,
-                                                  waiter SendDrainWait? = nil) Task[T] {
+                                                  waiter SendDrainWait? = nil,
+                                                  isCurrent Func[uint64, bool]? = nil) Task[T] {
         if position != nil {
             while let earlier = EarlierPreparation(position) { await earlier.Task.WaitAsync(token).ConfigureAwait(false) }
         }
         let item = await events.ChangePendingMessagesAsync[T](() -> {
-            if position != nil { CheckAdmissionFence(position.Value.Fence) }
+            if position != nil {
+                if isCurrent?.Invoke(position.Value.Fence.RegistryGeneration) == false {
+                    throw SessionSendAdmission.QueueCleared()
+                }
+                CheckAdmissionFence(position.Value.Fence)
+            }
             let item = create(NextOrder())
             let work = FifoWork(item, options, Waiter: waiter)
             return PendingMessageChange[T](item, () -> AppendFifo(work, prepend))

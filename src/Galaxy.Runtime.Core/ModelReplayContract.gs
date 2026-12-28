@@ -5,6 +5,7 @@ import Galaxy.Base.Redaction
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.IO
 import System.Net.Http
 import System.Text.Json
 
@@ -96,6 +97,7 @@ public sealed class ModelReplayReply {
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
     internal let Body []uint8
+    internal var OpenBodyForTest Func[Stream]? = nil
 
     public init(status int32, headers IReadOnlyDictionary[string, []string], body []uint8) {
         Status = status

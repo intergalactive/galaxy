@@ -4,6 +4,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Base.Time
 import Galaxy.Conformance.Patterns
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -28,6 +29,193 @@ import Xunit.Sdk
 
 public class SendRpcTests {
     private let directory string = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens")
+    private let oneTurn string = Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
+
+    @Fact
+    public async func AbortDuringStreamClaimsReportAndCancelsAdmissionAndExternalTool() Task {
+        let suspendedRead = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(oneTurn, transformReply: (_, reply) -> {
+            let matched = Assert.IsType[ModelReplayReply](reply)
+            let text = Encoding.UTF8.GetString(matched.Body)
+            let delta = text.IndexOf("event: content_block_delta", StringComparison.Ordinal)
+            Assert.True(delta >= 0)
+            let end = text.IndexOf("\n\n", delta, StringComparison.Ordinal) + 2
+            matched.OpenBodyForTest = () -> SuspendedReplayStream(Encoding.UTF8.GetBytes(text.Substring(0, end)), suspendedRead)
+            return matched
+        })
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        let core = route.Events
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let subscription = feed
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
+            let send = fixture.SendAsync("session.sendAndWait",
+                WaitingSendArgs("session.sendAndWait", "\"prompt\":\"Where should I run the example?\""))
+            await suspendedRead.Task.WaitAsync(TestWatchdog.Timeout)
+            let kind = ExternalToolPendingRequest.Kind.Name
+            let store = route.PendingRequests.Store
+            let pending = store.Open(kind, "external", JsonElement.Parse("{}"))
+            let _ = await route.PublishPendingRequestAsync(kind, pending.Plan, CancellationToken.None)
+            let queue = route.QueueAndTurn.Queue
+            let earlier = queue.ReserveFifoPosition(route.Key.Generation)
+            let sending = route.QueueAndTurn.Admission.SendAsync(JsonElement.Parse(
+                "{\"sessionId\":\"fixture\",\"prompt\":\"stale send\"}"))
+            try {
+                Assert.False(sending.IsCompleted)
+                Assert.True((await owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\",\"reason\":\"user_abort\"}"))
+                    .GetProperty("result").GetProperty("success").GetBoolean())
+            } finally { queue.FinishPreparation(earlier) }
+            let failure = await Assert.ThrowsAsync[StructuredRequestException](async () -> {
+                let _ = await sending.WaitAsync(TestWatchdog.Timeout)
+            })
+            Assert.Equal(RequestErrorCode.RequestCancelled, failure.Error.Code)
+            let cancelled = await pending.Response.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033), cancelled.CancellationReason)
+            Assert.Equal(pending.Plan.RequestId, cancelled.Event.Data.GetProperty("requestId").GetGuid())
+            let result = (await send).GetProperty("result")
+            Assert.True(result.GetProperty("aborted").GetBoolean())
+            Assert.False(result.TryGetProperty("response", out _))
+            Assert.True((await owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}"))
+                .GetProperty("result").GetProperty("success").GetBoolean())
+        }, record -> {
+            let fields = Dictionary[string, JsonElement]{["type"] = EventEmissionFields.StringValue(record.Type)}
+            if record.Type is "abort" or "session.info" or "assistant.idle" or "session.idle" or "session.run_settled" {
+                fields["ephemeral"] = JsonSerializer.SerializeToElement(record.Ephemeral)
+            }
+            let data = record.Snapshot().Data
+            if data.TryGetProperty("aborted", out let aborted) { fields["aborted"] = aborted }
+            return EventEmissionFields.Payload(fields)
+        })
+        Assert.Contains(actual, item -> item.GetProperty("type").ValueEquals("assistant.message_delta"))
+        let timeline = actual.Where(item -> item.GetProperty("type").GetString() is
+            "abort" or "session.info" or "assistant.turn_end" or "assistant.idle" or "session.idle" or "session.run_settled").ToArray()
+        let path = Path.Combine(directory, "aborted-stream.events.golden.json")
+        if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, timeline) }
+        EventOrderGolden.MatchesFile(path, timeline)
+        let abort = Assert.Single(core.Read(nil, 100), record -> record.Type == "abort")
+        Assert.Equal("user_abort", abort.Snapshot().Data.GetProperty("reason").GetString())
+        let notice = Assert.Single(core.TailEphemeral(), record -> record.Type == "session.info" &&
+            record.Snapshot().Data.GetProperty("infoType").ValueEquals("cancellation"))
+        Assert.Equal("cancellation", notice.Snapshot().Data.GetProperty("infoType").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S03_006), notice.Snapshot().Data.GetProperty("message").GetString())
+        Assert.Single(core.TailEphemeral(), record -> record.Type == "external_tool.completed")
+        Assert.Single(fixture.Capture.Calls)
+    }
+
+    @Fact
+    public async func AbortBetweenPopAndTokenInstallationAbortsBeforeProviderDispatch() Task {
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(oneTurn)
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        route.QueueAndTurn.BeforeRunTokenForTest = () -> {
+            let _ = entered.TrySetResult()
+            return release.Task
+        }
+        let send = fixture.SendAsync("session.sendAndWait", WaitingSendArgs("session.sendAndWait", "\"prompt\":\"before setup\""))
+        try {
+            await entered.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.False(session.TurnCancellation.HasActiveRun)
+            for i in 0 ... 2 {
+                Assert.True((await owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}"))
+                    .GetProperty("result").GetProperty("success").GetBoolean())
+            }
+        } finally { release.SetResult() }
+        Assert.True((await send).GetProperty("result").GetProperty("aborted").GetBoolean())
+        let records = route.Events.Read(nil, 100)
+        Assert.Equal("aborted", Assert.Single(records, record -> record.Type == "session.run_ended")
+            .Snapshot().Data.GetProperty("outcome").GetString())
+        Assert.Equal("user_initiated", Assert.Single(records, record -> record.Type == "abort")
+            .Snapshot().Data.GetProperty("reason").GetString())
+        Assert.Empty(fixture.Capture.Calls)
+        Assert.DoesNotContain(route.Events.TailEphemeral(), record -> record.Type == "model.call_failure")
+        let later = await fixture.SendAsync("session.sendAndWait", WaitingSendArgs("session.sendAndWait",
+            "\"prompt\":\"Where should I run the example?\""))
+        Assert.False(later.GetProperty("result").GetProperty("aborted").GetBoolean())
+        Assert.Single(fixture.Capture.Calls)
+    }
+
+    @Fact
+    public async func AbortDuringBackoffStopsRetriesAndDiscardsStaleContinuation() Task {
+        let clock = AbortRetryClock()
+        await using let fixture = Fixture(oneTurn, transformReply: (_, _) -> ModelReplayReply(503,
+            Dictionary[string, []string]{["Content-Type"] = []string{"application/json"}, ["Retry-After"] = []string{"180"}},
+            Encoding.UTF8.GetBytes("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Retry later\"}}")),
+            clock: clock)
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let send = fixture.SendAsync("session.sendAndWait", WaitingSendArgs("session.sendAndWait", "\"prompt\":\"retry\""))
+        await clock.BackoffArmed.Task.WaitAsync(TestWatchdog.Timeout)
+        let turn = session.Route!!.QueueAndTurn
+        let stale = turn.Admission.CaptureFence()
+        let batch = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"fixture\",\"messages\":[]}"), true, "fixture")
+        Assert.True((await owner.SendAsync("session.abort", "{\"sessionId\":\"fixture\"}"))
+            .GetProperty("result").GetProperty("success").GetBoolean())
+        let failure = await Assert.ThrowsAsync[StructuredRequestException](async () -> {
+            let _ = await turn.Admission.SendBatchAsync(batch, CancellationToken.None, fence: stale)
+                .WaitAsync(TestWatchdog.Timeout)
+        })
+        Assert.Equal(RequestErrorCode.RequestCancelled, failure.Error.Code)
+        Assert.True((await send).GetProperty("result").GetProperty("aborted").GetBoolean())
+        clock.Advance(TimeSpan.FromSeconds(180))
+        Assert.Single(fixture.Capture.Calls)
+        Assert.Empty((await turn.Queue.SnapshotAsync()).Items)
+    }
+
+    @Fact
+    public async func AbortWithoutADrainIsANoOpUnlessThereIsPendingWork() Task {
+        await using let fixture = Fixture(oneTurn)
+        let session = await fixture.ConnectAsync()
+        let route = session.Route!!
+        let (_, feed) = route.Events.SubscribeForGoldenTest()
+        using let subscription = feed
+        let arguments = "{\"sessionId\":\"fixture\"}"
+        Assert.True((await fixture.SendAsync("session.abort", arguments)).GetProperty("result").GetProperty("success").GetBoolean())
+        Assert.False(feed.Reader.TryRead(out _))
+        let external = ExternalToolPendingRequest.Kind.Name
+        let pending = route.PendingRequests.Store.Open(external, "unpublished", JsonElement.Parse("{}"))
+        Assert.True((await fixture.SendAsync("session.abort", arguments)).GetProperty("result").GetProperty("success").GetBoolean())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S05_033),
+            (await pending.Response.WaitAsync(TestWatchdog.Timeout)).CancellationReason)
+        Assert.Equal("abort", (await feed.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)).Type)
+        Assert.Equal("session.info", (await feed.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)).Type)
+        let idle = await feed.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal("session.idle", idle.Type)
+        Assert.True(idle.Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.Equal("session.run_settled", (await feed.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)).Type)
+        Assert.Empty(fixture.Capture.Calls)
+    }
+
+    private sealed class AbortRetryClock : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        internal let BackoffArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            if dueTime == TimeSpan.FromSeconds(180) { let _ = BackoffArmed.TrySetResult() }
+            return timer
+        }
+    }
+
+    private sealed class SuspendedReplayStream(prefix []uint8, suspended TaskCompletionSource) : MemoryStream(prefix) {
+        public override async func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] {
+            if Position != Length { return await base.ReadAsync(buffer, token) }
+            let _ = suspended.TrySetResult()
+            await Task.Delay(Timeout.InfiniteTimeSpan, token)
+            return 0
+        }
+    }
 
     @Fact
     public async func StreamedSendMatchesCanonicalAndRequestGoldens() Task {
@@ -319,7 +507,7 @@ public class SendRpcTests {
         }
     }
 
-    private sealed class ReplayCapture(beforeReply Action[int32]?) : IModelReplayFactory {
+    private sealed class ReplayCapture(beforeReply Action[int32]?, transformReply Func[int32, ModelReplayReply?, ModelReplayReply?]?) : IModelReplayFactory {
         public prop FeatureId string -> "replay"
         internal let Requests RequestGoldenHarness = RequestGoldenHarness()
         internal let Calls ConcurrentQueue[ModelReplayRequest] = ConcurrentQueue[ModelReplayRequest]()
@@ -333,7 +521,8 @@ public class SendRpcTests {
                 Calls.Enqueue(request)
                 let index = Interlocked.Increment(ref callCount)
                 beforeReply?.Invoke(index)
-                return replay(request)
+                let reply = replay(request)
+                return if let transform = transformReply { transform(index, reply) } else { reply }
             }
         }
     }
@@ -346,17 +535,18 @@ public class SendRpcTests {
         internal let Capture ReplayCapture
         internal prop Outbound int32 -> Volatile.Read(in outbound)
 
-        internal init(recording string, beforeReply Action[int32]? = nil, host IHostProtocolEngine? = nil) {
+        internal init(recording string, beforeReply Action[int32]? = nil, host IHostProtocolEngine? = nil,
+                      transformReply Func[int32, ModelReplayReply?, ModelReplayReply?]? = nil, clock TimeProvider? = nil) {
             let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(data),
                 "--replay", recording, "--offline"})
             Assert.Null(error)
-            Capture = ReplayCapture(beforeReply)
+            Capture = ReplayCapture(beforeReply, transformReply)
             let process = ProcessScope(if host == nil { FeatureRegistrationCatalog.CreateRegistry() }
                 else { HostScopeFixture.CreateRegistry(host) })
             engine = process.OpenEngineForReplayTest(launch!!, Capture, (_ []IPAddress, _ int32, _ CancellationToken) -> {
                 let _ = Interlocked.Increment(ref outbound)
                 throw InvalidOperationException("Unexpected outbound socket dial.")
-            })
+            }, clock)
             primary = OpenPeer()
         }
 

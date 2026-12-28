@@ -10,6 +10,7 @@ public shared class StringKeys {
     public let S02_021 string = "S02-021"
     public let S03_001 string = "S03-001"
     public let S03_004 string = "S03-004"
+    public let S03_006 string = "S03-006"
     public let S05_001 string = "S05-001"
     public let S05_002 string = "S05-002"
     public let S05_003 string = "S05-003"
@@ -203,6 +204,7 @@ public shared class InterfaceStrings {
         StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
         StringEntry(StringKeys.S03_004, "Tool execution failed"),
+        StringEntry.Literal(StringKeys.S03_006, "Operation cancelled by user"),
         StringEntry("S03-010", "Session history is incomplete: skill invocation <eventId> references content <contentId> that is not in the session log.", "",
             []SlotBinding{SlotBinding("eventId", "eventId"), SlotBinding("contentId", "contentId")}),
         StringEntry("S04-001", "Rejected session.create request with invalid sessionId: <id>", "",

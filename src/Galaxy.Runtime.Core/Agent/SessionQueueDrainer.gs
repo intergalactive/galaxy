@@ -10,7 +10,9 @@ import System.Threading.Channels
 import System.Threading.Tasks
 
 internal enum SessionProcessingState { Idle, Draining, RunActive, IdleDeferred }
-internal sealed class DrainAbortRequest {}
+internal sealed class DrainAbortRequest {
+    internal let Cleanup TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+}
 internal data struct DrainStop(AbortRequest DrainAbortRequest? = nil, IsSuspended bool = false) {
     shared {
         internal prop None DrainStop -> default(DrainStop)
@@ -88,6 +90,7 @@ internal sealed class SessionQueueDrainer {
     private let flushWriter Func[CancellationToken, Task]
     private let reportFault Action[Exception]
     private let beginSetup Func[CancellationToken]?
+    private let finishSetup Action?
     private let clock TimeProvider
     private let gate object = Object()
     private let sendWaitsClosed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -115,6 +118,7 @@ internal sealed class SessionQueueDrainer {
     private var foregroundIdleAnnounced bool
     private var aborted bool
     private var attemptedAbort DrainAbortRequest?
+    private var userAbort DrainAbortRequest?
 
     internal let Driver SetOnce[IRunDriver] = SetOnce[IRunDriver]()
     internal let Hooks SetOnce[DrainHooks] = SetOnce[DrainHooks]()
@@ -123,7 +127,7 @@ internal sealed class SessionQueueDrainer {
                   isCurrent Func[bool], turnActive Func[bool], mode Func[string?],
                   flushDetached Func[CancellationToken, Task], reportFault Action[Exception],
                   flushWriter Func[CancellationToken, Task]? = nil, beginSetup Func[CancellationToken]? = nil,
-                  clock TimeProvider? = nil) {
+                  clock TimeProvider? = nil, finishSetup Action? = nil) {
         this.queue = queue
         this.events = events
         this.tasks = tasks
@@ -133,6 +137,7 @@ internal sealed class SessionQueueDrainer {
         this.flushDetached = flushDetached
         this.reportFault = reportFault
         this.beginSetup = beginSetup
+        this.finishSetup = finishSetup
         this.clock = clock ?? TimeProvider.System
         this.flushWriter = flushWriter ?? FlushEventWriterAsync
         queue.WakeDrainer.SetOrThrow(Wake)
@@ -143,6 +148,23 @@ internal sealed class SessionQueueDrainer {
         get { lock gate { return state } }
     }
     internal prop IsProcessing bool -> State != SessionProcessingState.Idle
+    internal prop HasUserAbort bool -> Volatile.Read(in userAbort) != nil
+
+    internal func BeginUserAbort() DrainAbortRequest {
+        lock gate {
+            let request = DrainAbortRequest()
+            if reservedUntil == nil && !idleOwed { foregroundIdleAnnounced = true }
+            if !idleOwed { let _ = epochs.BeginActivity() }
+            idleOwed = true
+            Volatile.Write(ref userAbort, request)
+            return request
+        }
+    }
+
+    internal func FinishUserAbortCleanup(request DrainAbortRequest) {
+        let _ = request.Cleanup.TrySetResult()
+        Wake(QueueWake.IdleCheck, 0L)
+    }
 
     // The query holds the session-state read lock, which stabilizes accepted queue contents.
     internal func ReadProcessing() bool {
@@ -293,7 +315,7 @@ internal sealed class SessionQueueDrainer {
 
     private func CanStart(idleOnly bool) bool {
         if Volatile.Read(in stoppingSends) != 0 { return false }
-        if !isCurrent() || tasks.Token.IsCancellationRequested || !Driver.HasValue || turnActive() { return false }
+        if !isCurrent() || tasks.Token.IsCancellationRequested || (!idleOnly && !Driver.HasValue) || turnActive() { return false }
         if Hooks.TryGet(out let hooks) && hooks.CheckManualCompactionAndRequestResume?.Invoke() == true { return false }
         return idleOnly || !queue.IsPaused
     }
@@ -415,6 +437,9 @@ internal sealed class SessionQueueDrainer {
         lock gate {
             reservedUntil = nil
             retiring = false
+            if userAbort != nil && object.ReferenceEquals(userAbort, attemptedAbort) {
+                Volatile.Write(ref userAbort, nil)
+            }
             if !idleOwed { state = SessionProcessingState.Idle }
             // A direct clear in abort cleanup has the same ordering boundary as a stop result.
             let fullClear = queue.LastFullClear
@@ -590,6 +615,9 @@ internal sealed class SessionQueueDrainer {
 
     private async func RunAbortAftermathAsync(hooks DrainHooks, request DrainAbortRequest, failure Exception?,
                                              token CancellationToken) Task[Exception?] {
+        if object.ReferenceEquals(Volatile.Read(in userAbort), request) {
+            await request.Cleanup.Task.WaitAsync(token).ConfigureAwait(false)
+        }
         let aftermath = hooks.AbortAftermath
         if aftermath != nil {
             try { await aftermath(request, token).ConfigureAwait(false) }
@@ -669,6 +697,7 @@ internal sealed class SessionQueueDrainer {
         } finally {
             let finishing = queue.FinishFifoItemAsync(work.Item.Order)
             let _ = await finishing.ConfigureAwait(false)
+            finishSetup?.Invoke()
             lock gate { state = SessionProcessingState.Draining }
         }
     }
@@ -785,7 +814,10 @@ internal sealed class SessionQueueDrainer {
         }
     }
 
-    private func GetStop(hooks DrainHooks) DrainStop -> hooks.PendingStop?.Invoke() ?? DrainStop.None
+    private func GetStop(hooks DrainHooks) DrainStop {
+        if let request = Volatile.Read(in userAbort) { return DrainStop(request) }
+        return hooks.PendingStop?.Invoke() ?? DrainStop.None
+    }
 
     private async func CheckPolicyAsync(hooks DrainHooks, token CancellationToken) Task[bool] {
         let sandbox = hooks.SandboxBlockReason

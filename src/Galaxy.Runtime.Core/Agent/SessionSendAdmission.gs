@@ -38,6 +38,13 @@ internal sealed class SendDecision(route SendRoute, order int64, retryAfter Task
 
 internal sealed class SessionSendAdmission(key RegistryKey, queue SessionQueue, drainer SessionQueueDrainer,
     isCurrent Func[bool], mode Func[SessionMode], clock TimeProvider, supportsSteering bool = true) {
+    internal func CaptureFence() SendAdmissionFence -> queue.CaptureAdmissionFence(key.Generation)
+
+    internal func SendBatchAsync(request ValidatedSendBatch, token CancellationToken, waiter SendDrainWait? = nil,
+                                fence SendAdmissionFence? = nil) Task[FifoItem.Messages] ->
+        queue.EnqueueMessagesAsync(request, token, waiter, fence ?? CaptureFence(),
+            generation -> generation == key.Generation && isCurrent())
+
     internal async func SendAsync(args JsonElement, token CancellationToken = default(CancellationToken),
                                  options SendAdmissionOptions? = nil) Task[string] {
         let context = options ?? SendAdmissionOptions()

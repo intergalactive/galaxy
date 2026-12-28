@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Redaction
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
@@ -456,6 +457,49 @@ internal class SessionEventCore : IDisposable {
         if sessionId != key.Id { throw EventEmissionException("Event session id does not match its owner.") }
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
         return await EmitAdmittedAsync(emission, token, receipt).ConfigureAwait(false)
+    }
+
+    internal async func CommitAbortAsync(reason string, claim Func[bool], cancel Action[RecordedSessionEvent],
+                                         token CancellationToken) Task {
+        RejectListenerReentry()
+        using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
+        let abort = AbortEventBuilder(reason)
+        let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Cancellation),
+            InterfaceStrings.Format(StringKeys.S03_006))
+        using let owner = LockOwnerScope.Enter()
+        var reservation PublicationTicket? = nil
+        try {
+            var batch []RecordedSessionEvent
+            {
+                using let write = await writeLock.AcquireWriteAsync("abort session", token).ConfigureAwait(false)
+                let (record, records) = RecordUnderWrite(EventEmission(abort.EventType, abort.BuildRawData(), false),
+                    EventEmission(notice.EventType, notice.BuildRawData(), true), token, ref reservation, tryApply: claim)
+                if record == nil { return }
+                cancel(record)
+                batch = records
+            }
+            reservation!!.Release(batch)
+        } finally { reservation?.Dispose() }
+    }
+
+    internal async func PublishPendingRequestAsync(emission EventEmission, claim Func[bool],
+                                                  token CancellationToken) Task[RecordedSessionEvent?] {
+        RejectListenerReentry()
+        using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
+        using let owner = LockOwnerScope.Enter()
+        var reservation PublicationTicket? = nil
+        try {
+            var record RecordedSessionEvent?
+            var batch []RecordedSessionEvent
+            {
+                using let write = await writeLock.AcquireWriteAsync("publish pending request", token).ConfigureAwait(false)
+                let (committed, records) = RecordUnderWrite(emission, nil, token, ref reservation, tryApply: claim)
+                record = committed
+                batch = records
+            }
+            if record != nil { reservation!!.Release(batch) }
+            return record
+        } finally { reservation?.Dispose() }
     }
 
     internal async func EmitFromBridgeAsync(sessionId string, emission EventEmission,
@@ -995,6 +1039,8 @@ internal class SessionEventCore : IDisposable {
     internal func WatchMessage(messageId string) Task[MessageCompletion] -> completion.Watch(messageId)
     internal func RemoveMessageWatch(messageId string) -> completion.Remove(messageId)
     internal func MessageAtClose(messageId string) MessageCompletion -> completion.AtClose(messageId)
+    internal func AbortBackgroundMessages(record RecordedSessionEvent) -> completion.AbortBackground(record)
+    internal prop HasBackgroundMessages bool -> completion.HasBackground
 
     internal func ModifiedAt() DateTimeOffset {
         lock publicationLock { return modifiedAt }

@@ -1867,6 +1867,55 @@ public partial class HostEventConnectionScope {
     }
 }
 
+@JsonConverter(typeof(SessionAbortParamsReasonConverter))
+public partial class SessionAbortParamsReason {
+    public const UserInitiated string = "user_initiated"
+    public const UserAbort string = "user_abort"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionAbortParamsReasonConverter : JsonConverter[SessionAbortParamsReason] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionAbortParamsReason {
+        return SessionAbortParamsReason(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionAbortParamsReason, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionAbortParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Reason SessionAbortParamsReason?
+
+    public init() {
+        SessionId = ""
+        Reason = nil
+    }
+}
+
+public partial class SessionAbortResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    @JsonPropertyName("error")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Error string?
+
+    public init() {
+        Success = default(bool)
+        Error = nil
+    }
+}
+
 @JsonConverter(typeof(OptionalSendRpcRequestModeConverter))
 public struct OptionalSendRpcRequestMode {
     public let Present bool
@@ -5332,6 +5381,9 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SendRpcRequestActorKind))
 @JsonSerializable(typeof(SendRpcRequestAgentMode))
 @JsonSerializable(typeof(SendSource))
+@JsonSerializable(typeof(SessionAbortParams))
+@JsonSerializable(typeof(SessionAbortParamsReason))
+@JsonSerializable(typeof(SessionAbortResult))
 @JsonSerializable(typeof(SessionAmbientFeatures))
 @JsonSerializable(typeof(SessionAmbientFeaturesEmbeddingCacheStorage))
 @JsonSerializable(typeof(SessionAmbientFeaturesMcpOAuthTokenStorage))

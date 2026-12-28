@@ -425,6 +425,12 @@
     "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
     "testMethod": "ToolCompletionTextHonorsResultErrorAndCatalogFallback"
   },
+  "S03-006": {
+    "sliceId": "P03.99",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SendRpcTests",
+    "testMethod": "AbortDuringStreamClaimsReportAndCancelsAdmissionAndExternalTool"
+  },
   "S03-010": {
     "sliceId": "P03.11",
     "testAssembly": "Galaxy.Base.Tests",

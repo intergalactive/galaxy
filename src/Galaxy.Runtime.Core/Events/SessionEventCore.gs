@@ -640,7 +640,7 @@ internal class SessionEventCore : IDisposable {
                     let redacted = redaction!!.RedactJsonValues(original, matcher, trusted)
                     envelope.Data = switch input.Type {
                         case "assistant.message": AnthropicResponse.KeepSafeReplay(original, redacted)
-                        case "user.message": AttachmentIntake.RenderRedactedPaths(original, redacted, matcher)
+                        case "user.message": AttachmentIntake.RenderRedactedPaths(original, redacted, redaction!!, matcher)
                         default: redacted
                     }
                 }

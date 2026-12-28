@@ -23,7 +23,8 @@ internal shared class AttachmentIntake {
     internal func HasLargeFileLine(line string, prefix string) bool ->
         line.StartsWith(prefix + LargeFileMarker, StringComparison.Ordinal)
 
-    internal func RenderRedactedPaths(original JsonElement, redacted JsonElement, matcher MatcherSnapshot) JsonElement {
+    internal func RenderRedactedPaths(original JsonElement, redacted JsonElement,
+                                     filter RedactionFilter, matcher MatcherSnapshot) JsonElement {
         if ProjectionField.Int(original, ConversationAttachments.XmlVersionMember) != ConversationAttachments.CurrentXmlVersion {
             return redacted
         }
@@ -39,8 +40,10 @@ internal shared class AttachmentIntake {
             if line == nil || path == nil || safePath == nil || path == safePath { continue }
             let prefix = PathLine(path)
             if !line.StartsWith(prefix, StringComparison.Ordinal) { continue }
-            // Escape the redacted source path, keeping the suffix decided during intake or staging.
-            replacements.Add(i, PathLine(safePath) + matcher.RedactText(line.Substring(prefix.Length), true))
+            // Escape the redacted path, then filter the entire rebuilt line, including any new entity text.
+            let rebuilt = PathLine(safePath) + line.Substring(prefix.Length)
+            let safeLine = filter.RedactJsonValues(EventEmissionFields.StringValue(rebuilt), matcher, nil)
+            replacements.Add(i, safeLine.GetString()!!)
         }
         if replacements.Count == 0 { return redacted }
         let buffer = ArrayBufferWriter[uint8]()

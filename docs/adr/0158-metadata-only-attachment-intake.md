@@ -48,8 +48,9 @@ batch, and immediate sends discard any schema-valid client `taggedFilesEntry`
 before preparation. Only the runtime freezes the line.
 
 At publication, render a redacted path from its source text before XML
-escaping. Keep the intake or staging suffix, and use the original path for
-filesystem access.
+escaping, then redact the complete rebuilt line with the same publication
+snapshot. Keep the intake or staging suffix, and use the original path
+for filesystem access.
 
 A selected target may supply a trusted line count with its stat snapshot.
 Use it for `line N of T lines` or `lines A-B of T lines`; with no trusted

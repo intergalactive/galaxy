@@ -148,10 +148,11 @@ public class TurnLoopDriverTests {
     }
 
     @Theory
-    @InlineData(false, " (lines 2-3 of 8 lines)")
-    @InlineData(true, " (error: access denied)")
-    public async func FrozenAttachmentUsesRedactedPathAtPublication(denied bool, suffix string) Task {
-        let path = "/work/(fixture<&token).pdf"
+    @InlineData(false, false, " (lines 2-3 of 8 lines)")
+    @InlineData(true, false, " (error: access denied)")
+    @InlineData(false, true, " (lines 2-3 of 8 lines)")
+    public async func FrozenAttachmentUsesRedactedPathAtPublication(denied bool, redactEscapedPrefix bool, suffix string) Task {
+        let path = "/work/(safe-fixture<&token).pdf"
         let redactor = RedactionFilter(ManualTimeProvider())
         let provider = ProviderPlanning.Bind("anthropic", nil, nil, _ -> {})
         using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
@@ -160,7 +161,9 @@ public class TurnLoopDriverTests {
             throw InvalidOperationException("Denied and ranged paths must not enter native staging.")),
             redaction: redactor, userHooks: UserMessagePreparationHooks(
             UserPromptSubmitted: (_ UserMessageRunIdentity, options SendMessageOptions) -> {
-                Assert.True(redactor.AddClientValues([]string{"fixture<&token"}))
+                let values = if redactEscapedPrefix { []string{"fixture<&token", "/work/&#40;"} }
+                    else { []string{"fixture<&token"} }
+                Assert.True(redactor.AddClientValues(values))
                 return Task.FromResult(options.Prompt)
             }))
         let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) -> {
@@ -178,8 +181,9 @@ public class TurnLoopDriverTests {
         Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
         let data = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message")).Snapshot().Data
         let attachment = data.GetProperty("attachments")[0]
-        let safePath = "/work/(******).pdf"
-        let line = "* /work/&#40;******&#41;.pdf" + suffix
+        let safePath = "/work/(safe-******).pdf"
+        let prefix = if redactEscapedPrefix { "* ******" } else { "* /work/&#40;" }
+        let line = prefix + "safe-******&#41;.pdf" + suffix
         Assert.Equal(safePath, attachment.GetProperty("path").GetString())
         Assert.Equal(safePath, Assert.Single(data.GetProperty("nativeDocumentPathFallbackPaths").EnumerateArray()).GetString())
         Assert.Equal(line, attachment.GetProperty("taggedFilesEntry").GetString())

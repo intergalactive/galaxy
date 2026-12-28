@@ -375,6 +375,16 @@ internal class SessionEventCore : IDisposable {
             return core.EmitAdmittedAsync(emission, token, nil)
         }
 
+        internal func EmitRunEndAsync(originatingMessageId string, finish Func[string]) Task[RecordedSessionEvent?] {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            let type = "session.run_ended"
+            return core.EmitAdmittedAsync(EventEmission(type, default(JsonElement)), CancellationToken.None, nil,
+                atCommit: () -> EventEmission(type, EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+                    ["originatingMessageId"] = EventEmissionFields.StringValue(originatingMessageId),
+                    ["outcome"] = EventEmissionFields.StringValue(finish())
+                })))
+        }
+
         internal prop Redaction RedactionFilter? -> core.redaction
 
         internal prop AttachmentAssets IReadOnlyDictionary[string, JsonElement] -> core.ReadConversation().BinaryAssets
@@ -462,7 +472,8 @@ internal class SessionEventCore : IDisposable {
 
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
                                          receipt EventEmission?, prompt PromptPublication? = nil,
-                                         binaryAssetId string? = nil) Task[RecordedSessionEvent?] {
+                                         binaryAssetId string? = nil,
+                                         atCommit Func[EventEmission]? = nil) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         RejectRootStart(emission)
         if receipt != nil { RejectRootStart(receipt) }
@@ -478,7 +489,7 @@ internal class SessionEventCore : IDisposable {
                 write.Dispose()
                 return nil
             }
-            let (record, batch) = RecordAndRelease(write, emission, enabledReceipt, token, ref reservation, prompt)
+            let (record, batch) = RecordAndRelease(write, emission, enabledReceipt, token, ref reservation, prompt, atCommit)
             reservation?.Release(batch)
             return record
         } finally {
@@ -493,10 +504,11 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordAndRelease(write WriteLockGuard, emission EventEmission, receipt EventEmission?,
-                                  token CancellationToken, ref reservation PublicationTicket?, prompt PromptPublication?)
+                                  token CancellationToken, ref reservation PublicationTicket?, prompt PromptPublication?,
+                                  atCommit Func[EventEmission]?)
                                   (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
-        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation, prompt: prompt)
+        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation, prompt: prompt, atCommit: atCommit)
         return (record!!, batch)
     }
 
@@ -541,7 +553,7 @@ internal class SessionEventCore : IDisposable {
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
                                   ref reservation PublicationTicket?, tryApply Func[bool]? = nil, claim Func[Func[bool], bool]? = nil,
-                                  prompt PromptPublication? = nil, terminal bool = false)
+                                  prompt PromptPublication? = nil, terminal bool = false, atCommit Func[EventEmission]? = nil)
                                   (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
@@ -549,7 +561,10 @@ internal class SessionEventCore : IDisposable {
             if !terminal && emission.Type == "session.shutdown" && String.IsNullOrEmpty(emission.AgentId) {
                 throw EventEmissionException("Root session shutdown is reserved for lifecycle close.")
             }
-            let trigger = Prepare(emission, prompt)
+            let trigger = if atCommit == nil { Prepare(emission, prompt) } else {
+                BeforeEventCommitForTest?.Invoke(emission.Type)
+                Prepare(atCommit(), prompt)
+            }
             let envelope = trigger.Envelope
             let existing = FindRecorded(envelope.Id)
             let parent = envelopes.LiveParent()
@@ -594,7 +609,7 @@ internal class SessionEventCore : IDisposable {
                 NotifyRecorded(next, records[1])
                 return (records[0], records.ToArray())
             }
-            BeforeEventCommitForTest?.Invoke(trigger.Input.Type)
+            if atCommit == nil { BeforeEventCommitForTest?.Invoke(trigger.Input.Type) }
             token.ThrowIfCancellationRequested()
             if tryApply?.Invoke() == false { return (nil, []RecordedSessionEvent{}) }
             modifiedAt = timestamp

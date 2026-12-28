@@ -14,6 +14,7 @@ import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
+import System.Threading.Tasks
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
                                         readKnob Func[string, string?], windowsFlavor bool? = nil) {
@@ -49,11 +50,13 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             oldKey != key, () -> owner.ModelSelection.Identity == selected)
     }
 
-    internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil,
-                          runStart PromptCapture? = nil) PromptCapture {
+    internal async func CaptureAsync(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
+                                     runStart PromptCapture?, token CancellationToken) Task[PromptCapture] {
         using let owner = LockOwnerScope.Enter()
+        let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
+        using let read = await pending.ConfigureAwait(false)
         lock session.Scope.Engine.SessionGate {
-            using let read = session.StateLock.TryAcquireRead() ?? throw InvalidOperationException("Session state is busy.")
+            token.ThrowIfCancellationRequested()
             return CaptureLocked(work, flagSnapshot, runStart)
         }
     }

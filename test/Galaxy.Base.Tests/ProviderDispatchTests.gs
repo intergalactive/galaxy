@@ -207,6 +207,39 @@ public class ProviderDispatchTests {
         Assert.DoesNotContain("fixture-private-fragment", sent.Body)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DispatchCarriesHeadersFromSingleAndBatchTurnOptions(batch bool) Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse(
+            "{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}," +
+            "\"model\":\"claude-fable-5.1\"}")
+        await using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        let queue = route.QueueAndTurn.Queue
+        let fields = "\"sessionId\":\"" + session.PublicId +
+            "\",\"requestHeaders\":{\"X-Fixture-Turn\":\"send-options\"},"
+        let input = if batch {
+            let request = SendRequests.ReadBatch(JsonElement.Parse("{" + fields +
+                "\"messages\":[{\"prompt\":\"before\"},{\"prompt\":\"primary\"}]}"))
+            FifoWork(await queue.EnqueueMessagesAsync(request))
+        } else {
+            let request = SendRequests.ReadSingle(JsonElement.Parse("{" + fields + "\"prompt\":\"primary\"}"))
+            FifoWork(await queue.EnqueueMessageAsync(request), request.Options)
+        }
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let client = ProviderModelClient(fetch, session.Providers, _ -> AnthropicConverter(_ -> throw NotSupportedException()),
+            _ -> JsonElement.Parse("{}"), FixtureStreamReader())
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let result = await route.TurnDriver.RunAsync(TurnRunWork(ScriptedModelClient.Config(), client,
+            ContinuationState(), Input: input), run)
+        Assert.IsType[RunResult.Completed](result)
+        Assert.Equal("send-options", Assert.Single(handler.Requests).Headers["x-fixture-turn"])
+    }
+
     @Fact
     public async func DispatchedRequestUsesRedactedPreparedPromptAndFrozenFlags() Task {
         let clock = ManualTimeProvider()
@@ -505,7 +538,8 @@ public class ProviderDispatchTests {
             return Task.FromResult(100L)
         })
         let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key), _ -> request)
-        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()))
+        let capture = await inputs.CaptureAsync(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()),
+            nil, nil, CancellationToken.None)
         let toolNames = capture.BuildTools!!.Invoke().Tools.Select(tool -> tool.Name)
         Assert.Contains("powershell", toolNames)
         Assert.Contains("read_powershell", toolNames)
@@ -579,7 +613,8 @@ public class ProviderDispatchTests {
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
         let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key),
             _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Run the example\"}]}"))
-        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())).Replay!!
+        let capture = (await inputs.CaptureAsync(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()),
+            nil, nil, CancellationToken.None)).Replay!!
         let context = ModelContext() with {
             ReplayEnvironment = capture, Origin = ModelCallOrigin(session.PublicId, "agent", "first")
         }

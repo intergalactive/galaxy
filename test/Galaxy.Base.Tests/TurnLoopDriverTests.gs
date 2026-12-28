@@ -36,6 +36,7 @@ public class TurnLoopDriverTests {
     public async func LengthContinuesTwiceAndToolCallsResetTheStreak(withTool bool) Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
+        using let live = rig.Events.SubscribeBroadcast()
         let scripts = List[ModelScript]{Response("length", "partial one"), Response("length", "partial two")}
         let call = ToolCall("call", FunctionInput("read", "{}"))
         if withTool {
@@ -66,12 +67,14 @@ public class TurnLoopDriverTests {
         Assert.Equal("truncated final", messages.Last().Snapshot().Data.GetProperty("content").GetString())
         Assert.Equal("length", messages.Last().Snapshot().Data.GetProperty("finishReason").GetString())
         Assert.Equal(3U, result.Continuation.ConsecutiveTokenExhaustions)
+        AssertLoopPersistence(rig.Events, live)
     }
 
     @Fact
     public async func ReasoningExhaustionReplacesHistoryAndFailsAtTheCap() Task {
         using let rig = Rig(flagOverrides: Dictionary[string, bool]{["REASONING_EXHAUSTION_RECOVERY"] = true})
         using let run = rig.Cancellation.BeginRun()
+        using let live = rig.Events.SubscribeBroadcast()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             Response("length", reasoning: "first"), Response("length", reasoning: "second"), Response("length", reasoning: "third")
         })
@@ -90,6 +93,7 @@ public class TurnLoopDriverTests {
             Assert.Equal(MessageRole.User, message.Role)
             Assert.Equal(InterfaceStrings.Format(StringKeys.S18_025), Assert.IsType[TextContent](message.Content).Value)
         })
+        AssertLoopPersistence(rig.Events, live)
     }
 
     @Theory
@@ -114,13 +118,9 @@ public class TurnLoopDriverTests {
         Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
         Assert.Equal(retries + 1, model.Calls.Length)
         Assert.All(model.Calls, call -> Assert.Equal("0", call.TurnId))
-        var observed = 0
-        while stream.TryRead(out let record) {
-            if record.Type != "assistant.turn_retry" { continue }
-            Assert.Equal("empty_response", record.Snapshot().Data.GetProperty("reason").GetString())
-            observed++
-        }
-        Assert.Equal(retries, observed)
+        let observed = AssertLoopPersistence(rig.Events, stream).Where(record -> record.Type == "assistant.turn_retry").ToArray()
+        Assert.Equal(retries, observed.Length)
+        Assert.All(observed, record -> Assert.Equal("empty_response", record.Snapshot().Data.GetProperty("reason").GetString()))
         let final = Assert.Single(rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.message"))
         Assert.Equal("", final.Snapshot().Data.GetProperty("content").GetString())
     }
@@ -200,17 +200,12 @@ public class TurnLoopDriverTests {
             Assert.Equal(0U, result.Continuation.ConsecutiveTokenExhaustions)
         }
         Assert.Equal(steps.Count - (if cancelled { 1 } else { 0 }), chunksSeen)
-        var seen = 0
-        var publishedText = false
-        while stream.TryRead(out let record) {
-            publishedText = publishedText || record.Type == "assistant.message_delta"
-            if record.Type != "conversation.repetition.detected" { continue }
-            Assert.Equal("0", record.Snapshot().Data.GetProperty("turnId").GetString())
-            seen++
-        }
-        Assert.Equal(1, seen)
-        Assert.Equal(streaming, publishedText)
-        Assert.DoesNotContain(rig.Events.Read(nil, 100), record -> record.Type == "session.context_message")
+        let observed = AssertLoopPersistence(rig.Events, stream)
+        let repetition = Assert.Single(observed, record -> record.Type == "conversation.repetition.detected")
+        Assert.Equal("0", repetition.Snapshot().Data.GetProperty("turnId").GetString())
+        Assert.True(repetition.Ephemeral)
+        Assert.Equal(streaming, observed.Any(record -> record.Type == "assistant.message_delta"))
+        Assert.DoesNotContain(observed, record -> record.Type == "session.context_message")
     }
 
     @Theory
@@ -350,6 +345,105 @@ public class TurnLoopDriverTests {
     private func PrimaryInput() FifoWork ->
         FifoWork(FifoItem.Message(1L, "primary", JsonElement.Parse("{\"prompt\":\"Continue\"}"),
             "Continue", true, FifoDelivery.Idle, nil))
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func LivePromptCaptureWaitsForStateWriterOrSetupCancellation(cancel bool) Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let route = session.Route!!
+        let model = ScriptedModelClient(engine.Clock, []ModelScript{})
+        using let cancellation = CancellationTokenSource()
+        using let owner = LockOwnerScope.Enter()
+        using let held = await route.StateLock.AcquireWriteAsync("hold state during capture", CancellationToken.None)
+        var pending Task[PromptCapture]
+        {
+            using let reset = LockOwnerScope.ResetForIndependentWork()
+            pending = route.PromptInputs.CaptureAsync(Work(model), nil, nil, cancellation.Token)
+        }
+        Assert.False(pending.IsCompleted)
+        if cancel {
+            await cancellation.CancelAsync()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+                let _ = await pending.WaitAsync(TestWatchdog.Timeout)
+            })
+        } else {
+            held.Dispose()
+            let capture = await pending.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal("interactive", capture.Document.GetProperty("mode").GetString())
+        }
+    }
+
+    @Fact
+    public async func AbortDuringPromptRefreshPreservesContinuationProgressAndHistory() Task {
+        using let rig = Rig()
+        let refreshing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, rig.Clock,
+            capturePromptAsync: async (_, _, previous, token) -> {
+                if previous != nil {
+                    refreshing.SetResult()
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token)
+                }
+                return PreparationCapture("/work")
+            })
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{Response("length", "partial reply")})
+        using let run = rig.Cancellation.BeginRun()
+        let pending = driver.RunAsync(Work(model), run)
+        await refreshing.Task.WaitAsync(TestWatchdog.Timeout)
+        await rig.Cancellation.AbortAsync().WaitAsync(TestWatchdog.Timeout)
+        let result = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal("user_abort", result.Outcome.TerminalReason)
+        Assert.Equal(1U, result.Continuation.ConsecutiveTokenExhaustions)
+        Assert.Single(model.Calls)
+        Assert.Contains(rig.Events.ReadPersistedConversation().ChatMessages,
+            message -> (message.Content as TextContent)?.Value == "partial reply")
+    }
+
+    @Fact
+    public async func AbortAtRunEndCommitSelectsTheAbortedResultAndReceipt() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        rig.Events.BeforeEventCommitForTest = type -> {
+            if type == "session.run_ended" {
+                writing.SetResult()
+                release.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+            }
+        }
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        let pending = Task.Run[QueueDrainResult](() -> rig.Driver.DrainQueueAsync())
+        try {
+            await writing.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.True(rig.Cancellation.HasActiveRun)
+            await rig.Cancellation.AbortAsync().WaitAsync(TestWatchdog.Timeout)
+        } finally { release.TrySetResult() }
+        let drain = Assert.IsType[QueueDrainResult.Aborted](await pending.WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal("user_abort", Assert.Single(drain.Runs).Outcome.TerminalReason)
+        let end = Assert.Single(rig.Events.Read(nil, 100), record -> record.Type == "session.run_ended")
+        Assert.Equal("aborted", end.Snapshot().Data.GetProperty("outcome").GetString())
+        Assert.False(rig.Cancellation.HasActiveRun)
+    }
+
+    @Fact
+    public async func RuntimeContinuationInheritsTheOriginatingEffectiveMode() Task {
+        using let rig = Rig()
+        var sessionMode = "interactive"
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, rig.Clock, readMode: () -> sessionMode)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        Assert.True(driver.TryEnqueue(Work(model) with { AgentMode = "plan", OriginatingMessageId = "origin" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        sessionMode = "autopilot"
+        Assert.True(driver.TryEnqueue(Work(model) with { ContinuationRun = true, OriginatingMessageId = "origin" }))
+        Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        let modes = rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.turn_start")
+            .Select(record -> record.Snapshot().Data.GetProperty("agentMode").GetString()).ToArray()
+        Assert.Equal([]string?{"plan", "plan"}, modes)
+    }
 
     @Fact
     public async func RetryReusesPreparedBatchAndContinuationProjectsItAsHistory() Task {
@@ -1892,6 +1986,20 @@ public class TurnLoopDriverTests {
         Assert.True(feed.TryRead(out let marker))
         Assert.Equal(type, marker.Type)
         Assert.False(marker.Ephemeral)
+    }
+
+    private func AssertLoopPersistence(events SessionEventCore, live BroadcastEventSubscription) []RecordedSessionEvent {
+        let durable = events.Read(nil, 100).Select(record -> record.Ordinal).ToHashSet()
+        let observed = List[RecordedSessionEvent]()
+        while live.TryRead(out let record) {
+            let ephemeral = Galaxy.Contracts.SessionEventPersistence.IsAlwaysEphemeral(record.Type) ||
+                record.Type == "assistant.reasoning"
+            Assert.Equal(ephemeral, record.Ephemeral)
+            Assert.Equal(!ephemeral, durable.Contains(record.Ordinal))
+            observed.Add(record)
+        }
+        Assert.NotEmpty(observed)
+        return observed.ToArray()
     }
 
     private func AssertPairs(events SessionEventCore, ids []string, prepared bool = false, terminal bool = false,

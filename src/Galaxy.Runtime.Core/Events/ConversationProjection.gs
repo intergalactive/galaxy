@@ -44,7 +44,8 @@ internal data class ConversationProjection(
     RejectedTools ReplayToolIntake? = nil,
     UserBoundary int64 = 0,
     LastOriginatingMessageId string? = nil,
-    LastUserInteractionId string? = nil
+    LastUserInteractionId string? = nil,
+    LastRunAgentMode string? = nil
 ) {
     internal prop RequestRun object? { get; init; }
 
@@ -141,14 +142,18 @@ internal class ConversationReducer {
                         if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
                             message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
                         } else { message }) }
-                case "session.run_started":
-                    state with { LastOriginatingMessageId = ProjectionField.Text(data, "originatingMessageId") }
+                case "session.run_started": {
+                    let origin = ProjectionField.Text(data, "originatingMessageId")
+                    state with { LastOriginatingMessageId = origin,
+                        LastRunAgentMode = if origin == state.LastOriginatingMessageId { state.LastRunAgentMode } else { nil } }
+                }
                 case "user.message": User(state, data, rejectRenderedAttachments, userSlot)
                 case "session.context_message": ContextMessage(state, data)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start": {
                     let correlation = ReplayToolScope.Read(data)
-                    state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId) }
+                    state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId),
+                        LastRunAgentMode = ProjectionField.Text(data, "agentMode") ?? state.LastRunAgentMode }
                 }
                 case "assistant.turn_end" when state.TurnOutput != nil &&
                     state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId: state with { TurnOutput = nil }

@@ -11,6 +11,7 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Globalization
 import System.IO
+import System.Linq
 import System.Net.Http
 import System.Text.Json
 import System.Threading
@@ -222,7 +223,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                      observe Action[ModelRequestStep]? = nil) ProviderAttempt {
         let canonical = turn.BuildHistory(input, messages, context.Reasoning,
             context.PreparedPrompt, context.OmitHistoricalBinaries, report, shape, hooks?.ResizeImage, inspect)
-        return turn.PrepareAttempt(canonical, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
+        let headers = context.Config.RequestHeaders?.Select(header -> FetchHeader(header.Key, header.Value))
+        return turn.PrepareAttempt(canonical, extras: headers, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
             logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
             turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
             dispatchState: context.DispatchState, originalInput: input, freshConnection: context.FreshConnection || context.UploadStage != 0 ||

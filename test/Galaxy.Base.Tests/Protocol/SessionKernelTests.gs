@@ -390,25 +390,28 @@ public class SessionKernelTests {
         let parent = engine.FindSession("mcp-conjunction")!!
         let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
         let cache = PreparedPromptCache()
-        let offered Func[SessionScope, []string] = session -> cache.Prepare(session.Route!!.PromptInputs.Capture(work))
-            .Tools.GetValueOrDefault().EnumerateArray().Select(tool -> tool.GetProperty("function").GetProperty("name").GetString()!!).ToArray()
         let token = CancellationToken.None
+        let offered Func[SessionScope, Task[[]string]] = async (session) -> {
+            let capture = await session.Route!!.PromptInputs.CaptureAsync(work, nil, nil, token)
+            return cache.Prepare(capture).Tools.GetValueOrDefault().EnumerateArray()
+                .Select(tool -> tool.GetProperty("function").GetProperty("name").GetString()!!).ToArray()
+        }
         let resume Func[string, Task[JsonElement]] = tail -> SessionResume.ResumeAsync(second,
             JsonElement.Parse("{\"sessionId\":\"mcp-conjunction\",\"disableResume\":true" + tail + "}"), token)
 
         let firstResume = (await resume(",\"availableTools\":[\"display/*\",\"team/tools/read\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[]", firstResume.GetProperty("availableTools").GetRawText())
         Assert.False(firstResume.TryGetProperty("droppedAvailableTools", out _))
-        Assert.Empty(offered(parent))
-        let prompt = cache.Prepare(parent.Route!!.PromptInputs.Capture(work))
+        Assert.Empty(await offered(parent))
+        let prompt = cache.Prepare(await parent.Route!!.PromptInputs.CaptureAsync(work, nil, nil, token))
         let _ = await resume(",\"availableTools\":[\"team/tools/read\",\"display/*\"]")
-        Assert.Same(prompt, cache.Prepare(parent.Route!!.PromptInputs.Capture(work)))
+        Assert.Same(prompt, cache.Prepare(await parent.Route!!.PromptInputs.CaptureAsync(work, nil, nil, token)))
 
         tools.Discover()
         let adopt = "{\"sessionId\":\"mcp-conjunction\",\"availableTools\":[]}"
         let discovered = (await CreateAsync(first, adopt)).GetProperty("sessionConfiguration")
         Assert.Equal("[\"alias_match\",\"correct_split\"]", discovered.GetProperty("activeTools").GetRawText())
-        Assert.Equal([]string{"alias_match", "correct_split"}, offered(parent))
+        Assert.Equal([]string{"alias_match", "correct_split"}, await offered(parent))
         let repeated = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[]", repeated.GetProperty("availableTools").GetRawText())
         Assert.False(repeated.TryGetProperty("droppedAvailableTools", out _))
@@ -418,19 +421,19 @@ public class SessionKernelTests {
             JsonElement.Parse("{\"sessionId\":\"mcp-child\",\"availableTools\":[\"mcp:*\"],\"excludedTools\":[\"display/*\"]}"),
             token, creator: parent)
         Assert.Equal("[\"correct_split\"]", child.GetProperty("sessionConfiguration").GetProperty("activeTools").GetRawText())
-        Assert.Equal([]string{"correct_split"}, offered(engine.FindSession("mcp-child")!!))
+        Assert.Equal([]string{"correct_split"}, await offered(engine.FindSession("mcp-child")!!))
 
         tools.RemoveAll()
         let removed = (await CreateAsync(first, adopt)).GetProperty("sessionConfiguration")
         Assert.Equal("[]", removed.GetProperty("activeTools").GetRawText())
-        Assert.Empty(offered(parent))
+        Assert.Empty(await offered(parent))
         tools.Discover()
         let _ = await resume(",\"excludedTools\":[\"server/*\"]")
-        Assert.Equal([]string{"correct_split"}, offered(parent))
+        Assert.Equal([]string{"correct_split"}, await offered(parent))
         let _ = await resume(",\"availableTools\":[]")
         let wider = (await resume(",\"availableTools\":[\"mcp:*\"]")).GetProperty("sessionConfiguration")
         Assert.Equal("[\"mcp:*\"]", wider.GetProperty("droppedAvailableTools").GetRawText())
-        Assert.Empty(offered(parent))
+        Assert.Empty(await offered(parent))
     }
 
     @Theory
@@ -463,14 +466,14 @@ public class SessionKernelTests {
         let route = engine.FindSession("stable-policy")!!.Route!!
         let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
         let cache = PreparedPromptCache()
-        let baseline = cache.Prepare(route.PromptInputs.Capture(work))
+        let baseline = cache.Prepare(await route.PromptInputs.CaptureAsync(work, nil, nil, CancellationToken.None))
 
         for i in 0 ... 1000 {
             route.Tools.Policy = route.Tools.Policy.Narrow(ImmutableArray.Create("builtin:view", "custom:added-$i"),
                 ImmutableArray[string].Empty)
         }
         Assert.Equal("builtin:view", Assert.Single(Assert.Single(route.Tools.Policy.AllowLists)))
-        Assert.Same(baseline, cache.Prepare(route.PromptInputs.Capture(work)))
+        Assert.Same(baseline, cache.Prepare(await route.PromptInputs.CaptureAsync(work, nil, nil, CancellationToken.None)))
     }
 
     private class DiscoverableMcpTools : IToolHandlers {
@@ -819,7 +822,8 @@ public class SessionKernelTests {
         let route = engine.FindSession("tool-policy")!!.Route!!
         let clock = engine.Clock
         let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(clock, []ModelScript{}), ContinuationState())
-        let captured = SessionPromptInputs(route, JsonElement.Parse(options), _ -> nil).Capture(work)
+        let captured = await SessionPromptInputs(route, JsonElement.Parse(options), _ -> nil)
+            .CaptureAsync(work, nil, nil, CancellationToken.None)
         let offered = PreparedPromptCache().Prepare(captured).Tools.GetValueOrDefault()
         let active = result.GetProperty("sessionConfiguration").GetProperty("activeTools")
         Assert.Equal(JsonValueKind.Array, offered.ValueKind)

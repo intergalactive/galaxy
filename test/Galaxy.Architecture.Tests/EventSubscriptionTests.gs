@@ -273,6 +273,7 @@ public class EventSubscriptionTests {
             Assert.True(await drainer.TryDrainAsync().WaitAsync(TestWatchdog.Timeout))
             await core.DrainAsync().WaitAsync(TestWatchdog.Timeout)
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
+        let durable = core.Read(nil, 100).Select(record -> record.Id).ToHashSet()
         for record in actual {
             let type = record.GetProperty("type").GetString()!!
             let isEphemeral = record.TryGetProperty("ephemeral", out let value) && value.GetBoolean()
@@ -284,6 +285,7 @@ public class EventSubscriptionTests {
                 default: throw InvalidDataException("Unclassified golden event: $type")
             }
             Assert.Equal(expected, isEphemeral)
+            Assert.Equal(!expected, durable.Contains(record.GetProperty("id").GetString()!!))
         }
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "record-and-publish.events.golden.json")
         if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, actual) }

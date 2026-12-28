@@ -13,7 +13,9 @@ completed work without exposing new events on public session streams.
 
 - Admit the run using the session generation's [existing event writer](0068-session-event-recording-and-publication.md). A stale
   autopilot claim is retired before marking the run started. The effective turn
-  mode is pinned in the run work; session mode and permissions are not rewritten.
+  mode is pinned in the run work. A runtime continuation keeps the originating
+  turn's recorded mode unless explicitly overridden. Session mode and
+  permissions are not rewritten.
   No run state belongs to the transport connection or fixes a workspace root.
 - Record the root `session.run_started` receipt before setup can emit anything.
   Carry the FIFO reservation's setup cancellation into initialization and use
@@ -22,15 +24,19 @@ completed work without exposing new events on public session streams.
   over a failure, successful response, or an attempt-only interruption.
 - Keep a separate asynchronous history read lease from capture through
   persistence; history rewrites take its write side. Capture live prompt inputs
-  under the session state lock without holding it across I/O. The canonical
+  under a cancellable asynchronous session state read lock without holding it
+  across I/O. The canonical
   conversation takes over the current interaction ID and restores it at commit.
 - Reuse the [request-slot builder](0173-request-slot-layout.md) and provider preparation. Repair tool pairs
   only in the outgoing copy, seed continuation effort from recorded history,
   and omit unsupported native files from requests without removing their
-  durable attachment data.
+  durable attachment data. Per-turn request headers go through the provider's
+  existing header builder for both single messages and batches.
 - Commit the root run's conversation once, release the history lease, settle
   the run, and clear pending work on a tool rejection. Record one
-  `session.run_ended` receipt after final persistence. Both receipts remain
+  `session.run_ended` receipt after final persistence. The receipt's commit
+  boundary hands off cancellation and fixes the outcome shared by the receipt
+  and the returned run result. Both receipts remain
   internal and durable; the session-events specification controls persistence
   when it differs from the agent-loop summary.
 

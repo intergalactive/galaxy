@@ -1,8 +1,10 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Redaction
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Prompts
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Globalization
 import System.IO
@@ -20,6 +22,54 @@ internal shared class AttachmentIntake {
 
     internal func HasLargeFileLine(line string, prefix string) bool ->
         line.StartsWith(prefix + LargeFileMarker, StringComparison.Ordinal)
+
+    internal func RenderRedactedPaths(original JsonElement, redacted JsonElement, matcher MatcherSnapshot) JsonElement {
+        if ProjectionField.Int(original, ConversationAttachments.XmlVersionMember) != ConversationAttachments.CurrentXmlVersion {
+            return redacted
+        }
+        let source = ProjectionField.Member(original, "attachments")
+        if source.ValueKind != JsonValueKind.Array { return redacted }
+        let safe = redacted.GetProperty("attachments")
+        let replacements = Dictionary[int32, string]()
+        for i in 0 ... source.GetArrayLength() {
+            let item = source[i]
+            let line = ProjectionField.Text(item, "taggedFilesEntry")
+            let path = ProjectionField.Text(item, "path")
+            let safePath = ProjectionField.Text(safe[i], "path")
+            if line == nil || path == nil || safePath == nil || path == safePath { continue }
+            let prefix = PathLine(path)
+            if !line.StartsWith(prefix, StringComparison.Ordinal) { continue }
+            // Escape the redacted source path, keeping the suffix decided during intake or staging.
+            replacements.Add(i, PathLine(safePath) + matcher.RedactText(line.Substring(prefix.Length), true))
+        }
+        if replacements.Count == 0 { return redacted }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        writer.WriteStartObject()
+        for member in redacted.EnumerateObject() {
+            if !member.NameEquals("attachments") {
+                member.WriteTo(writer)
+                continue
+            }
+            writer.WriteStartArray("attachments")
+            for i in 0 ... safe.GetArrayLength() {
+                if !replacements.TryGetValue(i, out let line) {
+                    safe[i].WriteTo(writer)
+                    continue
+                }
+                writer.WriteStartObject()
+                for field in safe[i].EnumerateObject() {
+                    if field.NameEquals("taggedFilesEntry") { writer.WriteString("taggedFilesEntry", line) }
+                    else { field.WriteTo(writer) }
+                }
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+    }
 
     internal async func FreezeAsync(attachments JsonElement, filesForPath Func[string, IWorkspaceFiles],
                                    token CancellationToken) Task[Dictionary[int32, string]] {

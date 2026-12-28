@@ -147,6 +147,50 @@ public class TurnLoopDriverTests {
         Assert.Equal("stat:$path", Assert.Single(files.Calls))
     }
 
+    @Theory
+    @InlineData(false, " (lines 2-3 of 8 lines)")
+    @InlineData(true, " (error: access denied)")
+    public async func FrozenAttachmentUsesRedactedPathAtPublication(denied bool, suffix string) Task {
+        let path = "/work/(fixture<&token).pdf"
+        let redactor = RedactionFilter(ManualTimeProvider())
+        let provider = ProviderPlanning.Bind("anthropic", nil, nil, _ -> {})
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work") with {
+            UserModel = UserMessageModel(ProviderPlanning.Route(provider), ImmutableArray.Create("application/pdf"))
+        }, documentStage: NativeDocumentStage((_ string, _ CancellationToken) ->
+            throw InvalidOperationException("Denied and ranged paths must not enter native staging.")),
+            redaction: redactor, userHooks: UserMessagePreparationHooks(
+            UserPromptSubmitted: (_ UserMessageRunIdentity, options SendMessageOptions) -> {
+                Assert.True(redactor.AddClientValues([]string{"fixture<&token"}))
+                return Task.FromResult(options.Prompt)
+            }))
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) -> {
+            if denied { throw UnauthorizedAccessException() }
+            return ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 1024L, DateTimeOffset.UnixEpoch, 8L))
+        })
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
+        let rangeField = if denied { "" } else { ",\"lineRange\":{\"start\":2,\"end\":3}" }
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"$path\"$rangeField}]}"), "turns", false)
+        let _ = await queue.EnqueueMessageAsync(request)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = Assert.Single((await queue.SnapshotAsync()).Items) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        let data = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message")).Snapshot().Data
+        let attachment = data.GetProperty("attachments")[0]
+        let safePath = "/work/(******).pdf"
+        let line = "* /work/&#40;******&#41;.pdf" + suffix
+        Assert.Equal(safePath, attachment.GetProperty("path").GetString())
+        Assert.Equal(safePath, Assert.Single(data.GetProperty("nativeDocumentPathFallbackPaths").EnumerateArray()).GetString())
+        Assert.Equal(line, attachment.GetProperty("taggedFilesEntry").GetString())
+        let prepared = HistoryPreparation.PrepareRequest(JsonElement.Parse("{}"), Assert.Single(model.Calls).Conversation,
+            HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "test", true))
+        let user = Assert.Single(prepared.GetProperty("messages").EnumerateArray().Where(
+            message -> message.GetProperty("role").GetString() == "user"))
+        Assert.EndsWith("<tagged_files>\n$line\n</tagged_files>", user.GetProperty("content").GetString()!!)
+        Assert.Equal("stat:$path", Assert.Single(files.Calls))
+    }
+
     @Fact
     public async func VerifiedDocumentIsRecordedOnceAndReusedOnRetryAndReplay() Task {
         let path = "/work/document.pdf"
@@ -1442,9 +1486,11 @@ public class TurnLoopDriverTests {
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                       stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
-                      documentStage NativeDocumentStage? = nil, userHooks UserMessagePreparationHooks? = nil) {
+                      documentStage NativeDocumentStage? = nil, userHooks UserMessagePreparationHooks? = nil,
+                      redaction RedactionFilter? = nil) {
             let key = RegistryKey.Issue("turns")
-            Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp)
+            Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp,
+                redaction: redaction)
             Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs,
                 userMessages: UserMessagePreparation(Clock, hooks: userHooks, authorizedImageFiles: authorizedImageFiles,
                     documentStage: documentStage))

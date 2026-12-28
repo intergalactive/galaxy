@@ -45,7 +45,8 @@ internal sealed class AttemptOutcome {
                             binariesRemoved bool, lastRequestId string?, message string, wire WireError? = nil,
                             rejectedInlineIndices ([]int32)? = nil, providerFailure ProviderFailure? = nil,
                             responseStatus int32? = nil, recognizedUploadTimeout bool = false,
-                            sizeRecovery SizeRecoveryDecision? = nil, uploadRecovery Func[UploadRetry?]? = nil) : AttemptOutcome(resultClass) {
+                            sizeRecovery SizeRecoveryDecision? = nil, uploadRecovery Func[UploadRetry?]? = nil,
+                            rejectedThinkingBinding bool = false) : AttemptOutcome(resultClass) {
         internal let Payload JsonElement = payload
         internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
         internal let ProcessorRetryReason string? = processorRetryReason
@@ -60,16 +61,22 @@ internal sealed class AttemptOutcome {
         internal let ResponseStatus int32? = responseStatus
         internal let SizeRecovery SizeRecoveryDecision? = sizeRecovery
         internal let PlanUploadRecovery Func[UploadRetry?]? = uploadRecovery
-        internal func ExemptsFinalRetryShrink(status int32?) bool -> status == 429 || recognizedUploadTimeout || BinariesRemoved
+        internal let RejectedThinkingBinding bool = rejectedThinkingBinding
+        internal prop IsMessagesShapeRecovery bool -> RejectedInlineIndices != nil || RejectedThinkingBinding
+        internal func ExemptsFinalRetryShrink(status int32?) bool ->
+            status == 429 || recognizedUploadTimeout || BinariesRemoved || IsMessagesShapeRecovery
     }
 
     internal class NonApiRetry(resultClass string?, delaySeconds float64, reason string, lastErrorMessage string,
-                               uploadRecovery Func[UploadRetry?]? = nil)
+                               uploadRecovery Func[UploadRetry?]? = nil, doneUnfinalizable bool = false,
+                               endedAtFrameBoundary bool = false)
         : AttemptOutcome(resultClass) {
         internal let DelaySeconds float64 = delaySeconds
         internal let Reason string = reason
         internal let LastErrorMessage string = lastErrorMessage
         internal let PlanUploadRecovery Func[UploadRetry?]? = uploadRecovery
+        internal let DoneUnfinalizable bool = doneUnfinalizable
+        internal prop AllowsRetryAfterOutput bool -> doneUnfinalizable || endedAtFrameBoundary
     }
 
     internal class NonRetryableError(resultClass string?, message string, transport TransportFailure? = nil)

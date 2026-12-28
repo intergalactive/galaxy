@@ -76,7 +76,8 @@ public class TurnLoopDriverTests {
             Response("length", reasoning: "first"), Response("length", reasoning: "second"), Response("length", reasoning: "third")
         })
         let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
-        let expected = "The model reached its output token limit on several consecutive responses while still reasoning, without writing a reply or making a tool call. Try again with a lower reasoning effort or a narrower request."
+        let expected = InterfaceStrings.Format(StringKeys.S05_002)
+        Assert.Equal("The model reached its output token limit on several consecutive responses while still reasoning, without writing a reply or making a tool call. Try again with a lower reasoning effort or a narrower request.", expected)
         Assert.Equal(expected, result.Message)
         Assert.True(result.Outcome.LifecycleFailed)
         let records = rig.Events.Read(nil, 100)

@@ -36,7 +36,9 @@ internal shared class WrapperProbe {
             if args[0] == "--test-wrapper-fault=framing" { return WrapperTestHooks.Report(true) }
             if args[0] == "--test-wrapper-fault=log-level" { return WrapperTestHooks.Report(false) }
         }
-        return WrapperCommand.Run(Configure(args), Console.Out)
+        let result = WrapperCommand.Run(Configure(args), Console.Out)
+        FinishObservation()
+        return result
     }
 
     private func Configure(args []string) []string {
@@ -49,11 +51,19 @@ internal shared class WrapperProbe {
             } else if arg.StartsWith("--test-wrapper-observe=", StringComparison.Ordinal) {
                 let port = int32.Parse(arg.Substring("--test-wrapper-observe=".Length), CultureInfo.InvariantCulture)
                 let client = TcpClient()
-                client.Connect(IPAddress.Loopback, port)
-                observer = client
-                let writer = StreamWriter(client.GetStream())
-                writer.AutoFlush = true
-                events = writer
+                try {
+                    client.Connect(IPAddress.Loopback, port)
+                    let stream = client.GetStream()
+                    // Do not publish stages or exit before the test has accepted this socket.
+                    if stream.ReadByte() != 0 { throw IOException("Expected the test observer to acknowledge the connection.") }
+                    let writer = StreamWriter(stream)
+                    writer.AutoFlush = true
+                    observer = client
+                    events = writer
+                } catch (Exception) {
+                    client.Dispose()
+                    rethrow
+                }
             } else if arg == "--test-wrapper-watch-signal" {
                 watchSignal = true
                 if OperatingSystem.IsWindows() { IsolateConsole() }
@@ -104,13 +114,21 @@ internal shared class WrapperProbe {
         signals.CompleteShutdown()
         // The synthetic callback must be observable before the child exits.
         if synthetic { closeReturned.Wait() }
-        if completesCleanly {
-            // Keep the process alive until the harness drains the final stages and closes its side.
-            using let client = observer!!
-            let input = client.GetStream()
+        if completesCleanly { FinishObservation(waitForPeer: true) }
+    }
+
+    private func FinishObservation(waitForPeer bool = false) {
+        using let client = observer
+        if client == nil { return }
+        lock gate {
+            // Send EOF after the last stage instead of letting process teardown reset the socket.
             client.Client.Shutdown(SocketShutdown.Send)
-            if input.ReadByte() != -1 { throw IOException("Expected EOF from the test observer.") }
+            events = nil
         }
+        if waitForPeer && client.GetStream().ReadByte() != -1 {
+            throw IOException("Expected EOF from the test observer.")
+        }
+        observer = nil
     }
 
     internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->

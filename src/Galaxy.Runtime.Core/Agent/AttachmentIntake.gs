@@ -11,6 +11,12 @@ import System.Threading.Tasks
 
 internal shared class AttachmentIntake {
     private const FileLimit int64 = 10 * 1024 * 1024
+    private const LargeFileMarker string = " (large file: "
+
+    internal func DeniedFileLine(path string) string -> "* $path (error: access denied)"
+
+    internal func HasLargeFileLine(line string, prefix string) bool ->
+        line.StartsWith(prefix + LargeFileMarker, StringComparison.Ordinal)
 
     internal async func FreezeAsync(attachments JsonElement, filesForPath Func[string, IWorkspaceFiles],
                                    token CancellationToken) Task[Dictionary[int32, string]] {
@@ -52,11 +58,11 @@ internal shared class AttachmentIntake {
             let length = stat.Length ?? 0L
             if length > FileLimit {
                 let label = (decimal(length) / (1024 * 1024)).ToString("0.##", CultureInfo.InvariantCulture)
-                return "$prefix (large file: ${label}MB)"
+                return "$prefix$LargeFileMarker${label}MB)"
             }
             // Stat cannot supply the total required by the line-count and line-range suffixes.
             return prefix
-        } catch (UnauthorizedAccessException) { return "$prefix (error: access denied)" }
+        } catch (UnauthorizedAccessException) { return DeniedFileLine(path) }
           catch (IOException) { return "$prefix (error: unable to inspect path)" }
           catch (ArgumentException) { return "$prefix (error: invalid path)" }
           catch (NotSupportedException) { return "$prefix (error: unsupported path)" }

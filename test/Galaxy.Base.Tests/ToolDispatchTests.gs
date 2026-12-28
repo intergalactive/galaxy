@@ -64,10 +64,12 @@ public class ToolDispatchTests {
 
     @Theory
     @InlineData("view", "{\"path\":\"test\",\"view_range[1]\":-1,\"view_range[0]\":2}", "view_range", "[2,-1]")
-    @InlineData("bash", "{\"command\":\"ls\",\"shellId\":10.0,\"description\":null}", "shellId", "\"10\"")
-    @InlineData("stop_bash", "{\"shellId\":1e1}", "shellId", "\"10\"")
-    @InlineData("stop_bash", "{\"shellId\":9007199254740993.0}", "shellId", "\"9007199254740993\"")
-    @InlineData("stop_bash", "{\"shellId\":1.25}", "shellId", "\"1.25\"")
+    @InlineData("stop_bash", "{\"shellId\":10}", "shellId", "\"10\"")
+    @InlineData("bash", "{\"command\":\"ls\",\"shellId\":10.0,\"description\":null}", "shellId", "\"10.0\"")
+    @InlineData("stop_bash", "{\"shellId\":1e1}", "shellId", "\"1e1\"")
+    @InlineData("stop_bash", "{\"shellId\":-0}", "shellId", "\"-0\"")
+    @InlineData("stop_bash", "{\"shellId\":9007199254740993}", "shellId", "\"9007199254740993\"")
+    @InlineData("stop_bash", "{\"shellId\":12345678901234567890.0}", "shellId", "\"12345678901234567890.0\"")
     @InlineData("stop_bash", "{\"shellId\":\"10.0\"}", "shellId", "\"10.0\"")
     @InlineData("bash", "{\"command\":\"ls\"}", "description", "\"\"")
     @InlineData("list_bash", "", "", "{}")

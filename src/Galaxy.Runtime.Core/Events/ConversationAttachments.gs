@@ -17,6 +17,8 @@ internal class ConversationAttachments {
         internal const ShapeVersionMember string = "__galaxyAttachmentShapes"
         internal const CurrentShapeVersion int32 = 1
         private let CurrentShapeToken JsonElement = JsonElement.Parse(CurrentShapeVersion.ToString(CultureInfo.InvariantCulture))
+        private let StrictUtf8 UTF8Encoding = UTF8Encoding(false, true)
+        private const InlineBudget int32 = 4 * 1024 * 1024
         private let Tags []string = []string{
             "tagged_files", "github_references", "github_commits", "github_releases", "github_actions_jobs",
             "github_repositories", "github_file_diffs", "github_tree_comparisons", "github_urls", "github_files",
@@ -240,33 +242,65 @@ internal class ConversationAttachments {
             return "$opening$value</extension_context>"
         }
 
+        internal func HasImage(attachments JsonElement?, assets IReadOnlyDictionary[string, JsonElement],
+                               fallbacks List[string]) bool {
+            guard let items = attachments else { return false }
+            for attachment in items.EnumerateArray() {
+                if !CanUseBinary(attachment) { continue }
+                if Field(attachment, "type") == "file" &&
+                    (Field(attachment, "taggedFilesEntry") != "" || fallbacks.Contains(Field(attachment, "path"))) { continue }
+                let (mime, data) = Binary(assets, attachment)
+                if CanRenderImage(attachment, mime, data) { return true }
+            }
+            return false
+        }
+
+        private func CanUseBinary(attachment JsonElement) bool ->
+            Field(attachment, "type") == "blob" || (Field(attachment, "type") == "file" && Field(attachment, "assetId") != "")
+
+        private func SupportedImageMime(mime string) bool ->
+            mime is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+
+        private func CanRenderImage(attachment JsonElement, mime string, data string?) bool ->
+            SupportedImageMime(mime) && !string.IsNullOrEmpty(data) && Field(attachment, "omittedReason") != "unsupported_format"
+
+        private func Binary(assets IReadOnlyDictionary[string, JsonElement], attachment JsonElement) (string, string?) {
+            let blob = Field(attachment, "type") == "blob"
+            let assetId = Field(attachment, "assetId")
+            let asset = assets.GetValueOrDefault(assetId)
+            let mediaType = if blob { ProjectionField.Text(asset, "mimeType") ?? Field(attachment, "mimeType") }
+                else { ProjectionField.Text(attachment, "mimeType") ?? Field(asset, "mimeType") }
+            let separator = mediaType.IndexOf(';')
+            let mime = (if separator < 0 { mediaType } else { mediaType.Substring(0, separator) }).Trim().ToLowerInvariant()
+            let data = ProjectionField.Text(asset, "data") ?? (if blob { ProjectionField.Text(attachment, "data") } else { nil })
+            return (mime, data)
+        }
+
         private func AppendBinary(parts ImmutableList[ContentPart].Builder, assets IReadOnlyDictionary[string, JsonElement],
                                   native HashSet[string], attachment JsonElement, position int32, ref inlineBytes int32) bool {
+            if !CanUseBinary(attachment) { return false }
             let blob = Field(attachment, "type") == "blob"
-            if !blob && Field(attachment, "type") != "file" { return false }
-            let assetId = Field(attachment, "assetId")
-            if !blob && assetId == "" { return false }
-            let asset = assets.GetValueOrDefault(assetId)
-            let mime = (ProjectionField.Text(asset, "mimeType") ?? Field(attachment, "mimeType")).ToLowerInvariant()
-            let data = ProjectionField.Text(asset, "data") ?? (if blob { ProjectionField.Text(attachment, "data") } else { nil })
+            let (mime, data) = Binary(assets, attachment)
             let path = Field(attachment, "path")
-            let name = Field(attachment, "displayName")
+            let displayName = Field(attachment, "displayName")
+            let name = if string.IsNullOrWhiteSpace(displayName) { "" } else { displayName }
             if mime.StartsWith("image/", StringComparison.Ordinal) {
                 let label = if !blob { "Image file at path " + path } else if name == "" { "Attached image" } else { name }
-                if Field(attachment, "omittedReason") == "unsupported_format" ||
-                   mime is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif") {
-                    if blob { parts.Add(TextPart("$label\n[$mime omitted: the model reads PNG, JPEG, WebP and GIF images only]")) }
+                if Field(attachment, "omittedReason") == "unsupported_format" || (!string.IsNullOrEmpty(data) &&
+                   !SupportedImageMime(mime)) {
+                    if blob { AddOmission(parts, label, StringKeys.S18_010, "mime type", mime) }
                     return false
                 }
-                if data == nil { return false }
+                if !CanRenderImage(attachment, mime, data) { return false }
                 parts.Add(TextPart(label))
                 parts.Add(ImagePart("data:$mime;base64,$data", nil))
                 return true
             }
             if native.Contains(mime) && data != nil {
-                let filename = if name != "" { name } else if path != "" {
+                let filename = if !blob && path != "" {
                     path.Substring(Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\')) + 1)
-                } else { "attached-${position.ToString(CultureInfo.InvariantCulture)}.${mime.Substring(mime.LastIndexOf('/') + 1)}" }
+                } else if name != "" { name }
+                  else { "attached-${position.ToString(CultureInfo.InvariantCulture)}.${mime.Substring(mime.LastIndexOf('/') + 1)}" }
                 let label = if blob { filename }
                             else if name == "" { "Document at path \"$path\"" }
                             else { "Document file \"$name\" at path \"$path\"" }
@@ -277,25 +311,56 @@ internal class ConversationAttachments {
             if !blob { return false }
             let label = if name == "" { "Attached file" } else { name }
             if mime.StartsWith("text/", StringComparison.Ordinal) || mime is "application/json" or "application/xml" {
-                if data != nil && data.Length <= 6 * 1024 * 1024 {
-                    try {
-                        let decoded = UTF8Encoding(false, true).GetString(Convert.FromBase64String(data))
-                        let inline = "<attachment mimeType=\"${PromptXml.Attribute(mime)}\" name=\"${PromptXml.Attribute(label)}\">\n${PromptXml.Text(decoded)}\n</attachment>"
-                        let size = Encoding.UTF8.GetByteCount(inline)
-                        if inlineBytes + size <= 4 * 1024 * 1024 {
-                            parts.Add(TextPart(inline))
-                            inlineBytes += size
-                            return true
-                        }
-                    } catch (FormatException) { } catch (DecoderFallbackException) { }
+                if let inline = InlineText(data, mime, label, ref inlineBytes) {
+                    parts.Add(TextPart(inline))
+                    return true
                 }
                 parts.Add(TextPart(label))
             } else if mime == "application/pdf" {
-                parts.Add(TextPart("$label\n[$mime omitted: this model cannot receive this document type; select a model that supports it or attach a file path instead]"))
+                if native.Contains(mime) { parts.Add(TextPart(label)) }
+                else { AddOmission(parts, label, StringKeys.S18_011, "normalized mime type", mime) }
             } else {
-                parts.Add(TextPart("$label\n[$mime omitted: this file type cannot be sent to the model]"))
+                AddOmission(parts, label, StringKeys.S18_012, "normalized mime type", if mime == "" { "attachment" } else { mime })
             }
             return false
+        }
+
+        private func InlineText(data string?, mime string, label string, ref used int32) string? {
+            let remaining = InlineBudget - used
+            if data == nil || remaining == 0 { return nil }
+            let maxEncoded = 4 * ((remaining + 2) / 3)
+            if data.Length > maxEncoded {
+                var encoded = 0
+                for c in data {
+                    if c is ' ' or '\t' or '\r' or '\n' { continue }
+                    encoded++
+                    if encoded > maxEncoded { return nil }
+                }
+            }
+            try {
+                let bytes = Convert.FromBase64String(data)
+                let opening = "<attachment mimeType=\"${PromptXml.Attribute(mime)}\" name=\"${PromptXml.Attribute(label)}\">\n"
+                let closing = "\n</attachment>"
+                var size = bytes.Length + Encoding.UTF8.GetByteCount(opening) + closing.Length
+                if size > remaining { return nil }
+                let decoded = StrictUtf8.GetString(bytes)
+                for c in decoded {
+                    size += switch c {
+                        case '&': 4
+                        case '<' or '>': 3
+                        default: 0
+                    }
+                    if size > remaining { return nil }
+                }
+                used += size
+                return opening + PromptXml.Text(decoded) + closing
+            } catch (FormatException) { return nil }
+              catch (DecoderFallbackException) { return nil }
+        }
+
+        private func AddOmission(parts ImmutableList[ContentPart].Builder, label string, key string,
+                                 slot string, value string) {
+            parts.Add(TextPart(label + "\n" + InterfaceStrings.Format(key, []StringSlot{StringSlot(slot, value)})))
         }
 
         private func StringSet(data JsonElement, field string, comparer StringComparer) HashSet[string] {

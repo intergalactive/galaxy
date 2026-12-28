@@ -207,6 +207,39 @@ public class ProviderDispatchTests {
         Assert.DoesNotContain("fixture-private-fragment", sent.Body)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DispatchCarriesHeadersFromSingleAndBatchTurnOptions(batch bool) Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse(
+            "{\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"fixture\"}," +
+            "\"model\":\"claude-fable-5.1\"}")
+        await using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let route = session.Route!!
+        let queue = route.QueueAndTurn.Queue
+        let fields = "\"sessionId\":\"" + session.PublicId +
+            "\",\"requestHeaders\":{\"X-Fixture-Turn\":\"send-options\"},"
+        let input = if batch {
+            let request = SendRequests.ReadBatch(JsonElement.Parse("{" + fields +
+                "\"messages\":[{\"prompt\":\"before\"},{\"prompt\":\"primary\"}]}"))
+            FifoWork(await queue.EnqueueMessagesAsync(request))
+        } else {
+            let request = SendRequests.ReadSingle(JsonElement.Parse("{" + fields + "\"prompt\":\"primary\"}"))
+            FifoWork(await queue.EnqueueMessageAsync(request), request.Options)
+        }
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let client = ProviderModelClient(fetch, session.Providers, _ -> AnthropicConverter(_ -> throw NotSupportedException()),
+            _ -> JsonElement.Parse("{}"), FixtureStreamReader())
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let result = await route.TurnDriver.RunAsync(TurnRunWork(ScriptedModelClient.Config(), client,
+            ContinuationState(), Input: input), run)
+        Assert.IsType[RunResult.Completed](result)
+        Assert.Equal("send-options", Assert.Single(handler.Requests).Headers["x-fixture-turn"])
+    }
+
     @Fact
     public async func DispatchedRequestUsesRedactedPreparedPromptAndFrozenFlags() Task {
         let clock = ManualTimeProvider()
@@ -505,7 +538,8 @@ public class ProviderDispatchTests {
             return Task.FromResult(100L)
         })
         let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key), _ -> request)
-        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()))
+        let capture = await inputs.CaptureAsync(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()),
+            nil, nil, CancellationToken.None)
         let toolNames = capture.BuildTools!!.Invoke().Tools.Select(tool -> tool.Name)
         Assert.Contains("powershell", toolNames)
         Assert.Contains("read_powershell", toolNames)
@@ -579,7 +613,8 @@ public class ProviderDispatchTests {
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
         let client = ProviderModelClient(_ -> ReplayAnthropicTurn(fetch, registry, key),
             _ -> JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"Run the example\"}]}"))
-        let capture = inputs.Capture(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())).Replay!!
+        let capture = (await inputs.CaptureAsync(TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()),
+            nil, nil, CancellationToken.None)).Replay!!
         let context = ModelContext() with {
             ReplayEnvironment = capture, Origin = ModelCallOrigin(session.PublicId, "agent", "first")
         }
@@ -3800,6 +3835,8 @@ public class ProviderDispatchTests {
         let failed = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run))
         let error = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
         Assert.Equal("connection", error.LastAttempt.ResultClass)
+        Assert.True(subscription.TryRead(out let runStart))
+        Assert.Equal("session.run_started", runStart.Type)
         Assert.True(subscription.TryRead(out let start))
         Assert.Equal("assistant.turn_start", start.Type)
         Assert.True(subscription.TryRead(out let failure))
@@ -3808,6 +3845,8 @@ public class ProviderDispatchTests {
         Assert.Equal("assistant.turn_end", end.Type)
         Assert.True(subscription.TryRead(out let terminal))
         Assert.Equal("session.error", terminal.Type)
+        Assert.True(subscription.TryRead(out let runEnd))
+        Assert.Equal("session.run_ended", runEnd.Type)
         Assert.False(subscription.TryRead(out _))
     }
 
@@ -3966,6 +4005,8 @@ public class ProviderDispatchTests {
         if preparing { Assert.Null(finished) } else { Assert.Same(abort, finished) }
         Assert.Equal(TurnCancellationSource.Main, abort.Source)
         Assert.Null(abort.ResultClass)
+        Assert.True(subscription.TryRead(out let runStart))
+        Assert.Equal("session.run_started", runStart.Type)
         Assert.True(subscription.TryRead(out let start))
         Assert.Equal("assistant.turn_start", start.Type)
         if dispatched {
@@ -3975,6 +4016,8 @@ public class ProviderDispatchTests {
         }
         Assert.True(subscription.TryRead(out let end))
         Assert.Equal("assistant.turn_end", end.Type)
+        Assert.True(subscription.TryRead(out let runEnd))
+        Assert.Equal("session.run_ended", runEnd.Type)
         Assert.False(subscription.TryRead(out _))
     }
 
@@ -4339,7 +4382,7 @@ public class ProviderDispatchTests {
             Assert.Equal[string]([]string{"0a", "0b"}, stages)
             let reported = List[string]()
             while delivery.TryRead(out let record) { reported.Add(record.Type) }
-            Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+            Assert.Equal[string]([]string{"session.run_started", "assistant.turn_start", "assistant.turn_end", "session.run_ended"}, reported)
         } finally {
             await cancellation.AbortAsync()
             await fixture.Router.CloseAsync()
@@ -4612,6 +4655,7 @@ public class ProviderDispatchTests {
         using let events = SessionEventCore(RegistryKey.Issue("live-anthropic"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let user = UserMessageEventBuilder("Inspect test")
         let _ = await events.EmitAsync("live-anthropic", EventEmission(user.EventType, user.BuildRawData()), CancellationToken.None)
+        using let live = events.SubscribeBroadcast()
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(), OnChunk: (chunk StreamingChunk) -> {
@@ -4650,6 +4694,15 @@ public class ProviderDispatchTests {
         })
         let outcome = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
         Assert.IsType[RunResult.Completed](outcome)
+        let durableTools = events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete").Select(item -> item.Id).ToArray()
+        let liveTools = List[string]()
+        while live.TryRead(out let item) {
+            if item.Type != "tool.execution_complete" { continue }
+            Assert.False(item.Ephemeral)
+            liveTools.Add(item.Id)
+        }
+        Assert.Equal(if invalid || mixed { 1 } else { 0 }, liveTools.Count)
+        Assert.Equal(durableTools, liveTools.ToArray())
         Assert.Contains(chunks, chunk -> chunk.ReasoningContent == "Check it.")
         Assert.Contains(chunks, chunk -> chunk.ToolCallDeltas.Count != 0)
         let order = []ModelRequestStep{ModelRequestStep.ResolveModel, ModelRequestStep.PlanRoute,
@@ -4894,6 +4947,13 @@ public class ProviderDispatchTests {
         Assert.Equal(8L, final[1].GetProperty("outputTokens").GetInt64())
         let thought = Assert.Single(seen.Where(item -> item.Type == "assistant.reasoning"))
         Assert.True(thought.Ephemeral)
+        let durable = events.Read(nil, 100).Select(item -> item.Id).ToHashSet()
+        for item in seen {
+            let ephemeral = Galaxy.Contracts.SessionEventPersistence.IsAlwaysEphemeral(item.Type) ||
+                item.Type == "assistant.reasoning"
+            Assert.Equal(ephemeral, item.Ephemeral)
+            Assert.Equal(!ephemeral, durable.Contains(item.Id))
+        }
         if !streaming {
             Assert.DoesNotContain(seen, item -> item.Type is ("assistant.message_start" or "assistant.message_delta" or
                 "assistant.reasoning_delta" or "assistant.tool_call_delta" or "assistant.streaming_delta"))
@@ -5194,7 +5254,7 @@ public class ProviderDispatchTests {
         Assert.Equal(0, handler.Attempts)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
-        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.turn_end"}, reported)
+        Assert.Equal[string]([]string{"session.run_started", "assistant.turn_start", "assistant.turn_end", "session.run_ended"}, reported)
     }
 
     @Fact
@@ -5658,8 +5718,8 @@ public class ProviderDispatchTests {
         Assert.Empty(events.ReadConversation().ChatMessages)
         let reported = List[string]()
         while delivery.TryRead(out let record) { reported.Add(record.Type) }
-        Assert.Equal[string]([]string{"assistant.turn_start", "assistant.usage", "model.call_failure",
-            "assistant.turn_end", "session.error"}, reported)
+        Assert.Equal[string]([]string{"session.run_started", "assistant.turn_start", "assistant.usage",
+            "model.call_failure", "assistant.turn_end", "session.error", "session.run_ended"}, reported)
     }
 
     @Theory

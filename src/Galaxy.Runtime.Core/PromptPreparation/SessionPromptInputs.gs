@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Events
@@ -13,9 +14,16 @@ import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
+import System.Threading.Tasks
+
+internal sealed class McpDiscoveryChurnException : InvalidOperationException {
+    internal init() : base("External tool definitions kept changing during MCP discovery. Retry after tool updates settle.") {}
+}
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
                                         readKnob Func[string, string?], windowsFlavor bool? = nil) {
+    private const MaxMcpDiscoveryAttempts int32 = 3
+
     internal class Configuration(options JsonElement) {
         internal let Options JsonElement = options
         internal let SystemMessage JsonElement = CopyOption(options, "systemMessage")
@@ -31,8 +39,65 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
 
     internal func CommitResume(configuration Configuration) -> Volatile.Write(ref current, configuration)
 
-    internal func Capture(work TurnRunWork, flagSnapshot FeatureFlagSnapshot? = nil,
-                          runStart PromptCapture? = nil) PromptCapture {
+    internal func FinalHistory(initial ModelIdentity?) RunHistoryShape? {
+        let owner = session.Scope
+        let selected = owner.ModelSelection.Identity
+        if selected == initial || selected == nil { return nil }
+        let model = owner.Providers.BindModel(selected)
+        guard let key = model.Provider else { return nil }
+        let provider = owner.Providers.Resolve(key)
+        let config = provider.Configuration
+        let row = provider.FindRow(model)
+        let policy = config.ResolvePolicy(model.BehaviorId, nil, row, owner.FeatureFlags.Snapshot())
+        let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
+        guard let wire = route.ClientKind else { return nil }
+        let oldKey = if initial != nil { owner.Providers.BindModel(initial).Provider } else { nil }
+        return RunHistoryShape(config.HistoryOptions(wire, model, policy, owner.Providers.FindProviderType, row),
+            oldKey != key, () -> owner.ModelSelection.Identity == selected)
+    }
+
+    internal async func CaptureAsync(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
+                                     runStart PromptCapture?, token CancellationToken) Task[PromptCapture] {
+        using let owner = LockOwnerScope.Enter()
+        var attempts = 0
+        for {
+            var configuration SessionToolConfiguration
+            {
+                let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
+                using let read = await pending.ConfigureAwait(false)
+                lock session.Scope.Engine.SessionGate {
+                    token.ThrowIfCancellationRequested()
+                    configuration = session.Tools.ReadConfiguration(session)
+                    if !(configuration.Inputs?.HasMcpDiscovery ?? false) {
+                        return CaptureLocked(work, flagSnapshot, runStart, configuration, configuration.Inputs)
+                    }
+                }
+            }
+            // Host discovery can synchronously reenter session operations.
+            let snapshot = configuration.Inputs!!
+            let discovered = snapshot.DiscoverMcp()
+            attempts++
+            token.ThrowIfCancellationRequested()
+            let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
+            using let read = await pending.ConfigureAwait(false)
+            lock session.Scope.Engine.SessionGate {
+                token.ThrowIfCancellationRequested()
+                let latest = session.Tools.ReadConfiguration(session)
+                let inputs = latest.Inputs
+                if inputs == nil || !inputs.HasMcpDiscovery {
+                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs)
+                }
+                if inputs.MatchesMcpDiscovery(snapshot) {
+                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs.WithDiscoveredMcp(discovered))
+                }
+                if attempts == MaxMcpDiscoveryAttempts { throw McpDiscoveryChurnException() }
+            }
+        }
+    }
+
+    private func CaptureLocked(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
+                               runStart PromptCapture?, toolConfiguration SessionToolConfiguration,
+                               toolInputs SessionToolInputs?) PromptCapture {
         let currentOptions = Volatile.Read(in current)
         let config = currentOptions.SystemMessage
         let requestedTools = currentOptions.RequestedTools
@@ -82,7 +147,6 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             row["subagentOnly"] = JsonValue.Create(available.SubagentOnly)
             models.Insert(models.Count, row)
         }
-        let toolConfiguration = session.Tools.ReadConfiguration(session)
         let externalToolsDigest = if let inputs = toolConfiguration.Inputs {
             Digest(inputs.ExternalDefinitions)
         } else { currentOptions.ExternalToolsDigest }
@@ -110,7 +174,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["allowTools"] = allowLists
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
-        if let toolInputs = toolConfiguration.Inputs?.RefreshMcp() {
+        if toolInputs != nil {
             let facts = toolInputs.ResolveFacts(session, effective, windows)
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()

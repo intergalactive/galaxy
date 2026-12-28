@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Network
 import Galaxy.Base.Strings
 import Galaxy.Contracts
@@ -10,6 +11,7 @@ import System
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Globalization
+import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -21,7 +23,10 @@ internal data class TurnRunWork(Config TurnLoopConfig, Model IModelClient, Conti
                                 Settle Func[RunResult, Task]? = nil,
                                 InteractionId string? = nil, AgentMode string? = nil, Effort string? = nil,
                                 AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false,
-                                OriginatingMessageId string? = nil, Input FifoWork? = nil)
+                                OriginatingMessageId string? = nil, Input FifoWork? = nil,
+                                Kind RunKind? = nil, ClaimAutopilot Func[bool]? = nil)
+
+internal enum RunKind { Message, Messages, Notification, Continuation, ResumePending, Recovery }
 
 internal abstract class RunResult(continuation ContinuationState, outcome RunOutcome) {
     internal let Continuation ContinuationState = continuation
@@ -29,8 +34,11 @@ internal abstract class RunResult(continuation ContinuationState, outcome RunOut
     internal func ToDrainStep(salvagedUserPromptOrder int64? = nil) DrainStep ->
         DrainStep.TurnCompleted(salvagedUserPromptOrder, Outcome)
 
-    internal sealed class Completed(flags TurnResultFlags, continuation ContinuationState) : RunResult(continuation, RunOutcome()) {
+    internal sealed class Completed(flags TurnResultFlags, continuation ContinuationState, outcome RunOutcome? = nil,
+                                    terminalTool bool = false)
+        : RunResult(continuation, outcome ?? RunOutcome()) {
         internal let Flags TurnResultFlags = flags
+        internal let TerminalTool bool = terminalTool
     }
     internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState, outcome RunOutcome)
         : RunResult(continuation, outcome) {
@@ -53,9 +61,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                                     flags SessionFeatureFlags? = nil, userMessages UserMessagePreparation? = nil,
                                     activity SessionActivity? = nil,
-                                    prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, SessionEventCore.RunWriter,
-                                                         string?, CancellationToken, Task[ModelAttemptResult]]? = nil) {
-    private data class QueuedRun(Result RunResult, MainCancelled bool)
+                                   prepareDispatch Func[TurnAttemptContext, ModelAttemptResult, SessionEventCore.RunWriter,
+                                                        string?, CancellationToken, Task[ModelAttemptResult]]? = nil,
+                                    readMode Func[string]? = nil, clearPending Func[Task]? = nil,
+                                    readModel Func[ModelIdentity?]? = nil,
+                                    finalHistory Func[ModelIdentity?, RunHistoryShape?]? = nil,
+                                    capturePromptAsync Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, CancellationToken, Task[PromptCapture]]? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -99,9 +110,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 let pending = RunQueuedAsync(work)
                 let completed = await pending.ConfigureAwait(false)
                 if completed == nil { break }
-                let result = completed.Result
+                let result = completed
                 results.Add(result)
-                if completed.MainCancelled { return QueueDrainResult.Aborted(results.ToImmutable()) }
                 if let failed = result as RunResult.Failed {
                     if failed.Failure is FailedRun.AbortedRun { return QueueDrainResult.Aborted(results.ToImmutable()) }
                 }
@@ -112,55 +122,163 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
     }
 
-    private async func RunQueuedAsync(work TurnRunWork) Task[QueuedRun?] {
+    private async func RunQueuedAsync(work TurnRunWork) Task[RunResult?] {
         using let writer = events.AdmitRun()
         if writer == nil { return nil }
         using let run = cancellation.TryBeginRun()
         if run == nil { return nil }
-        let result = await RunAdmittedAsync(work, run, writer).ConfigureAwait(false)
-        return QueuedRun(result, cancellation.FinishQueuedRun(run))
+        return await RunAdmittedAsync(work, run, writer).ConfigureAwait(false)
     }
 
-    internal async func RunAsync(work TurnRunWork, cancellation RunCancellation) Task[RunResult] {
+    internal async func RunAsync(work TurnRunWork, run RunCancellation) Task[RunResult] {
         using let writer = events.AdmitRun() ?? throw ObjectDisposedException(nameof(SessionEventCore))
-        return await RunAdmittedAsync(work, cancellation, writer).ConfigureAwait(false)
+        return await RunAdmittedAsync(work, run, writer).ConfigureAwait(false)
     }
 
-    private async func RunAdmittedAsync(work TurnRunWork, cancellation RunCancellation,
+    private async func RunAdmittedAsync(work TurnRunWork, run RunCancellation,
                                        writer SessionEventCore.RunWriter) Task[RunResult] {
+        let reservationToken = work.Input?.SetupToken ?? CancellationToken.None
+        if work.ClaimAutopilot?.Invoke() == false {
+            if cancellation.FinishRun(run, reservationToken) { return CancelledRun(work.Continuation) }
+            return RunResult.Completed(TurnResultFlags(false, false), work.Continuation,
+                RunOutcome(TerminalReason: "autopilot_retired"))
+        }
         using let frame = RunFrame(activeRun, activeRun.Value)
         activeRun.Value = frame
-        using let conversation = if string.IsNullOrEmpty(work.AgentId) { writer.BeginConversation() } else { nil }
-        let result = await TurnLoopAsync(work, cancellation, writer, conversation).ConfigureAwait(false)
-        if let settle = work.Settle { await settle(result).ConfigureAwait(false) }
+        let configured = ConfigureRun(work)
+        let root = string.IsNullOrEmpty(configured.AgentId)
+        if root { await writer.EmitAsync(RunStart(configured)).ConfigureAwait(false) }
+        using let setup = CancellationTokenSource.CreateLinkedTokenSource(run.MainToken, reservationToken)
+        var result RunResult? = nil
+        var fault ExceptionDispatchInfo? = nil
+        try {
+            let completed = await RunWithHistoryAsync(configured, root, run, writer, setup.Token).ConfigureAwait(false)
+            let settled = if setup.IsCancellationRequested { PreferCancellation(completed, writer) } else { completed }
+            result = settled
+            if let settle = configured.Settle { await settle(settled).ConfigureAwait(false) }
+            if !setup.IsCancellationRequested && (settled as RunResult.Completed)?.Flags.UserHalted == true {
+                if let clear = clearPending { await clear().ConfigureAwait(false) }
+                while queue.Reader.TryRead(out _) {}
+            }
+        } catch (error Exception) {
+            fault = ExceptionDispatchInfo.Capture(error)
+        }
+        var suppressed = false
+        let finish Func[string] = () -> {
+            if cancellation.FinishRun(run, reservationToken) {
+                suppressed = (fault != nil && fault.SourceException is not OperationCanceledException) ||
+                    (result is RunResult.Failed failure && failure.Failure is not FailedRun.AbortedRun)
+                if (result as RunResult.Failed)?.Failure is not FailedRun.AbortedRun {
+                    result = CancelledRun(result?.Continuation ?? configured.Continuation)
+                }
+                fault = nil
+            }
+            if fault != nil { return "failed" }
+            return switch result {
+                case done is RunResult.Completed: if done.Flags.UserHalted { "halted" } else { "completed" }
+                case failed is RunResult.Failed when failed.Failure is FailedRun.AbortedRun: "aborted"
+                default: "failed"
+            }
+        }
+        if root { await writer.EmitRunEndAsync(configured.OriginatingMessageId!!, finish).ConfigureAwait(false) }
+        else { let _ = finish() }
+        if suppressed { writer.ReportSuppressedRunFailure() }
+        fault?.Throw()
+        return result!!
+    }
+
+    private async func RunWithHistoryAsync(work TurnRunWork, root bool, cancellation RunCancellation,
+                                          writer SessionEventCore.RunWriter,
+                                          setupToken CancellationToken) Task[RunResult] {
+        using let owner = LockOwnerScope.Enter()
+        var history ReadLockGuard? = nil
+        if root {
+            try {
+                let pending = writer.AcquireHistoryAsync(setupToken)
+                history = await pending.ConfigureAwait(false)
+            } catch (OperationCanceledException) {
+                if !setupToken.IsCancellationRequested { rethrow }
+                return CancelledRun(work.Continuation)
+            }
+        }
+        using let lease = history
+        using let conversation = if root { writer.BeginConversation(work.InteractionId) } else { nil }
+        let initialModel = readModel?.Invoke()
+        var result = await TurnLoopAsync(work, cancellation, writer, conversation, setupToken).ConfigureAwait(false)
+        if setupToken.IsCancellationRequested { result = PreferCancellation(result, writer) }
+        conversation?.Persist((result as RunResult.Completed)?.TerminalTool == true, finalHistory?.Invoke(initialModel))
         return result
+    }
+
+    private func RunStart(work TurnRunWork) EventEmission {
+        let kind = work.Kind ?? (switch work.Input?.Item {
+            case FifoItem.ResumePending: RunKind.ResumePending
+            case _ when work.ContinuationRun: RunKind.Continuation
+            case FifoItem.Messages: RunKind.Messages
+            default: RunKind.Message
+        })
+        let name = if kind == RunKind.ResumePending { "resume_pending" } else { kind.ToString().ToLowerInvariant() }
+        return EventEmission("session.run_started", EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+            ["originatingMessageId"] = EventEmissionFields.StringValue(work.OriginatingMessageId!!),
+            ["interactionId"] = EventEmissionFields.StringValue(work.InteractionId!!),
+            ["kind"] = EventEmissionFields.StringValue(name)
+        }))
+    }
+
+    private func CancelledRun(state ContinuationState) RunResult.Failed {
+        let abort = AttemptOutcome.UserAbort(nil, InterfaceStrings.Format(StringKeys.S05_006), TurnCancellationSource.Main)
+        let message = AbortMessage(abort)
+        return RunResult.Failed(FailedRun.AbortedRun(abort), message, state,
+            TerminalErrorPlanner.Plan(TerminalErrorPlanner.FromAttempt(abort, message)).Outcome)
+    }
+
+    private func PreferCancellation(result RunResult, writer SessionEventCore.RunWriter) RunResult {
+        if let failure = result as RunResult.Failed {
+            if failure.Failure is FailedRun.AbortedRun { return result }
+            writer.ReportSuppressedRunFailure()
+        }
+        return CancelledRun(result.Continuation)
     }
 
     private async func TurnLoopAsync(runWork TurnRunWork, cancellation RunCancellation,
                                     writer SessionEventCore.RunWriter,
-                                    conversation SessionEventCore.RunConversation?) Task[RunResult] {
+                                    conversation SessionEventCore.RunConversation?,
+                                    setupToken CancellationToken) Task[RunResult] {
         let flagSnapshot = flags?.Snapshot()
-        let work = ConfigureRun(runWork)
+        var work = runWork
         var number = work.Config.FirstTurn
         let progress = RunStreamProgress()
         var state = work.Continuation
         let identity = UserMessageRunIdentity(work.InteractionId!!, Guid.NewGuid().ToString("D"))
         let origin = ModelCallOrigin(events.SessionId, work.AgentId, identity.InteractionId, identity.AgentTaskId)
-        var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
+        var phase = if !string.IsNullOrEmpty(work.AgentId) { "subagent" } else if work.ContinuationRun || work.Kind == RunKind.Recovery {
+            "continuation"
+        } else { "turnStart" }
         var preparedRun PreparedRun
         try {
             let pendingPreparation = PrepareRunAsync(work, identity, flagSnapshot, writer, conversation, origin, phase, progress,
-                cancellation.MainToken)
+                setupToken)
             preparedRun = await pendingPreparation.ConfigureAwait(false)
+            setupToken.ThrowIfCancellationRequested()
         } catch (error Exception) {
+            if setupToken.IsCancellationRequested && error is not OperationCanceledException {
+                writer.ReportSuppressedRunFailure()
+            }
             return await FinishPreparationFailureAsync(work, writer,
-                error is OperationCanceledException && cancellation.MainToken.IsCancellationRequested).ConfigureAwait(false)
+                setupToken.IsCancellationRequested, (error as McpDiscoveryChurnException)?.Message).ConfigureAwait(false)
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
         let captured = preparedRun.Capture
+        let model = captured?.Model
+        if work.Config.Model == nil && model != nil {
+            work = work with { Config = work.Config with { Model = model.SelectionId } }
+        }
+        if work.ContinuationRun && work.Effort == nil {
+            work = work with { Effort = conversation?.ContinuationEffort(model?.WireModel ?? work.Config.Model) }
+        }
         var prompt = preparedRun.Prompt
-        let refresh Func[PreparedPromptContext]? = if captured == nil { nil } else {
-            () -> writer.PreparePrompt(promptCache, promptInputs!!.Invoke(work, flagSnapshot, captured))
+        let refresh Func[CancellationToken, Task[PreparedPromptContext]]? = if captured == nil { nil } else {
+            token -> RefreshPromptAsync(work, flagSnapshot, captured, writer, token)
         }
         let refreshOnAttempt = captured?.BuildTools != nil
         let connectionPolicy = ModelConnectionPolicy()
@@ -175,15 +293,23 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let succeeded = (result as RetryResult.Succeeded)!!
             let flags = AttemptResults.TurnFlags(succeeded.Outcome)
             if flags.ResponseEmitted || flags.UserHalted {
-                return RunResult.Completed(flags, succeeded.Continuation)
+                return RunResult.Completed(flags, succeeded.Continuation,
+                    terminalTool: (succeeded.Outcome as AttemptOutcome.ResponseEmitted)?.TerminalTool == true)
             }
             phase = if work.AgentId != nil { "subagent" } else if succeeded.Outcome is AttemptOutcome.SteeringInterrupted {
                 "turnStart"
             } else { "toolFollowUp" }
             state = succeeded.Continuation.ForNextTurn(retryBudgetRemaining: true)
             if !refreshOnAttempt && refresh != nil {
-                let refreshed = refresh()
-                if refreshed.Fingerprint != prompt?.Fingerprint { prompt = refreshed }
+                try {
+                    let refreshed = await refresh(cancellation.MainToken).ConfigureAwait(false)
+                    if refreshed.Fingerprint != prompt?.Fingerprint { prompt = refreshed }
+                } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
+                    return CancelledRun(state)
+                } catch (error McpDiscoveryChurnException) {
+                    return await FinishPreparationFailureAsync(work with { Continuation = state }, writer,
+                        cancellation.MainToken.IsCancellationRequested, error.Message).ConfigureAwait(false)
+                }
             }
             number++
         }
@@ -202,25 +328,62 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let batch = work.Input?.Item as FifoItem.Messages
         let message = work.Input?.Item as FifoItem.Message
         let options = work.Input?.TurnOptions
+        let kind = work.Kind ?? RunKind.Message
+        let continuation = work.ContinuationRun || batch?.IsContinuation == true ||
+            work.Input?.Item is FifoItem.ResumePending || kind is (RunKind.ResumePending or RunKind.Continuation)
+        let previous = if continuation || kind is (RunKind.Notification or RunKind.Recovery) {
+            events.ReadPersistedConversation()
+        } else { nil }
+        let origin = work.OriginatingMessageId ?? previous?.LastOriginatingMessageId
+        let inheritedMode = if continuation && previous != nil && origin != nil &&
+            previous.RunAgentModes.TryGetValue(origin, out let mode) { mode } else { nil }
         return work with {
-            Config = work.Config with { ResponseFormat = batch?.TurnResponseFormat ?? options?.ResponseFormat ?? work.Config.ResponseFormat },
-            InteractionId = Guid.NewGuid().ToString("D"),
-            AgentMode = (batch?.TurnAgentMode ?? options?.AgentMode)?.ToString().ToLowerInvariant() ?? work.AgentMode,
+            Config = work.Config with {
+                ResponseFormat = batch?.TurnResponseFormat ?? options?.ResponseFormat ?? work.Config.ResponseFormat,
+                RequestHeaders = batch?.TurnRequestHeaders ?? options?.RequestHeaders ?? work.Config.RequestHeaders
+            },
+            InteractionId = (if kind == RunKind.Notification {
+                work.InteractionId ?? previous?.LastUserInteractionId
+            } else { nil }) ??
+                Guid.NewGuid().ToString("D"),
+            AgentMode = (batch?.TurnAgentMode ?? options?.AgentMode)?.ToString().ToLowerInvariant() ??
+                work.AgentMode ?? inheritedMode ?? readMode?.Invoke(),
             Effort = (batch?.TurnReasoningEffort ?? options?.ReasoningEffort)?.ToString().ToLowerInvariant() ?? work.Effort,
-            ContinuationRun = work.ContinuationRun || batch?.IsContinuation == true,
-            OriginatingMessageId = work.OriginatingMessageId ?? batch?.Primary?.MessageId ?? message?.MessageId
+            ContinuationRun = continuation,
+            OriginatingMessageId = work.OriginatingMessageId ??
+                (if continuation || kind == RunKind.Recovery { previous?.LastOriginatingMessageId } else { nil }) ??
+                batch?.Primary?.MessageId ?? message?.MessageId ??
+                (if string.IsNullOrEmpty(work.AgentId) { Guid.NewGuid().ToString("D") } else { nil })
         }
+    }
+
+    private async func CapturePromptAsync(work TurnRunWork, flags FeatureFlagSnapshot?, previous PromptCapture?,
+                                          token CancellationToken) Task[PromptCapture?] {
+        if let capture = capturePromptAsync {
+            return await capture(work, flags, previous, token).ConfigureAwait(false)
+        }
+        return promptInputs?.Invoke(work, flags, previous)
+    }
+
+    private async func RefreshPromptAsync(work TurnRunWork, flags FeatureFlagSnapshot?, previous PromptCapture,
+                                          writer SessionEventCore.RunWriter, token CancellationToken) Task[PreparedPromptContext] {
+        let capture = await CapturePromptAsync(work, flags, previous, token).ConfigureAwait(false)
+        return writer.PreparePrompt(promptCache, capture!!)
     }
 
     private async func PrepareRunAsync(work TurnRunWork, identity UserMessageRunIdentity, flagSnapshot FeatureFlagSnapshot?,
                                       writer SessionEventCore.RunWriter, conversation SessionEventCore.RunConversation?,
                                       origin ModelCallOrigin, phase string, progress RunStreamProgress,
                                       token CancellationToken) Task[PreparedRun] {
-        let captured = promptInputs?.Invoke(work, flagSnapshot, nil)
+        token.ThrowIfCancellationRequested()
+        let captured = await CapturePromptAsync(work, flagSnapshot, nil, token).ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
         if work.Input != nil && captured == nil { throw InvalidOperationException("Queued work requires prompt inputs.") }
+        if let model = captured?.UserModel { conversation?.BindNativeDocuments(model) }
+        let preview = if captured != nil { writer.PreparePrompt(promptCache, captured) } else { nil }
+        token.ThrowIfCancellationRequested()
         if work.ContinuationRun && captured != nil && captured.UserModel?.Route.ClientKind == ClientKind.Anthropic &&
             work.Model is ProviderModelClient provider {
-            let preview = writer.PreparePrompt(promptCache, captured)
             let context = AttemptContext(work, work.Config.FirstTurn, work.Continuation, phase, conversation,
                 origin, flagSnapshot, captured, preview, progress)
             if provider.EndsWithFinalReply(context) {
@@ -235,7 +398,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var prompt PreparedPromptContext? = nil
         if captured != nil {
             let publication = PromptPublication(promptCache, captured, identity.InteractionId)
-            let recorded = await writer.EmitPromptAsync(publication, work.AgentId).ConfigureAwait(false)
+            let recorded = await writer.EmitPromptAsync(publication, work.AgentId, token).ConfigureAwait(false)
             let prepared = publication.Prepared!!
             let published = EventEmissionFields.Text(recorded.Snapshot().Data, "content")!!
             prompt = if published == prepared.SystemMessage { prepared } else {
@@ -248,13 +411,14 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter,
-                                                     cancelled bool) Task[RunResult] {
+                                                     cancelled bool, safeMessage string? = nil) Task[RunResult] {
         // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
+        let diagnostic = safeMessage ?? "User-message preparation failed."
         let failure FailedRun = if cancelled {
             FailedRun.AbortedRun(AttemptOutcome.UserAbort(nil, InterfaceStrings.Format(StringKeys.S05_006), TurnCancellationSource.Main))
-        } else { FailedRun.InternalRunError(AttemptOutcome.NonRetryableError("internal", "User-message preparation failed.")) }
+        } else { FailedRun.InternalRunError(AttemptOutcome.NonRetryableError("internal", diagnostic)) }
         let message = if let abort = failure.LastAttempt as AttemptOutcome.UserAbort { AbortMessage(abort) }
-            else { "User-message preparation failed." }
+            else { diagnostic }
         let input = TerminalErrorPlanner.FromAttempt(failure.LastAttempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
         if let builder = plan.Event(input, work.OriginatingMessageId) {
@@ -265,7 +429,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func DriveTurnAsync(work TurnRunWork, context TurnAttemptContext,
                                      cancellation RunCancellation, writer SessionEventCore.RunWriter,
-                                     refreshPrompt Func[PreparedPromptContext]?) Task[RetryResult] {
+                                     refreshPrompt Func[CancellationToken, Task[PreparedPromptContext]]?) Task[RetryResult] {
         using let modelTurn = ModelTurnScope()
         let start = AssistantTurnStartEventBuilder(context.TurnId).WithModel(work.Config.Model).WithInteractionId(work.InteractionId)
             .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
@@ -283,7 +447,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func RetryLoopAsync(work TurnRunWork, context TurnAttemptContext,
                                      cancellation RunCancellation, writer SessionEventCore.RunWriter,
-                                     refreshPrompt Func[PreparedPromptContext]?) Task[RetryResult] {
+                                     refreshPrompt Func[CancellationToken, Task[PreparedPromptContext]]?) Task[RetryResult] {
         var current = context
         var budget = TurnRetryBudget()
         var waited = TimeSpan.Zero
@@ -293,9 +457,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var unfinalizable = false
         for {
             // Keep the run's model and flag bindings; capture tool edits before each request.
-            if current.RepeatUpload == nil && refreshPrompt?.Invoke() is PreparedPromptContext refreshed {
-                if refreshed.Fingerprint != current.PreparedPrompt?.Fingerprint {
-                    current = current with { PreparedPrompt = refreshed }
+            if current.RepeatUpload == nil && refreshPrompt != nil {
+                try {
+                    let refreshed = await refreshPrompt(cancellation.MainToken).ConfigureAwait(false)
+                    if refreshed.Fingerprint != current.PreparedPrompt?.Fingerprint {
+                        current = current with { PreparedPrompt = refreshed }
+                    }
+                } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
+                    return FinishRetry(Abort(current).Outcome, current.Continuation, budget, waited)
+                } catch (error McpDiscoveryChurnException) {
+                    return FinishRetry(AttemptOutcome.NonRetryableError("internal", error.Message), current.Continuation, budget, waited)
                 }
             }
             let retryAllowed = budget.TryRetry(current.Config, ResponseClassification.EmptyDelaySeconds, processorRecovery: false) != nil
@@ -480,7 +651,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             ResponseClassification.Classify(attempt.Result, current, retryAllowed, repetition.Detected)
         } else { ClassifiedResponse(attempt.Result, Persist: false) }
         let completion = classified.Result
-        let outcome = if attempt.ProviderDispatched { completion.Outcome }
+        let outcome = if attempt.ProviderDispatched && completion.Outcome is not AttemptOutcome.SteeringInterrupted { completion.Outcome }
             else { ApplyAbort(context, cancellation, completion.Outcome) }
         // Publication can race with cancellation after decoding either success or failure.
         let failure = FailureEvent(work, attempt.CompletedApiFailure ?? completion.Outcome, attempt)
@@ -627,6 +798,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                             writer SessionEventCore.RunWriter, failed RetryResult.Failed) Task[RunResult] {
         let attempt = ApplyAbort(context, cancellation, failed.Failure.LastAttempt)
         let abort = attempt as AttemptOutcome.UserAbort
+        if abort != nil && failed.Failure is not FailedRun.AbortedRun { writer.ReportSuppressedRunFailure() }
         let message = if abort == nil { failed.Message } else { AbortMessage(abort) }
         let input = TerminalErrorPlanner.FromAttempt(attempt, message)
         let plan = TerminalErrorPlanner.Plan(input)

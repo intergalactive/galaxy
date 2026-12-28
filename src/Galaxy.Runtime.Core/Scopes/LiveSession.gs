@@ -436,12 +436,16 @@ internal sealed class LiveSession : IDisposable {
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact)
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
-                PromptInputs.Capture, flags: session.FeatureFlags, activity: activity,
+                flags: session.FeatureFlags, activity: activity,
                 userMessages: UserMessagePreparation(engine.Clock, documentStage: NativeDocumentStage(
                     (path string, token CancellationToken) -> WorkingDirectory.AuthorizeDocumentAsync(engine.Execution, path, token))),
                 prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult, writer SessionEventCore.RunWriter,
-                                  agentId string?, token CancellationToken) ->
-                    ExternalToolDispatch.SettleAtCallStartAsync(this, context, result, writer, agentId, token)),
+                                 agentId string?, token CancellationToken) ->
+                   ExternalToolDispatch.SettleAtCallStartAsync(this, context, result, writer, agentId, token),
+                readMode: () -> Mode.Current.ToString().ToLowerInvariant(),
+                clearPending: () -> queue.ClearForStopAsync(int64.MaxValue, CancellationToken.None),
+                readModel: () -> session.ModelSelection.Identity, finalHistory: PromptInputs.FinalHistory,
+                capturePromptAsync: PromptInputs.CaptureAsync),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity
         PendingRequests = SessionPendingRequestState(session.PendingRequests)

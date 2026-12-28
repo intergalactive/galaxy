@@ -38,11 +38,14 @@ internal data class ConversationProjection(
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
     UserRequestedCommands ImmutableDictionary[string, string],
+    RunAgentModes ImmutableDictionary[string, string],
     Selection ConversationSelection? = nil,
     TurnOutput ConversationTurnOutput? = nil,
     PermissionRecoveryRunState JsonElement? = nil,
     RejectedTools ReplayToolIntake? = nil,
-    UserBoundary int64 = 0
+    UserBoundary int64 = 0,
+    LastOriginatingMessageId string? = nil,
+    LastUserInteractionId string? = nil
 ) {
     internal prop RequestRun object? { get; init; }
 
@@ -63,6 +66,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
+            ImmutableDictionary[string, string].Empty,
             ImmutableDictionary[string, string].Empty)
     }
 
@@ -139,12 +143,19 @@ internal class ConversationReducer {
                         if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
                             message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
                         } else { message }) }
+                case "session.run_started": state with { LastOriginatingMessageId = ProjectionField.Text(data, "originatingMessageId") }
                 case "user.message": User(state, data, rejectRenderedAttachments, userSlot)
                 case "session.context_message": ContextMessage(state, data)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start": {
                     let correlation = ReplayToolScope.Read(data)
-                    state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId) }
+                    let origin = state.LastOriginatingMessageId
+                    let mode = ProjectionField.Text(data, "agentMode")
+                    let modes = if origin != nil && mode != nil && !state.RunAgentModes.ContainsKey(origin) {
+                        state.RunAgentModes.Add(origin, mode)
+                    } else { state.RunAgentModes }
+                    state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId),
+                        RunAgentModes = modes }
                 }
                 case "assistant.turn_end" when state.TurnOutput != nil &&
                     state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId: state with { TurnOutput = nil }
@@ -211,6 +222,7 @@ internal class ConversationReducer {
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
                 ChatMessages = state.ChatMessages.Add(state.Attribute(message, slot)),
+                LastUserInteractionId = ProjectionField.Text(data, "interactionId") ?? state.LastUserInteractionId,
                 UserBoundary = state.UserBoundary + (if ModelConversation.HasContent(message.Content) { 1 } else { 0 }),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
                 AutoApprovalHumanUserMessages = if original && human {

@@ -477,3 +477,22 @@ not depend on short real-time bounds.
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297
 [win-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51587155620
 [linux-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51658884329/job/159683096499
+
+## Update (2026-12-28): Windows x64 test projects overlap again
+
+This update supersedes the 2026-12-27 serial Windows x64 update. Windows x64
+again runs up to two MSBuild test projects when the runner reports at least
+four logical CPUs. Windows ARM64 stays serial.
+
+The serial update required tests that do not depend on short real-time
+bounds. Three fixes meet that bar. [#638](https://github.com/intergalactive/galaxy/pull/638)
+removed the startup-timing dependencies behind both failures that update
+cites: the event-order drain bound and the provider-variable child launch.
+[#642](https://github.com/intergalactive/galaxy/pull/642) closed the stdio
+stage-channel race behind an accept reset. [#643](https://github.com/intergalactive/galaxy/pull/643)
+replaced the peer drain's wall-clock wait with completion signals.
+Deterministic tests use a shared hang watchdog instead.
+
+Enable overlap only after three green overlapped `win-x64` runs on this
+change. Return to serial scheduling if a `main` run fails on Windows x64
+from contention.

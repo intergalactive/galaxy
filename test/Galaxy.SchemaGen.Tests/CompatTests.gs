@@ -941,8 +941,7 @@ public class CompatTests {
         if edit is ("history" or "negated history") {
             let history = "{\"type\":\"array\",\"items\":{\"$$ref\":\"session-events.schema.json#/definitions/SessionEvent\"}}"
             let events = if edit == "history" { history } else { "{\"not\":$history}" }
-            let api = "{\"methods\":{\"session.getMessages\":{\"rpcMethod\":\"session.getMessages\",\"stability\":\"stable\"," +
-                "\"result\":{\"type\":\"object\",\"properties\":{\"events\":$events}}}}}"
+            let api = Api("", "{\"type\":\"object\",\"properties\":{\"events\":$events}}")
             pair.Change("api.schema.json", api, api)
         }
         let report = pair.Check()

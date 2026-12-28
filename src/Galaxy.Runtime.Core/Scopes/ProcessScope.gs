@@ -100,6 +100,7 @@ public class ProcessScope {
             SessionCreate.Register(registry)
             SessionResume.Register(registry)
             SessionClose.Register(registry)
+            SessionQueries.Register(registry)
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
             ExternalToolRpc.Register(registry)

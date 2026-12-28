@@ -26,7 +26,9 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        StreamProgress RunStreamProgress? = nil, Streaming AttemptStreaming? = nil,
                                        OmitHistoricalBinaries bool = false, ReportHistoricalBinaryRemoval bool = false,
                                        SizeRecovery SizeRecoveryState? = nil, ReportSizeBinaryRemoval int32 = 0,
-                                       ReplayEnvironment ModelReplayEnvironment? = nil) {
+                                       ReplayEnvironment ModelReplayEnvironment? = nil, ConnectionPolicy ModelConnectionPolicy? = nil,
+                                       UploadStage int32 = 0, RepeatUpload ProviderAttempt? = nil,
+                                       FreshConnection bool = false, AllowCredentialRefresh bool = false) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -121,28 +123,36 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             CheckBeforeDispatch(context, httpToken)
             let prepared = context with { Reasoning = pipeline.UpdateEffort(context.Reasoning, effort) }
             observe?.Invoke(ModelRequestStep.PrepareHistory)
-            let input = request(prepared)
-            let source = turn.RequestMessages(input, prepared.Conversation, prepared.PreparedPrompt)
-            let finalized = pipeline.FinalizeMessages(source ?? ImmutableList[CanonicalMessage].Empty)
-            pipeline.Build(finalized)
-            let messages = if source != nil || !finalized.IsEmpty { finalized } else { nil }
+            let repeated = context.RepeatUpload
+            let input = if repeated == nil { request(prepared) } else { repeated.Input }
+            let messages = if repeated == nil {
+                let source = turn.RequestMessages(input, prepared.Conversation, prepared.PreparedPrompt)
+                let finalized = pipeline.FinalizeMessages(source ?? ImmutableList[CanonicalMessage].Empty)
+                pipeline.Build(finalized)
+                if source != nil || !finalized.IsEmpty { finalized } else { nil }
+            } else { repeated.Messages }
             var removed = 0
             let reportRemoval Action[int32]? = if context.ReportHistoricalBinaryRemoval { count -> { removed = count } } else { nil }
             let sizeState = SizeState(context)
             let header = credential?.Header
-            let attempt = PrepareSizedAttempt(turn, input, messages, prepared, context.SizeRecovery?.Shape,
+            let attempt = repeated?.Repeat(context.DispatchState, header) ?? PrepareSizedAttempt(turn,
+                input, messages, prepared, context.SizeRecovery?.Shape,
                 reportRemoval, nil, header, observe)
             let probe Func[RequestHistoryShape, SizeRecoveryCandidate] = shape -> {
-                CheckBeforeDispatch(context, httpToken)
                 var removable = 0
                 var omitted = 0
                 let candidate = PrepareSizedAttempt(turn, input, messages, prepared, shape,
                     count -> { omitted = count }, count -> { removable = count }, header)
-                return SizeRecoveryCandidate(RequestBytes(candidate), removable, omitted)
+                return SizeRecoveryCandidate(RequestBytes(candidate), removable, omitted, candidate.ImageParts)
             }
-            if let limit = hooks?.RequestLimitBytes ?? ProviderSizeLimits.PreSendBytes(turn.Kind, turn.Route.ClientKind, attempt.Url) {
+            let requestLimit = hooks?.RequestLimitBytes ?? ProviderSizeLimits.PreSendBytes(turn.Kind, turn.Route.ClientKind, attempt.Url)
+            if repeated == nil && requestLimit != nil {
+                let limit = requestLimit.Value
                 if let recovery = RequestSizeRecovery.PreSend(sizeState, limit, RequestBytes(attempt),
-                    turn.Route.ClientKind == ClientKind.Chat, attempt.HasBinaryParts, hooks?.ResizeImage != nil, probe) {
+                    turn.Route.ClientKind == ClientKind.Chat, attempt.HasBinaryParts, hooks?.ResizeImage != nil, shape -> {
+                        CheckBeforeDispatch(context, httpToken)
+                        return probe(shape)
+                    }) {
                     CheckBeforeDispatch(context, httpToken)
                     let message = recovery.Notice!!
                     let payload = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -215,7 +225,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         return turn.PrepareAttempt(canonical, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
             logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
             turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
-            dispatchState: context.DispatchState, refreshedCredential: credential)
+            dispatchState: context.DispatchState, originalInput: input, freshConnection: context.FreshConnection || context.UploadStage != 0 ||
+                context.ConnectionPolicy?.ChatReuseDisabled == true && turn.Route.ClientKind == ClientKind.Chat,
+            refreshedCredential: credential, originalMessages: messages)
     }
 
     private func RequestBytes(attempt ProviderAttempt) int32 ->
@@ -281,39 +293,100 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
         hooks?.Observe?.Invoke(ModelRequestStep.Dispatch)
         CheckBeforeDispatch(context, httpToken)
-        let pendingResponse = if let dispatch = hooks?.Dispatch {
-            // Starting the hook ends preparation, but does not establish a provider write.
-            context.DispatchState?.BeginDispatch(httpToken)
-            dispatch(context, attempt, httpToken)
-        } else if let replay = turn.ReplayProxy {
-            context.DispatchState?.BeginDispatch(httpToken)
-            replay.DispatchAsync(turn, attempt, context, httpToken)
-        } else { attempt.OpenAsync(httpToken) }
-        using let response = await pendingResponse.ConfigureAwait(false)
+        using let response = await OpenResponseAsync(turn, attempt, context, httpToken).ConfigureAwait(false)
+        if response == nil { return UploadFailure(turn, attempt, context, probe) }
         if response.ResponseOrigin != nil { CheckBeforeDispatch(context, httpToken) }
         observation.ObserveResponse(response)
         if response.Status < 200 || response.Status >= 300 {
+            if response.Status == 408 && turn.Route.ClientKind == ClientKind.Chat {
+                if let policy = context.ConnectionPolicy { policy.ChatReuseDisabled = true }
+            }
             let pendingError = response.ReadWireErrorAsync(httpToken)
             let error = await pendingError.ConfigureAwait(false)
             // A repeated rejection can still refer to the indexes of the original inline request.
             let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
             let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
             let recovery = if response.ResponseOrigin == nil && placement == nil && RequestSizeRecovery.Supports(turn.Route.ClientKind) {
-                RequestSizeRecovery.Reactive(SizeState(context),
-                    RequestBytes(attempt), response.Status, attempt.HasBinaryParts, hooks?.ResizeImage != nil, probe)
+                if RequestSizeRecovery.IsCorruptImage(response.Status, error) {
+                    RequestSizeRecovery.CorruptImages(SizeState(context), attempt.ImageParts, probe)
+                } else {
+                    RequestSizeRecovery.Reactive(SizeState(context),
+                        RequestBytes(attempt), response.Status, attempt.HasBinaryParts, hooks?.ResizeImage != nil, probe)
+                }
             } else { nil }
-            return ApiFailure(error, turn, attempt, context, response, placement, recovery)
+            let upload = response.ResponseOrigin == nil && RequestSizeRecovery.IsStructuredUploadTimeout(turn.Kind, response.Status, error)
+            let failure = ClassifyApiFailure(error, turn, response)
+            var refreshed = false
+            if response.Status == 401 && response.ResponseOrigin == nil && context.AllowCredentialRefresh &&
+                ApiRetryPolicy.AllowsCredentialRefresh(context.Config, failure, response.Metadata, clock ?? TimeProvider.System) {
+                try {
+                    CheckBeforeDispatch(context, httpToken)
+                    refreshed = await turn.TryRefreshCredentialAsync(attempt.Url, response, httpToken).ConfigureAwait(false)
+                } catch (OperationCanceledException) {
+                    if let dispatch = context.DispatchState {
+                        dispatch.CompletedApiFailure = BuildApiFailure(error, turn, attempt, response, failure)
+                    }
+                    rethrow
+                }
+            }
+            return ModelAttemptResult(BuildApiFailure(error, turn, attempt, response, failure, placement, recovery,
+                if upload { UploadRecovery(attempt, context, probe) } else { nil }, refreshed), context.Continuation)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
-        let pendingResult = if let custom = reader {
-            custom.ReadAsync(attempt.Metadata, response, context, observation.ForwardChunk, httpToken)
-        } else if turn.Route.ClientKind == ClientKind.Anthropic {
-            ReadAnthropicAsync(turn, attempt, response, context, observation, httpToken)
-        } else { throw ProviderHttpConfigurationException("No stream reader is available for the provider route.") }
-        let result = await pendingResult.ConfigureAwait(false)
+        var result ModelAttemptResult
+        try {
+            let pendingResult = if let custom = reader {
+                custom.ReadAsync(attempt.Metadata, response, context, observation.ForwardChunk, httpToken)
+            } else if turn.Route.ClientKind == ClientKind.Anthropic {
+                ReadAnthropicAsync(turn, attempt, response, context, observation, httpToken)
+            } else { throw ProviderHttpConfigurationException("No stream reader is available for the provider route.") }
+            result = await pendingResult.ConfigureAwait(false)
+        } catch (Exception) {
+            MarkPartialResponse(response, context)
+            rethrow
+        }
+        if result.Outcome is AttemptOutcome.NonApiRetry { MarkPartialResponse(response, context) }
         if response.ResponseOrigin == nil { turn.ObserveUsage(count, result.Usage, result.ProviderSubInference) }
         return result
     }
+
+    private func MarkPartialResponse(response ProviderHttpResponse, context TurnAttemptContext) {
+        // A truncated frame may have received bytes without producing a decoded chunk.
+        if response.BodyStarted {
+            if let state = context.DispatchState { state.OutputObserved = true }
+        }
+    }
+
+    private async func OpenResponseAsync(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
+                                         token CancellationToken) Task[ProviderHttpResponse?] {
+        try {
+            let pending = if let dispatch = hooks?.Dispatch {
+                // Starting the hook ends preparation, but does not establish a provider write.
+                context.DispatchState?.BeginDispatch(token)
+                dispatch(context, attempt, token)
+            } else if let replay = turn.ReplayProxy {
+                context.DispatchState?.BeginDispatch(token)
+                replay.DispatchAsync(turn, attempt, context, token)
+            } else { attempt.OpenAsync(token) }
+            return await pending.ConfigureAwait(false)
+        } catch (ProviderUploadTimeoutException) {
+            CheckFailureCancellation(context, token)
+            return nil
+        }
+    }
+
+    private func UploadFailure(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
+                               probe Func[RequestHistoryShape, SizeRecoveryCandidate]) ModelAttemptResult ->
+        ModelAttemptResult(AttemptOutcome.NonApiRetry("connection_timeout", 1, "streaming_error",
+            ProviderErrors.RewriteTransport(TransportFailure.Classify("Provider HTTP request upload timed out.",
+                timeout: true), turn.BaseUrl), UploadRecovery(attempt, context, probe)), context.Continuation)
+
+    private func UploadRecovery(attempt ProviderAttempt, context TurnAttemptContext,
+                                probe Func[RequestHistoryShape, SizeRecoveryCandidate]) Func[UploadRetry?] ->
+        () -> {
+            if context.UploadStage == 0 { return UploadRetry(1, Repeat: attempt) }
+            return RequestSizeRecovery.Upload(context.UploadStage, SizeState(context), RequestBytes(attempt), probe)
+        }
 
     private func CheckBeforeDispatch(context TurnAttemptContext, token CancellationToken) {
         if let state = context.DispatchState { state.Check(token) }
@@ -333,7 +406,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         observation.Anthropic = reducer
         let chunks = AnthropicChunks(response, reducer)
         await ReadChunksAsync(chunks, observation, token).ConfigureAwait(false)
-        if let error = chunks.Error { return ApiFailure(error, turn, attempt, context, response) }
+        if let error = chunks.Error {
+            return ModelAttemptResult(BuildApiFailure(error, turn, attempt, response,
+                ClassifyApiFailure(error, turn, response)), context.Continuation)
+        }
         token.ThrowIfCancellationRequested()
         if !reducer.IsStopped {
             return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream",
@@ -394,12 +470,15 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
     }
 
-    private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
-                            response ProviderHttpResponse,
-                            placement ([]int32)? = nil, recovery SizeRecoveryDecision? = nil) ModelAttemptResult {
+    private func ClassifyApiFailure(error WireError, turn ProviderTurn, response ProviderHttpResponse) ProviderFailure ->
+        ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System,
+            text -> response.SanitizeError(text, turn.ErrorRedaction))
+
+    private func BuildApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt,
+                                 response ProviderHttpResponse, failure ProviderFailure,
+                                 placement ([]int32)? = nil, recovery SizeRecoveryDecision? = nil,
+                                 upload Func[UploadRetry?]? = nil, refreshed bool = false) AttemptOutcome.ApiError {
         let sanitize Func[string, string] = text -> response.SanitizeError(text, turn.ErrorRedaction)
-        let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System,
-            sanitize)
         let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
         if let effectiveStatus = failure.Status { fields.Add("status", JsonElement.Parse(effectiveStatus.ToString(CultureInfo.InvariantCulture))) }
         fields.Add("message", EventEmissionFields.StringValue(ProviderErrors.Display(error, sanitize)))
@@ -407,16 +486,13 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         if let details = error.Error { fields.Add("error", details) }
         let payload = EventEmissionFields.Payload(fields)
         let requestId = SafeRequestId(error.RequestId ?? attempt.Metadata.RequestId)
-        return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload,
+        return AttemptOutcome.ApiError(failure.Class, payload,
             if recovery != nil { RequestSizeRecovery.DelaySeconds } else { nil },
-            if recovery != nil { RequestSizeRecovery.Reason } else { nil },
-            false, recovery != nil, (recovery?.RemovedBinaries ?? 0) > 0,
+            recovery?.Reason,
+            refreshed, recovery != nil, (recovery?.RemovedBinaries ?? 0) > 0,
             if requestId == nil { nil } else { sanitize(requestId) }, failure.Message, wire: error, rejectedInlineIndices: placement,
             providerFailure: failure, responseStatus: response.Status,
-            recognizedUploadTimeout: turn.Kind == ProviderKind.GitHubCopilot && response.Status == 408 &&
-                (error.Code == "user_request_timeout" || error.DetailsCode == "user_request_timeout"),
-            sizeRecovery: recovery),
-            context.Continuation)
+            recognizedUploadTimeout: upload != nil, sizeRecovery: recovery, uploadRecovery: upload)
     }
 
     private func SafeRequestId(value string?) string? {

@@ -162,8 +162,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             () -> writer.PreparePrompt(promptCache, promptInputs!!.Invoke(work, flagSnapshot, captured))
         }
         let refreshOnAttempt = captured?.BuildTools != nil
+        let connectionPolicy = ModelConnectionPolicy()
         for {
             let context = AttemptContext(work, number, state, phase, conversation, origin, flagSnapshot, captured, prompt, progress)
+                with { ConnectionPolicy = connectionPolicy }
             let pending = DriveTurnAsync(work, context, cancellation, writer, if refreshOnAttempt { refresh } else { nil })
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {
@@ -289,13 +291,16 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var slowFailures = 0U
         for {
             // Keep the run's model and flag bindings; capture tool edits before each request.
-            if let refreshed = refreshPrompt?.Invoke() {
+            if current.RepeatUpload == nil && refreshPrompt?.Invoke() is PreparedPromptContext refreshed {
                 if refreshed.Fingerprint != current.PreparedPrompt?.Fingerprint {
                     current = current with { PreparedPrompt = refreshed }
                 }
             }
             let retryAllowed = budget.TryRetry(current.Config, ResponseClassification.EmptyDelaySeconds, processorRecovery: false) != nil
-            let pending = AttemptAsync(work, current, cancellation, writer, retryAllowed, repetition)
+            let allowCredentialRefresh = current.Continuation.RetryBudgetRemaining &&
+                budget.TryRetry(current.Config, 0.0, processorRecovery: true) != nil
+            let pending = AttemptAsync(work, current with { AllowCredentialRefresh = allowCredentialRefresh },
+                cancellation, writer, retryAllowed, repetition)
             let attempt = await pending.ConfigureAwait(false)
             current = current with { Continuation = attempt.Result.Continuation }
             var outcome = ApplyAbort(current, cancellation, attempt.Result.Outcome)
@@ -307,6 +312,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 }
             }
             let api = outcome as AttemptOutcome.ApiError
+            if attempt.OutputObserved {
+                if let failed = outcome as AttemptOutcome.NonApiRetry {
+                    outcome = AttemptOutcome.NonRetryableError(failed.ResultClass, failed.LastErrorMessage)
+                }
+                return FinishRetry(outcome, attempt.Result.Continuation, budget, waited)
+            }
             if let limit = current.Config.MaxSlowStreamRetries {
                 if outcome is AttemptOutcome.NonApiRetry slow &&
                     slow.Reason is ("streaming_error" or "connect-stage") && attempt.Elapsed >= TimeSpan.FromSeconds(300) {
@@ -321,7 +332,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 let next = if api != nil && api.RejectedInlineIndices == nil {
                     budget.TryApiRetry(current.Config, plan.Delay.TotalSeconds, api)
                 } else { budget.TryRetry(current.Config, plan.Delay.TotalSeconds, processorRecovery: false) }
-                if current.Continuation.RetryBudgetRemaining && next != nil {
+                if current.Continuation.RetryBudgetRemaining && next != nil && !cancellation.MainToken.IsCancellationRequested {
+                    let recovery = outcome.UploadRecovery()
+                    let upload = recovery?.Invoke()
+                    if recovery != nil && upload == nil {
+                        return FinishRetry(outcome, attempt.Result.Continuation, budget, waited)
+                    }
+                    let reduction = upload?.Reduction ?? api?.SizeRecovery
                     if plan.Delay > TimeSpan.Zero {
                         let retry = WaitForRetryAsync(cancellation, plan.Delay, work.AgentId == nil)
                         waited += await retry.ConfigureAwait(false)
@@ -329,13 +346,15 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     if !cancellation.MainToken.IsCancellationRequested {
                         budget = next.Value
                         if let indices = api?.RejectedInlineIndices { current = current with { HoistedInlineIndices = indices } }
-                        let reporting = EmitRetryAsync(work, current, writer, plan.Reason, api?.SizeRecovery?.Notice)
+                        let reporting = EmitRetryAsync(work, current, writer, plan.Reason, reduction?.Notice)
                         await reporting.ConfigureAwait(false)
                         current = current with { UserInitiated = current.UserInitiated && !attempt.OutputObserved,
                             OmitHistoricalBinaries = current.OmitHistoricalBinaries || plan.ShrinkHistoricalBinaries,
                             ReportHistoricalBinaryRemoval = plan.ShrinkHistoricalBinaries,
-                            SizeRecovery = api?.SizeRecovery?.State ?? current.SizeRecovery,
-                            ReportSizeBinaryRemoval = api?.SizeRecovery?.RemovedBinaries ?? 0 }
+                            SizeRecovery = reduction?.State ?? current.SizeRecovery,
+                            ReportSizeBinaryRemoval = reduction?.RemovedBinaries ?? 0,
+                            UploadStage = upload?.Stage ?? current.UploadStage, RepeatUpload = upload?.Repeat,
+                            FreshConnection = api?.ResponseStatus == 421 || (current.FreshConnection && !attempt.ProviderDispatched) }
                         continue
                     }
                 }
@@ -440,7 +459,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let completion = classified.Result
         let outcome = if attempt.ProviderDispatched { completion.Outcome }
             else { ApplyAbort(context, cancellation, completion.Outcome) }
-        let failure = FailureEvent(work, outcome, attempt)
+        let failure = FailureEvent(work, attempt.CompletedApiFailure ?? outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
         if classified.Persist && !mainToken.IsCancellationRequested && completion.Response is ModelCompletionResult response {
             try {
@@ -547,7 +566,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             } else { ModelAttemptResult(AttemptOutcome.SteeringInterrupted(nil, nil), context.Continuation) }
             return AttemptResult(result, origin, Skipped: dispatch.PreparingToDispatch, Elapsed: clock.GetElapsedTime(started),
                 ProviderDispatched: dispatch.Written.IsDispatched, OutputObserved: dispatch.OutputObserved,
-                ResponseOrigin: dispatch.ResponseOrigin)
+                ResponseOrigin: dispatch.ResponseOrigin, CompletedApiFailure: dispatch.CompletedApiFailure)
         }
     }
 
@@ -626,7 +645,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private data class AttemptResult(Result ModelAttemptResult, TransportSource TurnCancellationSource = TurnCancellationSource.None,
                                      Skipped bool = false, Elapsed TimeSpan = default(TimeSpan), FailureReported bool = false,
-                                     ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil)
+                                     ProviderDispatched bool = false, OutputObserved bool = false, ResponseOrigin string? = nil,
+                                     CompletedApiFailure AttemptOutcome.ApiError? = nil)
 
     private abstract class RetryResult(continuation ContinuationState) {
         internal let Continuation ContinuationState = continuation

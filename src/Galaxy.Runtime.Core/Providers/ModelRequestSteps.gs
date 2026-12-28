@@ -26,10 +26,15 @@ internal data class ModelRequestHooks(
 
 internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?, AgentTaskId string? = nil)
 
+internal sealed class ModelConnectionPolicy {
+    internal var ChatReuseDisabled bool
+}
+
 internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
     internal var PreparingToDispatch bool
     internal var OutputObserved bool
     internal var ResponseOrigin string?
+    internal var CompletedApiFailure AttemptOutcome.ApiError?
     // Entering SendAsync can still leave an attempt waiting for DNS, TLS, or a write.
     internal let Written RequestWriteMarker = RequestWriteMarker()
 

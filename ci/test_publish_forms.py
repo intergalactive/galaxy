@@ -3,14 +3,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
 from ci_metrics import phase_sequence, read_phases
 from checkpoint_p02 import RIDS
-from classify_changes import select_rids
 from verify_publish_artifacts import verify
 from verify_test_tiers import SECONDARY_FILTER
 
@@ -244,32 +242,6 @@ class PublishTests(unittest.TestCase):
             verify(root, rid, ("aot", "r2r"))
         with self.assertRaisesRegex(ValueError, "unexpected"):
             verify(root, rid, ("aot",))
-
-    def test_workflow_macos_policy_keeps_both_forms_except_eligible_prs(self):
-        risky_rids = select_rids(["ci/publish-and-verify.sh"], [])
-        self.assertEqual(RIDS, risky_rids)
-        risk_reason = "pr-verified-full" if risky_rids == RIDS else "pr-verified-reduced"
-        for event, rid, reason, enabled, deferred in (
-            ("pull_request", "osx-arm64", "pr-verified-reduced", "true", True),
-            ("pull_request", "osx-arm64", "pr-verified-reduced", "", False),
-            ("pull_request", "osx-arm64", "pr-verified-reduced", "false", False),
-            ("pull_request", "osx-arm64", "pr-verified-full", "true", False),
-            ("pull_request", "osx-arm64", "pr-fallback", "true", False),
-            ("pull_request", "osx-arm64", risk_reason, "true", False),
-            ("push", "osx-arm64", "push", "true", False),
-            ("schedule", "osx-arm64", "schedule", "true", False),
-            ("merge_group", "osx-arm64", "merge_group", "true", False),
-            ("pull_request", "linux-x64", "pr-verified-reduced", "true", False),
-            ("pull_request", "win-x64", "pr-verified-reduced", "true", False),
-        ):
-            with self.subTest(event=event, rid=rid, reason=reason, enabled=enabled):
-                output = self.work / "github-output"
-                output.write_text("")
-                subprocess.run([sys.executable, ROOT / "ci/publish_policy.py"], check=True, env={
-                    **os.environ, "GITHUB_EVENT_NAME": event, "SELECTED_RIDS": json.dumps([rid]), "PLAN_REASON": reason,
-                    "ALLOW_MACOS_R2R_DEFERRAL": enabled, "GITHUB_OUTPUT": str(output),
-                }, timeout=10)
-                self.assertEqual("deferred_rid=osx-arm64\n" if deferred else "deferred_rid=\n", output.read_text())
 
     def check_clean_build_test_selection(self, rid, tier, filtered):
         parity = self.work / "tier-parity.log"

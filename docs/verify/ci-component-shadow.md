@@ -6,8 +6,11 @@ a compact summary and uploads `component-shadow-attempt-N` for PRs whose
 verified base already contains the policy. There is intentionally no
 self-approval path during bootstrap. The artifact records the base, merge base,
 head, checkout, run, attempt, labels, policy digest, component reasons,
-candidate RID/suite inventory, both publish forms where already applicable,
-and expected reports. `ci:full` still takes effect normally; the separate
+candidate RID/suite inventory, selected publish forms, and expected
+reports. PR plans expect only NativeAOT on selected publish RIDs
+([ADR-0180](../adr/0180-nativeaot-only-pr-product-publishing.md)).
+Non-PR full plans still expect both forms; the rollout collector only
+uses PR attempts. `ci:full` still takes effect normally; the separate
 counterfactual only measures what the candidate would retain without it.
 
 ## Review or regenerate the graph
@@ -58,8 +61,8 @@ OS, architecture and path-separator APIs), except for the exact existing
 test-fixture lines, and rejects prompt metadata not confined to the
 original spec IDs and the two named test classes.
 
-The plan keeps full compilation, every suite on each proposed RID, both
-publish forms wherever the deployed PR policy would publish on a
+The plan keeps full compilation, every suite on each proposed RID,
+NativeAOT wherever the deployed PR policy would publish on a
 retained RID, and the same Wire trigger. The artifact's `would_skip`
 records the proposed omitted legs and their publish forms relative to
 the deployed path plan; explicit full overrides record

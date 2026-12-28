@@ -140,6 +140,9 @@ class ClassifyChangesTests(unittest.TestCase):
 
     def test_review_paths_remain_full_even_for_edits_far_from_platform_constructs(self):
         for path in (
+            "src/Shared/WindowsArgumentEscaper.gs",
+            "src/Galaxy.Runtime.Core/Hosting/StandaloneRuntimeProbe.gs",
+            "src/Galaxy.Runtime.Core/Execution/ExecutionRouter.gs",
             "src/Galaxy.Runtime.Core/Network/ProviderHttpClient.gs",
             "src/Galaxy.Runtime.Core/Network/EngineFetch.gs",
             "src/Galaxy.Runtime.Core/Network/FetchStream.gs",
@@ -172,6 +175,24 @@ class ClassifyChangesTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(source_requires_full(text))
 
+    def test_repo_platform_wrappers_are_detected_at_call_sites(self):
+        for text in (
+            b"WindowsArgumentEscaper.AppendQuotedArgument(command, argument)",
+            b"let request = ExecutionSpawn(argv, cwd, env)",
+            b"let process IExecutionProcess = await launch()",
+            b"let child = client.SpawnStdio()",
+            b"await child.KillTreeAsync()",
+            b"let terminal = ExecutionTerminal(columns, rows)",
+            b"let tree = MacTreeTracker(pid, group)",
+            b"let pending = SdkTcpSocket.Connect(socket, host, port)",
+            b"let secured = AppleFetchTls(transport)",
+            b"using let lease = AdvisoryFileLock.Acquire(path)",
+            b"AtomicFileWriter.Write(path, write)",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(source_requires_full(text))
+        self.assertFalse(source_requires_full(b"let job = scheduler.Spawn(work)"))
+
     def test_only_package_versions_and_portable_compile_links_can_reduce(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -190,9 +211,10 @@ class ClassifyChangesTests(unittest.TestCase):
             graph = "ci/project-graph.json"
             shared = "src/Shared/JsonNesting.gs"
             windows = "src/Shared/WindowsProcessStructures.gs"
+            escaper = "src/Shared/WindowsArgumentEscaper.gs"
             for path in (project, graph, shared):
                 (root / path).parent.mkdir(parents=True)
-            for path in (shared, windows):
+            for path in (shared, windows, escaper):
                 (root / path).write_bytes((ROOT / path).read_bytes())
             (root / graph).write_text("{}")
             xml = '<Project Sdk="Example"><ItemGroup>{}</ItemGroup></Project>'
@@ -206,6 +228,8 @@ class ClassifyChangesTests(unittest.TestCase):
             reference = '<ProjectReference Include="../Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj" />'
             native_link = ('<Compile Include="../Shared/WindowsProcessStructures.gs" '
                            'Link="Processes/WindowsProcessStructures.gs" />')
+            escaper_link = ('<Compile Include="../Shared/WindowsArgumentEscaper.gs" '
+                            'Link="Connection/WindowsArgumentEscaper.gs" />')
 
             def plan(before, after):
                 paths = classify_changes.decode_diff(subprocess.check_output(
@@ -215,6 +239,11 @@ class ClassifyChangesTests(unittest.TestCase):
 
             self.assertEqual(DEFAULT_PR_RIDS, plan(base, graph_update))
             base = graph_update
+            escaper_file = root / escaper
+            original = escaper_file.read_bytes()
+            escaper_file.write_bytes(original + b"\n")
+            self.assertEqual(RIDS, plan(base, commit()))
+            escaper_file.write_bytes(original)
             for allowed in (bumped, initial + link, bumped + link,
                             initial.replace("1.2.3", "1.2.2"),
                             initial.replace("1.2.3", "1.3.0-preview.1"),
@@ -226,7 +255,7 @@ class ClassifyChangesTests(unittest.TestCase):
             (root / project).write_text(xml.format(bumped.replace("Version=", "VersionOverride=")))
             self.assertEqual(DEFAULT_PR_RIDS, plan(override_base, commit()))
             for rejected in (
-                initial + native_link, bumped + reference,
+                initial + native_link, initial + escaper_link, bumped + reference,
                 bumped + '<PackageReference Include="Other" Version="1.2.3" />',
                 initial.replace("Example", "Other"), initial.replace("1.2.3", "1.*"),
                 initial + link.replace("Link=", 'Condition="true" Link='),

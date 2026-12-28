@@ -33,6 +33,9 @@ future promotions.
   cancellation, and diagnostic output are not platform signals.
   A file that also owns a socket, TLS handshake, or socket-pool lease
   stays full regardless of which lines changed.
+  Audit repository wrappers as well as OS APIs: callers can affect OS
+  behavior through process launch and tree control, PTY, socket and TLS,
+  or permission-preserving file operations without importing a host API.
 - Existing project files can reduce for edits limited to literal
   `PackageReference` pins or plain `Compile Include`/`Link` entries.
   The planner audits linked source targets in both revisions where

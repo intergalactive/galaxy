@@ -101,7 +101,7 @@ public class NoticeAndLayoutTests {
         Assert.Equal([]string{"Galaxy.Base", "Galaxy.Base.Strings", "Galaxy.Contracts"}, coreRefs)
 
         let runtimeRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Runtime", "Galaxy.Runtime.gsproj"))
-        Assert.Equal([]string{"Galaxy.Base", "Galaxy.Runtime.Core"}, runtimeRefs)
+        Assert.Equal([]string{"Galaxy.Base", "Galaxy.Runtime.Core", "Galaxy.Runtime.Replay"}, runtimeRefs)
 
         let hostRefs = ReadProjectReferences(Path.Combine(root, "src", "galaxy-runtime", "galaxy-runtime.gsproj"))
         Assert.Equal([]string{"Galaxy.Runtime"}, hostRefs)

@@ -25,7 +25,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        UsageWriter SessionEventCore.RunWriter? = nil, FlagSnapshot FeatureFlagSnapshot? = nil,
                                        StreamProgress RunStreamProgress? = nil, Streaming AttemptStreaming? = nil,
                                        OmitHistoricalBinaries bool = false, ReportHistoricalBinaryRemoval bool = false,
-                                       SizeRecovery SizeRecoveryState? = nil, ReportSizeBinaryRemoval int32 = 0) {
+                                       SizeRecovery SizeRecoveryState? = nil, ReportSizeBinaryRemoval int32 = 0,
+                                       ReplayEnvironment ModelReplayEnvironment? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -130,6 +131,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let count = turn.EstimateTokens(attempt.CanonicalBody).BaseCount
             let pending = DispatchWithUsageAsync(turn, attempt, count, context, onChunk, httpToken, probe)
             return await pending.ConfigureAwait(false)
+        } catch (error ModelReplayFailure) {
+            CheckFailureCancellation(context, httpToken)
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError(ModelReplayFailure.ResultClass, error.Message,
+                transport: TransportFailure(TransportFailureKind.Configuration, error.Message, nil, false)), context.Continuation)
         } catch (error ProviderHttpConfigurationException) {
             if context.DispatchState?.PreparingToDispatch == true { CheckBeforeDispatch(context, httpToken) }
             else { httpToken.ThrowIfCancellationRequested() }
@@ -170,7 +175,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         let canonical = turn.PrepareHistory(input, context.Conversation, context.Reasoning,
             context.PreparedPrompt, context.OmitHistoricalBinaries, report, shape, hooks?.ResizeImage, inspect)
         return turn.PrepareAttempt(canonical, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
-            logicalCallId: context.CallId, observe: observe, interceptDispatch: hooks?.Dispatch != nil,
+            logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
             turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
             dispatchState: context.DispatchState)
     }
@@ -242,6 +247,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             // Starting the hook ends preparation, but does not establish a provider write.
             context.DispatchState?.BeginDispatch(httpToken)
             dispatch(context, attempt, httpToken)
+        } else if let replay = turn.ReplayProxy {
+            context.DispatchState?.BeginDispatch(httpToken)
+            replay.DispatchAsync(turn, attempt, context, httpToken)
         } else { attempt.OpenAsync(httpToken) }
         using let response = await pendingResponse.ConfigureAwait(false)
         observation.ObserveResponse(response)
@@ -251,7 +259,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             // A repeated rejection can still refer to the indexes of the original inline request.
             let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
             let placement = if AnthropicRequest.RejectsInlineSystem(error, indices) { indices } else { nil }
-            let recovery = if placement == nil && RequestSizeRecovery.Supports(turn.Route.ClientKind) {
+            let recovery = if response.ResponseOrigin == nil && placement == nil && RequestSizeRecovery.Supports(turn.Route.ClientKind) {
                 RequestSizeRecovery.Reactive(SizeState(context),
                     RequestBytes(attempt), response.Status, attempt.HasBinaryParts, hooks?.ResizeImage != nil, probe)
             } else { nil }
@@ -264,7 +272,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             ReadAnthropicAsync(turn, attempt, response, context, observation, httpToken)
         } else { throw ProviderHttpConfigurationException("No stream reader is available for the provider route.") }
         let result = await pendingResult.ConfigureAwait(false)
-        turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
+        if response.ResponseOrigin == nil { turn.ObserveUsage(count, result.Usage, result.ProviderSubInference) }
         return result
     }
 

@@ -115,8 +115,10 @@ public class ProcessScope {
         let runtimeKnobs = knobs ?? EnvironmentKnobRegistry.Process
         let fetchStartup = FetchStartupEnvironment(environment, runtimeKnobs)
         let execution = ExecutionRouter(FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
+        let replay = FeatureHooks.ModelReplay.Lookup()
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
-            startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock))
+            startupProxy: startupProxy, redaction: Redaction, credentialCommand: ProviderCredentialCommand(execution, secrets, engineClock),
+            replayFactory: if replay.IsCompiledOut { nil } else { replay.Provider })
         var engine EngineScope
         try {
             lock gate {

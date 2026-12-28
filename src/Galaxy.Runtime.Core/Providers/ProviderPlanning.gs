@@ -11,6 +11,8 @@ internal enum ProviderKind {
 }
 
 internal data class ProviderBinding(Type string, Kind ProviderKind, WireApi string, Transport string) {
+    internal prop UsesModelTransport bool -> Kind != ProviderKind.ClaudeAgent
+
     internal prop UsesResponsesApi bool ->
         WireApi == "responses" && Kind is (ProviderKind.OpenAi or ProviderKind.AzureOpenAi or ProviderKind.OpenRouter)
 }

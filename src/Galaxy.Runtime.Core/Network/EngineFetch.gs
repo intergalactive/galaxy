@@ -57,6 +57,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal prop Clock TimeProvider -> clock
     private let proxyMode ProxyMode
     private let replay bool
+    private let replayEnabled bool
+    private let replayProxy ModelReplayProxy?
     private let credentialCommand ProviderCredentialCommand?
     private let proxyEnvironment FetchProxyEnvironment
     private let readEnvironment Func[string, string?]
@@ -90,11 +92,13 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
                   buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil,
                   redaction RedactionFilter? = nil, credentialCommand ProviderCredentialCommand? = nil,
-                  signalShutdown Func[CancellationTokenSource, Task]? = nil) {
+                  signalShutdown Func[CancellationTokenSource, Task]? = nil, replayFactory IModelReplayFactory? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
-        replay = launch.ReplayRecordingPath != nil && launch.ReplayMode == ReplayMode.Replay
+        replayEnabled = launch.ReplayRecordingPath != nil
+        replay = replayEnabled && launch.ReplayMode == ReplayMode.Replay
+        replayProxy = if replay { ModelReplayProxy(replayFactory?.Create(launch, redaction ?? RedactionFilter(clock))) } else { nil }
         this.credentialCommand = credentialCommand
         proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
@@ -217,6 +221,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                    clientName string?, userAgent ProviderUserAgent?,
                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]?, runFlags FeatureFlagSnapshot?) ProviderTurn {
         let config = provider.Configuration
+        if replayEnabled && !provider.UsesModelTransport {
+            throw ModelReplayFailure.UnsupportedProvider(config.ProviderName ?? provider.Key.Id)
+        }
         let row = provider.FindRow(model)
         let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row, runFlags)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
@@ -242,7 +249,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
             anthropicBudget, providers.RejectedThinkingBindings, redaction, entry?.Name ?? row?.Name,
-            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row))
+            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), replayProxy)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

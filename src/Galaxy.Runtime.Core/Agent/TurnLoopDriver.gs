@@ -294,7 +294,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     current = current with { PreparedPrompt = refreshed }
                 }
             }
-            let pending = AttemptAsync(work, current, cancellation, writer)
+            let pending = AttemptAsync(work, current with { AllowCredentialRefresh = current.Continuation.RetryBudgetRemaining &&
+                budget.TryRetry(current.Config, 0.0, processorRecovery: true) != nil }, cancellation, writer)
             let attempt = await pending.ConfigureAwait(false)
             current = current with { Continuation = attempt.Result.Continuation }
             var outcome = ApplyAbort(current, cancellation, attempt.Result.Outcome)
@@ -347,7 +348,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                             ReportHistoricalBinaryRemoval = plan.ShrinkHistoricalBinaries,
                             SizeRecovery = reduction?.State ?? current.SizeRecovery,
                             ReportSizeBinaryRemoval = reduction?.RemovedBinaries ?? 0,
-                            UploadStage = upload?.Stage ?? current.UploadStage, RepeatUpload = upload?.Repeat }
+                            UploadStage = upload?.Stage ?? current.UploadStage, RepeatUpload = upload?.Repeat,
+                            FreshConnection = api?.ResponseStatus == 421 || (current.FreshConnection && !attempt.ProviderDispatched) }
                         continue
                     }
                 }

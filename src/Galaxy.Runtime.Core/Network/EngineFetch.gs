@@ -473,7 +473,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private func SendRequest(client HttpMessageInvoker, message HttpRequestMessage, token CancellationToken,
                              dispatch RequestWriteMarker?) Task[HttpResponseMessage] {
         if dispatch != nil { token.ThrowIfCancellationRequested() }
-        using let tracking = dialer.TrackDispatch(if customClient { nil } else { dispatch }, token)
+        using let tracking = dialer.TrackDispatch(if customClient { nil } else { dispatch }, token,
+            if customClient { nil } else { message.Content as ProviderUploadContent })
         if customClient {
             if let marker = dispatch { return ConfirmCustomDispatchAsync(client, message, token, marker) }
         }

@@ -27,6 +27,36 @@ public class FetchTests {
     private const Ok string = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 
     @Fact
+    public async func BufferedHttpBodyTimeoutOnHandlersFinalWriteIsAnUploadFailure() Task {
+        using let written = MemoryStream()
+        var writes = 0
+        using let fetch = EngineFetch(LaunchConfiguration(), ManualTimeProvider(), _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written, observeWrite: () -> {
+                writes++
+                throw TimeoutException("final write")
+            })))
+        let provider = fetch.CreateProviderClient()
+        let bytes = Encoding.ASCII.GetBytes("small buffered body")
+        let _ = await Assert.ThrowsAsync[ProviderUploadTimeoutException](() ->
+            provider.OpenAsync(Uri("http://127.0.0.1/"), HttpMethod.Post, Array.Empty[FetchHeader](),
+                bytes.AsMemory(), CancellationToken.None))
+        Assert.Equal(1, writes)
+        Assert.EndsWith("\r\n\r\nsmall buffered body", Encoding.ASCII.GetString(written.ToArray()))
+    }
+
+    @Fact
+    public async func FlushTimeoutAfterSerializationIsAnUploadFailure() Task {
+        let launch = LaunchConfiguration()
+        let dialer = FetchDialer(NetworkAdmission(launch), FetchTrustRoots(_ -> nil, _ -> {}))
+        using let content = ProviderUploadContent([]uint8{1}.AsMemory())
+        using let stream = dialer.ObserveRequestWrites(FlushTimeoutStream())
+        using let tracking = dialer.TrackDispatch(nil, CancellationToken.None, content)
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> stream.FlushAsync(CancellationToken.None))
+        await content.CopyToAsync(stream)
+        let _ = await Assert.ThrowsAsync[ProviderUploadTimeoutException](() -> stream.FlushAsync(CancellationToken.None))
+    }
+
+    @Fact
     public async func UploadRetryRedialAsksOfflineAdmissionBeforeResolving() Task {
         var resolutions = 0
         var dials = 0
@@ -1769,11 +1799,22 @@ public class FetchTests {
         await stream.WriteAsync(Encoding.ASCII.GetBytes(response).AsMemory(), token)
     }
 
-    private sealed class ScriptedHttpStream(request MemoryStream, reply string = Ok) : MemoryStream(Encoding.ASCII.GetBytes(reply), false) {
+    private sealed class FlushTimeoutStream : MemoryStream {
+        public override func FlushAsync(token CancellationToken) Task -> Task.FromException(TimeoutException("flush"))
+    }
+
+    private sealed class ScriptedHttpStream(request MemoryStream, reply string = Ok, observeWrite Action? = nil)
+        : MemoryStream(Encoding.ASCII.GetBytes(reply), false) {
         public override prop CanWrite bool -> true
         public override func Write(buffer []uint8, offset int32, count int32) { request.Write(buffer, offset, count) }
-        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
-            request.WriteAsync(buffer, token)
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            if let observe = observeWrite {
+                request.Write(buffer.Span)
+                observe()
+                return ValueTask.CompletedTask
+            }
+            return request.WriteAsync(buffer, token)
+        }
     }
 
     private sealed class FixtureHandler : HttpMessageHandler {

@@ -27,7 +27,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        OmitHistoricalBinaries bool = false, ReportHistoricalBinaryRemoval bool = false,
                                        SizeRecovery SizeRecoveryState? = nil, ReportSizeBinaryRemoval int32 = 0,
                                        ReplayEnvironment ModelReplayEnvironment? = nil, ConnectionPolicy ModelConnectionPolicy? = nil,
-                                       UploadStage int32 = 0, RepeatUpload ProviderAttempt? = nil) {
+                                       UploadStage int32 = 0, RepeatUpload ProviderAttempt? = nil,
+                                       FreshConnection bool = false, AllowCredentialRefresh bool = false) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -203,7 +204,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         return turn.PrepareAttempt(canonical, reasoning: context.Reasoning, allowInlineSystem: context.AllowInlineSystem,
             logicalCallId: context.CallId, observe: observe, interceptDispatch: turn.ReplayProxy != nil || hooks?.Dispatch != nil,
             turnOptions: context.Config, interactionType: ModelInteractionType.Classify(context.Phase, context.UserInitiated),
-            dispatchState: context.DispatchState, originalInput: input, freshConnection: context.UploadStage != 0 ||
+            dispatchState: context.DispatchState, originalInput: input, freshConnection: context.FreshConnection || context.UploadStage != 0 ||
                 context.ConnectionPolicy?.ChatReuseDisabled == true && turn.Route.ClientKind == ClientKind.Chat)
     }
 
@@ -272,6 +273,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         CheckBeforeDispatch(context, httpToken)
         using let response = await OpenResponseAsync(turn, attempt, context, httpToken).ConfigureAwait(false)
         if response == nil { return UploadFailure(turn, attempt, context, probe) }
+        if response.ResponseOrigin != nil { CheckBeforeDispatch(context, httpToken) }
         observation.ObserveResponse(response)
         if response.Status < 200 || response.Status >= 300 {
             if response.Status == 408 && turn.Route.ClientKind == ClientKind.Chat {
@@ -291,8 +293,14 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                 }
             } else { nil }
             let upload = response.ResponseOrigin == nil && RequestSizeRecovery.IsStructuredUploadTimeout(turn.Kind, response.Status, error)
+            var refreshed = false
+            if response.Status == 401 && response.ResponseOrigin == nil && context.AllowCredentialRefresh &&
+                ApiRetryPolicy.AllowsCredentialRefresh(context.Config, response.Metadata, clock ?? TimeProvider.System) {
+                CheckBeforeDispatch(context, httpToken)
+                refreshed = await turn.TryRefreshCredentialAsync(attempt.Url, response, httpToken).ConfigureAwait(false)
+            }
             return ApiFailure(error, turn, attempt, context, response, placement, recovery,
-                if upload { UploadRecovery(attempt, context, probe) } else { nil })
+                if upload { UploadRecovery(attempt, context, probe) } else { nil }, refreshed)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
         var result ModelAttemptResult
@@ -425,7 +433,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     private func ApiFailure(error WireError, turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                             response ProviderHttpResponse,
                             placement ([]int32)? = nil, recovery SizeRecoveryDecision? = nil,
-                            upload Func[UploadRetry?]? = nil) ModelAttemptResult {
+                            upload Func[UploadRetry?]? = nil, refreshed bool = false) ModelAttemptResult {
         let sanitize Func[string, string] = text -> response.SanitizeError(text, turn.ErrorRedaction)
         let failure = ProviderErrors.Classify(error, turn.Kind, turn.BaseUrl, turn.Model.WireModel, clock ?? TimeProvider.System,
             sanitize)
@@ -439,7 +447,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         return ModelAttemptResult(AttemptOutcome.ApiError(failure.Class, payload,
             if recovery != nil { RequestSizeRecovery.DelaySeconds } else { nil },
             recovery?.Reason,
-            false, recovery != nil, (recovery?.RemovedBinaries ?? 0) > 0,
+            refreshed, recovery != nil, (recovery?.RemovedBinaries ?? 0) > 0,
             if requestId == nil { nil } else { sanitize(requestId) }, failure.Message, wire: error, rejectedInlineIndices: placement,
             providerFailure: failure, responseStatus: response.Status,
             recognizedUploadTimeout: upload != nil, sizeRecovery: recovery, uploadRecovery: upload),

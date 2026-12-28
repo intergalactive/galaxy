@@ -88,6 +88,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let ReplayProxy ModelReplayProxy? = replayProxy
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
+    private var credentialRefreshAttempted bool
+    private var refreshedCredential AcquiredProviderCredential?
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
 
     internal func EstimateTokens(canonicalRequest JsonElement, sampleBudget int32 = 0) ModelTokenEstimate ->
@@ -263,13 +265,27 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             AnthropicBetas: betas, AnthropicEffortRequested: anthropic && requested?.Effort != nil && resolved != nil)
     }
 
+    internal async func TryRefreshCredentialAsync(url Uri, response ProviderHttpResponse,
+                                                  token CancellationToken) Task[bool] {
+        if credentialRefreshAttempted || response.RejectedCommandCredential == nil { return false }
+        credentialRefreshAttempted = true
+        let pending = RequireClient().RefreshCredentialAsync(provider.Configuration, url, response, token)
+        refreshedCredential = await pending.ConfigureAwait(false)
+        return refreshedCredential != nil
+    }
+
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
                            token CancellationToken, registration FetchCancellation.Registration?,
-                           dispatchState ModelDispatchState?, freshConnection bool) Task[ProviderHttpResponse] ->
-        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token, registration,
-            dispatchState, freshConnection)
+                           dispatchState ModelDispatchState?, freshConnection bool) Task[ProviderHttpResponse] {
+        let active = RequireClient()
+        return active.OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token,
+            registration, dispatchState, freshConnection, Interlocked.Exchange(ref refreshedCredential, nil))
+    }
 
     private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
 
-    public func Dispose() { let _ = Interlocked.Exchange(ref turnClient, nil) }
+    public func Dispose() {
+        let _ = Interlocked.Exchange(ref turnClient, nil)
+        Interlocked.Exchange(ref refreshedCredential, nil)?.Dispose()
+    }
 }

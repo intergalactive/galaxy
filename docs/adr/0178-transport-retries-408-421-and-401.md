@@ -13,7 +13,8 @@ upload require different recovery.
 ## Decision
 
 - Recognize upload timeout only from an explicit timeout during an outbound
-  content write, or from Copilot's structured `user_request_timeout` on HTTP 408.
+  content write or its final transport flush, or from Copilot's structured
+  `user_request_timeout` on HTTP 408.
   Cancellation, the response-header deadline, response reads and a generic
   408 do not advance upload recovery.
 - Use the turn's existing retry policy, vetoes and budget, not the shared
@@ -25,7 +26,8 @@ upload require different recovery.
   durable history stays unchanged. No current route opts into immediate shrink.
 - A Chat 408 disables connection reuse for the rest of the run. A fresh
   connection goes through the existing admission gate; offline non-loopback
-  targets cannot reach DNS or dial. A generic 421 is not redirected.
+  targets cannot reach DNS or dial. A generic 421 does not trigger a retry
+  by default or change the endpoint. A permitted 421 retry uses a fresh connection.
 - Keep the logical call ID across retries and use new physical attempt IDs.
   Do not resend after successful-response output begins, including a partial
   frame that the decoder has not delivered. Do not add a transport retry
@@ -33,11 +35,15 @@ upload require different recovery.
   credential renewals are outside this decision.
 - Header-preparation network failures are connection errors and retry after
   one second. HTTP connect-stage errors retain their separate backoff.
-  A 401 reruns per-request credential acquisition, at most twice within
-  budget and after one second per retry. A persistent 401 or 403 uses the
+  On 401, try cancellable command credential acquisition once per turn.
+  Only a changed credential can use the shared processor recovery credit;
+  send that credential without running the command again. Otherwise the
+  credential is acquired per request, with at most two retries within budget.
+  Honor server retry vetoes and the delay cap. Without a server delay,
+  the bounded fallback waits one second. A persistent 401 or 403 uses the
   authentication diagnostic; retry exhaustion elsewhere keeps its existing
   canonical diagnostic.
-- For a documented corrupt-image 400, retry once with image placeholders
+- For a documented image-data or unsupported-image-media-type 400, retry with image placeholders
   if the outgoing image count can be reduced. Keep originals in history
   and signed blocks on the wire. This request-changing retry uses the
   same shared recovery credit as other processors.

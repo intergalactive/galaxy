@@ -1438,6 +1438,22 @@ public class TurnLoopDriverTests {
     }
 
     @Theory
+    @InlineData("3", true)
+    @InlineData("6", false)
+    public func StatusRetry401HonorsServerDelayAndCap(seconds string, retry bool) {
+        let config = ScriptedModelClient.Config()
+        let policy = config with { RateLimitRetryPolicy = config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 5.0 } }
+        let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase)
+        headers.Add("x-should-retry", []string{"true"})
+        headers.Add("retry-after", []string{seconds})
+        let api = AttemptOutcome.ApiError("authentication", JsonElement.Parse("{}"), nil, nil, false, false, false,
+            nil, "provider failed", wire: WireError(401, headers, nil), responseStatus: 401)
+        let plan = ApiRetryPolicy.Plan(policy, TurnRetryBudget(), api, ManualTimeProvider())
+        Assert.Equal(retry, plan.HasValue)
+        if plan != nil { Assert.InRange(plan.Value.Delay.TotalSeconds, 3.0, 3.6) }
+    }
+
+    @Theory
     @InlineData("cyber_policy", false)
     @InlineData("content_policy_violation", false)
     @InlineData("invalid_prompt", false)

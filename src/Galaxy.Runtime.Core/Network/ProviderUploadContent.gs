@@ -19,10 +19,24 @@ internal sealed class ProviderUploadTimeoutException : TimeoutException("Provide
             }
             return false
         }
+        internal func IsExplicitTimeout(error Exception) bool {
+            var cause Exception? = error
+            while cause != nil {
+                if cause is OperationCanceledException { return false }
+                if cause is TimeoutException || (cause is SocketException socket && socket.SocketErrorCode == SocketError.TimedOut) {
+                    return true
+                }
+                cause = cause.InnerException
+            }
+            return false
+        }
     }
 }
 
 internal sealed class ProviderUploadContent(bytes ReadOnlyMemory[uint8]) : HttpContent {
+    private var started int32
+    internal prop BodyWriteStarted bool -> Volatile.Read(in started) != 0
+
     protected override func TryComputeLength(out length int64) bool {
         length = bytes.Length
         return true
@@ -33,22 +47,12 @@ internal sealed class ProviderUploadContent(bytes ReadOnlyMemory[uint8]) : HttpC
 
     protected override async func SerializeToStreamAsync(stream Stream, context TransportContext?,
                                                          token CancellationToken) Task {
+        if !bytes.IsEmpty { Volatile.Write(ref started, 1) }
         try {
             await stream.WriteAsync(bytes, token).ConfigureAwait(false)
-        } catch (error Exception) when (!token.IsCancellationRequested && IsExplicitTimeout(error)) {
+        } catch (error Exception) when (BodyWriteStarted && !token.IsCancellationRequested &&
+                                        ProviderUploadTimeoutException.IsExplicitTimeout(error)) {
             throw ProviderUploadTimeoutException()
         }
-    }
-
-    private func IsExplicitTimeout(error Exception) bool {
-        var cause Exception? = error
-        while cause != nil {
-            if cause is OperationCanceledException { return false }
-            if cause is TimeoutException || (cause is SocketException socket && socket.SocketErrorCode == SocketError.TimedOut) {
-                return true
-            }
-            cause = cause.InnerException
-        }
-        return false
     }
 }

@@ -61,6 +61,7 @@ internal shared class RequestSizeRecovery {
         let message = error.StructuredMessage ?? error.TopLevelMessage
         return message != nil && (message.Contains("does not represent a valid image", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("could not process image", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("image media type not supported", StringComparison.OrdinalIgnoreCase) ||
             message.Contains("invalid image data: the image could not be decoded", StringComparison.OrdinalIgnoreCase))
     }
 

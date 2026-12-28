@@ -35,11 +35,15 @@ internal shared class ApiRetryPolicy {
                 TurnRetryPlan(TimeSpan.FromSeconds(seconds), reason)
             } else { nil }
         }
-        if api.CredentialRefreshed { return TurnRetryPlan(TimeSpan.Zero, reason) }
         if status == 401 {
-            return if budget.Retries < Math.Min(config.MaxRetries, 2U) && policy.MaxRetryAfterSeconds >= 1.0 {
-                TurnRetryPlan(TimeSpan.FromSeconds(1), reason)
-            } else { nil }
+            let hinted = RetryDelay.TryReadRetryAfter(retryAfterMs, retryAfter, clock, out _)
+            let delay = if hinted { RetryDelay.ApiBackoff(retryAfterMs, retryAfter, 1.0, clock,
+                TimeSpan.FromSeconds(policy.MaxRetryAfterSeconds), Random.Shared.NextDouble()) } else { nil }
+            if hinted && delay == nil { return nil }
+            if api.CredentialRefreshed { return TurnRetryPlan(TimeSpan.Zero, reason) }
+            if budget.Retries >= Math.Min(config.MaxRetries, 2U) { return nil }
+            if delay != nil { return TurnRetryPlan(delay.Value, reason) }
+            return if policy.MaxRetryAfterSeconds >= 1.0 { TurnRetryPlan(TimeSpan.FromSeconds(1), reason) } else { nil }
         }
         if explicitlyRetryable || api.RejectedInlineIndices != nil || status == nil ||
             status is (408 or 409 or 429 or 499) || status >= 500 || config.AllowsExtraStatus(status.Value) {
@@ -55,5 +59,18 @@ internal shared class ApiRetryPolicy {
             } else { nil }
         }
         return nil
+    }
+
+    internal func AllowsCredentialRefresh(config TurnLoopConfig, headers ResponseMetadata, clock TimeProvider) bool {
+        if let hint = headers.Get("x-should-retry") {
+            for value in hint.Split(',') {
+                if string.Equals(value.Trim(), "false", StringComparison.OrdinalIgnoreCase) { return false }
+            }
+        }
+        let milliseconds = headers.Get("retry-after-ms")
+        let retryAfter = headers.Get("retry-after")
+        return !RetryDelay.TryReadRetryAfter(milliseconds, retryAfter, clock, out _) ||
+            RetryDelay.ApiBackoff(milliseconds, retryAfter, 1.0, clock,
+                TimeSpan.FromSeconds(config.RateLimitRetryPolicy.MaxRetryAfterSeconds), 0.0) != nil
     }
 }

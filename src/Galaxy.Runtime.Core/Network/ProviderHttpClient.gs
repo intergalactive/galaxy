@@ -59,15 +59,20 @@ internal sealed class ProviderHttpClient {
                                            body ReadOnlyMemory[uint8]?, token CancellationToken,
                                            requestRegistration FetchCancellation.Registration? = nil,
                                            dispatchState ModelDispatchState? = nil,
-                                           freshConnection bool = false) Task[ProviderHttpResponse] {
+                                           freshConnection bool = false,
+                                           refreshedCredential AcquiredProviderCredential? = nil) Task[ProviderHttpResponse] {
+        using let refreshed = refreshedCredential
         config.RequireRequestOrigin(url)
         RequireLive()
         fetch.Admission.Demand(url)
-        using let acquired = await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
-        let requestHeaders = if acquired == nil { headers } else {
+        using let acquired = if refreshed == nil {
+            await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
+        } else { nil }
+        let credential = refreshed ?? acquired
+        let requestHeaders = if credential == nil { headers } else {
             let updated = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
             ProviderHeaders.Apply(updated, headers)
-            updated[acquired.Header.Name] = acquired.Header
+            updated[credential.Header.Name] = credential.Header
             updated.Values.ToArray()
         }
         let registration = config.RegisterRequestCredentials(requestHeaders)
@@ -75,7 +80,7 @@ internal sealed class ProviderHttpClient {
             let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration, dispatchState,
                 freshConnection)
             let response = await pending.ConfigureAwait(false)
-            response.RetainCredentials(registration)
+            response.RetainCredentials(registration, if response.Status == 401 { credential?.Header.Value } else { nil })
             return response
         } catch (Exception) {
             registration.Dispose()
@@ -85,6 +90,29 @@ internal sealed class ProviderHttpClient {
 
     private func RequireLive() {
         if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
+    }
+
+    internal async func RefreshCredentialAsync(config ProviderConfiguration, url Uri, response ProviderHttpResponse,
+                                                token CancellationToken) Task[AcquiredProviderCredential?] {
+        let rejected = response.RejectedCommandCredential
+        if rejected == nil { return nil }
+        config.RequireRequestOrigin(url)
+        fetch.Admission.Demand(url)
+        token.ThrowIfCancellationRequested()
+        var candidate AcquiredProviderCredential? = nil
+        try {
+            candidate = await AcquireAsync(config, url, token, nil).ConfigureAwait(false)
+        } catch (ProviderHttpConfigurationException) {
+            token.ThrowIfCancellationRequested()
+            return nil
+        }
+        if token.IsCancellationRequested {
+            candidate?.Dispose()
+            token.ThrowIfCancellationRequested()
+        }
+        if candidate?.Header.Value != rejected { return candidate }
+        candidate?.Dispose()
+        return nil
     }
 
     private async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
@@ -188,7 +216,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
                         let _ = message.Content.Headers.TryAddWithoutValidation(field.Name, field.Value)
                     }
                 }
-                return ProviderHttpResponse(FetchStream(url, message, body, nil), responseOrigin: responseOrigin)
+                return ProviderHttpResponse(FetchStream(url, message, body, nil), responseOrigin: responseOrigin ?? "synthetic")
             } catch (Exception) {
                 message.Dispose()
                 rethrow
@@ -199,6 +227,7 @@ internal sealed class ProviderHttpResponse : IDisposable {
     private let stream FetchStream
     private let sanitizer ProviderErrorSanitizer
     private var credentials IDisposable? = nil
+    internal prop RejectedCommandCredential string? { get; private set; }
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
     internal let ResponseOrigin string?
@@ -355,10 +384,16 @@ internal sealed class ProviderHttpResponse : IDisposable {
         }
     }
 
-    internal func RetainCredentials(registration IDisposable) { credentials = registration }
+    internal func RetainCredentials(registration IDisposable, rejectedCommandCredential string?) {
+        credentials = registration
+        RejectedCommandCredential = rejectedCommandCredential
+    }
 
     public func Dispose() {
         try { stream.Dispose() }
-        finally { Interlocked.Exchange(ref credentials, nil)?.Dispose() }
+        finally {
+            RejectedCommandCredential = nil
+            Interlocked.Exchange(ref credentials, nil)?.Dispose()
+        }
     }
 }

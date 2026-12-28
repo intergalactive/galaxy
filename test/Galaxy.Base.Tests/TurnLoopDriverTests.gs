@@ -428,21 +428,51 @@ public class TurnLoopDriverTests {
     }
 
     @Fact
-    public async func RuntimeContinuationInheritsTheOriginatingEffectiveMode() Task {
+    public async func RuntimeContinuationInheritsTheEffectiveModeOfAnOlderOrigin() Task {
         using let rig = Rig()
         var sessionMode = "interactive"
         let driver = TurnLoopDriver(rig.Events, rig.Cancellation, rig.Clock, readMode: () -> sessionMode)
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
-            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil)),
+            ModelScript(AttemptOutcome.ResponseEmitted(nil))
         })
         Assert.True(driver.TryEnqueue(Work(model) with { AgentMode = "plan", OriginatingMessageId = "origin" }))
         Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
         sessionMode = "autopilot"
+        Assert.True(driver.TryEnqueue(Work(model) with { OriginatingMessageId = "other-origin" }))
         Assert.True(driver.TryEnqueue(Work(model) with { ContinuationRun = true, OriginatingMessageId = "origin" }))
         Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
         let modes = rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.turn_start")
             .Select(record -> record.Snapshot().Data.GetProperty("agentMode").GetString()).ToArray()
-        Assert.Equal([]string?{"plan", "plan"}, modes)
+        Assert.Equal([]string?{"plan", "autopilot", "plan"}, modes)
+    }
+
+    @Fact
+    public async func AbortDuringRetiredAutopilotClaimLeavesTheNextRunQueued() Task {
+        using let rig = Rig()
+        let claimed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let retired = ScriptedModelClient(rig.Clock, []ModelScript{})
+        let next = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        Assert.True(rig.Driver.TryEnqueue(Work(retired) with { ClaimAutopilot = () -> {
+            claimed.SetResult()
+            release.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+            return false
+        } }))
+        Assert.True(rig.Driver.TryEnqueue(Work(next)))
+        let pending = Task.Run[QueueDrainResult](() -> rig.Driver.DrainQueueAsync())
+        try {
+            await claimed.Task.WaitAsync(TestWatchdog.Timeout)
+            await rig.Cancellation.AbortAsync().WaitAsync(TestWatchdog.Timeout)
+        } finally { release.TrySetResult() }
+        let aborted = Assert.IsType[QueueDrainResult.Aborted](await pending.WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal("user_abort", Assert.Single(aborted.Runs).Outcome.TerminalReason)
+        Assert.Empty(rig.Events.Read(nil, 100))
+        Assert.Empty(retired.Calls)
+        Assert.Empty(next.Calls)
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+        Assert.Single(next.Calls)
     }
 
     @Fact
@@ -1671,14 +1701,14 @@ public class TurnLoopDriverTests {
 
         Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
         Assert.Equal(2, model.Calls.Length)
-        AssertMarker(events, "session.run_started")
-        Assert.True(events.TryRead(out let start))
-        Assert.True(events.TryRead(out let failure))
-        Assert.True(events.TryRead(out let retry))
-        Assert.Equal("assistant.turn_start", start.Type)
-        Assert.Equal("model.call_failure", failure.Type)
+        let observed = AssertLoopPersistence(rig.Events, events)
+        Assert.Equal([]string{"session.run_started", "assistant.turn_start", "model.call_failure", "assistant.turn_retry", "session.info"},
+            observed.Take(5).Select(record -> record.Type).ToArray())
+        let failure = observed[2]
         Assert.Equal("completion failed", failure.Snapshot().Data.GetProperty("errorMessage").GetString())
-        Assert.Equal("assistant.turn_retry", retry.Type)
+        let notice = Assert.Single(observed, record -> record.Type == "session.info")
+        Assert.Equal("model_retry", notice.Snapshot().Data.GetProperty("infoType").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S05_008), notice.Snapshot().Data.GetProperty("message").GetString())
     }
 
     @Fact
@@ -1720,7 +1750,8 @@ public class TurnLoopDriverTests {
             Assert.False(call.OmitHistoricalBinaries)
         })
         var retries = 0
-        while events.TryRead(out let record) {
+        let observed = AssertLoopPersistence(rig.Events, events)
+        for record in observed {
             if record.Type != "assistant.turn_retry" { continue }
             let snapshot = record.Snapshot()
             Assert.True(record.Ephemeral)
@@ -1730,7 +1761,7 @@ public class TurnLoopDriverTests {
             retries++
         }
         Assert.Equal(5, retries)
-        Assert.DoesNotContain(rig.Events.Read(nil, 100), record -> record.Type == "assistant.turn_retry")
+        Assert.DoesNotContain(observed, record -> record.Type == "session.info")
     }
 
     @Theory
@@ -1758,6 +1789,7 @@ public class TurnLoopDriverTests {
     public async func Transient401WithoutRefreshMakesOnlyTwoOneSecondRetries() Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
+        using let live = rig.Events.SubscribeBroadcast()
         let clock = RetryClock(rig.Clock)
         let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
         let error = ApiError(401)
@@ -1772,6 +1804,13 @@ public class TurnLoopDriverTests {
         Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
         Assert.Equal(3, model.Calls.Length)
         Assert.False(clock.Armed.Reader.TryRead(out _))
+        let notices = AssertLoopPersistence(rig.Events, live).Where(record -> record.Type == "session.info").ToArray()
+        Assert.Equal(2, notices.Length)
+        Assert.All(notices, notice -> {
+            let data = notice.Snapshot().Data
+            Assert.Equal("model_retry", data.GetProperty("infoType").GetString())
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S05_009), data.GetProperty("message").GetString())
+        })
     }
 
     @Fact
@@ -1993,7 +2032,8 @@ public class TurnLoopDriverTests {
         let observed = List[RecordedSessionEvent]()
         while live.TryRead(out let record) {
             let ephemeral = Galaxy.Contracts.SessionEventPersistence.IsAlwaysEphemeral(record.Type) ||
-                record.Type == "assistant.reasoning"
+                record.Type == "assistant.reasoning" || (record.Type == "session.info" &&
+                    record.Snapshot().Data.GetProperty("infoType").GetString() == "model_retry")
             Assert.Equal(ephemeral, record.Ephemeral)
             Assert.Equal(!ephemeral, durable.Contains(record.Ordinal))
             observed.Add(record)

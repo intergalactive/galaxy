@@ -54,6 +54,7 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
     internal let Requested ImmutableArray[string] = requested
     internal let Agent SessionToolSelection = agent
     internal let BuiltinInstructions ImmutableDictionary[string, string]? = builtinInstructions
+    internal prop HasMcpDiscovery bool -> discoverMcp != nil
     internal let ExternalDefinitions JsonElement = if externalDefinitions.ValueKind == JsonValueKind.Undefined {
         externalDefinitions
     } else { externalDefinitions.Clone() }

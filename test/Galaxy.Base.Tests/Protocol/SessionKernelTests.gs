@@ -476,8 +476,51 @@ public class SessionKernelTests {
         Assert.Same(baseline, cache.Prepare(await route.PromptInputs.CaptureAsync(work, nil, nil, CancellationToken.None)))
     }
 
+    @Fact
+    public async func PromptMcpDiscoveryReleasesBothLocksAndRetriesStaleInputs() Task {
+        let tools = DiscoverableMcpTools()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            RuntimeCore.CreateStandaloneHostProtocolEngine(), tools: tools))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let _ = await CreateAsync(first, "{\"sessionId\":\"gated-discovery\",\"availableTools\":[]}")
+        let route = engine.FindSession("gated-discovery")!!.Route!!
+        let token = CancellationToken.None
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var calls = 0
+        tools.Discovering = id -> {
+            if id == "gated-discovery" && Interlocked.Increment(ref calls) == 1 {
+                entered.SetResult()
+                release.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+            }
+        }
+        let work = TurnRunWork(ScriptedModelClient.Config(), ScriptedModelClient(engine.Clock, []ModelScript{}), ContinuationState())
+        let capture = Task.Run[PromptCapture](() -> route.PromptInputs.CaptureAsync(work, nil, nil, token))
+        try {
+            await entered.Task.WaitAsync(TestWatchdog.Timeout)
+            let unrelated = Task.Run[JsonElement](() ->
+                CreateAsync(second, "{\"sessionId\":\"unrelated-discovery\",\"availableTools\":[]}"))
+            let _ = await unrelated.WaitAsync(TestWatchdog.Timeout)
+            let changed = Task.Run(async () -> {
+                using let owner = LockOwnerScope.Enter()
+                using let write = await route.StateLock.AcquireWriteAsync("update tool policy during discovery", token)
+                lock engine.SessionGate {
+                    route.Tools.Policy = route.Tools.Policy.Narrow(default(ImmutableArray[string]), ImmutableArray.Create("mcp:server/*"))
+                }
+            })
+            await changed.WaitAsync(TestWatchdog.Timeout)
+            Assert.False(capture.IsCompleted)
+        } finally { release.TrySetResult() }
+        let result = await capture.WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(2, calls)
+        Assert.Equal("mcp:server/*", Assert.Single(result.Document.GetProperty("denyTools").EnumerateArray()).GetString())
+    }
+
     private class DiscoverableMcpTools : IToolHandlers {
         private var candidates JsonElement = JsonElement.Parse("[]")
+        internal var Discovering Action[string]? = nil
         public prop FeatureId string -> "discoverable-mcp-fixture"
         public func ValidateSessionTools(available IReadOnlyList[string], excluded IReadOnlyList[string], external JsonElement) {}
 
@@ -485,6 +528,7 @@ public class SessionKernelTests {
                                             external JsonElement) JsonElement {
             Assert.Equal("mcp:*", Assert.Single(available))
             Assert.Empty(excluded)
+            Discovering?.Invoke(sessionId)
             return candidates
         }
 

@@ -4481,6 +4481,7 @@ public class ProviderDispatchTests {
         using let events = SessionEventCore(RegistryKey.Issue("live-anthropic"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let user = UserMessageEventBuilder("Inspect test")
         let _ = await events.EmitAsync("live-anthropic", EventEmission(user.EventType, user.BuildRawData()), CancellationToken.None)
+        using let live = events.SubscribeBroadcast()
         using let cancellation = SessionTurnCancellation()
         using let run = cancellation.BeginRun()
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(), OnChunk: (chunk StreamingChunk) -> {
@@ -4519,6 +4520,15 @@ public class ProviderDispatchTests {
         })
         let outcome = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
         Assert.IsType[RunResult.Completed](outcome)
+        let durableTools = events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete").Select(item -> item.Id).ToArray()
+        let liveTools = List[string]()
+        while live.TryRead(out let item) {
+            if item.Type != "tool.execution_complete" { continue }
+            Assert.False(item.Ephemeral)
+            liveTools.Add(item.Id)
+        }
+        Assert.Equal(if invalid || mixed { 1 } else { 0 }, liveTools.Count)
+        Assert.Equal(durableTools, liveTools.ToArray())
         Assert.Contains(chunks, chunk -> chunk.ReasoningContent == "Check it.")
         Assert.Contains(chunks, chunk -> chunk.ToolCallDeltas.Count != 0)
         let order = []ModelRequestStep{ModelRequestStep.ResolveModel, ModelRequestStep.PlanRoute,
@@ -4763,6 +4773,13 @@ public class ProviderDispatchTests {
         Assert.Equal(8L, final[1].GetProperty("outputTokens").GetInt64())
         let thought = Assert.Single(seen.Where(item -> item.Type == "assistant.reasoning"))
         Assert.True(thought.Ephemeral)
+        let durable = events.Read(nil, 100).Select(item -> item.Id).ToHashSet()
+        for item in seen {
+            let ephemeral = Galaxy.Contracts.SessionEventPersistence.IsAlwaysEphemeral(item.Type) ||
+                item.Type == "assistant.reasoning"
+            Assert.Equal(ephemeral, item.Ephemeral)
+            Assert.Equal(!ephemeral, durable.Contains(item.Id))
+        }
         if !streaming {
             Assert.DoesNotContain(seen, item -> item.Type is ("assistant.message_start" or "assistant.message_delta" or
                 "assistant.reasoning_delta" or "assistant.tool_call_delta" or "assistant.streaming_delta"))

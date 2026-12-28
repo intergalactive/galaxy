@@ -53,16 +53,36 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
     internal async func CaptureAsync(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
                                      runStart PromptCapture?, token CancellationToken) Task[PromptCapture] {
         using let owner = LockOwnerScope.Enter()
-        let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
-        using let read = await pending.ConfigureAwait(false)
-        lock session.Scope.Engine.SessionGate {
+        for {
+            var configuration SessionToolConfiguration
+            {
+                let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
+                using let read = await pending.ConfigureAwait(false)
+                lock session.Scope.Engine.SessionGate {
+                    token.ThrowIfCancellationRequested()
+                    configuration = session.Tools.ReadConfiguration(session)
+                    if !(configuration.Inputs?.HasMcpDiscovery ?? false) {
+                        return CaptureLocked(work, flagSnapshot, runStart, configuration, configuration.Inputs)
+                    }
+                }
+            }
+            // Host discovery can synchronously reenter session operations.
+            let discovered = configuration.Inputs!!.RefreshMcp()
             token.ThrowIfCancellationRequested()
-            return CaptureLocked(work, flagSnapshot, runStart)
+            let pending = session.StateLock.AcquireReadAsync(Timeout.InfiniteTimeSpan, token)
+            using let read = await pending.ConfigureAwait(false)
+            lock session.Scope.Engine.SessionGate {
+                token.ThrowIfCancellationRequested()
+                if Object.ReferenceEquals(configuration, session.Tools.ReadConfiguration(session)) {
+                    return CaptureLocked(work, flagSnapshot, runStart, configuration, discovered)
+                }
+            }
         }
     }
 
     private func CaptureLocked(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
-                               runStart PromptCapture?) PromptCapture {
+                               runStart PromptCapture?, toolConfiguration SessionToolConfiguration,
+                               toolInputs SessionToolInputs?) PromptCapture {
         let currentOptions = Volatile.Read(in current)
         let config = currentOptions.SystemMessage
         let requestedTools = currentOptions.RequestedTools
@@ -112,7 +132,6 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             row["subagentOnly"] = JsonValue.Create(available.SubagentOnly)
             models.Insert(models.Count, row)
         }
-        let toolConfiguration = session.Tools.ReadConfiguration(session)
         let externalToolsDigest = if let inputs = toolConfiguration.Inputs {
             Digest(inputs.ExternalDefinitions)
         } else { currentOptions.ExternalToolsDigest }
@@ -140,7 +159,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["allowTools"] = allowLists
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
-        if let toolInputs = toolConfiguration.Inputs?.RefreshMcp() {
+        if toolInputs != nil {
             let facts = toolInputs.ResolveFacts(session, effective, windows)
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()

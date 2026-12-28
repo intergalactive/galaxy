@@ -136,7 +136,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func RunAdmittedAsync(work TurnRunWork, run RunCancellation,
                                        writer SessionEventCore.RunWriter) Task[RunResult] {
+        let reservationToken = work.Input?.SetupToken ?? CancellationToken.None
         if work.ClaimAutopilot?.Invoke() == false {
+            if cancellation.FinishRun(run, reservationToken) { return CancelledRun(work.Continuation) }
             return RunResult.Completed(TurnResultFlags(false, false), work.Continuation,
                 RunOutcome(TerminalReason: "autopilot_retired"))
         }
@@ -145,7 +147,6 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let configured = ConfigureRun(work)
         let root = string.IsNullOrEmpty(configured.AgentId)
         if root { await writer.EmitAsync(RunStart(configured)).ConfigureAwait(false) }
-        let reservationToken = configured.Input?.SetupToken ?? CancellationToken.None
         using let setup = CancellationTokenSource.CreateLinkedTokenSource(run.MainToken, reservationToken)
         var result RunResult? = nil
         var fault ExceptionDispatchInfo? = nil
@@ -329,8 +330,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let previous = if continuation || kind is (RunKind.Notification or RunKind.Recovery) {
             events.ReadPersistedConversation()
         } else { nil }
-        let inheritedMode = if continuation && (work.OriginatingMessageId == nil ||
-            work.OriginatingMessageId == previous?.LastOriginatingMessageId) { previous?.LastRunAgentMode } else { nil }
+        let origin = work.OriginatingMessageId ?? previous?.LastOriginatingMessageId
+        let inheritedMode = if continuation && previous != nil && origin != nil &&
+            previous.RunAgentModes.TryGetValue(origin, out let mode) { mode } else { nil }
         return work with {
             Config = work.Config with {
                 ResponseFormat = batch?.TurnResponseFormat ?? options?.ResponseFormat ?? work.Config.ResponseFormat,

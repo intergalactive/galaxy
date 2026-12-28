@@ -12,10 +12,11 @@ completed work without exposing new events on public session streams.
 ## Decision
 
 - Admit the run using the session generation's [existing event writer](0068-session-event-recording-and-publication.md). A stale
-  autopilot claim is retired before marking the run started. The effective turn
-  mode is pinned in the run work. A runtime continuation keeps the originating
-  turn's recorded mode unless explicitly overridden. Session mode and
-  permissions are not rewritten.
+  autopilot claim is retired without run markers, but still hands off
+  cancellation so an abort stops the drain. The effective turn mode is pinned
+  in the run work. A runtime continuation looks up the recorded mode by
+  originating request ID, even after intervening runs, unless explicitly
+  overridden. Session mode and permissions are not rewritten.
   No run state belongs to the transport connection or fixes a workspace root.
 - Record the root `session.run_started` receipt before setup can emit anything.
   Carry the FIFO reservation's setup cancellation into initialization and use
@@ -24,8 +25,9 @@ completed work without exposing new events on public session streams.
   over a failure, successful response, or an attempt-only interruption.
 - Keep a separate asynchronous history read lease from capture through
   persistence; history rewrites take its write side. Capture live prompt inputs
-  under a cancellable asynchronous session state read lock without holding it
-  across I/O. The canonical
+  under a cancellable asynchronous session state read lock. Release the state
+  lock and the engine session gate before calling host MCP discovery; discard
+  and retry discovery if its tool configuration changed. The canonical
   conversation takes over the current interaction ID and restores it at commit.
 - Reuse the [request-slot builder](0173-request-slot-layout.md) and provider preparation. Repair tool pairs
   only in the outgoing copy, seed continuation effort from recorded history,

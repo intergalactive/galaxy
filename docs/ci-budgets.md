@@ -37,6 +37,10 @@ owner and expiry. Do not interpret hosted queue variance as a code regression.
   an interval spanning a missing marker is not assigned to either phase.
   Reporting is skipped near the product deadline. Cancellation or a hard job timeout can prevent the reporting step itself;
   recover the last `ci-phase` marker from the log when available.
+- For the OS coverage job on a product PR, compare verifier download plus
+  verification against the source-build fallback step. The
+  [reuse decision](adr/0181-reuse-the-pr-os-coverage-verifier.md) does not
+  change the evidence checked by `gate`.
 - The history collector joins the selected CI or nightly runs to their
   attempt-specific job records. Queue is job creation to start, native time
   is execution start to finish, and gate wall time is first-attempt run

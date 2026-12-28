@@ -28,8 +28,10 @@ internal shared class ProviderErrors {
         let headers = if let raw = error.Headers { ResponseMetadata(raw) } else { nil }
         let retryAfter = headers?.Get("retry-after")
         let hasRetryHint = retryAfter != nil || headers?.Get("retry-after-ms") != nil
-        let failure = ClassifySignal(error, provider, baseUrl, wireModel, hasRetryHint, publish)
+        let allowedSignal = AllowListedSignal(error, provider)
+        let failure = ClassifySignal(error, provider, allowedSignal, baseUrl, wireModel, hasRetryHint, publish)
         return failure with {
+            DiagnosticCode = allowedSignal ?? "other",
             Fields = ProviderErrorFields(PublishField(error.Code ?? error.DetailsCode, identifier, publish),
                 PublishField(error.Type, identifier, publish), PublishField(error.Param, parameterPath, publish)),
             RetryAfterSeconds = RetryDelay.ReadRetryAfterSeconds(retryAfter, clock),
@@ -37,11 +39,12 @@ internal shared class ProviderErrors {
         }
     }
 
-    private func ClassifySignal(error WireError, provider ProviderKind, baseUrl string, wireModel string?,
+    private func ClassifySignal(error WireError, provider ProviderKind, allowedSignal string?, baseUrl string, wireModel string?,
                                 hasRetryHint bool, publish Func[string, string]) ProviderFailure {
         let status = error.Status
-        let signal = Signal(error, provider)
-        let diagnostic = signal ?? "other"
+        let signal = if error.Code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") {
+            error.Code
+        } else { allowedSignal }
         let code = signal ?? error.Code ?? error.Type
         let anthropicCreditMessage = provider == ProviderKind.Anthropic && status == 400 &&
             (HasAnthropicCreditMessage(error.RawStructuredMessage) || HasAnthropicCreditMessage(error.StructuredMessage) ||
@@ -49,27 +52,27 @@ internal shared class ProviderErrors {
                 HasAnthropicCreditMessage(error.EmbeddedMessage) || HasAnthropicCreditMessage(error.UnstructuredBody))
         if signal == "subscription_sharing_usage_limit_exceeded" {
             return ProviderFailure("out_of_credits", InterfaceStrings.Format(StringKeys.S06_021), status, code,
-                diagnostic, NeverRetry: true)
+                NeverRetry: true)
         }
         if signal == "subscription_sharing_user_not_eligible" {
             return ProviderFailure("authentication", InterfaceStrings.Format(StringKeys.S06_022), status, code,
-                diagnostic, NeverRetry: true)
+                NeverRetry: true)
         }
         if signal == "cyber_policy" {
             return ProviderFailure("content_policy", PassThrough(Display(error, publish)), status, code,
-                diagnostic, NeverRetry: true)
+                NeverRetry: true)
         }
         if status == 402 || anthropicCreditMessage || (status == 429 &&
             (IsOpenAiCredit(signal) || (signal == "enforced_spend_limit_reached" && !hasRetryHint))) {
             let message = Display(error, publish, credits: true)
             let url = urlPattern.Match(message)
-            return ProviderFailure("out_of_credits", message, status, code, diagnostic,
-                if url.Success { url.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') } else { nil }, NeverRetry: true)
+            return ProviderFailure("out_of_credits", message, status, code,
+                Url: if url.Success { url.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') } else { nil }, NeverRetry: true)
         }
         if status is (401 or 403) {
             let message = InterfaceStrings.Format(StringKeys.SX_014, []StringSlot{StringSlot("baseUrl", DisplayUrl(Uri(baseUrl))),
                 StringSlot("status", status.Value.ToString(CultureInfo.InvariantCulture))})
-            return ProviderFailure("authentication", message, status, code, diagnostic)
+            return ProviderFailure("authentication", message, status, code)
         }
         let message = if status == 404 {
             let url = DisplayUrl(Uri(baseUrl))
@@ -77,19 +80,19 @@ internal shared class ProviderErrors {
             else { InterfaceStrings.Format(StringKeys.S06_088, 4, []StringSlot{StringSlot("model", wireModel), StringSlot("url", url)}) }
         } else { PassThrough(Display(error, publish)) }
         if IsContentPolicy(signal) {
-            return ProviderFailure("content_policy", message, status, code, diagnostic, NeverRetry: true)
+            return ProviderFailure("content_policy", message, status, code, NeverRetry: true)
         }
 
         if status == 429 || (status == 529 && signal == "overloaded_error") ||
             (status == 503 && signal == "server_is_overloaded") {
-            return ProviderFailure("rate_limit", message, status, code, diagnostic)
+            return ProviderFailure("rate_limit", message, status, code)
         }
         if status == 404 {
             return ProviderFailure(if string.IsNullOrWhiteSpace(wireModel) { "not_found" } else { "model_not_found" },
-                message, status, code, diagnostic)
+                message, status, code)
         }
         return ProviderFailure(if status == 400 { "bad_request" } else { error.Category },
-            message, status, code, diagnostic, NeverRetry: status == 400)
+            message, status, code, NeverRetry: status == 400)
     }
 
     internal func Display(error WireError, sanitize Func[string, string], credits bool = false) string {
@@ -123,10 +126,9 @@ internal shared class ProviderErrors {
     private func PassThrough(message string) string ->
         InterfaceStrings.Format(StringKeys.S06_088, 6, []StringSlot{StringSlot("message value", message)})
 
-    private func Signal(error WireError, provider ProviderKind) string? {
+    private func AllowListedSignal(error WireError, provider ProviderKind) string? {
         let code = error.Code
         let kind = error.Type
-        if code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") { return code }
         if provider == ProviderKind.Anthropic {
             if error.DetailsCode == "enforced_spend_limit_reached" { return error.DetailsCode }
             if code is ("billing_error" or "ramp_limit_exceeded" or "overloaded_error") { return code }

@@ -170,6 +170,54 @@ public class ToolPhaseTests {
     }
 
     @Fact
+    public async func AbortDuringPrecomputedProcessingDrainsBothResultsWithoutDispatch() Task {
+        using let stop = CancellationTokenSource()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let callbacks = PhaseCallbacks(pause: (id string, token CancellationToken) -> {
+            Assert.Equal("first", id)
+            entered.SetResult()
+            return Task.Delay(Timeout.InfiniteTimeSpan, token)
+        })
+        let backend = PhaseFixture()
+        let pending = ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(PrecomputedBatch(),
+            SessionToolInvoker(AllowAllFixtureGate()), backend, stop.Token, callbacks)
+        await entered.Task.WaitAsync(TestLiveness.Watchdog)
+        stop.Cancel()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        await AssertPrecomputedDrainedAsync(callbacks, backend)
+    }
+
+    @Fact
+    public async func FailureDuringPrecomputedProcessingDrainsBothResultsBeforeRethrowing() Task {
+        let failure = InvalidOperationException("precomputed processing failed")
+        var processedCount = 0
+        let callbacks = PhaseCallbacks(pause: (id string, _ CancellationToken) -> {
+            processedCount++
+            return if id == "first" { Task.FromException(failure) } else { Task.CompletedTask }
+        })
+        let backend = PhaseFixture()
+        let pending = Run(PrecomputedBatch(), backend, callbacks)
+        let reported = await Assert.ThrowsAsync[InvalidOperationException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.Same(failure, reported)
+        Assert.Equal(1, processedCount)
+        await AssertPrecomputedDrainedAsync(callbacks, backend)
+    }
+
+    private func PrecomputedBatch() ToolPhaseBatch ->
+        ToolPhaseBatch([]ToolExecutionEnvelope{
+            ToolPhaseSequencer.Denied(Call("first", "echo"), "first precomputed result"),
+            ToolPhaseSequencer.Denied(Call("second", "echo"), "second precomputed result")
+        }, []ToolCall{Call("executable", "echo")}, Offered([]string{"echo"}))
+
+    private async func AssertPrecomputedDrainedAsync(callbacks PhaseCallbacks, backend PhaseFixture) Task {
+        Assert.Equal("first", await callbacks.NextAsync())
+        Assert.Equal("second", await callbacks.NextAsync())
+        Assert.False(callbacks.HasConsumed())
+        Assert.False(backend.HasStarted())
+        Assert.False(callbacks.Finalized)
+    }
+
+    @Fact
     public async func AbortCancelsBlockedPostProcessingAndDrainsAlreadyPublishedWritesInOrder() Task {
         using let stop = CancellationTokenSource()
         let backend = PhaseFixture(inlineCompletions: true)

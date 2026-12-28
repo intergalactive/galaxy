@@ -29,7 +29,10 @@ late result. Abort or the first processing failure seals the queue and cancels
 workers and post-processing. The phase still delivers accepted results in
 order using bounded callbacks, preserving the original envelope when
 post-processing did not finish. It then joins outstanding dispatches and
-propagates the abort or failure without finalizing. P03.86 owns event delivery
+propagates the abort or failure without finalizing. Precomputed results are
+already accepted: the same drain policy delivers them in insertion order
+before propagating an abort or failure without dispatching executable calls.
+P03.86 owns event delivery
 and how a post-processing error is rendered; later slices own conversation
 repair and refresh producers.
 

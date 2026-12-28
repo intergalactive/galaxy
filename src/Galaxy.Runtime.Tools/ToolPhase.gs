@@ -80,11 +80,14 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
     }
 
     private async func ConsumePrecomputedAsync(batch ToolPhaseBatch, state PhaseState, token CancellationToken) Task {
+        var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
         for index in 0 ... batch.Precomputed.Count {
-            token.ThrowIfCancellationRequested()
-            let failure = await state.ProcessAcceptedAsync(index, batch.Precomputed[index], true, token).ConfigureAwait(false)
-            failure?.Throw()
+            let processingFailure = await state.ProcessAcceptedAsync(index, batch.Precomputed[index],
+                failure == nil && !token.IsCancellationRequested, token).ConfigureAwait(false)
+            failure ??= processingFailure
         }
+        token.ThrowIfCancellationRequested()
+        failure?.Throw()
     }
 
     private func PrepareBatch(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?,

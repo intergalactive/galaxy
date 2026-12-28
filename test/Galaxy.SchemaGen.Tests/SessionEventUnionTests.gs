@@ -930,7 +930,8 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(20, branches.Count)
+        Assert.Equal(21, branches.Count)
+        Assert.True(SessionEventPersistence.IsAlwaysEphemeral("conversation.repetition.detected"))
         let retry = branches["assistant.turn_retry"]
         Assert.Equal("internal", retry.GetProperty("visibility").GetString())
         Assert.True(SessionEventPersistence.IsAlwaysEphemeral("assistant.turn_retry"))

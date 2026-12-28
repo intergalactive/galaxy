@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -43,6 +44,11 @@ internal data class ConversationProjection(
     RejectedTools ReplayToolIntake? = nil,
     UserBoundary int64 = 0
 ) {
+    internal prop RequestRun object? { get; init; }
+
+    internal func Attribute(message CanonicalMessage, slot RequestSlot? = nil) CanonicalMessage ->
+        if RequestRun == nil { message } else { message with { RequestRun = RequestRun, Slot = slot ?? RequestSlot.E } }
+
     shared {
         internal let Empty ConversationProjection = ConversationProjection(
             ImmutableList[CanonicalMessage].Empty,
@@ -98,7 +104,8 @@ internal class ConversationReducer {
         }
 
         internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
-                            rejectRenderedAttachments bool = false, replay bool = false, validated bool = false) ConversationProjection {
+                            rejectRenderedAttachments bool = false, replay bool = false, validated bool = false,
+                            userSlot RequestSlot? = nil) ConversationProjection {
             if envelope.Ephemeral == true { return state }
             let data = envelope.Data
             if envelope.Type == "session.binary_asset" {
@@ -132,7 +139,7 @@ internal class ConversationReducer {
                         if message.ReasoningBlocks != nil || message.ReasoningOpaque != nil || message.EncryptedContent != nil {
                             message with { ReasoningBlocks = nil, ReasoningOpaque = nil, EncryptedContent = nil }
                         } else { message }) }
-                case "user.message": User(state, data, rejectRenderedAttachments)
+                case "user.message": User(state, data, rejectRenderedAttachments, userSlot)
                 case "session.context_message": ContextMessage(state, data)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start": {
@@ -148,8 +155,8 @@ internal class ConversationReducer {
                     state with { ChatMessages = ModelConversation.RepairToolPairs(state.ChatMessages, replayPlaceholders: true).Messages }
                 case "session.info":
                     if let baseline = ReadReasoningBaseline(data) {
-                        state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(
-                            MessageRole.ResponsesReasoningBoundary, ResponsesReasoning: baseline)) }
+                        state with { ChatMessages = state.ChatMessages.Add(state.Attribute(CanonicalMessage(
+                            MessageRole.ResponsesReasoningBoundary, ResponsesReasoning: baseline))) }
                     } else { state }
                 case "session.run_settled" or "session.holder_registered" or "attention.opened" or "attention.closed" or
                      "github.watch_started" or "github.checks_reported" or "github.review_reported" or "github.watch_ended": state
@@ -179,10 +186,12 @@ internal class ConversationReducer {
                     chat = chat.RemoveRange(start, chat.Count - start)
                 }
             }
-            return state with { ChatMessages = chat.Add(CanonicalMessage(role, TextContent(text), Source: MessageSource(source))) }
+            return state with { ChatMessages = chat.Add(state.Attribute(
+                CanonicalMessage(role, TextContent(text), Source: MessageSource(source)))) }
         }
 
-        private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {
+        private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool,
+                          slot RequestSlot?) ConversationProjection {
             guard let display = ProjectionField.Text(data, "content") else { return state }
             let text = ProjectionField.Text(data, "transformedContent") ?? display
             let sourceField = ProjectionField.Member(data, "source")
@@ -201,7 +210,7 @@ internal class ConversationReducer {
             let original = !string.IsNullOrWhiteSpace(display) && (human ||
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
-                ChatMessages = state.ChatMessages.Add(message),
+                ChatMessages = state.ChatMessages.Add(state.Attribute(message, slot)),
                 UserBoundary = state.UserBoundary + (if ModelConversation.HasContent(message.Content) { 1 } else { 0 }),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
                 AutoApprovalHumanUserMessages = if original && human {
@@ -319,7 +328,7 @@ internal class ConversationReducer {
             let nextTurn = if turn == nil || occurrence == nil { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1, ToolPhases = phases }
             }
-            let chat = state.ChatMessages.Add(message)
+            let chat = state.ChatMessages.Add(state.Attribute(message))
             return state with {
                 ChatMessages = if hasFailure { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
                 PendingToolCalls = index, TurnOutput = nextTurn
@@ -365,7 +374,7 @@ internal class ConversationReducer {
             guard let id = ProjectionField.Text(data, "toolCallId") else { return state }
             if ProjectionField.Flag(data, "isUserRequested") == true {
                 let content = ToolResultProjection.RenderUserShell(data, state.UserRequestedCommands.GetValueOrDefault(id))
-                return state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(MessageRole.User, content)),
+                return state with { ChatMessages = state.ChatMessages.Add(state.Attribute(CanonicalMessage(MessageRole.User, content))),
                     UserBoundary = state.UserBoundary + 1,
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
@@ -381,7 +390,8 @@ internal class ConversationReducer {
                 let correlation = ReplayToolScope.Read(data)
                 let rejected = state.RejectedTools
                 if rejected?.CanAccept(key, correlation) == false { return state }
-                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id, Caller: caller)
+                let result = state.Attribute(CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
+                    ToolCallId: id, Caller: caller))
                 let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
                     correlation.TurnId, ProjectionField.Flag(data, "success") == true, state.ChatMessages,
                     correlation.InteractionId, strict: rejected?.HasRejected(key) == true, userBoundary: state.UserBoundary,

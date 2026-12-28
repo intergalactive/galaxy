@@ -4,6 +4,7 @@ import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Agent
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
@@ -100,8 +101,10 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
                 .WithClientTurnId(clientTurnId).WithInteractionId(identity.InteractionId).WithTurnId(turn)
                 .WithAgentMode(work.AgentMode).WithDelivery(delivery)
                 .WithSupportedNativeDocumentMimeTypes(supported).WithNativeDocumentPathFallbackPaths(native.FallbackPaths)
-            let recorded = await writer.EmitAsync(EventEmission(builder.EventType, Payload(builder, options),
-                AgentId: work.AgentId)).ConfigureAwait(false)
+            let emission = EventEmission(builder.EventType, Payload(builder, options), AgentId: work.AgentId) with {
+                UserSlot = if primary { RequestSlot.D5 } else { RequestSlot.D1 }
+            }
+            let recorded = await writer.EmitAsync(emission).ConfigureAwait(false)
             if recorded == nil { throw EventEmissionException("User message could not be recorded.") }
         }
     }

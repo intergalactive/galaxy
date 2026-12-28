@@ -1413,6 +1413,7 @@ public class TurnLoopDriverTests {
         let config = ScriptedModelClient.Config() with {
             ErrorCodesToRetry = if extra { ImmutableArray.Create(RetryStatusRange(418, 418)) } else { ImmutableArray[RetryStatusRange].Empty }
         }
+
         let api = ApiError(status, "x-should-retry", header, upload: upload)
         let plan = ApiRetryPolicy.Plan(config, TurnRetryBudget(config.MaxRetries - 1U), api, ManualTimeProvider())
         if header == "false" { Assert.Null(plan) }
@@ -1420,6 +1421,50 @@ public class TurnLoopDriverTests {
             Assert.NotNull(plan)
             Assert.Equal(shrink, plan.Value.ShrinkHistoricalBinaries)
         }
+    }
+
+    @Fact
+    public async func ConfirmedUploadTimeoutVetoDoesNotPlanAReductionOrResend() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let error = ApiError(408, "x-should-retry", "false", upload: true, uploadRecovery: () -> {
+            throw InvalidOperationException("Vetoed recovery must not plan a reduction.")
+        })
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(error)})
+        let failed = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
+        Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
+        Assert.Single(model.Calls)
+    }
+
+    @Theory
+    @InlineData("3", true)
+    @InlineData("6", false)
+    public func StatusRetry401HonorsServerDelayAndCap(seconds string, retry bool) {
+        let config = ScriptedModelClient.Config()
+        let policy = config with { RateLimitRetryPolicy = config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 5.0 } }
+        let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase)
+        headers.Add("x-should-retry", []string{"true"})
+        headers.Add("retry-after", []string{seconds})
+        let api = AttemptOutcome.ApiError("authentication", JsonElement.Parse("{}"), nil, nil, false, false, false,
+            nil, "provider failed", wire: WireError(401, headers, nil), responseStatus: 401)
+        let plan = ApiRetryPolicy.Plan(policy, TurnRetryBudget(), api, ManualTimeProvider())
+        Assert.Equal(retry, plan.HasValue)
+        if plan != nil { Assert.InRange(plan.Value.Delay.TotalSeconds, 3.0, 3.6) }
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func Authorized401UsesStatusBackoffAndFinalRetryShrink(configured bool) {
+        let config = ScriptedModelClient.Config() with {
+            MaxRetries = 3U,
+            ErrorCodesToRetry = if configured { ImmutableArray.Create(RetryStatusRange(401, 401)) } else { ImmutableArray[RetryStatusRange].Empty }
+        }
+        let api = ApiError(401, "x-should-retry", if configured { nil } else { "true" })
+        let plan = ApiRetryPolicy.Plan(config, TurnRetryBudget(2U), api, ManualTimeProvider())
+        Assert.NotNull(plan)
+        Assert.InRange(plan.Value.Delay.TotalSeconds, 1.6, 2.4)
+        Assert.True(plan.Value.ShrinkHistoricalBinaries)
     }
 
     @Theory
@@ -1437,13 +1482,14 @@ public class TurnLoopDriverTests {
     }
 
     private func ApiError(status int32, name string = "", value string? = nil, processorDelay float64? = nil,
-                          changed bool = false, refreshed bool = false, upload bool = false) AttemptOutcome.ApiError {
+                          changed bool = false, refreshed bool = false, upload bool = false,
+                          uploadRecovery Func[UploadRetry?]? = nil) AttemptOutcome.ApiError {
         let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase)
         if value != nil { headers.Add(name, []string{value}) }
         let wire = WireError(status, headers, nil)
         return AttemptOutcome.ApiError("api_error", JsonElement.Parse("{}"), processorDelay,
             if changed { "image_error" } else { nil }, refreshed, changed, false, nil, "provider failed",
-            wire: wire, responseStatus: status, recognizedUploadTimeout: upload)
+            wire: wire, responseStatus: status, recognizedUploadTimeout: upload, uploadRecovery: uploadRecovery)
     }
 
     private sealed class RetryClock(inner ManualTimeProvider, beforeTimerReturns Action? = nil) : TimeProvider {

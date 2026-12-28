@@ -1,4 +1,4 @@
-# ADR-0182: Run driver and run markers
+# ADR-0184: Run driver and run markers
 
 - **Status:** Accepted
 - **Date:** 2026-12-28
@@ -34,20 +34,21 @@ completed work without exposing new events on public session streams.
   internal and durable; the session-events specification controls persistence
   when it differs from the agent-loop summary.
 
-## Specification gaps and follow-ups
+## Open specification questions
 
-- The run-marker contract requires an origin ID even when an input-less
-  continuation has no prior run. Use the preceding run's origin when known,
-  otherwise mint one ID and share it between both receipts.
-- The specification does not define the special terminal-tool persistence
-  mode in terms of canonical message classes. Keep all event-backed messages;
-  when the invoker reports terminal-tool success, do not promote that run's
-  temporary retained context. The ordinary run preserves retained context.
-- A mid-run model switch can coincide with unresolved tool calls; the
-  specification does not say how to migrate their outstanding event identities.
-  Preserve those identities until settlement and adapt them in outgoing
+- [#650: Which origin ID should a continuation without a prior run use?](https://github.com/intergalactive/galaxy/issues/650)
+  For now, use the preceding run's origin when known; otherwise mint one ID
+  and share it between both receipts.
+- [#651: Which message classes persist after terminal-tool success?](https://github.com/intergalactive/galaxy/issues/651)
+  For now, keep all event-backed messages, but do not promote that run's
+  temporary retained context. Ordinary runs preserve retained context.
+- [#652: How should unresolved tool-call identities survive a model switch?](https://github.com/intergalactive/galaxy/issues/652)
+  For now, preserve those identities until settlement and adapt them in outgoing
   requests. Shape completed history for the changed model and commit it only
   if the model and conversation snapshot are still current.
+
+## Follow-ups
+
 - Cancellation reporting, close/suspend cuts, and cold-resume repair are
   separate lifecycle slices. This driver does not infer a close/suspend reason
   from an ordinary cancellation token.

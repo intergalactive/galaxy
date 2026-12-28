@@ -89,6 +89,19 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
             }
         }
 
+        internal func WireFor(tools ImmutableArray[SessionTool]) JsonElement {
+            if tools.IsEmpty { return default(JsonElement) }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
+            writer.WriteStartArray()
+            for tool in tools {
+                if let metadata = tool.ExternalMetadata { metadata.WriteTo(writer) }
+            }
+            writer.WriteEndArray()
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
+        }
+
         internal func OverridesBuiltin(tool JsonElement) bool ->
             tool.TryGetProperty("overridesBuiltInTool", out let flag) && flag.ValueKind == JsonValueKind.True
 

@@ -37,7 +37,7 @@ internal shared class ExternalToolDispatch {
         }
         if prior == nil || Route(prior) != DispatchRoute.External { return nil }
         lock route.Scope.Engine.SessionGate {
-            let claimed = route.Tools.ClaimExternalLocked(prior.Name, prior.ExternalOwnerId)
+            let claimed = route.Tools.ClaimExternalLocked(route, prior.Name, prior.ExternalOwnerId)
             return if claimed == nil {
                 InterfaceStrings.Format("S08-008", []StringSlot{StringSlot("name value", prior.Name)})
             } else { "External tool '${prior.Name}' has no available handler." }

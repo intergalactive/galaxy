@@ -37,7 +37,7 @@ internal shared class ExternalToolRpc {
                 let offered = route.Tools.OfferedBuiltinsLocked(route, bound)
                 ExternalToolDefinitions.ValidateClashes(definitions.Tools, offered.Tools)
             }
-            route.Tools.ReplaceExternalLocked(connection, definitions.Tools)
+            route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools)
             connection.TrackDirectExternalToolsLocked(session, !definitions.Tools.IsEmpty)
         }
         let builder = SessionToolsUpdatedEventBuilder(model ?? "")
@@ -53,14 +53,10 @@ internal shared class ExternalToolRpc {
     private func GetMetadata(session SessionScope, _ JsonElement, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let route = session.Route!!
-        if let inputs = route.Tools.ReadInputs(route) {
-            let selected = session.ModelSelection.Identity
-            let model = route.Tools.EffectiveModel ?? (if selected == nil { nil } else { session.Providers.BindModel(selected) })
-            let (surface, _) = inputs.Build(inputs.ResolveFacts(route, model, OperatingSystem.IsWindows()), route.Tools.Policy,
-                route.AgentTree.Depth == 0, diagnostics: false)
-            return Task.FromResult(WriteMetadata(surface.Tools))
-        }
-        return Task.FromResult(WriteMetadata(ImmutableArray[SessionTool].Empty))
+        let current = route.Tools.ReadConfiguration(route)
+        let model = route.Tools.EffectiveModel ?? session.ModelSelection.Identity
+        let surface = current.BuildSurface(route, model, discoverMcp: true).Surface
+        return Task.FromResult(WriteMetadata(surface?.Tools ?? ImmutableArray[SessionTool].Empty))
     }
 
     private func ListBuiltins(connection ConnectionScope, args JsonElement, token CancellationToken) Task[JsonElement] {

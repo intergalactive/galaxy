@@ -126,6 +126,14 @@ internal class SessionEventDelivery(session SessionScope) {
         return WaitForDrainAsync(barrier.Task)
     }
 
+    internal func DrainForResumeAsync(token CancellationToken) Task {
+        let barrier = NewSignal()
+        lock session.Engine.SessionGate {
+            if stopped || worker == nil || !queue.Writer.TryWrite(Entry(nil, 0, barrier)) { return Task.CompletedTask }
+        }
+        return barrier.Task.WaitAsync(TimeSpan.FromSeconds(5), session.Engine.Clock, token)
+    }
+
     // Unrelated recipients with no writer must not delay a create reply.
     internal func DrainForCreateAsync() Task {
         let barrier = NewSignal()
@@ -502,7 +510,7 @@ internal class SessionEventDelivery(session SessionScope) {
         private func BacklogExceeded() InvalidOperationException ->
             InvalidOperationException("Session event delivery exceeded its retained backlog budget.")
 
-        private func Encode(sessionId string, envelope SessionEventEnvelope) []uint8 {
+        internal func Encode(sessionId string, envelope SessionEventEnvelope) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting + 2})
             writer.WriteStartObject()

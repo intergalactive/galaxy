@@ -22,7 +22,12 @@ fall through to a native handler for the same name.
   affecting their other sessions. Prune dead owners before conflict checks,
   offering and call start. Reserve a per-session FIFO slot
   when each replacement frame arrives, before scheduling its handler.
-  Publish the complete replacement as one immutable prompt input.
+  Publish the complete replacement in the immutable tool configuration used
+  by prompts and [warm resume](0167-warm-resume-and-live-attach.md).
+  Attach and live-ID create do not transfer registrations. Warm resume keeps
+  peer registrations and applies every allowlist clause (deny wins) to all
+  offered tools, including overrides. Live-ID create reports the current
+  offering rather than the initial create response.
 - Keep the ordered provider schema separate from client metadata. Preserve
   JSON member order; retain the original string schema for dispatch while
   advertising a required `input` field for a string-typed patch override.
@@ -66,5 +71,5 @@ whereas the latter reports which model actually received a changed offering.
 P03.89, the external tool round trip, builds on P03.87 and this slice. It
 binds the production handler at call start and settles pending calls when
 the owner disconnects. This slice does not add an execution backend.
-Resume registration belongs to the resume lifecycle. Lazy extension tools
-and their native exceptions remain out of scope.
+Warm resume may replace only the resuming connection's registration.
+Lazy extension tools and their native exceptions remain out of scope.

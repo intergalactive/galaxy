@@ -993,7 +993,7 @@
     "sliceId": "P03.57",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.ContinuationMessageTests",
-    "testMethod": "ExhaustedReasoningNudgeUsesExactContractAndRequestsReplacement"
+    "testMethod": "ExhaustedReasoningNudgeMatchesOnlyTheWholeCatalogLiteral"
   },
   "S18-027": {
     "sliceId": "P03.57",

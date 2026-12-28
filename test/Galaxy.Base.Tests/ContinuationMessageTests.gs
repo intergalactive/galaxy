@@ -27,23 +27,20 @@ public class ContinuationMessageTests {
     }
 
     @Fact
-    public func ExhaustedReasoningNudgeUsesExactContractAndRequestsReplacement() {
+    public func ExhaustedReasoningNudgeMatchesOnlyTheWholeCatalogLiteral() {
         let nudge = ContinuationNudge.ReplaceExhaustedReasoning()
         let text = nudge.Data.GetProperty("content").GetString()!!
-        let continuation = InterfaceStrings.Format(StringKeys.S18_024)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S18_025), text)
         Assert.Equal("Your previous response used up its output-token budget while reasoning, before you could reply or call a tool. " +
             "That reasoning was dropped from the conversation because of its length. " +
             "You must reason briefly this time. " +
-            "Then act on that reasoning by making the next tool call or writing the answer. " + continuation, text)
-        PromptContractCheck.Matches(text, PromptContract(63, []PromptDirective{
-            PromptDirective("exhaustion before a reply or tool call", (s string) ->
-                s.Contains("used up its output-token budget while reasoning, before you could reply or call a tool")),
-            PromptDirective("reasoning dropped due to length", (s string) -> s.Contains("dropped from the conversation because of its length")),
-            PromptDirective("reason briefly and then act", (s string) ->
-                s.Contains("must reason briefly") && s.Contains("by making the next tool call or writing the answer")),
-            PromptDirective("exact final sentence", (s string) -> s.EndsWith(" " + continuation, StringComparison.Ordinal))
-        }))
+            "Then act on that reasoning by making the next tool call or writing the answer. " +
+            "Please continue from where you left off.", text)
+        Assert.True(ContinuationNudge.IsExhaustedReasoningReplacement(text))
+        Assert.False(ContinuationNudge.IsExhaustedReasoningReplacement(InterfaceStrings.Format(StringKeys.S18_024)))
+        Assert.False(ContinuationNudge.IsExhaustedReasoningReplacement(" " + text))
+        Assert.False(ContinuationNudge.IsExhaustedReasoningReplacement(text + "\n"))
+        Assert.False(ContinuationNudge.IsExhaustedReasoningReplacement(text.ToUpperInvariant()))
         Assert.Equal("thinking-exhausted-continuation", nudge.Data.GetProperty("source").GetString())
         Assert.True(nudge.Data.GetProperty("replacesLastAssistant").GetBoolean())
     }

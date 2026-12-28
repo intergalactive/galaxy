@@ -77,7 +77,9 @@ async func Main(args []string) Task[int32] {
     if (tier == "runtime" && runtimePath == nil) || (tier == "wire" && runtimePath != nil) {
         return Usage()
     }
-    let runtime = if runtimePath != nil { RuntimeLaunchOptions(Path.GetFullPath(runtimePath), suite.RecordingsDirectory) }
+    let runtime = if runtimePath != nil {
+        RuntimeLaunchOptions(Path.GetFullPath(runtimePath), suite.RecordingsDirectory, suite.GoldensDirectory)
+    }
                   else { nil }
     let peer = if options.TryGetValue("--peer", out let path) { PeerLaunchOptions(path, nil) } else { nil }
     var stepTimeout TimeSpan? = nil

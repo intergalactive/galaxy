@@ -30,14 +30,17 @@ public class ScenarioResult {
     public let Failure string?
     public let Skip string?
     public let Error ScenarioError?
+    internal let RuntimeEvents IReadOnlyList[JsonElement]?
 
-    public init(id string, title string, duration TimeSpan, failure string?, skip string?, error ScenarioError? = nil) {
+    public init(id string, title string, duration TimeSpan, failure string?, skip string?, error ScenarioError? = nil,
+                runtimeEvents IReadOnlyList[JsonElement]? = nil) {
         Id = id
         Title = title
         Duration = duration
         Failure = failure
         Skip = skip
         Error = error
+        RuntimeEvents = runtimeEvents
     }
 }
 

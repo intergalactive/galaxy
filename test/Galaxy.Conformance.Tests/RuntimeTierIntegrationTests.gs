@@ -1,6 +1,7 @@
 package Galaxy.Conformance.Tests
 
 import Galaxy.Base.Processes
+import Galaxy.Base.Strings
 import Galaxy.Conformance
 import Galaxy.Testing.Common
 import System
@@ -48,7 +49,8 @@ public class RuntimeTierIntegrationTests {
         using let dir = TestTempDirectory("p03-a0-miss", Artifacts())
         using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let supervisor = ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{RunnerPath()})
-        let runtime = RuntimeLaunchOptions(Executable("galaxy-runtime"), Path.Combine(conformance, "recordings"))
+        let runtime = RuntimeLaunchOptions(Executable("galaxy-runtime"), Path.Combine(conformance, "recordings"),
+                                           Path.Combine(conformance, "goldens"))
         let data = dir.ChildPath("data")
         ScenarioDataDirectory.Create(data)
         let result = await ScenarioRunner("dotnet", TimeProvider.System, runtime: runtime)
@@ -56,8 +58,12 @@ public class RuntimeTierIntegrationTests {
                             data, watchdog.Token)
         Assert.Null(result.Error)
         Assert.True(result.Failure?.Contains("event golden", StringComparison.Ordinal) == true, result.Failure)
-        Assert.True(result.Failure?.Contains("+ actual   {\"type\":\"assistant.turn_end\"}", StringComparison.Ordinal) == true,
+        Assert.True(result.Failure?.Contains("\"type\":\"assistant.turn_end\"}", StringComparison.Ordinal) == true,
             result.Failure)
+        let error = Assert.Single(result.RuntimeEvents!!, event -> event.GetProperty("type").ValueEquals("session.error"))
+        let payload = error.GetProperty("data")
+        Assert.Equal("replay", payload.GetProperty("errorType").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), payload.GetProperty("message").GetString())
     }
 
     private func RunnerPath() string -> Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")

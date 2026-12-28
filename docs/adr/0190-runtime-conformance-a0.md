@@ -14,18 +14,21 @@ depend on typed SDK session operations. The SDK's public notification API
 requires a typed session, so raw-created sessions use an internal observation
 tap in the .NET driver. This is a temporary exception to the public-API-only
 driver contract (spec 16 §12.6f item 2). The tap only enqueues notifications;
-it does not replace event delivery or run callbacks on the SDK reader. Compare the observed event
-order with the canonical event-sequence library (spec 00 §8 item 2).
+it does not replace event delivery or run callbacks on the SDK reader. The
+subprocess and both test-build paths compare the complete notification window
+from session creation through the settled turn against one canonical
+event/correlation golden (spec 00 §8 item 2).
 
 The test-build companion asserts the existing request golden and zero provider
 dials in replay. The live-path companion starts an ephemeral IPv4 loopback
 HTTP server and serves the Anthropic renderer's SSE bytes from the same
 recording. It runs offline without replay, checks the same turn sequence, and
-requires exactly one loopback dial and zero DNS lookups. The test build
-replaces the two default system blocks with one and checks for a replay miss
-and a failed event golden. Spec 16 §12.5.4 intentionally normalizes system
+requires exactly one loopback dial and zero DNS lookups. The test fixture
+masks the block boundary before publishing the system prompt and checks for a
+replay miss and a failed event golden. Spec 16 §12.5.4 intentionally normalizes system
 text, so rewording alone would not demonstrate a replay miss. The subprocess
-scenario also checks that changing the user request fails conformance.
+scenario also checks that changing the user request produces a replay-specific
+`session.error` and fails the golden.
 Recording and re-recording (spec 16 §12.5.6) are not part of this slice.
 
 ## CI
@@ -35,8 +38,12 @@ The required `p03-a0` result is a group of ordinary xUnit cases in
 Every selected per-RID native leg runs these cases in the existing solution
 test invocation. They are not clean-build-only tests, so they also run on
 secondary legs. Their failures fail `build-and-test` and therefore the
-required `gate`. Main and product nightly cover Linux, macOS, and Windows.
-PRs retain the existing classification and RID-selection policy
+required `gate`. The existing per-RID checkpoint collector requires exactly
+one passing TRX result for each of the five a0 facts; `gate` requires that
+evidence from every selected RID. PRs retain the reduced RID set under the
+existing classification and RID-selection policy
 ([ADR-0183](0183-default-pr-rids-for-managed-work.md)); existing product classification
 already selects the native matrix for runtime source changes, and component
-shadow remains advisory. There is no new runner allocation.
+shadow remains advisory. Runtime edits do not force macOS selection on PRs;
+main, product nightly, and manual runs provide macOS a0 coverage. There is no
+new runner allocation.

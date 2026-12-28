@@ -38,10 +38,12 @@ dotnet run --project conformance/runner -c Release --no-build -- run \
 
 The runner supplies a stdio connection with `--offline`, resolves a scenario's
 recording under `conformance/recordings/`, and selects replay mode. The .NET
-driver relays session notifications so the runner can compare their types in
-order against `golden`. The type sequence counts the first delta of each
-streaming type per message, so a change in transport or path length cannot
-change the golden's chunk count; `observe` still sees every notification.
+driver relays session notifications so the runner can compare their sequence
+and correlation links against `golden.file` under `conformance/goldens/`.
+The runner waits for and includes the `golden.through` event before stopping. The
+comparison ignores timestamps and non-correlation payload values, renumbers
+IDs consistently, and coalesces only adjacent streaming chunks with equivalent
+links. `observe` still sees every notification.
 Runtime recordings are hand-authored and sanitized.
 `replay-001` uses a copy of the one-turn Anthropic recording; the integration
 test checks that it matches the source under `recordings/p03/`.

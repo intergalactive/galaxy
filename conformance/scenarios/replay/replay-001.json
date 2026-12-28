@@ -5,13 +5,7 @@
   "covers": ["16 §12.5.2", "16 §12.6", "16b-U026"],
   "tags": ["p03-a0"],
   "recording": "one-turn-anthropic.galaxy-replay.yaml",
-  "golden": [
-    "session.start", "session.info",
-    "pending_messages.modified", "pending_messages.modified", "user.message", "system.message",
-    "assistant.turn_start", "assistant.message_start", "assistant.message_delta", "assistant.streaming_delta",
-    "assistant.usage", "assistant.message", "assistant.turn_end", "assistant.idle", "session.idle",
-    "session.run_settled"
-  ],
+  "golden": { "file": "p03-a0.events.golden.json", "through": "session.run_settled" },
   "steps": [
     { "op": "client.new" },
     { "op": "client.start" },

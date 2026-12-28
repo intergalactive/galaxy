@@ -149,7 +149,10 @@ public class ConformanceSuite {
                 throw InvalidDataException("$file: expected scenarios/<area>/<area>-<nnn>.json for '$id'")
             }
             if scenario.TryGetProperty("recording", out let recording) {
-                CheckRecording(recording.GetString()!!)
+                CheckFixture("recording", RecordingsDirectory, recording.GetString()!!)
+            }
+            if scenario.TryGetProperty("golden", out let golden) {
+                CheckFixture("golden", GoldensDirectory, SuiteJson.Text(golden, "file"))
             }
             CheckSteps(id, scenario.GetProperty("steps"), tables)
             for item in scenario.GetProperty("covers").EnumerateArray() {
@@ -252,15 +255,16 @@ public class ConformanceSuite {
     }
 
     internal prop RecordingsDirectory string -> Path.GetFullPath(Path.Combine(root, "recordings"))
+    internal prop GoldensDirectory string -> Path.GetFullPath(Path.Combine(root, "goldens"))
 
-    private func CheckRecording(name string) {
-        let dir = DirectoryInfo(RecordingsDirectory)
+    private func CheckFixture(kind string, directory string, name string) {
+        let dir = DirectoryInfo(directory)
         let file = FileInfo(Path.Combine(dir.FullName, name))
         if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
            Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||
            (file.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None ||
            (dir.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None {
-            throw InvalidDataException("recording must name an existing file under recordings/: $name")
+            throw InvalidDataException("$kind must name an existing file under ${dir.Name}/: $name")
         }
     }
 

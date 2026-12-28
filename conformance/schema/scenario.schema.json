@@ -24,7 +24,13 @@
       ]
     },
     "recording": { "$ref": "#/$defs/name", "not": { "pattern": "[/\\\\:]" } },
-    "golden": { "$ref": "#/$defs/strings" }
+    "golden": {
+      "type": "object", "required": ["file", "through"], "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string", "pattern": "^[a-z0-9-]+\\.events\\.golden\\.json$" },
+        "through": { "$ref": "#/$defs/name" }
+      }
+    }
   },
   "if": { "properties": { "tier": { "const": "wire" } } },
   "then": { "properties": { "recording": false, "golden": false } },

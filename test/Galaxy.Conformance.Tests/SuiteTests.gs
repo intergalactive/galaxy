@@ -261,6 +261,20 @@ public class SuiteTests {
     }
 
     @Fact
+    public func RuntimeGoldenMustBeAFileInTheGoldensDirectory() {
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"client.new\"}",
+            ",\"golden\":{\"file\":\"turn.events.golden.json\",\"through\":\"session.run_settled\"}")
+        fixture.Replace("\"wire\"", "\"runtime\"")
+        fixture.Reject("golden must name an existing file under goldens/")
+        let _ = Directory.CreateDirectory(Path.Combine(fixture.Root, "goldens"))
+        fixture.Write("goldens/turn.events.golden.json", "[]")
+        let _ = ConformanceSuite(fixture.Root)
+        fixture.Replace("turn.events.golden.json", "../turn.events.golden.json")
+        fixture.Reject("schema validation")
+    }
+
+    @Fact
     public func OnlyLaterAndNotPlannedCellsForThisSdkCanSkip() {
         using let fixture = SuiteFixture()
         let skip = "{\"skip\":[{\"id\":\"options-002\",\"feature\":\"inprocess (§5.5)\",\"reason\":\"not yet available\"}]}"

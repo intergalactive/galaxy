@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from xml.etree import ElementTree as ET
 
-from checkpoint_p02 import CASES, RIDS, SESSION_LIFECYCLE_SCENARIOS, WIRE_SCENARIOS, verify_wire
+from checkpoint_p02 import A0_CASES, CASES, RIDS, SESSION_LIFECYCLE_SCENARIOS, TRX, WIRE_SCENARIOS, collect, verify_wire
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +61,50 @@ class CheckpointGateTests(unittest.TestCase):
         result = self.verify()
         self.assertEqual(1, result.returncode, result.stdout)
         self.assertIn(f"{self.rid}: missing p03-session-lifecycle wire scenarios: sessions-003", result.stderr)
+
+    def test_requires_each_a0_fact_on_the_selected_rid(self):
+        original = self.checkpoint.read_bytes()
+        for project, cases in A0_CASES.items():
+            for cls, method in sorted(cases):
+                with self.subTest(method=method):
+                    suite = ET.fromstring(original)
+                    case = suite.find(f"testcase[@classname='{project}.{cls}'][@name='{method}']")
+                    suite.remove(case)
+                    ET.ElementTree(suite).write(self.checkpoint)
+                    result = self.verify()
+                    self.assertEqual(1, result.returncode, result.stdout)
+                    self.assertIn(f"{self.rid}: incomplete or failing checkpoint-p02 evidence", result.stderr)
+
+    def test_collector_requires_one_pass_per_a0_fact(self):
+        namespace = f"{{{TRX['t']}}}"
+        scenarios = ("undiscovered", "missing result", "NotExecuted", "Failed", "duplicate")
+        for project, cases in A0_CASES.items():
+            target = sorted(cases)[0]
+            for fault in (None, *scenarios):
+                with self.subTest(project=project, fault=fault):
+                    for assembly, facts in CASES.items():
+                        run = ET.Element(namespace + "TestRun")
+                        definitions = ET.SubElement(run, namespace + "TestDefinitions")
+                        results = ET.SubElement(run, namespace + "Results")
+                        for index, (cls, method) in enumerate(sorted(facts)):
+                            change = fault if assembly == project and (cls, method) == target else None
+                            if change == "undiscovered":
+                                continue
+                            test_id = str(index)
+                            unit = ET.SubElement(definitions, namespace + "UnitTest", id=test_id)
+                            ET.SubElement(unit, namespace + "TestMethod", className=f"{assembly}.{cls}", name=method)
+                            if change != "missing result":
+                                ET.SubElement(results, namespace + "UnitTestResult", testId=test_id,
+                                              outcome=change if change in {"NotExecuted", "Failed"} else "Passed")
+                            if change == "duplicate":
+                                ET.SubElement(results, namespace + "UnitTestResult", testId=test_id, outcome="Passed")
+                        ET.ElementTree(run).write(self.reports / f"{assembly}-results-{self.rid}.trx")
+                    if fault:
+                        with self.assertRaisesRegex(ValueError, f"expected one .*{target[1]}"):
+                            collect(self.reports, self.rid, self.checkpoint)
+                    else:
+                        collect(self.reports, self.rid, self.checkpoint)
+                        self.assertEqual(0, self.verify().returncode)
 
     def test_rejects_invalid_checkpoint_evidence(self):
         original = self.checkpoint.read_bytes()

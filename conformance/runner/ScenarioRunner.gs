@@ -5,13 +5,12 @@ import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
 import System.IO
-import System.Linq
 import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-public data class RuntimeLaunchOptions(Path string, RecordingsDirectory string)
+public data class RuntimeLaunchOptions(Path string, RecordingsDirectory string, GoldensDirectory string)
 
 public class ScenarioRunner {
     private let sdk string
@@ -81,7 +80,7 @@ public class ScenarioRunner {
             error = "${execution.Current}: ${e.Message}"
         }
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
-                              clock.GetElapsedTime(start), error, nil, infrastructure)
+                              clock.GetElapsedTime(start), error, nil, infrastructure, execution.RuntimeEvents)
     }
 
     public async func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement, dataDirectory string,
@@ -199,7 +198,7 @@ public class ScenarioRunner {
             } else { nil }
             return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, combinedError)
         }
-        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, error)
+        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, error, result.RuntimeEvents)
     }
 
     private func SignalPeerEnd(session PeerRunSession?) string? {
@@ -240,9 +239,9 @@ internal class Execution {
     private let stepTimeout TimeSpan?
     private let runtime RuntimeLaunchOptions?
     private let events List[JsonElement] = List[JsonElement]()
-    private let streamingTypes Dictionary[(string, string), HashSet[string]] =
-        Dictionary[(string, string), HashSet[string]]()
-    private var captureEvents bool
+    private var goldenEnd string? = nil
+    private var goldenComplete bool
+    internal prop RuntimeEvents IReadOnlyList[JsonElement]? -> if goldenEnd != nil { events } else { nil }
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -264,7 +263,7 @@ internal class Execution {
 
     internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        captureEvents = scenario.TryGetProperty("golden", out let golden)
+        if scenario.TryGetProperty("golden", out let golden) { goldenEnd = SuiteJson.Text(golden, "through") }
         let steps = scenario.GetProperty("steps")
         let names = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -275,6 +274,9 @@ internal class Execution {
         for i in 0 ... steps.GetArrayLength() {
             let step = steps[i]
             let op = SuiteJson.Text(step, "op")
+            if op == "client.stop" || op == "client.forceStop" {
+                await AwaitGoldenWindowAsync(cancellation)
+            }
             var id = "#${i + 1}"
             if step.TryGetProperty("id", out let field) {
                 id = field.GetString()!!
@@ -293,15 +295,29 @@ internal class Execution {
             Current = "$id (${SuiteJson.Text(step, "op")})"
             await FinishWithBudgetAsync(id, step, cancellation)
         }
+        await AwaitGoldenWindowAsync(cancellation)
         await ShutdownAsync(cancellation)
-        if captureEvents {
+        if goldenEnd != nil {
             Current = "event golden"
-            let expected = SuiteJson.Parse("[" + string.Join(",", golden.EnumerateArray().Select(EventType)) + "]")
-            EventOrderGolden.Matches(SuiteJson.Text(scenario, "id"), expected, events)
+            let launch = runtime ?? throw InvalidOperationException("Runtime launch options are required for an event golden.")
+            EventOrderGolden.MatchesFile(Path.Combine(launch.GoldensDirectory, SuiteJson.Text(golden, "file")), events, runtime: true)
         }
     }
 
-    private func EventType(type JsonElement) string -> "{\"type\":" + type.GetRawText() + "}"
+    private func AwaitGoldenWindowAsync(cancellation CancellationToken) Task {
+        if goldenEnd == nil || goldenComplete { return Task.CompletedTask }
+        Current = "event golden"
+        return WithDeadlineAsync(OperationBudget(), cancellation, ReadGoldenWindowAsync)
+    }
+
+    private async func ReadGoldenWindowAsync(token CancellationToken) Task {
+        while !goldenComplete {
+            if !await ReceiveAsync(token) {
+                token.ThrowIfCancellationRequested()
+                throw EndOfStreamException("EOF waiting for event '$goldenEnd'")
+            }
+        }
+    }
 
     private async func StepAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
         Current = "$id ($op)"
@@ -697,13 +713,14 @@ internal class Execution {
                 return true
             }
             case "event" {
-                let session = DriverText(item, "session")
+                let _ = DriverText(item, "session")
                 let event = DriverField(item, "event")
                 if event.ValueKind != JsonValueKind.Object {
                     throw InvalidDataException("event must be an object")
                 }
-                if captureEvents {
-                    CaptureEventType(session, event)
+                if goldenEnd != nil && !goldenComplete {
+                    events.Add(event)
+                    goldenComplete = DriverText(event, "type") == goldenEnd
                 }
             }
             case "callback" {
@@ -723,25 +740,6 @@ internal class Execution {
         }
         notifications.Enqueue((item, timestamp))
         return true
-    }
-
-    private func CaptureEventType(session string, event JsonElement) {
-        let type = DriverText(event, "type")
-        let agent = if event.TryGetProperty("agentId", out let value) && value.ValueKind == JsonValueKind.String {
-            value.GetString()!!
-        } else { "" }
-        let streamKey = (session, agent)
-        if type is "assistant.message_start" or "assistant.message" {
-            let _ = streamingTypes.Remove(streamKey)
-        } else if type is "assistant.message_delta" or "assistant.streaming_delta" {
-            // Replay placeholder expansion and HTTP read boundaries can change the number of chunks.
-            if !streamingTypes.TryGetValue(streamKey, out var seen) {
-                seen = HashSet[string](StringComparer.Ordinal)
-                streamingTypes.Add(streamKey, seen)
-            }
-            if !seen.Add(type) { return }
-        }
-        events.Add(SuiteJson.Parse(EventType(event.GetProperty("type"))))
     }
 
     private func CheckError(item JsonElement) {

@@ -21,6 +21,7 @@ public class EventLintTests {
     @InlineData("session.usage_record", "{\"visibility\":\"internal\",\"stability\":\"experimental\"}", "SG033")
     @InlineData("private.receipt", "{\"visibility\":\"internal\",\"stability\":null}", "SG033")
     @InlineData("assistant.idle", "{\"stability\":\"stable\",\"required\":[\"ephemeral\"],\"properties\":{\"ephemeral\":{\"const\":true}}}", "SG029")
+    @Trait("CiScope", "PrPortable")
     public func PayloadMapsCannotBypassEventRules(tag string, payload string, rule string) {
         using let fixture = SchemaFixture()
         Write(fixture, "\"events\":{\"$tag\":$payload}")
@@ -33,6 +34,7 @@ public class EventLintTests {
     @InlineData("\"required\":[\"ephemeral\"],", "{\"type\":\"boolean\"}")
     @InlineData("\"required\":[\"ephemeral\"],", "{\"const\":false}")
     @InlineData("\"required\":[\"ephemeral\"],", "{\"enum\":[true]}")
+    @Trait("CiScope", "PrPortable")
     public func PinnedEnvelopeRequiresBothRequiredAndTrueConst(required string, flag string) {
         using let fixture = SchemaFixture()
         Write(fixture, "\"oneOf\":[{\"stability\":\"stable\",${required}\"properties\":{" +
@@ -41,6 +43,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventBranchesIncludeTheCommonEnvelopePin() {
         using let fixture = SchemaFixture()
         let common = "\"required\":[\"ephemeral\"],\"properties\":{\"ephemeral\":{\"const\":true},\"data\":{}},"
@@ -52,6 +55,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func OpaqueBooleanPinStillAppliesToTheProtocol() {
         using let fixture = SchemaFixture()
         let schema = "\"type\":\"object\",\"properties\":{\"ephemeral\":{\"type\":\"boolean\"}}," +
@@ -69,6 +73,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventBranchesCheckNarrowedFieldsInCommonData() {
         using let fixture = SchemaFixture()
         let schema = "\"properties\":{\"data\":{\"properties\":{\"encryptedContent\":{}}}}," +
@@ -87,6 +92,7 @@ public class EventLintTests {
     @InlineData("exit_plan_mode.completed", "freshContext")
     @InlineData("session.compaction_start", "nativeCompaction")
     @InlineData("subagent.failed", "worktree")
+    @Trait("CiScope", "PrPortable")
     public func NarrowingOnlyAppliesWhenAFieldExists(tag string, name string) {
         using let fixture = SchemaFixture()
         let pin = if tag == "exit_plan_mode.completed" { "\"required\":[\"ephemeral\"]," } else { "" }
@@ -104,6 +110,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NarrowingsApplyToDiscriminatedPermissionAndAttachmentMembers() {
         using let fixture = SchemaFixture()
         Write(fixture, "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
@@ -117,6 +124,7 @@ public class EventLintTests {
     @Theory
     @InlineData("permission.requested", "\"permissionRequest\":{\"properties\":{\"kind\":{\"const\":\"shell\"},\"stdinFor\":MARKER}}", "shell/stdinFor")
     @InlineData("user.message", "\"attachments\":{\"items\":{\"allOf\":[MARKER,{\"properties\":{\"type\":{\"const\":\"github_file\"}}}]}}", "github_file")
+    @Trait("CiScope", "PrPortable")
     public func DirectDiscriminatorsRequireExperimentalMarkers(tag string, payload string, member string) {
         using let fixture = SchemaFixture()
         let schema = "\"events\":{\"$tag\":{\"stability\":\"stable\",\"properties\":{$payload}}}"
@@ -129,6 +137,7 @@ public class EventLintTests {
     @Theory
     @InlineData("oneOf")
     @InlineData("anyOf")
+    @Trait("CiScope", "PrPortable")
     public func PermissionVariantsCheckFieldsBesideTheChoice(keyword string) {
         using let fixture = SchemaFixture()
         let schema = "\"definitions\":{\"Shell\":{\"type\":\"string\"}}," +
@@ -142,6 +151,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func OpaqueBundleReferencesKeepEventAssertions() {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -173,6 +183,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ComposedPinsAndTransportNarrowingsApplyToTheSameEvent() {
         using let fixture = SchemaFixture()
         let schema = "\"definitions\":{\"Pin\":{\"required\":[\"ephemeral\"],\"properties\":{\"ephemeral\":{\"const\":true}}}}," +
@@ -185,6 +196,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func StableFieldNarrowingsFollowReferencedPayloads() {
         using let fixture = SchemaFixture()
         Write(fixture, "\"definitions\":{\"Body\":{\"properties\":{\"reasoningBlocks\":{\"type\":\"string\"}}}}," +
@@ -194,6 +206,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func VisibilityAppliesThroughReferencesAndComposition() {
         using let fixture = SchemaFixture()
         Write(fixture, "\"events\":{\"private.map\":{\"visibility\":\"internal\"},\"public.example\":{\"stability\":\"experimental\"}}," +
@@ -211,6 +224,7 @@ public class EventLintTests {
     @InlineData("pattern", "/properties/data/pattern")
     @InlineData("names", "/propertyNames/type")
     @InlineData("negation", "/propertyNames/not/enum")
+    @Trait("CiScope", "PrPortable")
     public func WriterProfileRejectsNearbyUnsupportedForms(form string, pointer string) {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -237,6 +251,7 @@ public class EventLintTests {
     @InlineData("enum", "[\"galaxyArchive\",\"galaxyTranscript\",\"other\"]", false)
     @InlineData("enum", "[\"galaxyArchive\",\"galaxyArchive\",\"galaxyTrajectory\"]", false)
     @InlineData("enum", "[\"galaxyTrajectory\",\"galaxyTranscript\",\"galaxyArchive\"]", true)
+    @Trait("CiScope", "PrPortable")
     public func WriterProfilePinsConstraintValues(member string, json string, allowed bool) {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -263,6 +278,7 @@ public class EventLintTests {
     @InlineData("id", "pattern", "")
     @InlineData("data", "type", "\"string\"")
     @InlineData("", "required", "[]")
+    @Trait("CiScope", "PrPortable")
     public func WriterProfileRejectsChangesToTheCompleteAssertionShape(member string, keyword string, json string) {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -282,6 +298,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func WriterProfileAcceptsAnnotationsAndReorderedAssertions() {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -298,6 +315,7 @@ public class EventLintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CurrentDefinitionContainerCannotDuplicateOrBypassWriterAssertions() {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -327,6 +345,7 @@ public class EventLintTests {
     @InlineData("galaxyTranscript")
     @InlineData("galaxyTrajectory")
     @InlineData("__galaxyOriginatingMessageId")
+    @Trait("CiScope", "PrPortable")
     public func ReservedNamesAreRejectedOnRootAndNamedEventSchemas(name string) {
         using let fixture = SchemaFixture()
         let properties = "\"properties\":{\"$name\":{\"type\":\"string\"}}"

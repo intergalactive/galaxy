@@ -54,6 +54,7 @@ jobs:
       CI_JOB_TIMEOUT_MINUTES: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 55 || 45 }}
       CI_METRICS: "1"
       CI_CLEAN_BUILD_TIER: ${{ ((github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced') || (inputs.validation_mode == 'pilot' && fromJSON(inputs.target).rid != 'osx-arm64')) && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
+      CI_PR_PORTABLE_ONCE: ${{ github.event_name == 'pull_request' && fromJSON(inputs.target).rid != 'linux-x64' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
       EXPECTED_SHA: ${{ inputs.validation_sha || github.sha }}
       ARTIFACT_PREFIX: ${{ inputs.validation_mode != '' && format('validation-{0}-', inputs.validation_mode) || '' }}
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.target).rid }}
@@ -118,6 +119,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev
 
+      - name: Select the PR per-RID test tier
+        if: ${{ env.CI_PR_PORTABLE_ONCE == 'true' }}
+        shell: bash
+        run: |
+          case "$CI_CLEAN_BUILD_TIER" in
+            full) echo "CI_TEST_EXECUTION_TIER=pr-per-rid" >> "$GITHUB_ENV" ;;
+            secondary) echo "CI_TEST_EXECUTION_TIER=pr-per-rid-secondary" >> "$GITHUB_ENV" ;;
+            *) echo "Unexpected clean-build tier for a PR secondary RID" >&2; exit 1 ;;
+          esac
+
       - name: Build, test, and optionally publish and verify (Unix native host)
         if: ${{ !fromJSON(inputs.target).alpine && fromJSON(inputs.target).os_family != 'windows' }}
         shell: bash
@@ -154,6 +165,7 @@ jobs:
             -e RUN_CONNECTION_TOKEN_PROBE \
             -e CI_METRICS \
             -e CI_CLEAN_BUILD_TIER \
+            -e CI_TEST_EXECUTION_TIER \
             -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
@@ -166,7 +178,7 @@ jobs:
             "$CONTAINER_IMAGE" sh -euxc 'exec tail -f /dev/null'
           docker exec "$PRODUCT_CONTAINER" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
-              if [ "$CI_CLEAN_BUILD_TIER" != full ]; then apk add --no-cache python3; fi
+              if [ "${CI_TEST_EXECUTION_TIER:-$CI_CLEAN_BUILD_TIER}" != full ]; then apk add --no-cache python3; fi
               git config --global --add safe.directory /work
               bash ci/install-musl-sdk.sh 11.0.101 "$TARGET_RID" /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
@@ -191,8 +203,9 @@ jobs:
         env:
           PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
         run: |
-          if [[ "$CI_CLEAN_BUILD_TIER" != full ]]; then
-            "$PYTHON" ci/verify_test_tiers.py --verify-trx "$CI_CLEAN_BUILD_TIER"
+          tier="${CI_TEST_EXECUTION_TIER:-$CI_CLEAN_BUILD_TIER}"
+          if [[ "$tier" != full ]]; then
+            "$PYTHON" ci/verify_test_tiers.py --verify-trx "$tier"
           fi
 
       - name: Upload P01 JUnit report

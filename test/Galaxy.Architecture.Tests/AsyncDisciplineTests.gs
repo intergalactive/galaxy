@@ -209,6 +209,7 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public async func SuppressionsSurviveMethodInsertionBeforeBothSyncAndAsyncBodies() Task {
         using let artifacts = TestTempDirectory("suppression-rebuild")
         let project = Path.ChangeExtension(FixtureTools.Project("RethrowFixture"), ".csproj")
@@ -231,6 +232,7 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public async func ClosureSuppressionSurvivesRenumberingButNotAnEditAtTheSameIlOffset() Task {
         let parent = Path.Combine(RepoPaths.FindRepoRoot(), "artifacts")
         let _ = Directory.CreateDirectory(parent)
@@ -920,6 +922,7 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public async func CompilerRejectsAwaitInsideLockWithGS0575() Task {
         using let directory = TestTempDirectory("await-inside-lock")
         let result = await FixtureTools.TryBuild("AwaitInsideLock", directory.Path)

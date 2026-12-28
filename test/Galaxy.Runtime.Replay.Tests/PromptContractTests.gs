@@ -8,6 +8,7 @@ import Xunit.Sdk
 
 public class PromptContractTests {
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NamesTheMissingDirective() {
         let contract = PromptContract(5, []PromptDirective{
             PromptDirective("State a purpose", (text string) -> text.Contains("purpose", StringComparison.Ordinal)),
@@ -23,6 +24,7 @@ public class PromptContractTests {
     @InlineData(75, true)
     @InlineData(125, true)
     @InlineData(126, false)
+    @Trait("CiScope", "PrPortable")
     public func AppliesInclusiveWordCountBounds(count int32, passes bool) {
         let text = " \t" + string.Join("\r\n ", Enumerable.Repeat("word", count)) + "\t"
         let failures = PromptContractCheck.Check(text, PromptContract(100, Array.Empty[PromptDirective]()))

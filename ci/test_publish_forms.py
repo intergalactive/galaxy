@@ -12,7 +12,7 @@ from ci_metrics import phase_sequence, read_phases
 from checkpoint_p02 import RIDS
 from classify_changes import select_rids
 from verify_publish_artifacts import verify
-from verify_test_tiers import SECONDARY_FILTER
+from verify_test_tiers import PR_FILTERS, SECONDARY_FILTER
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +110,8 @@ class PublishTests(unittest.TestCase):
             "    sys.exit('unmatched discovery')\n"
             "if '--secondary-filter' in sys.argv:\n"
             f"    print({SECONDARY_FILTER!r})\n"
+            "elif '--pr-filter' in sys.argv:\n"
+            f"    print({PR_FILTERS!r}[sys.argv[-1]])\n"
             "else:\n"
             "    Path('tier-parity.log').write_text('checked')\n")
 
@@ -121,7 +123,7 @@ class PublishTests(unittest.TestCase):
     def run_publish(self, rid, forms=None, probe="false", **options):
         env = {key: value for key, value in os.environ.items()
                if key not in ("RUN_PUBLISH_AOT", "RUN_PUBLISH_R2R", "RUN_PUBLISH", "RUN_CONNECTION_TOKEN_PROBE",
-                              "CI_CLEAN_BUILD_TIER", "Version", "GalaxyVersionSuffix")}
+                              "CI_CLEAN_BUILD_TIER", "CI_TEST_EXECUTION_TIER", "Version", "GalaxyVersionSuffix")}
         env.update(TARGET_RID=rid, RUNNER_MODE="native", CI_RUN_ID="fixture", CI_METRICS="1",
                    EXPECTED_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                    PATH=f"{self.work}{os.pathsep}{os.environ['PATH']}",
@@ -287,6 +289,16 @@ class PublishTests(unittest.TestCase):
                           ("linux-musl-arm64", "secondary")):
             with self.subTest(rid=rid, tier=tier):
                 self.check_clean_build_test_selection(rid, tier, tier == "secondary")
+
+    def test_pr_secondary_legs_use_the_composed_filter_without_changing_clean_build_policy(self):
+        rids = ["linux-musl-arm64"] + (["win-x64"] if shutil.which("pwsh") else [])
+        for rid in rids:
+            for clean in ("full", "secondary"):
+                with self.subTest(rid=rid, clean=clean):
+                    tier = "pr-per-rid-secondary" if clean == "secondary" else "pr-per-rid"
+                    self.check_package(rid, (), forms=(), CI_CLEAN_BUILD_TIER=clean, CI_TEST_EXECUTION_TIER=tier)
+                    args = json.loads((self.work / "test-args.json").read_text())
+                    self.assertEqual(PR_FILTERS[tier], args[args.index("--filter") + 1])
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
     def test_windows_runs_full_by_default_and_applies_reviewed_filter_on_secondary(self):

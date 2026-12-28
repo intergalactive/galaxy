@@ -1,4 +1,4 @@
-"""Check VSTest discovery parity for the two reviewed clean-build proofs."""
+"""Check VSTest discovery and execution parity for reviewed CI test tiers."""
 
 import argparse
 from collections import Counter
@@ -18,6 +18,15 @@ CLEAN_BUILD_FILTER = "Cost=CleanBuild&(" + "|".join(
     f"FullyQualifiedName={name}" for name in CLEAN_BUILD_TESTS) + ")"
 SECONDARY_FILTER = "Cost!=CleanBuild|(" + "&".join(
     f"FullyQualifiedName!={name}" for name in CLEAN_BUILD_TESTS) + ")"
+PORTABLE_FILTER = "CiScope=PrPortable"
+PER_RID_FILTER = "CiScope!=PrPortable"
+PR_FILTERS = {
+    "pr-per-rid": PER_RID_FILTER,
+    "pr-per-rid-secondary": f"({PER_RID_FILTER})&({SECONDARY_FILTER})",
+}
+PORTABLE_ASSEMBLIES = {f"Galaxy.{suite}.Tests.dll" for suite in
+                       ("Architecture", "SchemaGen", "Runtime.Replay", "StringCatalog")}
+TIERS = ("linux-proof", "secondary", *PR_FILTERS)
 DISCOVERY_MESSAGE = "TestRequestSender.OnDiscoveryMessageReceived: Received message: "
 SELECTION = "out/clean-build-tier.json"
 DEFERRED_THEORIES = ("Xunit.Sdk.XunitTheoryTestCase,", "Xunit.Sdk.SkippableTheoryTestCase,")
@@ -94,6 +103,20 @@ def require_parity(full, clean, secondary, assemblies):
         raise ValueError("Tier discovery is not a complete, disjoint partition of full discovery")
 
 
+def pr_retained_cases(full, portable, clean, assemblies):
+    if not portable or any(source.name not in PORTABLE_ASSEMBLIES for source, _, _ in portable):
+        raise ValueError("Portable tests must belong to a reviewed assembly")
+    if portable.keys() & clean.keys() or portable + clean - full:
+        raise ValueError("Portable or clean-build discovery is not a disjoint subset of full discovery")
+    if clean and Counter({name: 1 for name in CLEAN_BUILD_TESTS}) != Counter(
+            name for (_, _, name), count in clean.items() for _ in range(count)):
+        raise ValueError("Clean-build discovery did not find exactly the two reviewed tests")
+    retained = full - portable - clean
+    if {source for source, _, _ in retained} != set(assemblies):
+        raise ValueError("PR tier must retain tests in every solution test assembly")
+    return retained
+
+
 def test_key(source, test_id, name):
     return PureWindowsPath(source).name.casefold(), test_id.casefold(), name
 
@@ -131,9 +154,9 @@ def require_execution(tier, expected, deferred, results):
         if key not in expected:
             if tier == "linux-proof":
                 continue
-            raise ValueError(f"Unexpected secondary TRX case: {key[2]} ({key[1]})")
+            raise ValueError(f"Unexpected {tier} TRX case: {key[2]} ({key[1]})")
         explicit_skip = outcome in ("NotExecuted", "Skipped") and reason
-        if outcome != "Passed" and not (tier == "secondary" and explicit_skip):
+        if outcome != "Passed" and not (tier != "linux-proof" and explicit_skip):
             raise ValueError(f"{tier} TRX case {key[2]} has unacceptable outcome: {outcome}")
         seen[key] += 1
     for key, count in expected.items():
@@ -158,11 +181,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_mutually_exclusive_group()
     commands.add_argument("--secondary-filter", action="store_true", help="Print the reviewed VSTest filter")
-    commands.add_argument("--record", choices=("linux-proof", "secondary"), help="Save the verified selection")
-    commands.add_argument("--verify-trx", choices=("linux-proof", "secondary"), help="Verify actual test results")
+    commands.add_argument("--pr-filter", choices=tuple(PR_FILTERS), help="Print the PR VSTest filter")
+    commands.add_argument("--record", choices=TIERS, help="Save the verified selection")
+    commands.add_argument("--verify-trx", choices=TIERS, help="Verify actual test results")
     args = parser.parse_args()
     if args.secondary_filter:
         print(SECONDARY_FILTER)
+        return
+    if args.pr_filter:
+        print(PR_FILTERS[args.pr_filter])
         return
     if args.verify_trx:
         verify_trx(ROOT, args.verify_trx)
@@ -175,6 +202,18 @@ def main():
     deferred = set()
     with TemporaryDirectory(prefix="tier-discovery-", dir=scratch) as directory:
         logs = Path(directory)
+        if args.record in PR_FILTERS:
+            full = discover(ROOT, assemblies, logs / "full.log", deferred=deferred)
+            portable = discover(ROOT, assemblies, logs / "portable.log", PORTABLE_FILTER)
+            clean = (discover(ROOT, assemblies, logs / "clean.log", CLEAN_BUILD_FILTER)
+                     if args.record == "pr-per-rid-secondary" else Counter())
+            if args.record == "pr-per-rid-secondary" and not clean:
+                raise ValueError("No clean-build proofs were discovered")
+            retained = pr_retained_cases(full, portable, clean, assemblies)
+            write_selection(ROOT / SELECTION, args.record, retained, deferred & retained.keys())
+            print(f"VSTest PR tier: {retained.total()} retained of {full.total()} "
+                  f"({portable.total()} portable, {clean.total()} clean-build).")
+            return
         full = discover(ROOT, assemblies, logs / "full.log")
         clean = discover(ROOT, assemblies, logs / "clean.log", CLEAN_BUILD_FILTER)
         secondary = discover(ROOT, assemblies, logs / "secondary.log", SECONDARY_FILTER, deferred)

@@ -29,6 +29,7 @@ public class ReferenceProfileTests {
     @InlineData("{\"$$anchor\":\"local\"}", "$$anchor", "SG026")
     @InlineData("{\"$$recursiveRef\":\"#\"}", "$$recursiveRef", "SG026")
     @InlineData("{\"$$recursiveAnchor\":false}", "$$recursiveAnchor", "SG026")
+    @Trait("CiScope", "PrPortable")
     public func ChecksReferencesAtTheirAuthoredLocationInsideOpaqueSchemas(schema string, keyword string, code string) {
         using let fixture = SchemaFixture()
         let document = Read(fixture, "lifecycle-diagnostics.schema.json")
@@ -43,6 +44,7 @@ public class ReferenceProfileTests {
     @Theory
     @InlineData("#/definitions/Target", true)
     @InlineData("api.schema.json#/definitions/Target", false)
+    @Trait("CiScope", "PrPortable")
     public func RemoteReferencesMustStayInTheRemoteDocument(reference string, allowed bool) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Target"] = JsonNode.Parse("{\"type\":\"string\"}")
@@ -60,6 +62,7 @@ public class ReferenceProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func BundleDefinitionNamesMustBeUnique() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["SessionEvent"] = JsonNode.Parse("{\"type\":\"string\"}")
@@ -71,6 +74,7 @@ public class ReferenceProfileTests {
     @Theory
     @InlineData("$$defs", "definitions")
     @InlineData("definitions", "$$defs")
+    @Trait("CiScope", "PrPortable")
     public func BundleDefinitionNamesMustBeUniqueAcrossBothMaps(apiMap string, diagnosticsMap string) {
         using let fixture = SchemaFixture()
         if fixture.Api[apiMap] == nil { fixture.Api[apiMap] = JsonObject() }
@@ -87,6 +91,7 @@ public class ReferenceProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func SharedEventEphemeralMustBeAuthoredInline() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Flag"] = JsonNode.Parse("{\"type\":\"boolean\"}")
@@ -106,6 +111,7 @@ public class ReferenceProfileTests {
     @InlineData("maxSessionCostUsd", "{\"anyOf\":[{\"type\":\"null\"},{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/Amount\"}]}", "anyOf/1/$$ref")
     @InlineData("costUsd", "{\"$$ref\":\"#/definitions/LocalAmount\"}", "$$ref")
     @InlineData("state", "{\"$$ref\":\"#/definitions/LocalState\"}", "$$ref")
+    @Trait("CiScope", "PrPortable")
     public func SpecialScalarMembersMustNotUseWrappers(wire string, member string, pointer string) {
         using let fixture = SchemaFixture()
         let file = "lifecycle-diagnostics.schema.json"
@@ -125,6 +131,7 @@ public class ReferenceProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CrossDocumentReferencesReuseTheDefiningTypeAndPreserveAuthoredStrings() {
         using let fixture = SchemaFixture()
         let reference = "session-events.schema.json#/definitions/SessionEvent"

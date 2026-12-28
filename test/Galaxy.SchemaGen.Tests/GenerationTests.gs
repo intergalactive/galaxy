@@ -18,6 +18,7 @@ public class GenerationTests {
     @Theory
     @InlineData("false")
     @InlineData("{\"enabled\":false}")
+    @Trait("CiScope", "PrPortable")
     public func SessionCreateParamsRoundTripsInfiniteSessions(option string) {
         let parameters = SessionCreateParams()
         parameters.AvailableTools = List[string]()
@@ -29,6 +30,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func SessionCreateParamsSerializeContextTierAndStreamingOptions() {
         let parameters = SessionCreateParams()
         parameters.AvailableTools = List[string]()
@@ -42,6 +44,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,
@@ -63,6 +66,7 @@ public class GenerationTests {
     @Theory
     @InlineData("preview", true)
     @InlineData("normal", false)
+    @Trait("CiScope", "PrPortable")
     public func NativeAdmissionDiscriminatorMustDistinguishAllArms(value string, succeeds bool) {
         using let schema = SchemaFixture()
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -84,6 +88,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NativeAdmissionSkipsAnEmptyObjectDiscriminator() {
         using let schema = SchemaFixture()
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -99,6 +104,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NativeAdmissionMetadataDistinguishesNullableReferencesFromSeparateNullArms() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +
@@ -122,6 +128,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NativeAdmissionMetadataUsesExplicitOpaqueBranchTypeDespiteOtherAssertions() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,
@@ -143,6 +150,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,
@@ -166,6 +174,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func OpaqueEventDefinitionUsesOnlyBoundaryVisibility() {
         using let schema = SchemaFixture()
         let path = Path.Combine(schema.Dir, "session-events.schema.json")
@@ -182,6 +191,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EnumConstantsKeepDistinctWireValuesWhenNamesCollide() {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!["Mode"] = JsonNode.Parse("{\"enum\":[\"foo-bar\",\"foo.bar\",\"foo_bar\"]}")
@@ -195,6 +205,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExtensibleEnumCanExposeOneExplicitConstant() {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!!["Mode"] = JsonNode.Parse("{\"enum\":[\"one\",\"two\"],\"x-extensible-enum\":[\"one\"]}")
@@ -207,6 +218,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ProductionContextsSerializeEmbeddedContractTypes() {
         let rpc = RpcJsonContext.Default
         let error = JsonSerializer.Deserialize("{\"code\":-32020,\"message\":\"preview\",\"data\":null}", rpc.JsonRpcError)!!
@@ -227,6 +239,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func SendContractsDecodeAndPreserveExplicitNullMode() {
         let rpc = RpcJsonContext.Default
         let single = JsonSerializer.Deserialize("{\"sessionId\":\"s\",\"prompt\":\"\",\"mode\":null}", rpc.SendRequest)!!
@@ -236,6 +249,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func BatchContractRoundTripsTurnControls() {
         let rpc = RpcJsonContext.Default
         let json = "{\"sessionId\":\"s\",\"messages\":[{\"prompt\":\"\",\"source\":\"autopilot-objective\"}]," +
@@ -247,6 +261,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func HostEventProjectionCertifiesPairingAssertionsAndRawPayload() {
         using let schema = SchemaFixture()
         let parameters = schema.Api["clientGlobal"]!!["host.event"]!!["params"]!!
@@ -275,6 +290,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RawHostEventHandlerUsesTheOutgoingKindMetadataForSharedWireNames() {
         using let schema = SchemaFixture()
         let _ = schema.Leaf("server", "host.event", "host.event", "experimental", "host")
@@ -287,6 +303,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ASessionHostEventMethodDoesNotUseTheGlobalPayloadProjection() {
         using let schema = SchemaFixture()
         let leaf = schema.Api["clientGlobal"]!!["host.event"]!!.DeepClone()
@@ -303,6 +320,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func SameDirectionWireDuplicatesRemainInvalid() {
         using let schema = SchemaFixture()
         let _ = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -335,6 +353,7 @@ public class GenerationTests {
     @Theory
     @InlineData("my-group.one", "my_group.two", "IMyGroupHandler")
     @InlineData("probe", "probe.probe", "IProbeHandler.ProbeAsync")
+    @Trait("CiScope", "PrPortable")
     public func HandlerIdentifiersMustBeUnique(first string, second string, symbol string) {
         using let schema = SchemaFixture()
         for method in []string{first, second} {
@@ -362,6 +381,7 @@ public class GenerationTests {
     @InlineData("{\"SessionEventRecordValidator\":{\"type\":\"object\"}}", "SessionEventRecordValidator")
     @InlineData("{\"SessionEventPayloadStatus\":{\"type\":\"object\"}}", "SessionEventPayloadStatus")
     @InlineData("{\"SessionEventValidationResult\":{\"type\":\"object\"}}", "SessionEventValidationResult")
+    @Trait("CiScope", "PrPortable")
     public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema, definitions)
@@ -374,6 +394,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NormalizedEventValidatorNamesCannotCollide() {
         using let schema = SchemaFixture()
         let path = Path.Combine(schema.Dir, "session-events.schema.json")
@@ -395,6 +416,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventWriterNamesRejectCollisionsBeforeEmittingCode() {
         using let schema = SchemaFixture()
         AddEventWriterProbe(schema, "{\"type\":\"object\",\"properties\":{\"validateRequiredAssigned\":{\"type\":\"string\"}}}", "{}")
@@ -406,6 +428,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventPayloadCannotReferenceARecordDefinition() {
         using let schema = SchemaFixture()
         let path = Path.Combine(schema.Dir, "session-events.schema.json")
@@ -420,6 +443,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func GenerationCannotReferenceAnUnemittedNamedType() {
         using let schema = SchemaFixture()
         let path = Path.Combine(schema.Dir, "session-events.schema.json")
@@ -435,6 +459,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventBuilderRejectsTypesWithoutAssignmentTraversal() {
         using let schema = SchemaFixture()
         AddEventWriterProbe(schema,
@@ -453,6 +478,7 @@ public class GenerationTests {
     @Theory
     @InlineData("{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/ProbeFirst\"},{\"$$ref\":\"#/definitions/ProbeSecond\"}]}", "data")
     @InlineData("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"$$ref\":\"#/definitions/ProbeChoice\"}}}}}", "data.items[].*")
+    @Trait("CiScope", "PrPortable")
     public func EventWriterRejectsKindUnionsAtAnyPayloadDepth(payload string, diagnosticPath string) {
         using let schema = SchemaFixture()
         AddEventWriterProbe(schema, payload,
@@ -497,6 +523,7 @@ public class GenerationTests {
     @InlineData("ReadOnlyMemory")
     @InlineData("JsonMarshal")
     @InlineData("Utf8")
+    @Trait("CiScope", "PrPortable")
     public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"]!![symbol] = JsonNode.Parse("{\"type\":\"string\"}")
@@ -508,6 +535,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func SchemaDefinitionsCanShareNamesWithNonconflictingFrameworkUses() {
         using let schema = SchemaFixture()
         let names = []string{"Uri", "TimeZoneInfo"}
@@ -532,6 +560,7 @@ public class GenerationTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func AccessOnlyChangesProxyDocumentation() {
         using let temp = TestTempDirectory("access")
         let schema = temp.ChildPath("schema")

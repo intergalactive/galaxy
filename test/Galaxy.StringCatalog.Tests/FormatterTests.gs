@@ -6,6 +6,7 @@ import Xunit
 
 public class FormatterTests {
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ReadinessAliasesShareResource() {
         Assert.Same(InterfaceStrings.Resolve(StringKeys.S01_001), InterfaceStrings.Resolve("S02-007"))
         let slots = []StringSlot{StringSlot("port", "8000")}
@@ -14,6 +15,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InterruptionAliasesShareResource() {
         Assert.Same(InterfaceStrings.Resolve("S03-001"), InterfaceStrings.Resolve(StringKeys.S18_019))
         Assert.Equal("The execution of this tool, or a previous tool was interrupted.", InterfaceStrings.Format(StringKeys.S18_019))
@@ -21,6 +23,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func VariantSlotsAreIndependent() {
         Assert.Equal("Native runtime file logging is unavailable in this build", InterfaceStrings.Format("S01-027", 1))
         let slots = []StringSlot{StringSlot("error", "disk full")}
@@ -31,6 +34,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func LineAliasUsesOnlyItsTargetLineSlots() {
         Assert.Same(InterfaceStrings.Resolve("S18-027"), InterfaceStrings.Resolve("S08-013"))
         let result = InterfaceStrings.Format("S08-013", []StringSlot{
@@ -42,6 +46,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func DeferredToolPipelineRowsFormatExactly() {
         let name = StringSlot("name value", "view")
         Assert.Equal("This tool is not applicable in the current mode. Continue working.", InterfaceStrings.Format("S08-002"))
@@ -67,6 +72,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func OmissionProseIsLiteral() {
         Assert.Equal("<tool result has no content this model can read>", InterfaceStrings.Format("S06-003"))
         Assert.Same(InterfaceStrings.Resolve("S06-004"), InterfaceStrings.Resolve("S18-013"))
@@ -81,6 +87,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func XmlWrappersAreNotSlots() {
         Assert.Equal("<error>No more content available.</error>", InterfaceStrings.Format("S08-065"))
         Assert.Equal("<note>Content truncated. Call the fetch tool with a start_index of 40 to get more content.</note>",
@@ -93,6 +100,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func OnlyDeclaredSlotsAreSubstituted() {
         let entry = StringEntry("S18-999", "<error code='io'>Could not read <path>: <reason>; see <x><note/></error>", "",
             []SlotBinding{SlotBinding("path", "path"), SlotBinding("reason", "detail")})
@@ -103,6 +111,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func LineAliasesKeepOnlyTheirDeclaredSlots() {
         let entry = StringEntry("S18-999", "<error>\nbody <path>\n</error>\nOutside: <reason>", "",
             []SlotBinding{SlotBinding("path", "path"), SlotBinding("reason", "reason")})
@@ -113,6 +122,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func LoginHasThreeLinesAndOpaqueSlotValues() {
         let result = InterfaceStrings.Format("S14-018", []StringSlot{
             StringSlot("verificationUri", "example.test/<userCode>"),
@@ -124,6 +134,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func PreviewFollowsBlankLine() {
         let result = InterfaceStrings.Format("S18-027", []StringSlot{
             StringSlot("Kind", "Output"), StringSlot("kind", "output"), StringSlot("size", "4 KB"),
@@ -136,6 +147,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func SharedWaitingInstructionIsStable() {
         Assert.Equal("Tell the user you're waiting and end this turn without further tool calls. " +
             "A completion notification starts a new turn, so avoid polling or duplicating the agent's work.",
@@ -143,6 +155,7 @@ public class FormatterTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MissingExtraAndDuplicateSlotsFail() {
         let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S01-001"))
         let port = StringSlot("port", "80")
@@ -158,6 +171,7 @@ public class FormatterTests {
     @InlineData("bad=value")
     @InlineData("n>")
     @InlineData("1abc")
+    @Trait("CiScope", "PrPortable")
     public func SlotSpellingCannotContainMarkupSyntax(stringLikeTag string) {
         let _ = Assert.Throws[ArgumentException](() ->
             StringEntry("S01-999", "<note code='x>y'/>", "", []SlotBinding{SlotBinding(stringLikeTag, "value")}))
@@ -173,6 +187,7 @@ public class FormatterTests {
     @InlineData("name")
     @InlineData("server")
     @InlineData("location")
+    @Trait("CiScope", "PrPortable")
     public func TagNamesCannotBecomeSlots(name string) {
         let _ = Assert.Throws[ArgumentException](() -> StringSlot(name, "example"))
         let _ = Assert.Throws[ArgumentException](() ->

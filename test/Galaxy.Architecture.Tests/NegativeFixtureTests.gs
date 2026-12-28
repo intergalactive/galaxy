@@ -41,6 +41,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RuntimeReferenceToAHostCallbackDelegateFailsTheGuard() {
         using let assembly = graph.Open("Galaxy.Runtime")
         Assert.Contains("Galaxy.Runtime references host type Galaxy.Sdk.Hosting.PromptCallback in Galaxy.Sdk",
@@ -48,6 +49,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExplicitConfigurationRejectsAmbientReadsAndDelegateLoads() {
         using let assembly = graph.Open("Galaxy.Runtime")
         let violations = ExplicitConfigurationGuard.Check(assembly)
@@ -79,12 +81,14 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func StructuralIdentifiersAndEditorialExamplesAreNotCatalogMessages() {
         using let assembly = graph.Open("galaxy")
         CatalogLint().Check(assembly)
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CoreSeamExceptionDoesNotExemptFeatureLeaves() {
         using let assembly = graph.Open("Galaxy.Runtime.Fixture")
         let error = Assert.Throws[InvalidDataException](() -> CatalogLint().Check(assembly))
@@ -92,6 +96,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CompiledProductCannotEmbedCatalogLiteral() {
         using let assembly = graph.Open("Galaxy.Runtime")
         let lint = CatalogLint()
@@ -104,12 +109,14 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     @InlineData("Galaxy.Runtime.Core", "R1: Galaxy.Runtime.Core -> Galaxy.Runtime.Fixture")
     @InlineData("Galaxy.Base", "R2: Galaxy.Base -> Galaxy.Runtime.Core")
     @InlineData("Galaxy.Runtime", "R7: Galaxy.Runtime -> galaxy")
+    @Trait("CiScope", "PrPortable")
     public func ForbiddenCompiledReferenceIsReported(source string, expected string) {
         using let assembly = graph.Open(source)
         Assert.Contains(expected, LayeringRules.Check(assembly))
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func UnlistedTypesPropertiesAndOverloadsAreReported() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let errors = string.Join("\n", CoreExposure(assembly).Check(Array.Empty[string]()))
@@ -121,6 +128,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ListingMutatorMemberAndNestedTypeDoesNotPermitExposure() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -137,6 +145,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     @InlineData("Galaxy.Tui")
     @InlineData("Galaxy.Base")
     @InlineData("galaxyd")
+    @Trait("CiScope", "PrPortable")
     public func ProductFriendIsForbiddenEvenWithCompleteAllowlist(friend string) {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -146,6 +155,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExplicitImplementationsOfVisibleInterfacesRequireListing() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let errors = CoreExposure(assembly).Check(Array.Empty[string]())
@@ -160,6 +170,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ListingExplicitImplementationsNeverPermitsMutators() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -170,6 +181,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InternalImplementationsOfVisibleInterfacesRejectMutators() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -200,6 +212,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InheritedInterfaceMethodExposesItsDeclaringType() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -208,6 +221,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InheritedExplicitImplementationDoesNotExposeUnrelatedOverride() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -218,6 +232,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InheritedMethodImplFollowsOnlyTheMappedVirtualSlot() {
         using let temp = TestTempDirectory("methodimpl-interface")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -260,6 +275,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InheritedImplicitInterfaceSlotExposesRenamedOverrideOnlyOnImplementingBranch() {
         using let temp = TestTempDirectory("methodimpl-implicit")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -290,6 +306,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func HiddenBaseMethodImplExposesImplicitAndRenamedOverridesOfItsNewSlot() {
         using let temp = TestTempDirectory("methodimpl-inherited-base")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -331,6 +348,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MethodImplDeclarationReferencePreservesOpenOverloadIdentity() {
         using let temp = TestTempDirectory("methodimpl-generic-declaration")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -361,6 +379,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InheritedImplicitBindingPreservesOpenGenericSlot() {
         using let temp = TestTempDirectory("implicit-closed-generic")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -396,6 +415,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    @Trait("CiScope", "PrPortable")
     public func ImplicitBindingDistinguishesSameNamedTypesAcrossAssemblies(forwarded bool) {
         using let temp = TestTempDirectory("implicit-assembly-identity")
         let first = temp.ChildPath("Dependency.One.dll")
@@ -440,6 +460,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CoreRejectsTypeForwarders() {
         using let temp = TestTempDirectory("core-forwarder")
         let target = temp.ChildPath("Dependency.Payload.dll")
@@ -482,6 +503,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MethodImplBodyReferencePreservesOpenOverloadIdentity() {
         using let temp = TestTempDirectory("methodimpl-generic-body")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -538,6 +560,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     @InlineData(MethodAttributes.Private)
     @InlineData(MethodAttributes.Public)
     @InlineData(MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot)
+    @Trait("CiScope", "PrPortable")
     public func NonSlotInterfaceHelperDoesNotExposeSameNamedClassMethod(attributes MethodAttributes) {
         using let temp = TestTempDirectory("interface-helper")
         let path = temp.ChildPath("Synthetic.Core.dll")
@@ -571,6 +594,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InternalBaseClassOverridesRejectMutatorsWithoutInterfaces() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -598,6 +622,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public async func ExternalFriendBaseInterfaceSlotsRejectOnlyCallableMutatorOverrides() Task {
         using let temp = TestTempDirectory("external-interface-slot")
         let output = await FixtureTools.Build("ExposureCore", temp.Path)
@@ -610,6 +635,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MethodImplBaseClassOverridesRejectMutatorsOnHiddenTypes() {
         using let temp = TestTempDirectory("methodimpl-base")
         let dllPath = Path.Combine(temp.Path, "Synthetic.Core.dll")
@@ -690,6 +716,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InternalVisibleInterfaceImplementationsAreExcludedFromAllowlist() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -720,6 +747,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RemovedSurfaceMustLeaveTheAllowlist() {
         using let assembly = graph.Open("Galaxy.Runtime.Core")
         let exposure = CoreExposure(assembly)
@@ -730,6 +758,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    @Trait("CiScope", "PrPortable")
     public func GenericConstraintChangesRequireAnAllowlistUpdate(methodConstraint bool) {
         using let temp = TestTempDirectory("generic-constraints")
         let before = temp.ChildPath("before.dll")

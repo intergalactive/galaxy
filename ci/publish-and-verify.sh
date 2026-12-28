@@ -102,17 +102,24 @@ if [ "$RUNNER_MODE" = "native" ]; then
   test_workers="$(test_worker_count /proc/self/mountinfo /proc/self/cgroup)"
   echo "==> Running dotnet test Galaxy.slnx (Release; ${test_workers} MSBuild test worker(s))"
   test_filter=()
-  case "${CI_CLEAN_BUILD_TIER:-full}" in
+  tier="${CI_TEST_EXECUTION_TIER:-${CI_CLEAN_BUILD_TIER:-full}}"
+  case "$tier" in
     full) ;;
     linux-proof|secondary)
-      python3 ci/verify_test_tiers.py --record "$CI_CLEAN_BUILD_TIER"
-      if [ "$CI_CLEAN_BUILD_TIER" = secondary ]; then
+      python3 ci/verify_test_tiers.py --record "$tier"
+      if [ "$tier" = secondary ]; then
         selection="$(python3 ci/verify_test_tiers.py --secondary-filter)"
         [[ -n "$selection" ]]
         test_filter=(--filter "$selection")
       fi
       ;;
-    *) echo "ERROR: Unknown clean-build tier." >&2; exit 1 ;;
+    pr-per-rid|pr-per-rid-secondary)
+      python3 ci/verify_test_tiers.py --record "$tier"
+      selection="$(python3 ci/verify_test_tiers.py --pr-filter "$tier")"
+      [[ -n "$selection" ]]
+      test_filter=(--filter "$selection")
+      ;;
+    *) echo "ERROR: Unknown test tier." >&2; exit 1 ;;
   esac
   rm -rf test/*/TestResults
   set +e

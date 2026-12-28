@@ -23,6 +23,7 @@ public class ParserTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func JoinsOnlyOneMessageAndKeepsContractTokensOutOfLines() {
         let source = "| S01-001 | One message. | `first` ⏎ `second` ⏎ ⏎ `` third `line` `` | x | x |\n" +
             "| S01-002 | one message | `prefix` ⏎ **Contract** (~16 words): mention `term` ⏎ ⏎ `last` | x | x |\n" +
@@ -39,6 +40,7 @@ public class ParserTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func IgnoresEditorialFieldsWithoutDroppingParenthesizedAlternatives() {
         let index = MarkdownCatalog.Parse(
             "| SX-001 | count | `Found <m> file<s>.` (`s` omitted when `m` is 1) | x | x |\n" +
@@ -53,6 +55,7 @@ public class ParserTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RejectsDuplicateAndMalformedRows() {
         let row = "| S01-001 | x | `same` | x | x |\n"
         let _ = Assert.Throws[InvalidDataException](() -> MarkdownCatalog.Parse(row + row))
@@ -62,6 +65,7 @@ public class ParserTests {
     @Theory
     @InlineData("0")
     @InlineData("-1")
+    @Trait("CiScope", "PrPortable")
     public func LineAliasesCannotUseTheWholeMessageSentinel(line string) {
         let source = "| S01-001 | One message | `first` ⏎ `second` | x | x |\n" +
             "| S01-002 | Alias | Alias of line $line of S01-001 | x | x |"

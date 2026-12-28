@@ -9,11 +9,13 @@ import Xunit
 
 public class LintTests {
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RepositorySchemasPass() {
         Assert.Empty(SchemaLint.Check(Path.Combine(RepoPaths.FindRepoRoot(), "schema")))
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InProcessOnlyMethodsCannotBeWireLeaves() {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("session", "mcp.getAgentTools", "session.mcp.getAgentTools", "experimental", "session.mcp")
@@ -23,6 +25,7 @@ public class LintTests {
     @Theory
     @InlineData("true")
     @InlineData("\" \"")
+    @Trait("CiScope", "PrPortable")
     public func WireImplementationOverrideMustBeNonEmptyText(value string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
@@ -41,6 +44,7 @@ public class LintTests {
     @InlineData("protocol-version.json", "{\"version\":1.5}", "SG004")
     @InlineData("protocol-version.json", "{\"version\":\"1\"}", "SG004")
     @InlineData("protocol-version.json", "{\"version\":1,\"extra\":false}", "SG004")
+    @Trait("CiScope", "PrPortable")
     public func InvalidFiles(file string, content string, rule string) {
         using let fixture = SchemaFixture()
         if file == "session-events.schema.json" { fixture.UseMinimalApi() }
@@ -54,6 +58,7 @@ public class LintTests {
     @InlineData("clientSession")
     @InlineData("clientGlobal")
     @InlineData("definitions")
+    @Trait("CiScope", "PrPortable")
     public func RequiredApiGroups(group string) {
         using let fixture = SchemaFixture()
         fixture.UseMinimalApi()
@@ -62,6 +67,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ServerAndSessionCannotShareAnIncomingWireName() {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("server", "session.send", "session.send", "stable", "core")
@@ -70,6 +76,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CallbackScopesCannotShareAnOutgoingWireName() {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("clientSession", "userInput.request", "userInput.request", "stable", "prompts")
@@ -78,6 +85,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExperimentalCallbackCanShareAnIncomingStableName() {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("server", "connect", "connect", "stable", "core")
@@ -92,6 +100,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RequestAndNotificationRulesDoNotCrossDirections() {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("server", "session.event", "session.event", "experimental", "session")
@@ -105,6 +114,7 @@ public class LintTests {
     @Theory
     @InlineData("bar")
     @InlineData("params")
+    @Trait("CiScope", "PrPortable")
     public func LeafCannotAlsoContainAnotherMethod(child string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "foo", "foo", "experimental", "server")
@@ -118,6 +128,7 @@ public class LintTests {
     @InlineData("foo. .bar")
     @InlineData(" .foo")
     @InlineData("foo. ")
+    @Trait("CiScope", "PrPortable")
     public func DottedMethodSegmentsCannotBeWhitespace(name string) {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("server", name, name, "experimental", "server")
@@ -142,6 +153,7 @@ public class LintTests {
     @InlineData("access", "null", "SG018")
     @InlineData("access", "{\"administrator\":true}", "SG018")
     @InlineData("access", "{\"ownerOnly\":\"true\"}", "SG018")
+    @Trait("CiScope", "PrPortable")
     public func InvalidStableLeaf(field string, value string, rule string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "ping", "ping", "stable", "core")
@@ -157,6 +169,7 @@ public class LintTests {
     @InlineData("handleHumanAskUser")
     @InlineData("handleHumanUserInput")
     @InlineData("handleHumanExitPlanMode")
+    @Trait("CiScope", "PrPortable")
     public func HumanUiMethodsRequireOwnerOnly(name string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("session", "ui.$name", "session.ui.$name", "experimental", "session.ui")
@@ -174,6 +187,7 @@ public class LintTests {
     @Theory
     @InlineData("session", "send", "session.send", "core")
     @InlineData("clientSession", "userInput.request", "userInput.request", "prompts")
+    @Trait("CiScope", "PrPortable")
     public func SessionScopedParametersRequireSessionId(group string, name string, method string, feature string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf(group, name, method, "stable", feature)
@@ -189,6 +203,7 @@ public class LintTests {
     @InlineData("{\"allOf\":[{}, {\"$$ref\":\"#/definitions/RequestId\"}]}")
     @InlineData("{\"anyOf\":[{\"properties\":{\"sessionId\":{}}}, {}]}")
     @InlineData("{\"oneOf\":[{}, {\"properties\":{\"sessionId\":{}}}]}")
+    @Trait("CiScope", "PrPortable")
     public func SessionParamsMustResolveAndDeclareSessionId(schema string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
@@ -204,6 +219,7 @@ public class LintTests {
     @Theory
     @InlineData("session", "abort", "session.abort", "SG011", "session/abort/params/properties")
     @InlineData("server", "session.resume", "session.resume", "SG023", "cyclic reference")
+    @Trait("CiScope", "PrPortable")
     public func ParamsRejectCyclesThroughReferencedAllOfChildren(group string, name string, method string, rule string, expected string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf(group, name, method, "stable", "core")
@@ -220,6 +236,7 @@ public class LintTests {
     @InlineData("#/title", "SG026")
     @InlineData("#/definitions/Example/examples/0", "SG026")
     @InlineData("#/definitions/Example/properties", "SG026")
+    @Trait("CiScope", "PrPortable")
     public func PointersMustResolveToSchemaPositionsEvenWithSiblingSessionId(pointer string, code string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
@@ -240,6 +257,7 @@ public class LintTests {
     @InlineData("session", "send", "result", "core")
     @InlineData("clientSession", "userInput.request", "result", "prompts")
     @InlineData("clientGlobal", "userInput.request", "params", "prompts")
+    @Trait("CiScope", "PrPortable")
     public func DanglingApiReferenceReportsAuthoredLocation(group string, name string, part string, feature string) {
         using let fixture = SchemaFixture()
         let method = if group == "session" { "session.$name" } else { name }
@@ -251,6 +269,7 @@ public class LintTests {
     @Theory
     @InlineData("params", "other.json#/definitions/Options", "SG026")
     @InlineData("result", "#/definitions/Loop", "SG023")
+    @Trait("CiScope", "PrPortable")
     public func PartialSurfacesMustResolveMemberSchemas(part string, reference string, code string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
@@ -260,6 +279,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExperimentalCallbackChecksNestedReferences() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("clientSession", "hooks.invoke", "hooks.invoke", "experimental", "hooks")
@@ -272,6 +292,7 @@ public class LintTests {
     @InlineData("{\"allOf\":[{}, {\"$$ref\":\"#/definitions/Params\"}]}")
     @InlineData("{\"anyOf\":[{\"$$ref\":\"#/definitions/Params\"}, {\"$$ref\":\"#/definitions/Params\"}]}")
     @InlineData("{\"oneOf\":[{\"properties\":{\"sessionId\":{}}}, {\"$$ref\":\"#/definitions/Params\"}]}")
+    @Trait("CiScope", "PrPortable")
     public func CallbackSessionIdCanComeFromComposedLocalPointers(schema string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("clientSession", "userInput.request", "userInput.request", "stable", "prompts")
@@ -286,6 +307,7 @@ public class LintTests {
     @InlineData(false, false)
     @InlineData(true, true)
     @InlineData(false, true)
+    @Trait("CiScope", "PrPortable")
     public func KnownNotificationRequiresTrueAndNoResult(marked bool, hasResult bool) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("clientSession", "session.event", "session.event", "stable", "core")
@@ -301,6 +323,7 @@ public class LintTests {
     @Theory
     @InlineData("stable", "session.history", "SG017")
     @InlineData("experimental", "history", "SG015")
+    @Trait("CiScope", "PrPortable")
     public func UnlistedSurfaceUsesExperimentalNamespace(stability string, feature string, rule string) {
         using let fixture = SchemaFixture()
         let _ = fixture.Leaf("session", "history.read", "session.history.read", stability, feature)
@@ -308,6 +331,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EngineHooksCallbackMustBeInClientSession() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("clientGlobal", "hooks.invoke", "hooks.invoke", "experimental", "hooks")
@@ -316,6 +340,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EngineHandlesStatusButNotSessionsOpen() {
         using let fixture = SchemaFixture()
         let status = fixture.Api["server"]!!["status"]!!["get"]!!
@@ -327,6 +352,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CatalogFeaturesDoNotRequireAnAuthoredMethod() {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!.AsObject()
@@ -339,6 +365,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func FeatureLocationsEscapeNamesWithoutOverwritingOtherOccurrences() {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!.AsObject()
@@ -354,6 +381,7 @@ public class LintTests {
     @InlineData("session.create", "params", "extra")
     @InlineData("session.resume", "params", "name")
     @InlineData("session.send", "result", "sessionId")
+    @Trait("CiScope", "PrPortable")
     public func UnlistedMembersRequireExperimentalMarker(method string, part string, name string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", method, method, "stable", "core")
@@ -377,6 +405,7 @@ public class LintTests {
     @InlineData("session.resume", "result", "sessionDirectory")
     @InlineData("session.send", "params", "clientTurnId")
     @InlineData("session.send", "result", "messageId")
+    @Trait("CiScope", "PrPortable")
     public func StableMembersCannotBeDemoted(method string, part string, name string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", method, method, "stable", "core")
@@ -385,6 +414,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MemberRulesApplyToComposedAndReferencedParams() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("session", "send", "session.send", "stable", "core")
@@ -397,6 +427,7 @@ public class LintTests {
     @InlineData("then")
     @InlineData("else")
     @InlineData("dependentSchemas")
+    @Trait("CiScope", "PrPortable")
     public func ConditionalMembersRequireStabilityButCannotSupplySessionId(keyword string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("session", "send", "session.send", "stable", "core")
@@ -422,6 +453,7 @@ public class LintTests {
     @InlineData("{\"anyOf\":[{\"type\":\"string\"},{\"x-stability\":\"experimental\"}]}")
     @InlineData("{\"oneOf\":[{\"type\":\"string\"},{\"$$ref\":\"#/definitions/Exp\"}]}")
     @InlineData("{\"if\":{\"type\":\"string\"},\"then\":{\"$$ref\":\"#/definitions/Exp\"}}")
+    @Trait("CiScope", "PrPortable")
     public func StableMemberCannotBeExperimentalViaRefOrComposition(memberSchema string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
@@ -433,6 +465,7 @@ public class LintTests {
     @Theory
     @InlineData("then")
     @InlineData("else")
+    @Trait("CiScope", "PrPortable")
     public func OrphanBranchesDoNotParticipateInRpcShapeOrMemberStability(branchKeyword string) {
         using let fixture = SchemaFixture()
         let abort = fixture.Leaf("session", "abort", "session.abort", "stable", "core")
@@ -451,6 +484,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MemberStabilityIgnoresChildPropertiesAndChecksComposedExperimentalMembers() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
@@ -477,6 +511,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExperimentalMemberRejectsCycleThroughReferencedAllOfChild() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "connect", "connect", "stable", "core")
@@ -496,6 +531,7 @@ public class LintTests {
     @InlineData("{\"properties\":{\"nested\":{\"items\":{\"x-stability\":\"stable\"}}}}")
     @InlineData("{\"$$ref\":\"#/definitions/Shared\"}")
     @InlineData("{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/Shared\"}")
+    @Trait("CiScope", "PrPortable")
     public func ExperimentalLeavesCannotDeclareStableMembers(result string) {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
@@ -511,6 +547,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExperimentalLeafAcceptsRecursiveDefinition() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
@@ -522,6 +559,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NestedSchemaKeywordMustDeclareDraft201909() {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!.AsObject()
@@ -568,6 +606,7 @@ public class LintTests {
     @InlineData("x-extensible-enum", "[42]", "SG020")
     @InlineData("deprecated", "\"yes\"", "SG021")
     @InlineData("x-stability", "\"released\"", "SG022")
+    @Trait("CiScope", "PrPortable")
     public func ChecksNestedSchemaKeywords(key string, value string, rule string) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Foo"] = JsonNode.Parse("{\"anyOf\":[{\"$key\":$value}]}")
@@ -575,6 +614,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func AcceptsVocabularyKeysWithUriSchemes() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Meta"] = JsonNode.Parse(
@@ -585,6 +625,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ExactNumbersAcceptTinyPositiveMultiplesAndIntegralExponents() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!.AsObject()["Exact"] = JsonNode.Parse(
@@ -595,6 +636,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MethodNamesCanCoincideWithMetadataKeys() {
         using let fixture = SchemaFixture()
         fixture.Api["server"]!!.AsObject()["settings"] = JsonNode.Parse(
@@ -606,6 +648,7 @@ public class LintTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func AcceptsDottedAndNestedMethodsAndValidAnnotations() {
         using let fixture = SchemaFixture()
         let cancel = fixture.Leaf("server", "$/cancelRequest", "$/cancelRequest", "stable", "core")

@@ -113,7 +113,8 @@ if ($RunnerMode -eq "native") {
     $testWorkers = 1
     Write-Host "==> Running dotnet test Galaxy.slnx (Release; $testWorkers MSBuild test worker(s))"
     $testFilter = @()
-    switch -CaseSensitive ($env:CI_CLEAN_BUILD_TIER) {
+    $tier = if ($env:CI_TEST_EXECUTION_TIER) { $env:CI_TEST_EXECUTION_TIER } else { $env:CI_CLEAN_BUILD_TIER }
+    switch -CaseSensitive ($tier) {
         { [string]::IsNullOrEmpty($_) -or $_ -ceq "full" } { }
         "secondary" {
             python ci/verify_test_tiers.py --record secondary
@@ -124,7 +125,16 @@ if ($RunnerMode -eq "native") {
             }
             $testFilter = @("--filter", $selection)
         }
-        default { throw "Unknown clean-build tier." }
+        { $_ -cin @("pr-per-rid", "pr-per-rid-secondary") } {
+            python ci/verify_test_tiers.py --record $tier
+            if ($LASTEXITCODE -ne 0) { throw "PR test tier discovery did not match." }
+            $selection = python ci/verify_test_tiers.py --pr-filter $tier
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($selection)) {
+                throw "Could not load the PR test tier filter."
+            }
+            $testFilter = @("--filter", $selection)
+        }
+        default { throw "Unknown test tier." }
     }
     Get-ChildItem -Path "test" -Directory | ForEach-Object {
         $tr = Join-Path $_.FullName "TestResults"

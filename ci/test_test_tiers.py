@@ -11,12 +11,12 @@ from xml.etree import ElementTree
 
 from classify_changes import DEFAULT_PR_RIDS, RIDS, select_rids
 from clean_build_policy import linux_once
-from verify_test_tiers import CLEAN_BUILD_TESTS, ROOT, SELECTION, require_parity, write_selection
+from verify_test_tiers import CLEAN_BUILD_TESTS, ROOT, SELECTION, pr_retained_cases, require_parity, write_selection
 
 
 class TestTierParity(unittest.TestCase):
     def setUp(self):
-        base, schema = self.assemblies = [Path("Base.Tests.dll"), Path("SchemaGen.Tests.dll")]
+        base, schema = self.assemblies = [Path("Base.Tests.dll"), Path("Galaxy.SchemaGen.Tests.dll")]
         self.clean = Counter(((base, "clean-base", CLEAN_BUILD_TESTS[0]),
                               (schema, "clean-schema", CLEAN_BUILD_TESTS[1])))
         self.secondary = Counter(((base, "theory-0", "Base.Tests.UntaggedTheory"),
@@ -33,6 +33,22 @@ class TestTierParity(unittest.TestCase):
         new = Counter([(self.assemblies[0], "new-case", "Base.Tests.NewProof")])
         with self.assertRaisesRegex(ValueError, "exactly the two reviewed tests"):
             require_parity(self.full + new, self.clean + new, self.secondary, self.assemblies)
+
+    def test_pr_partition_retains_untagged_proofs_and_theory_rows(self):
+        schema = self.assemblies[1]
+        schema_proof = Counter([(schema, "native", "Schema.Tests.NativeProbe")])
+        portable = Counter([(schema, "managed", "Schema.Tests.ManagedProbe")])
+        full = self.full + schema_proof + portable
+        assemblies = self.assemblies
+        self.assertEqual(full - portable, pr_retained_cases(full, portable, Counter(), assemblies))
+        self.assertEqual(self.secondary + schema_proof, pr_retained_cases(full, portable, self.clean, assemblies))
+        with self.assertRaisesRegex(ValueError, "retain tests in every"):
+            pr_retained_cases(full, portable + schema_proof, self.clean, assemblies)
+        with self.assertRaisesRegex(ValueError, "reviewed assembly"):
+            pr_retained_cases(full, self.secondary, Counter(), assemblies)
+        with self.assertRaisesRegex(ValueError, "not a disjoint subset"):
+            pr_retained_cases(full, portable + Counter([next(case for case in self.clean if case[0] == schema)]),
+                              self.clean, assemblies)
 
 
 @unittest.skipUnless(shutil.which("bash"), "Bash unavailable")
@@ -51,7 +67,7 @@ class TestTierExecution(unittest.TestCase):
         step = workflow.split("      - name: Clean-build tier (", 1)[1]
         self.marker = dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
 
-    def run_marker(self, tier, selected, rows, deferred=()):
+    def run_marker(self, tier, selected, rows, deferred=(), clean_tier=None):
         write_selection(self.work / SELECTION, tier, Counter(selected), deferred)
         run = ElementTree.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
         definitions = ElementTree.SubElement(run, "TestDefinitions")
@@ -69,7 +85,8 @@ class TestTierExecution(unittest.TestCase):
         ElementTree.ElementTree(run).write(self.report)
         return subprocess.run(["bash", "-e", "-c", self.marker], cwd=self.work, capture_output=True,
                               text=True, timeout=30, env=dict(os.environ, PYTHON=sys.executable,
-                                                            CI_CLEAN_BUILD_TIER=tier))
+                                                            CI_CLEAN_BUILD_TIER=clean_tier or tier,
+                                                            CI_TEST_EXECUTION_TIER=tier if clean_tier else ""))
 
     def test_linux_marker_requires_both_proofs_to_pass(self):
         first, second = selected = [("Base.dll", "base", CLEAN_BUILD_TESTS[0]),
@@ -100,6 +117,14 @@ class TestTierExecution(unittest.TestCase):
                 result = self.run_marker("secondary", selected, changed, [theory])
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(missing, result.stderr)
+
+    def test_full_clean_build_marker_still_rejects_missing_pr_per_rid_results(self):
+        proof = ("Galaxy.SchemaGen.Tests.dll", "proof", "Galaxy.SchemaGen.Tests.Probe.Native")
+        self.assertEqual(0, self.run_marker("pr-per-rid", [proof], [(proof, "Passed", "")],
+                                           clean_tier="full").returncode)
+        missing = self.run_marker("pr-per-rid", [proof], [], clean_tier="full")
+        self.assertNotEqual(0, missing.returncode)
+        self.assertIn("Native", missing.stderr)
 
 
 class CleanBuildPolicyTests(unittest.TestCase):

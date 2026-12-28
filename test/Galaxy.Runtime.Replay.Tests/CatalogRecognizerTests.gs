@@ -10,6 +10,7 @@ public class CatalogRecognizerTests {
     private func JsonString(value string) string -> JsonValue.Create(value).ToJsonString()
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InterruptionCatalogAliasAndRecognizerMatchExactText() {
         // Verify S03-001 is an alias sharing one catalog resource with S18-019.
         Assert.Same(InterfaceStrings.Resolve(StringKeys.S03_001), InterfaceStrings.Resolve(StringKeys.S18_019))
@@ -49,6 +50,7 @@ public class CatalogRecognizerTests {
         })
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func UnlistedInterruptionFormsStayDistinct() {
         let aborted = InterfaceStrings.Format(StringKeys.S05_033)
         let handler = HandlerFailure("{}", aborted)
@@ -80,6 +82,7 @@ public class CatalogRecognizerTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InterruptionRequiresTheEntireToolResult() {
         let part = "{\"type\":\"text\",\"text\":\"Session aborted\"}"
         let second = "{\"type\":\"text\",\"text\":\"Useful output\"}"
@@ -96,6 +99,7 @@ public class CatalogRecognizerTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func UnknownToolCatalogTextsAndRecognizerNormalizeEqual() {
         Assert.Equal("Tool '<tool name>' does not exist.", InterfaceStrings.Resolve(StringKeys.S05_001).Pattern)
         Assert.Equal(
@@ -149,6 +153,7 @@ public class CatalogRecognizerTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CompactionPromptOpeningAndRecognizerMatchCatalogText() {
         let literalOpening = "Please create a detailed summary of the conversation so far. The history is being compacted"
         Assert.Equal(literalOpening + "{contract}", InterfaceStrings.Resolve(StringKeys.S07_001).Pattern)
@@ -191,6 +196,7 @@ public class CatalogRecognizerTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func AgentNotificationCatalogTextsAndRecognizerPreserveStatesAndTails() {
         Assert.Equal(
             "Agent \"<display name>\" (<agent type>) has completed successfully.",
@@ -274,6 +280,7 @@ public class CatalogRecognizerTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func BackgroundStartCatalogTextsAndRecognizerSupportNamesWithSpaces() {
         let expectedSentence = "Agent started in background with agent_id: <agent id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified."
         Assert.Equal(expectedSentence, InterfaceStrings.Resolve(StringKeys.S18_029).Pattern)
@@ -308,6 +315,7 @@ public class CatalogRecognizerTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies() {
         let entry = InterfaceStrings.Resolve(StringKeys.SX_045)
         Assert.Equal("Agent is idle (waiting for messages). <status_text>", entry.Patterns[4])

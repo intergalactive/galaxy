@@ -16,6 +16,7 @@ public class AuthoringProfileTests {
     @InlineData("\"description\":\"Untyped\"")
     @InlineData("\"type\":[\"string\",\"null\"],\"const\":\"preview\"")
     @InlineData("\"type\":[\"string\",\"null\"],\"if\":{\"type\":\"null\"},\"then\":false")
+    @Trait("CiScope", "PrPortable")
     public func AnnotatedReferencedBranchesMustDeclareANonNullType(assertion string) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["OpaquePreview"] = JsonNode.Parse(
@@ -29,6 +30,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func InlineFeatureAnnotationOnAnUntypedOpaqueBranchIsRejected() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -42,6 +44,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("null")
     @InlineData("object")
+    @Trait("CiScope", "PrPortable")
     public func NestedAnnotationsRequireNonNullTypesOnAllEnclosingArms(type string) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Wrapper"] = JsonNode.Parse(
@@ -65,6 +68,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("$$dynamicRef", "\"#/definitions/Preview\"")
     @InlineData("$$dynamicAnchor", "\"preview\"")
+    @Trait("CiScope", "PrPortable")
     public func UnionArmsRejectDynamicKeywordsBehindLocalReferences(keyword string, value string) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Wrapper"] = JsonNode.Parse(
@@ -80,6 +84,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RecursiveParamsCannotDropAnnotationsOnLaterIterations() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["PreviewNode"] = JsonNode.Parse(
@@ -93,6 +98,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func AdditionalPropertyValuesCannotHideReferencedAdmissionAnnotations() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["PreviewValue"] = JsonNode.Parse("{\"type\":\"string\",\"x-feature\":\"sessions\"}")
@@ -105,6 +111,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func PatternPropertiesCannotReuseAnAnnotationEmittedOnAnotherPath() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Preview"] = JsonNode.Parse(
@@ -119,6 +126,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ConditionalParamsCannotHideAdmissionAnnotations() {
         using let fixture = SchemaFixture()
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -145,6 +153,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("data", "{\"type\":\"object\",\"required\":[\"shared\"],\"properties\":{\"shared\":{\"type\":\"string\"}}}")
     @InlineData("traceId", "{\"type\":\"string\"}")
+    @Trait("CiScope", "PrPortable")
     public func RootMembersMustHaveAnEquivalentEventProjection(member string, schema string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -182,6 +191,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func RootDependenciesMustBeProjectedEvenWithoutUnconditionalRequirements() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -211,6 +221,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("SessionResumeRecord")
     @InlineData("SessionEventEnvelope")
+    @Trait("CiScope", "PrPortable")
     public func VariantDependenciesRequirePublicExtensionKeys(extensionOwner string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -234,6 +245,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    @Trait("CiScope", "PrPortable")
     public func LegacyEnvelopeDependenciesRequirePublicExtensions(composed bool) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -264,6 +276,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventRootChoiceDependenciesUseTheEnvelopeProjection() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -280,6 +293,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("#/definitions/Missing")
     @InlineData("lifecycle-diagnostics.schema.json#/definitions/Missing")
+    @Trait("CiScope", "PrPortable")
     public func MissingEventDependencyTargetsFailAllLintGates(reference string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -300,6 +314,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("server", "x-protocol-version")
     @InlineData("remoteGateway", "protocolVersion")
+    @Trait("CiScope", "PrPortable")
     public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string, versionKey string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "remote.schema.json")
@@ -327,6 +342,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventDispatchRejectsBooleanTargetsAtTheUnionArm() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -340,6 +356,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventVariantMustInheritTheWireSchemaNotJustListRequiredNames() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -378,6 +395,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func DispatchEnvelopeMustRequireDataEvenWhenTheVariantDeclaresIt() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -401,6 +419,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func EventVariantMustMatchTheNestedResolvedWireType() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -447,6 +466,7 @@ public class AuthoringProfileTests {
     @InlineData("{\"type\":\"object\",\"unevaluatedProperties\":false}", "/unevaluatedProperties")
     @InlineData("{\"type\":\"object\",\"x-raw-json\":false}", "/x-raw-json")
     @InlineData("{}", "")
+    @Trait("CiScope", "PrPortable")
     public func UnsupportedUnannotatedMembersReportTheEscapedLocation(json string, suffix string) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["wire/shape~"] = JsonNode.Parse(json)
@@ -458,6 +478,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("api.schema.json", "kind", "const")
     @InlineData("session-events.schema.json", "type", "enum")
+    @Trait("CiScope", "PrPortable")
     public func DiscriminatedUnionRequiresOneUniqueDeclaredLiteral(file string, key string, literal string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, file)
@@ -502,6 +523,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func CompositionCannotRedeclareInheritedProperty() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Base"] = JsonNode.Parse(
@@ -514,6 +536,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func MapCompositionCannotSelectOneOfTwoTypedValueSchemas() {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!
@@ -535,6 +558,7 @@ public class AuthoringProfileTests {
     @InlineData("\"required\":[\"other\"]", "/required/0", false)
     @InlineData("\"dependentRequired\":{\"id\":[\"other\"]}", "/dependentRequired/id", false)
     @InlineData("\"dependentRequired\":{\"id\":[\"other\"]}", "/dependentRequired/id", true)
+    @Trait("CiScope", "PrPortable")
     public func RequiredObjectMemberNeedsAPropertyOrExtensionData(requirement string, pointer string, alias bool) {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!
@@ -555,6 +579,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func DependentRequiredMustBeDeclaredOnUnionVariantsNotTheirAlias() {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!
@@ -574,6 +599,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func NamedFieldsRequireExplicitlyOpaqueExtraValuesEvenThroughComposition() {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!
@@ -591,6 +617,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("type", "{\"type\":\"integer\"}")
     @InlineData("data", "{\"type\":\"string\"}")
+    @Trait("CiScope", "PrPortable")
     public func EnvelopeMemberDiagnosticsUseTheAuthoredPointer(member string, schema string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
@@ -605,6 +632,7 @@ public class AuthoringProfileTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public func ValueConstraintsAndNullableMembersStayTyped() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Record"] = JsonNode.Parse(
@@ -626,6 +654,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"hidden\":{\"type\":\"string\"}}}", "/properties/hidden")
     @InlineData("{\"anyOf\":[{\"$$ref\":\"#/definitions/Uuid\"},{\"type\":\"null\"}]}", "/anyOf/1")
+    @Trait("CiScope", "PrPortable")
     public func ReferenceCannotUseNonemittableSubschema(target string, suffix string) {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["Target"] = JsonNode.Parse(target)
@@ -638,6 +667,7 @@ public class AuthoringProfileTests {
     @Theory
     @InlineData("remote.schema.json")
     @InlineData("lifecycle-diagnostics.schema.json")
+    @Trait("CiScope", "PrPortable")
     public func GenerationStopsBeforeWritingIfAnyDocumentFailsLint(file string) {
         using let fixture = SchemaFixture()
         File.WriteAllText(Path.Combine(fixture.Dir, file), "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +

@@ -632,6 +632,7 @@ public class SessionEventUnionTests {
     }
 
     @Fact
+    @Trait("CiScope", "PrPortable")
     public async func GeneratedValidatorsAndBuildersEnforceAuthoredSchemaConstraints() Task {
         let repoRoot = RepoPaths.FindRepoRoot()
         let workRoot = Path.Combine(repoRoot, "artifacts", "oneof-validator-test-${Guid.NewGuid():N}")

@@ -153,6 +153,9 @@ internal class SessionEventCore : IDisposable {
                                          preparedPrefix ImmutableList[CanonicalMessage]? = nil) ->
             ModelConversation.Write(writer, core.ReadConversation(), requestOnly, options, preparedPrefix)
 
+        internal func BuildRequestMessages(prefix ImmutableList[CanonicalMessage]?) ImmutableList[CanonicalMessage] ->
+            ModelConversation.BuildRequestMessages(core.ReadConversation(), prefix)
+
         public func Dispose() {
             lock core.publicationLock {
                 if closed { return }

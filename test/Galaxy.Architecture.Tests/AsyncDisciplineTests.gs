@@ -196,6 +196,26 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
     }
 
     @Fact
+    public func CandidateMigratesOnlyExactUniqueMatchesAndDoesNotApproveNewFindings() {
+        let diagnostics = []AsyncDiagnostic{
+            AsyncDiagnostic("existing", "z", "oldZ"),
+            AsyncDiagnostic("new", "b"),
+            AsyncDiagnostic("migrated", "a", "oldA"),
+            AsyncDiagnostic("ambiguous one", "c", "oldC"),
+            AsyncDiagnostic("ambiguous two", "c", "oldC"),
+            AsyncDiagnostic("unkeyed", nil)
+        }
+        let lines = []string{"oldA | legacy reason", "oldC | ambiguous", "z | current reason", "stale | removed"}
+        let candidate = AsyncSuppressions.Candidate(diagnostics, lines)
+            .Where(line -> !line.StartsWith("#", StringComparison.Ordinal)).ToArray()
+        Assert.Equal([]string{"a | legacy reason", "b | ", "z | current reason"}, candidate)
+        let report = AsyncSuppressions.Apply(diagnostics, lines)
+        Assert.Contains("StaleAsyncSuppression: oldA", report)
+        Assert.Contains(diagnostics[2].Report(), report)
+        Assert.Contains("Async suppressions must be sorted by key (ordinal).", report)
+    }
+
+    @Fact
     public func SuppressionKeyIncludesNestedGenericMethodAndModifiedByRefSignature() {
         using let assembly = fixture.Open("RethrowFixture")
         let diagnostics = AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
@@ -205,11 +225,11 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         Assert.Contains("Dictionary`2<!0, !1[rank=2;", key, StringComparison.Ordinal)
         Assert.Contains(">&):modreq(", key, StringComparison.Ordinal)
         Assert.Contains("InAttribute)", key, StringComparison.Ordinal)
-        Assert.Contains(">&|body:IL_", key, StringComparison.Ordinal)
+        Assert.Contains(">&|body:call:", key, StringComparison.Ordinal)
     }
 
     @Fact
-    public async func SuppressionsSurviveMethodInsertionBeforeBothSyncAndAsyncBodies() Task {
+    public async func SuppressionsSurviveUnrelatedEditsButRejectExtraAndSwappedCalls() Task {
         using let artifacts = TestTempDirectory("suppression-rebuild")
         let project = Path.ChangeExtension(FixtureTools.Project("RethrowFixture"), ".csproj")
         let _ = await FixtureTools.Run(RepoPaths.ResolveDotnetPath(), []string{
@@ -222,12 +242,59 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         Assert.NotEqual(MethodToken(original, "DropsConfiguredTask"), MethodToken(rebuilt, "DropsConfiguredTask"))
         Assert.NotEqual(MethodToken(original, "AwaitsProxyOnly"), MethodToken(rebuilt, "AwaitsProxyOnly"))
 
-        let before = InsertionFixtureDiagnostics(original)
-        let after = InsertionFixtureDiagnostics(rebuilt)
+        let originalDiagnostics = AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{original}, BlockingAllowlist.Empty())
+        let rebuiltDiagnostics = AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{rebuilt}, BlockingAllowlist.Empty())
+        let before = InsertionFixtureDiagnostics(originalDiagnostics)
+        let after = InsertionFixtureDiagnostics(rebuiltDiagnostics)
         Assert.Equal(2, before.Length)
         Assert.Equal(2, after.Length)
-        let lines = before.Select(finding -> "${finding.Key} | Fixture: unchanged method body.").ToArray()
+        for finding in before {
+            let unchanged = Assert.Single(after.Where(v -> v.Key == finding.Key))
+            Assert.NotEqual(finding.LegacyKey, unchanged.LegacyKey)
+        }
+        let lines = before.Select(finding -> "${finding.Key} | Fixture: unrelated edit.")
+            .OrderBy(line -> line, StringComparer.Ordinal).ToArray()
         Assert.Empty(AsyncSuppressions.Apply(after, lines))
+
+        let originalDiscard = Assert.Single(TaskFactoryFindings(originalDiagnostics, "RepeatedTaskFactory"))
+        let rebuiltDiscards = TaskFactoryFindings(rebuiltDiagnostics, "RepeatedTaskFactory")
+        Assert.Equal(2, rebuiltDiscards.Length)
+        let newDiscard = Assert.Single(rebuiltDiscards.Where(v -> v.Key != originalDiscard.Key))
+        let reviewed = []string{"${originalDiscard.Key} | Fixture: one reviewed discard."}
+        Assert.Equal(newDiscard.Report(), Assert.Single(AsyncSuppressions.Apply(rebuiltDiscards, reviewed)))
+        Assert.Contains("StaleAsyncSuppression: ${originalDiscard.Key}", AsyncSuppressions.Apply([]AsyncDiagnostic{}, reviewed))
+
+        let originalSwap = Assert.Single(TaskFactoryFindings(originalDiagnostics, "SwappedTaskFactory"))
+        let changedSwap = Assert.Single(TaskFactoryFindings(rebuiltDiagnostics, "SwappedTaskFactory"))
+        Assert.Equal(originalSwap.LegacyKey, changedSwap.LegacyKey)
+        let swappedReport = AsyncSuppressions.Apply([]AsyncDiagnostic{changedSwap},
+            []string{"${originalSwap.Key} | Fixture: only the original discard was reviewed."})
+        Assert.Contains(changedSwap.Report(), swappedReport)
+        Assert.Contains("StaleAsyncSuppression: ${originalSwap.Key}", swappedReport)
+
+        let originalCollision = TaskFactoryFindings(originalDiagnostics, "CollidingTaskFactory")
+        let changedCollision = TaskFactoryFindings(rebuiltDiagnostics, "CollidingTaskFactory")
+        Assert.Equal(2, originalCollision.Length)
+        Assert.Equal(2, changedCollision.Length)
+        let collisions = []string{
+            "${originalCollision[0].Key} | Fixture: reviewed first marker.",
+            "${originalCollision[1].Key} | Fixture: reviewed second marker."
+        }
+        Assert.Empty(AsyncSuppressions.Apply(originalCollision, collisions))
+        let collisionReport = AsyncSuppressions.Apply(changedCollision, collisions)
+        Assert.Equal(4, collisionReport.Length)
+        for finding in originalCollision {
+            Assert.Contains("StaleAsyncSuppression: ${finding.Key}", collisionReport)
+        }
+        for finding in changedCollision {
+            Assert.Contains(finding.Report(), collisionReport)
+        }
+
+        let originalLocal = Assert.Single(TaskFactoryFindings(originalDiagnostics, "RenumberedLocalTaskFactory"))
+        let changedLocal = Assert.Single(TaskFactoryFindings(rebuiltDiagnostics, "RenumberedLocalTaskFactory"))
+        Assert.NotEqual(DelayArgumentSlot(original), DelayArgumentSlot(rebuilt))
+        Assert.Empty(AsyncSuppressions.Apply([]AsyncDiagnostic{changedLocal},
+            []string{"${originalLocal.Key} | Fixture: unrelated local slot added."}))
     }
 
     @Fact
@@ -392,11 +459,30 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         }
     }
 
-    private func InsertionFixtureDiagnostics(assembly ManagedAssembly) []AsyncDiagnostic {
-        return AsyncDiscipline.CheckDiagnostics([]ManagedAssembly{assembly}, BlockingAllowlist.Empty())
-            .Where(v -> v.Text.StartsWith("DiscardedTask:", StringComparison.Ordinal) &&
+    private func InsertionFixtureDiagnostics(diagnostics []AsyncDiagnostic) []AsyncDiagnostic {
+        return diagnostics.Where(v -> v.Text.StartsWith("DiscardedTask:", StringComparison.Ordinal) &&
                 (v.Text.Contains("|DropsConfiguredTask(", StringComparison.Ordinal) ||
                  v.Text.Contains("|AwaitsProxyOnly(", StringComparison.Ordinal))).ToArray()
+    }
+
+    private func TaskFactoryFindings(diagnostics []AsyncDiagnostic, method string) []AsyncDiagnostic {
+        return diagnostics.Where(v -> v.Text.StartsWith("DiscardedTask:", StringComparison.Ordinal) &&
+                v.Text.Contains("|$method(", StringComparison.Ordinal)).ToArray()
+    }
+
+    private func DelayArgumentSlot(assembly ManagedAssembly) int32 {
+        let methods = assembly.Metadata.MethodDefinitions.Select(handle -> assembly.Metadata.GetMethodDefinition(handle))
+        let method = Assert.Single(methods.Where(m -> assembly.Metadata.GetString(m.Name) == "RenumberedLocalTaskFactory"))
+        let instructions = ILDecoder.Decode(assembly, method)!!.Instructions
+        let names = UninstantiatedTypeNames(assembly)
+        for i in 1 ... instructions.Length {
+            let inst = instructions[i]
+            if inst.IsCall && names.ResolveCallTarget(inst.Token)?.MethodName == "Delay" {
+                Assert.True(instructions[i - 1].IsLocalLoad)
+                return instructions[i - 1].LocalOrArgIndex
+            }
+        }
+        throw InvalidOperationException("Missing Delay call in slot fixture.")
     }
 
     private func MethodToken(assembly ManagedAssembly, name string) int32 {

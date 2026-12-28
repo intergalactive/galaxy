@@ -172,7 +172,7 @@ internal class DiscardedTaskAnalyzer {
         this.siteKey = siteKey
     }
 
-    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, awaits CompilerAwaits, violations List[string]) {
+    internal func Analyze(body DecodedMethodBody, flow IlExceptionFlow, awaits CompilerAwaits, violations List[AsyncFinding]) {
         let ins = body.Instructions
         let count = ins.Length
         if count == 0 {
@@ -343,26 +343,28 @@ internal class DiscardedTaskAnalyzer {
             let target = prodTargets[prodIdx]
             let offset = ins[prodIdx].Offset
             if overwrittenProds.Contains(prodIdx) {
-                violations.Add(
-                    "DiscardedTask: $siteKey overwrites unconsumed ${target.DeclaringType}::${target.MethodName} at IL_${offset:X4}"
-                )
+                violations.Add(AsyncFinding(
+                    "DiscardedTask: $siteKey overwrites unconsumed ${target.DeclaringType}::${target.MethodName} at IL_${offset:X4}",
+                    "overwrites", offset
+                ))
             } else if unconsumed.Contains(prodIdx) {
-                violations.Add(
-                    "DiscardedTask: $siteKey discards ${target.DeclaringType}::${target.MethodName} at IL_${offset:X4}"
-                )
+                violations.Add(AsyncFinding(
+                    "DiscardedTask: $siteKey discards ${target.DeclaringType}::${target.MethodName} at IL_${offset:X4}",
+                    "discards", offset
+                ))
             }
         }
         if exceeded {
-            violations.Add("DiscardedTask: $siteKey exceeded the task-path analysis limit")
+            violations.Add(AsyncFinding("DiscardedTask: $siteKey exceeded the task-path analysis limit", "path-limit"))
         }
         for offset in uncertainCleanup {
-            violations.Add("DiscardedTask: $siteKey cannot prove task ownership after nested exceptional cleanup at IL_${offset:X4}")
+            violations.Add(AsyncFinding("DiscardedTask: $siteKey cannot prove task ownership after nested exceptional cleanup at IL_${offset:X4}", "nested-cleanup", offset))
         }
         for offset in uncertainFilters {
-            violations.Add("DiscardedTask: $siteKey cannot prove task ownership after exception filter rejection at IL_${offset:X4}")
+            violations.Add(AsyncFinding("DiscardedTask: $siteKey cannot prove task ownership after exception filter rejection at IL_${offset:X4}", "filter-rejection", offset))
         }
         for offset in uncertainIndirectCalls {
-            violations.Add("DiscardedTask: $siteKey cannot prove task ownership at indirect call at IL_${offset:X4}")
+            violations.Add(AsyncFinding("DiscardedTask: $siteKey cannot prove task ownership at indirect call at IL_${offset:X4}", "indirect-call", offset))
         }
     }
 

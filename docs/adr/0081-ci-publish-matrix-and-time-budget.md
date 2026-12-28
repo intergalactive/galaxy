@@ -178,6 +178,9 @@ avoid reruns; neither changes the selected checks or publish forms.
 
 ## Update (2026-12-26): macOS ReadyToRun deferral
 
+This historical policy and its rollback steps were superseded by
+[ADR-0180](0180-nativeaot-only-pr-product-publishing.md).
+
 For #504, opt in by setting the repository Actions variable
 `CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
 and reviewing the negative verification fixtures. With the variable set,
@@ -370,6 +373,9 @@ clock directly with a PR run that skips product publish. Keep the
 45-minute ceiling pending more hosted samples.
 
 ## Update (2026-12-27): Headroom for four product legs
+
+[ADR-0180](0180-nativeaot-only-pr-product-publishing.md) supersedes this
+section's macOS ceiling for PRs only.
 
 [The Windows x64 incident][win-x64-timeout-594] reached the 45-minute job
 ceiling after 12:17 building and 23:03 testing, in the last ReadyToRun

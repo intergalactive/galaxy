@@ -238,21 +238,18 @@ def compare_selection(run, attempt, plan, jobs, reports, read_log_phase=None):
                 missed.add(f"Wire: {job['conclusion']}")
     if missing := (set(plan["reports"]) | set(expected_reports(RIDS, False))) - seen_reports:
         gaps.append(f"missing expected reports: {', '.join(sorted(missing))}")
-    desired_forms = {(rid, form) for rid, forms in plan["publish"].items() for form in forms}
-    observed_forms = {(rid, form) for rid, forms in published.items() for form in forms}
-    if missing := {f"{rid}/{form}" for rid, form in desired_forms - observed_forms}:
-        gaps.append(f"publish not observed on {', '.join(sorted(missing))}")
+    missing_publish, omitted_publish = compare_publish_coverage(
+        plan["publish"], published, None if existing is None else existing["publish"])
+    if missing_publish:
+        gaps.append(f"publish not observed on {', '.join(missing_publish)}")
     failed_jobs = {job["name"] for job in jobs if job["conclusion"] in CONFIRMED_FAILURES}
     if any(not PRODUCT_JOB.fullmatch(name) and name not in ("gate", "Wire conformance")
            for name in failed_jobs) or failed_jobs == {"gate"}:
         gaps.append("failed non-product check requires review")
-    baseline_forms = observed_forms if existing is None else observed_forms & {
-        (rid, form) for rid, forms in existing["publish"].items() for form in forms
-    }
     omissions = {
         "rids": sorted(baseline_rids - chosen_rids),
         "suites": sorted(baseline_suites - chosen_suites),
-        "publish": sorted(f"{rid}/{form}" for rid, form in baseline_forms - desired_forms),
+        "publish": omitted_publish,
         "wire": (existing is None or existing["wire"]) and "junit-conformance-wire" in seen_reports and not plan["wire"],
     }
     return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "merge_base": plan.get("merge_base"),
@@ -268,6 +265,18 @@ def compare_selection(run, attempt, plan, jobs, reports, read_log_phase=None):
             "omissions": omissions, "missed": sorted(missed), "missed_details": sorted(missed_details),
             "missed_rids": sorted(missed_rids),
             "gaps": sorted(set(gaps))}
+
+
+def compare_publish_coverage(expected, published, baseline=None):
+    def pairs(coverage):
+        return {(rid, form) for rid, forms in coverage.items() for form in forms}
+
+    desired_forms = pairs(expected)
+    observed_forms = pairs(published)
+    baseline_forms = observed_forms if baseline is None else observed_forms & pairs(baseline)
+    missing = sorted(f"{rid}/{form}" for rid, form in desired_forms - observed_forms)
+    omitted = sorted(f"{rid}/{form}" for rid, form in baseline_forms - desired_forms)
+    return missing, omitted
 
 
 def compare(run, attempt, plan, jobs, reports, read_log_phase=None):

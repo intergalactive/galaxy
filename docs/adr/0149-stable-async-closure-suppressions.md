@@ -3,6 +3,9 @@
 - **Status:** Accepted
 - **Date:** 2026-12-26
 
+[ADR-0177](0177-stable-async-discipline-suppression-keys.md) updates the
+site key format while retaining this ADR's closure fingerprints.
+
 ## Context
 
 [ADR-0008](0008-executors-owned-tasks-and-async-discipline.md) requires

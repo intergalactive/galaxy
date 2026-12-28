@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from checkpoint_p02 import RIDS
 from compare_component_shadow import (PLAN_ARTIFACT, REPORT_STEPS, SELECTION_FIELDS, attempt_jobs, collect_attempt,
-                                      compare, recent_evidence, summarize)
+                                      compare, compare_publish_coverage, recent_evidence, summarize)
 from component_shadow import (BROAD_CANDIDATE, GRAPH_VERSION, POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, PROJECT_GRAPH, PROMPT_COVERAGE,
                               PROMPT_RID_REASON, PROMPT_SPEC_TABLE, RID_DEFINITION, ROOT,
                               broad_platform_risk, candidate, check_fingerprint, existing_coverage, expected_reports, fingerprint, full,
@@ -50,6 +50,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual("build-prerequisite", chosen["components"]["tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"])
         self.assertEqual("full", chosen["compile"])
         self.assertTrue(chosen["wire"])
+        self.assertEqual(dict.fromkeys(("linux-x64", "linux-musl-arm64", "win-x64"), ["aot"]),
+                         chosen["publish"])
 
     def test_nonreference_inputs_unknowns_and_platform_risk_never_narrow(self):
         for path in ("docs/sdk/connections.md", "docs/runtime/new.gs", "src/Shared/JsonStringCodeUnits.gs",
@@ -62,16 +64,21 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(list(RIDS), self.select([SDK_ERROR], event="merge_group")["rids"])
         self.assertEqual([], self.select(["docs/adr/example.md"])["rids"])
 
-    def test_risky_fallback_keeps_all_rids_wire_and_both_forms_on_pr_publish_rids(self):
+    def test_risky_fallback_keeps_all_rids_wire_and_native_aot_on_pr_publish_rids(self):
         for path in (".github/workflows/schema-recheck.yml", "global.json", "src/Galaxy.Base/IO/Atomics.gs"):
             with self.subTest(path=path):
                 result = self.select([path])
                 self.assertTrue(result["wire"])
                 self.assertEqual(list(RIDS), result["rids"])
-                self.assertEqual(dict.fromkeys(PR_PUBLISH_RIDS, ["aot", "r2r"]), result["publish"])
+                self.assertEqual(dict.fromkeys(PR_PUBLISH_RIDS, ["aot"]), result["publish"])
                 self.assertEqual(result["catalog_suites"], result["suites"])
-        self.assertEqual(dict.fromkeys(RIDS, ["aot", "r2r"]),
-                         self.select(["global.json"], event="merge_group")["publish"])
+
+    def test_non_pr_plans_keep_both_publish_forms_on_all_rids(self):
+        for event in ("push", "merge_group", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                result = self.select([SDK_ERROR], event=event)
+                self.assertEqual("non-pr", result["reason"])
+                self.assertEqual(dict.fromkeys(RIDS, ["aot", "r2r"]), result["publish"])
 
     def test_rid_definition_changes_both_graph_freshness_and_drift_detection(self):
         (ROOT / "artifacts").mkdir(exist_ok=True)
@@ -864,6 +871,13 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual({rid: ("aot",)}, row["actual_publish_forms"])
         self.assertEqual([f"publish not observed on {rid}/r2r"], row["gaps"])
 
+    def test_non_pr_publish_coverage_still_requires_ready_to_run(self):
+        expected = candidate(GRAPH, POLICY, [SDK_ERROR], [], lambda _: False, event="push")["publish"]
+        observed = dict.fromkeys(RIDS, ("aot", "r2r"))
+        self.assertEqual(([], []), compare_publish_coverage(expected, observed))
+        observed["osx-arm64"] = ("aot",)
+        self.assertEqual((["osx-arm64/r2r"], []), compare_publish_coverage(expected, observed))
+
     def test_incomplete_omitted_suite_still_records_confirmed_failure(self):
         run, plan, jobs, reports = self.fixture()
         rid = RIDS[0]
@@ -935,11 +949,20 @@ class ComparisonTests(unittest.TestCase):
         for rid, job in zip(RIDS, jobs):
             if rid in PR_PUBLISH_RIDS:
                 upload = "Windows" if rid.startswith("win-") else "Unix tar.gz preserving +x mode"
-                job["steps"].append({"name": f"Upload published executables ({upload})", "conclusion": "success"})
+                job["steps"] += [
+                    {"name": "CI cohort (pr-verified-full, 45 min, aot=true, r2r=false) and advisory cutoffs",
+                     "conclusion": "success"},
+                    {"name": f"Upload published executables ({upload})", "conclusion": "success"},
+                ]
         jobs.append({"name": "Wire conformance", "conclusion": "success"})
         row = compare(run, 1, fallback, jobs, reports)
         self.assertEqual([], row["gaps"])
         self.assertFalse(any(row["omissions"].values()))
+
+        narrowed = {**fallback, "reason": "reviewed-pilot", "suites": ["Chosen.Tests"]}
+        row = compare(run, 1, narrowed, jobs, reports)
+        self.assertEqual([], row["gaps"])
+        self.assertEqual(1, summarize([narrowed], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
 
     def test_non_narrowing_fallbacks_do_not_count_and_policies_stay_separate(self):
         run, plan, jobs, reports = self.fixture()

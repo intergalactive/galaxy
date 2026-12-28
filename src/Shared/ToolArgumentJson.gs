@@ -41,7 +41,7 @@ internal shared class ToolArgumentJson {
             if (numeric && member.NameEquals("shellId")) || (blank && member.NameEquals("description")) { continue }
             member.WriteTo(writer)
         }
-        if numeric { writer.WriteString("shellId", ShellId(id.GetRawText())) }
+        if numeric { writer.WriteString("shellId", id.GetRawText()) }
         if blank { writer.WriteString("description", "") }
         writer.WriteEndObject()
         writer.Flush()
@@ -84,8 +84,6 @@ internal shared class ToolArgumentJson {
 
     private func IsInteger(value JsonElement) bool ->
         value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let _)
-
-    private func ShellId(raw string) string -> if raw == "-0" { "0" } else { JsonWholeNumbers.Normalize(raw) }
 
     internal func ReplaceLoneSurrogates(raw string) string {
         var builder StringBuilder? = nil

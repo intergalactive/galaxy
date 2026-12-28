@@ -74,6 +74,10 @@ public class FormatterTests {
             InterfaceStrings.Format("S18-013"))
         Assert.Equal("<an image attachment was omitted from this request because image input is unavailable for the current model>",
             InterfaceStrings.Format("S06-004"))
+        Assert.Equal("[application/pdf omitted: this model cannot receive this document type; select a model that supports it or attach a file path instead]",
+            InterfaceStrings.Format(StringKeys.S18_011, []StringSlot{StringSlot("normalized mime type", "application/pdf")}))
+        Assert.Equal("[attachment omitted: this file type cannot be sent to the model]",
+            InterfaceStrings.Format(StringKeys.S18_012, []StringSlot{StringSlot("normalized mime type", "attachment")}))
     }
 
     @Fact

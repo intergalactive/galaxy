@@ -153,9 +153,16 @@ public class RepositoryTests {
                 Assert.Contains(required, products)
             }
             let suppressionPath = Path.Combine(root, "test", "Galaxy.Architecture.Tests", "async-discipline-suppressions.txt")
-            let violations = AsyncSuppressions.Apply(
-                AsyncDiscipline.CheckDiagnostics(assemblies.ToArray(), allowlist),
-                File.ReadAllLines(suppressionPath))
+            let diagnostics = AsyncDiscipline.CheckDiagnostics(assemblies.ToArray(), allowlist)
+            let suppressions = File.ReadAllLines(suppressionPath)
+            if Environment.GetEnvironmentVariable("GALAXY_REGENERATE_ASYNC_SUPPRESSIONS") == "1" {
+                let artifacts = Path.Combine(root, "artifacts")
+                let _ = Directory.CreateDirectory(artifacts)
+                let candidate = AsyncSuppressions.Candidate(diagnostics, suppressions)
+                File.WriteAllText(Path.Combine(artifacts, "async-discipline-suppressions.candidate.txt"),
+                    string.Join("\n", candidate) + "\n")
+            }
+            let violations = AsyncSuppressions.Apply(diagnostics, suppressions)
             let findings = List[string](violations)
             for assembly in assemblies {
                 findings.AddRange(NullableCompareGuard.Check(assembly))

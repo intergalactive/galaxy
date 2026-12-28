@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 
-from classify_changes import DEFAULT_PR_RIDS, classify, decode_diff, git_platform_source, select_rids
+from classify_changes import DEFAULT_PR_RIDS, classify, decode_diff, git_requires_full, select_rids
 
 
 COHORT = (*DEFAULT_PR_RIDS, "osx-arm64")
@@ -65,7 +65,7 @@ def main():
         raise ValueError("The validation sample must be based on the dispatched main revision")
     changed = decode_diff(command("git", "diff", "--name-only", "-z", "--no-renames", merge_base, sha, "--"))
     product, publishing, wire = classify(changed)
-    selected = select_rids(changed, [], lambda paths: git_platform_source(merge_base, sha, paths))
+    selected = select_rids(changed, [], lambda paths: git_requires_full(merge_base, sha, paths))
     if (product or selected) and (selected != DEFAULT_PR_RIDS or not publishing or wire):
         raise ValueError("Use a docs-only or publish-enabled low-risk sample that does not change Wire inputs")
 

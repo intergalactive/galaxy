@@ -103,7 +103,7 @@ public class PeerEntryTests {
             .RunAsync(PeerJson.Parse("[{\"expect\":{\"method\":\"ping\",\"params\":\"$$capture:p\"}},{\"expect\":{\"method\":\"ping\",\"params\":\"$$ref:p\"}}]"), CancellationToken.None)
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":null}")
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{}}")
-        let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
+        let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TestWatchdog.Timeout))
         Assert.Contains("expected Null, got Object", failure.Message, StringComparison.Ordinal)
     }
 
@@ -145,7 +145,7 @@ public class PeerEntryTests {
         using let harness = InMemoryPeerHarness()
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"ping\"}")
-        await harness.Transport.SealInboundAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        await harness.Transport.SealInboundAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
         let script = PeerJson.Parse("[{\"expect\":{\"method\":\"ping\",\"as\":\"first\"}}," +
             "{\"reply\":{\"to\":\"first\",\"result\":{\"ok\":true,\"message\":\"pong\"}}}," +
             "{\"expect\":{\"method\":\"ping\"}}]")
@@ -171,27 +171,31 @@ public class PeerEntryTests {
     @InlineData("{\"exit\":{\"code\":0}}", false)
     @InlineData("{\"closeTransport\":{}}", true)
     public async func TerminalEntry_DrainsBytesNotYetDecoded(entry string, partial bool) Task {
-        using let stdin = MemoryStream()
+        using let encoded = MemoryStream()
+        if partial {
+            let bytes = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
+            encoded.Write(bytes, 0, bytes.Length)
+        } else {
+            await ContentLengthWriter(encoded).WriteFrameAsync(
+                PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
+        }
+        let input = encoded.ToArray()
+        using let stdin = MemoryStream(input)
         using let output = MemoryStream()
         using let stderr = StringWriter()
         let probed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var readable = 0
         let transport = StreamPeerTransport(stdin, output, stderr, nil, () -> {
+            let ready = Volatile.Read(in readable) - int32(stdin.Position)
             let _ = probed.TrySetResult()
-            return int32(stdin.Length - stdin.Position)
+            return ready
         }, ManualTimeProvider())
         try {
-            await probed.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            if partial {
-                let bytes = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
-                stdin.Write(bytes, 0, bytes.Length)
-            } else {
-                await ContentLengthWriter(stdin).WriteFrameAsync(
-                    PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
-            }
-            stdin.Position = 0
+            await probed.Task.WaitAsync(TestWatchdog.Timeout)
+            Volatile.Write(ref readable, input.Length)
             let run = PeerEngine(FixtureValidator(), transport, nil, TimeProvider.System, false)
                 .RunAsync(PeerJson.Parse("[$entry]"), CancellationToken.None)
-            let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TimeSpan.FromSeconds(5)))
+            let failure = await Assert.ThrowsAsync[InvalidDataException](() -> run.WaitAsync(TestWatchdog.Timeout))
             Assert.Contains(if partial { "EOF" } else { "unexpected" }, failure.Message, StringComparison.OrdinalIgnoreCase)
         } finally {
             await transport.DisposeAsync()
@@ -211,7 +215,7 @@ public class PeerEntryTests {
         start.ArgumentList.Add("--state-file")
         start.ArgumentList.Add(state)
         using let proc = Process.Start(start)!!
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(30))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let token = watchdog.Token
         var phase = "start the release wait"
         var diagnostic string? = nil
@@ -227,16 +231,16 @@ public class PeerEntryTests {
                     PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), token)
             }
             File.AppendAllText(state, "{\"step\":\"release\",\"outcome\":null}\n")
-            // Prove the terminal drain while stdin is open, independently of process teardown.
+            // The diagnostic acknowledges the drain; the test never closes its stdin writer to unblock it.
             phase = "report the terminal drain"
-            diagnostic = await proc.StandardError.ReadLineAsync(token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), token)
-            Assert.StartsWith(if partial { "galaxy-conformance-peer: framing error: unexpected EOF in Content-Length body" }
+            diagnostic = await proc.StandardError.ReadLineAsync(token).AsTask().WaitAsync(token)
+            Assert.StartsWith(if partial { "galaxy-conformance-peer: framing error: unexpected EOF in Content-Length body (expected 30 bytes, got 1)" }
                               else { "galaxy-conformance-peer: unexpected queued inbound frame for method 'ping' received before exit" },
                               diagnostic ?? "(stderr closed)", StringComparison.Ordinal)
             phase = "exit after the terminal drain"
             await proc.WaitForExitAsync(token)
             Assert.Equal(1, proc.ExitCode)
-        } catch (e Exception) when (e is TimeoutException || (e is OperationCanceledException && token.IsCancellationRequested)) {
+        } catch (e OperationCanceledException) when (token.IsCancellationRequested) {
             let stateAtTimeout = if proc.HasExited { "exit code ${proc.ExitCode}" } else { "still running" }
             throw TimeoutException("Peer ${proc.Id} timed out waiting to $phase ($stateAtTimeout; stdin remains open). " +
                 "Drain diagnostic: ${diagnostic ?? "(not observed)"}", e)
@@ -256,6 +260,7 @@ public class PeerEntryTests {
         using let proc = Process.Start(start)!!
         try {
             // Deliberately leave stdout unread until the process exits.
+            // This bound checks the peer's own deadline, so it isn't a watchdog.
             await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
             if proc.ExitCode != 124 {
                 Assert.Equal(1, proc.ExitCode)
@@ -280,6 +285,7 @@ public class PeerEntryTests {
         using let proc = Process.Start(start)!!
         try {
             // The failure diagnostic exceeds the pipe buffer; leave stderr undrained.
+            // This bound checks the peer's own deadline, so it isn't a watchdog.
             await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8))
             Assert.Equal(124, proc.ExitCode)
             let verdict = PeerJson.Parse(File.ReadAllText(dir.ChildPath("incarnation-0.verdict.json")))
@@ -299,10 +305,10 @@ public class PeerEntryTests {
         let framed = Encoding.UTF8.GetBytes("Content-Length: ${Encoding.UTF8.GetByteCount(body)}\r\n\r\n$body")
         await harness.SendRawClientBytesAsync(framed)
         let reader = ContentLengthReader(harness.PeerToClientReadStream)
-        let (reply, rawId) = await reader.ReadWireFrameAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        let (reply, rawId) = await reader.ReadWireFrameAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("\"id\\uDfff\"", rawId)
         Assert.Equal("id�", reply.GetProperty("id").GetString())
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -310,7 +316,7 @@ public class PeerEntryTests {
         using let dir = TestTempDirectory("peer-wait-repaired")
         let state = dir.ChildPath("state.ndjson")
         File.WriteAllText(state, "{\"step\":\"s\\uD800\",\"outcome\":{\"message\":\"\\uDC00\"}}\n")
-        await StepStateTailer(state).WaitForStepAsync("s�", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        await StepStateTailer(state).WaitForStepAsync("s�", CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -325,7 +331,7 @@ public class PeerEntryTests {
         start.ArgumentList.Add(dir.ChildPath("second"))
         using let proc = Process.Start(start)!!
         try {
-            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            await proc.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
             Assert.NotEqual(0, proc.ExitCode)
             let err = await proc.StandardError.ReadToEndAsync()
             Assert.Contains("duplicate", err, StringComparison.OrdinalIgnoreCase)
@@ -363,20 +369,20 @@ public class PeerEntryTests {
         let run = engine.RunAsync(script, CancellationToken.None)
 
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":\"str-1\",\"method\":\"ping\",\"params\":{\"message\":\"hi\"}}")
-        let reply1 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let reply1 = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("str-1", reply1.GetProperty("id").GetString())
         Assert.Equal("hi", reply1.GetProperty("result").GetProperty("message").GetString())
         Assert.True(reply1.GetProperty("result").GetProperty("ok").GetBoolean())
 
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"status.get\"}")
-        let reply2 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let reply2 = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(42, reply2.GetProperty("id").GetInt32())
         Assert.True(reply2.GetProperty("result").GetProperty("ready").GetBoolean())
 
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"method\":\"clientNote\",\"params\":{\"note\":\"hi\"}}")
         harness.CloseClientInput()
 
-        let outcome = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let outcome = await run.WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(0, outcome.ExitCode)
         Assert.False(outcome.ExplicitExit)
     }
@@ -412,10 +418,10 @@ public class PeerEntryTests {
         let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, true)
         let run = engine.RunAsync(script, CancellationToken.None)
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"params\":{}}")
-        let reply = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let reply = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("0e-1000", reply.GetProperty("error").GetProperty("code").GetRawText())
         harness.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
 
         using let badUnknown = InMemoryPeerHarness()
         let ex1 = await Assert.ThrowsAsync[InvalidDataException](() ->
@@ -473,15 +479,15 @@ public class PeerEntryTests {
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"echo\",\"params\":{\"value\":99,\"tag\":\"first\"}}")
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\",\"params\":{\"message\":\"second\"}}")
 
-        let r1 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
-        let r2 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let r1 = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
+        let r2 = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(10, r1.GetProperty("id").GetInt32())
         Assert.Equal(99, r1.GetProperty("result").GetProperty("echoed").GetInt32())
         Assert.Equal(11, r2.GetProperty("id").GetInt32())
         Assert.Equal("second", r2.GetProperty("result").GetProperty("message").GetString())
 
         harness.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -515,26 +521,26 @@ public class PeerEntryTests {
 
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.send\",\"params\":{\"sessionId\":\"sess-1\",\"prompt\":\"hi\"}}")
 
-        let notif = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let notif = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.False(notif.TryGetProperty("id", out _))
         Assert.Equal("session.event", notif.GetProperty("method").GetString())
         Assert.Equal("sess-1", notif.GetProperty("params").GetProperty("sessionId").GetString())
 
-        let cbReq = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let cbReq = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(1, cbReq.GetProperty("id").GetInt32())
         Assert.Equal("callback.ask", cbReq.GetProperty("method").GetString())
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"answer\":\"yes-42\"}}")
 
-        let hostReq = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let hostReq = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(2, hostReq.GetProperty("id").GetInt32())
         Assert.Equal("yes-42", hostReq.GetProperty("params").GetProperty("nonce").GetString())
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32601,\"message\":\"not implemented\"}}")
 
-        let finalReply = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let finalReply = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("yes-42", finalReply.GetProperty("result").GetProperty("messageId").GetString())
 
         harness.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -555,7 +561,7 @@ public class PeerEntryTests {
         )
         let engine1 = PeerEngine(FixtureValidator(), harness1.Transport, nil, TimeProvider.System, false)
         let run1 = engine1.RunAsync(script1, CancellationToken.None)
-        let _ = await harness1.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await harness1.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         await harness1.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"boom\"}}")
         let ex1 = await Assert.ThrowsAsync[InvalidDataException](() -> run1)
         Assert.Contains("expected result, got error", ex1.Message, StringComparison.Ordinal)
@@ -567,7 +573,7 @@ public class PeerEntryTests {
         )
         let engine2 = PeerEngine(FixtureValidator(), harness2.Transport, nil, TimeProvider.System, false)
         let run2 = engine2.RunAsync(script2, CancellationToken.None)
-        let _ = await harness2.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await harness2.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         await harness2.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{\"nonce\":\"a\"}}")
         let ex2 = await Assert.ThrowsAsync[InvalidDataException](() -> run2)
         Assert.Contains("does not match any pending peer request", ex2.Message, StringComparison.Ordinal)
@@ -586,10 +592,10 @@ public class PeerEntryTests {
 
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"params\":{}}")
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"method\":\"$$/cancelRequest\",\"params\":{\"id\":7}}")
-        let reply = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let reply = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
         harness.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
 
         // Negative: string id "7" must NOT match integer id 7!
         using let mismatch = InMemoryPeerHarness()
@@ -614,7 +620,7 @@ public class PeerEntryTests {
         clock.Advance(TimeSpan.FromMilliseconds(249))
         Assert.False(run.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        let outcome = await run.WaitAsync(TimeSpan.FromSeconds(3))
+        let outcome = await run.WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(0, outcome.ExitCode)
 
         using let cts = CancellationTokenSource()
@@ -655,11 +661,11 @@ public class PeerEntryTests {
         using let caller = CancellationTokenSource()
         let run = engine.RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"target\"}}]"), caller.Token)
         try {
-            let _ = await clock.Armed.Task.WaitAsync(TimeSpan.FromSeconds(30))
+            let _ = await clock.Armed.Task.WaitAsync(TestWatchdog.Timeout)
             Assert.False(run.IsCompleted)
             File.AppendAllText(stateFile, ",\"step\":\"target\",\"value\":2}}\n")
             clock.Inner.Advance(pollInterval)
-            let outcome = await run.WaitAsync(TimeSpan.FromSeconds(30))
+            let outcome = await run.WaitAsync(TestWatchdog.Timeout)
             Assert.Equal(0, outcome.ExitCode)
         } finally {
             caller.Cancel()
@@ -693,7 +699,7 @@ public class PeerEntryTests {
         )
         let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
         let run = engine.RunAsync(script, CancellationToken.None)
-        await run.WaitAsync(TimeSpan.FromSeconds(5))
+        await run.WaitAsync(TestWatchdog.Timeout)
 
         // Verify raw stdout line precedes the Content-Length frame.
         let stream = harness.PeerToClientReadStream
@@ -742,7 +748,7 @@ public class PeerEntryTests {
         let engine = PeerEngine(FixtureValidator(), harness.Transport, waiter, clock, false)
         let run = engine.RunAsync(script, CancellationToken.None)
 
-        let hangGuard = TimeSpan.FromSeconds(30)
+        let hangGuard = TestWatchdog.Timeout
         try {
             // Client observes EOF on stdout before the peer finishes its wait/exit.
             let eof = await harness.ReadPeerFrameAsync().WaitAsync(hangGuard)
@@ -787,21 +793,23 @@ public class PeerEntryTests {
         start.ArgumentList.Add(bundle)
 
         using let proc = Process.Start(start)!!
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let token = watchdog.Token
         try {
             let buf = [16]uint8
-            let read = await proc.StandardOutput.BaseStream.ReadAsync(buf, 0, buf.Length).WaitAsync(TimeSpan.FromSeconds(5))
+            let read = await proc.StandardOutput.BaseStream.ReadAsync(buf, 0, buf.Length, token).WaitAsync(token)
             Assert.Equal(0, read)
             Assert.False(proc.HasExited)
             let stdin = proc.StandardInput.BaseStream
             let bytes = Encoding.ASCII.GetBytes("must not reach closed transport")
             let _ = await Assert.ThrowsAnyAsync[IOException](() ->
-                stdin.WriteAsync(bytes, 0, bytes.Length).WaitAsync(TimeSpan.FromSeconds(5)))
+                stdin.WriteAsync(bytes, 0, bytes.Length, token).WaitAsync(token))
             Assert.False(proc.HasExited)
 
             File.AppendAllText(stateFile, "{\"step\":\"release\",\"outcome\":{\"kind\":\"result\",\"step\":\"release\",\"value\":null}}\n")
-            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            await proc.WaitForExitAsync(token)
             Assert.Equal(0, proc.ExitCode)
-            let errText = await proc.StandardError.ReadToEndAsync()
+            let errText = await proc.StandardError.ReadToEndAsync(token).WaitAsync(token)
             Assert.Contains("after-close", errText, StringComparison.Ordinal)
         } finally {
             if !proc.HasExited {
@@ -836,17 +844,17 @@ public class PeerEntryTests {
         clock.Advance(TimeSpan.FromMilliseconds(1))
 
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}")
-        let reply = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let reply = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("after-quiet", reply.GetProperty("result").GetProperty("message").GetString())
         harness.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
 
         // Negative: frame arriving during quiet window fails immediately.
         using let loud = InMemoryPeerHarness()
         let loudRun = PeerEngine(FixtureValidator(), loud.Transport, nil, clock, false)
             .RunAsync(PeerJson.Parse("[{\"quiet\":{\"ms\":5000}}]"), CancellationToken.None)
         await loud.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}")
-        let ex = await Assert.ThrowsAsync[InvalidDataException](() -> loudRun.WaitAsync(TimeSpan.FromSeconds(3)))
+        let ex = await Assert.ThrowsAsync[InvalidDataException](() -> loudRun.WaitAsync(TestWatchdog.Timeout))
         Assert.Contains("quiet window", ex.Message, StringComparison.Ordinal)
     }
 
@@ -868,18 +876,18 @@ public class PeerEntryTests {
             return ready
         }, clock)
         try {
-            await probed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await probed.Task.WaitAsync(TestWatchdog.Timeout)
             let quiet = transport.CheckQuietAsync(TimeSpan.FromMilliseconds(1), clock, CancellationToken.None)
             clock.Advance(TimeSpan.FromTicks(3000))
             Volatile.Write(ref readable, if partial { frame.Length - 1 } else { frame.Length })
             clock.Advance(TimeSpan.FromTicks(7000))
             if !partial {
-                let failure = await Assert.ThrowsAsync[InvalidDataException](() -> quiet.WaitAsync(TimeSpan.FromSeconds(5)))
+                let failure = await Assert.ThrowsAsync[InvalidDataException](() -> quiet.WaitAsync(TestWatchdog.Timeout))
                 Assert.Contains("unexpected frame", failure.Message, StringComparison.Ordinal)
             } else {
-                await quiet.WaitAsync(TimeSpan.FromSeconds(5))
+                await quiet.WaitAsync(TestWatchdog.Timeout)
                 Volatile.Write(ref readable, frame.Length)
-                await transport.SealInboundAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+                await transport.SealInboundAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
                 Assert.True(transport.TryReadQueuedFrame(out let decoded))
                 Assert.Equal("ping", decoded.GetProperty("method").GetString())
             }
@@ -897,7 +905,7 @@ public class PeerEntryTests {
         clock.Advance(TimeSpan.FromMilliseconds(4))
         Assert.False(run.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -945,10 +953,11 @@ public class PeerEntryTests {
 
     @Fact
     public async func ExitAndCloseTransport_FailWhenInvalidOrUnexpectedInboundFrameWasAlreadyQueued() Task {
-        // Regression for exit discarding queued schema-invalid frame after wait {ms}.
+        // Join the input pump so these frames are queued before the terminal entry runs.
         using let h1 = InMemoryPeerHarness()
         await h1.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"unexpected\":1}}")
-        let exitScript = PeerJson.Parse("[{\"wait\":{\"ms\":50}},{\"exit\":{\"code\":0}}]")
+        await h1.Transport.SealInboundAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        let exitScript = PeerJson.Parse("[{\"exit\":{\"code\":0}}]")
         let ex1 = await Assert.ThrowsAsync[InvalidDataException](() ->
             PeerEngine(FixtureValidator(), h1.Transport, nil, TimeProvider.System, true)
                 .RunAsync(exitScript, CancellationToken.None))
@@ -957,7 +966,8 @@ public class PeerEntryTests {
         // Regression for closeTransport discarding queued schema-invalid frame.
         using let h2 = InMemoryPeerHarness()
         await h2.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"unexpected\":1}}")
-        let closeScript = PeerJson.Parse("[{\"wait\":{\"ms\":50}},{\"closeTransport\":{}},{\"exit\":{\"code\":0}}]")
+        await h2.Transport.SealInboundAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        let closeScript = PeerJson.Parse("[{\"closeTransport\":{}},{\"exit\":{\"code\":0}}]")
         let ex2 = await Assert.ThrowsAsync[InvalidDataException](() ->
             PeerEngine(FixtureValidator(), h2.Transport, nil, TimeProvider.System, true)
                 .RunAsync(closeScript, CancellationToken.None))
@@ -966,6 +976,7 @@ public class PeerEntryTests {
         // Regression for closeTransport discarding a queued framing error.
         using let h3 = InMemoryPeerHarness()
         await h3.SendRawClientBytesAsync(Encoding.ASCII.GetBytes("Content-Length: -1\r\n\r\n{}"))
+        await h3.Transport.SealInboundAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
         let ex3 = await Assert.ThrowsAsync[InvalidDataException](() ->
             PeerEngine(FixtureValidator(), h3.Transport, nil, TimeProvider.System, true)
                 .RunAsync(closeScript, CancellationToken.None))
@@ -991,15 +1002,15 @@ public class PeerEntryTests {
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"special\"}}")
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{\"message\":\"ordinary\"}}")
 
-        let r1 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
-        let r2 = await harness.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let r1 = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
+        let r2 = await harness.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(1, r1.GetProperty("id").GetInt32())
         Assert.Equal("matched-special", r1.GetProperty("result").GetProperty("message").GetString())
         Assert.Equal(2, r2.GetProperty("id").GetInt32())
         Assert.Equal("ordinary", r2.GetProperty("result").GetProperty("message").GetString())
 
         harness.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -1013,7 +1024,7 @@ public class PeerEntryTests {
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"echo\",\"params\":{\"tag\":\"second\",\"value\":17}}")
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"echo\",\"params\":{\"tag\":\"first\",\"value\":17}}")
         let _ = await PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
-            .RunAsync(script, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+            .RunAsync(script, CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
     }
 
     @Theory
@@ -1033,7 +1044,7 @@ public class PeerEntryTests {
         await harness.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\",\"params\":{\"message\":\"12\"}}")
         let script = PeerJson.Parse("[{\"anyOrder\":[" + string.Join(",", expectations) + "]}]")
         let ex = await Assert.ThrowsAsync[InvalidDataException](() -> PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
-            .RunAsync(script, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)))
+            .RunAsync(script, CancellationToken.None).WaitAsync(TestWatchdog.Timeout))
         Assert.Contains(expected, ex.Message, StringComparison.Ordinal)
     }
 
@@ -1063,13 +1074,13 @@ public class PeerEntryTests {
         let engine = PeerEngine(FixtureValidator(), reuse.Transport, nil, TimeProvider.System, true)
         let run = engine.RunAsync(reuseScript, CancellationToken.None)
         await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"message\":\"a\"}}")
-        let r1 = await reuse.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let r1 = await reuse.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("first", r1.GetProperty("result").GetProperty("message").GetString())
         await reuse.SendClientFrameAsync("{\"jsonrpc\":\"2.0\",\"id\":1e0,\"method\":\"ping\",\"params\":{\"message\":\"b\"}}")
-        let r2 = await reuse.ReadPeerFrameAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        let r2 = await reuse.ReadPeerFrameAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal("second", r2.GetProperty("result").GetProperty("message").GetString())
         reuse.CloseClientInput()
-        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await run.WaitAsync(TestWatchdog.Timeout)
     }
 
     @Fact
@@ -1078,7 +1089,7 @@ public class PeerEntryTests {
         let waiter = ManualStepWaiter()
         let run = PeerEngine(FixtureValidator(), harness.Transport, waiter, ManualTimeProvider(), false)
             .RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"unreachable\"}}]"), CancellationToken.None)
-        let hangGuard = TimeSpan.FromSeconds(30)
+        let hangGuard = TestWatchdog.Timeout
         try {
             await waiter.Requested.WaitAsync(hangGuard)
             await harness.SendRawClientBytesAsync(Encoding.ASCII.GetBytes("Content-Length: 20\r\n\r\n{")).WaitAsync(hangGuard)
@@ -1107,9 +1118,9 @@ public class PeerEntryTests {
         using let proc = Process.Start(start)!!
         try {
             proc.StandardInput.Close()
-            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30))
+            await proc.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
             Assert.Equal(1, proc.ExitCode)
-            let error = await proc.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(30))
+            let error = await proc.StandardError.ReadToEndAsync().WaitAsync(TestWatchdog.Timeout)
             Assert.Contains("disconnected", error, StringComparison.Ordinal)
         } finally {
             if !proc.HasExited { proc.Kill(true) }
@@ -1126,7 +1137,7 @@ public class PeerEntryTests {
         var watchdogFired = false
         using let watchdog = clock.Inner.CreateTimer(_ -> { watchdogFired = true }, nil,
             Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
-        let hangGuard = TimeSpan.FromSeconds(30)
+        let hangGuard = TestWatchdog.Timeout
         let run = PeerLifetime.RunAsync(engine, script, 200, watchdog, clock)
         try {
             await waiter.Requested.WaitAsync(hangGuard)

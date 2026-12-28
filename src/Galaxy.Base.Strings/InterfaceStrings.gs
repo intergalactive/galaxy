@@ -11,6 +11,7 @@ public shared class StringKeys {
     public let S03_001 string = "S03-001"
     public let S03_004 string = "S03-004"
     public let S05_001 string = "S05-001"
+    public let S05_002 string = "S05-002"
     public let S05_003 string = "S05-003"
     public let S05_004 string = "S05-004"
     public let S05_005 string = "S05-005"
@@ -207,6 +208,7 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
+        StringEntry.Literal(StringKeys.S05_002, "The model reached its output token limit on several consecutive responses while still reasoning, without writing a reply or making a tool call. Try again with a lower reasoning effort or a narrower request."),
         StringEntry.OptionalSegment(StringKeys.S05_003,
             "Failed to get response from the AI model; retried <retries> times (total retry wait time: <seconds> seconds)[ (Request-ID <request id>)] Last error: <last error>",
             " (Request-ID <request id>)", []SlotBinding{SlotBinding("retries", "retries"), SlotBinding("seconds", "seconds"),

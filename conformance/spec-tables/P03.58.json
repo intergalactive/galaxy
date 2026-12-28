@@ -1,0 +1,16 @@
+{
+  "testCoverage": {
+    "05a-U021": [
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.EmptyResponsesRetryOnlyWithFlagAndBudget",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.LengthContinuesTwiceAndToolCallsResetTheStreak",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.ReasoningExhaustionReplacesHistoryAndFailsAtTheCap",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RepetitionEmitsOnceAndDoesNotCancelTheProvider",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RepetitionIgnoresWhitespaceChunksInTheTrailingWindow",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RepetitionWindowsAcceptTheMaximumPeriodButNotOneLonger",
+      "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.TerminalClassificationDoesNotRetryOrContinueBeyondTheCap"
+    ],
+    "05b-U008": [
+      "xunit:Galaxy.Base.Tests.TurnLoopContractTests.KnobDefaultsAndRecoveryCredit"
+    ]
+  }
+}

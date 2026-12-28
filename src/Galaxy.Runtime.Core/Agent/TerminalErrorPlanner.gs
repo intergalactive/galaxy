@@ -18,7 +18,7 @@ internal data class TerminalErrorInput(Message string, Status int32? = nil, Requ
                                       RetryAfterSeconds float64? = nil, ContextLimit bool = false,
                                       BadRequest bool = false, OutOfCredits bool = false, Offline bool = false,
                                       TlsVersionUnsupported bool = false, Cancelled bool = false, Url string? = nil,
-                                      Replay bool = false)
+                                      Replay bool = false, ReasoningExhausted bool = false)
 
 internal data class TerminalErrorPlan(ErrorType string?, Message string, Outcome RunOutcome, Remediation string? = nil) {
     internal func Event(input TerminalErrorInput, origin string?) SessionErrorEventBuilder? {
@@ -47,7 +47,8 @@ internal shared class TerminalErrorPlanner {
             Offline: attempt.ResultClass == "offline",
             TlsVersionUnsupported: (attempt as AttemptOutcome.NonRetryableError)?.Transport?.Kind ==
                 TransportFailureKind.TlsVersionUnsupported,
-            Replay: attempt.ResultClass == ModelReplayFailure.ResultClass)
+            Replay: attempt.ResultClass == ModelReplayFailure.ResultClass,
+            ReasoningExhausted: attempt.ResultClass == ResponseClassification.ExhaustedReasoning)
     }
 
     internal func Plan(input TerminalErrorInput) TerminalErrorPlan {
@@ -69,6 +70,8 @@ internal shared class TerminalErrorPlanner {
                 failed with { ErrorCode = RunOutcome.RateLimitedCode, RetryAfterSeconds = input.RetryAfterSeconds })
             case _ when input.ContextLimit: TerminalErrorPlan(SessionErrorType.ContextLimit, input.Message, failed)
             case _ when input.Offline: TerminalErrorPlan(SessionErrorType.Offline, input.Message, failed)
+            case _ when input.ReasoningExhausted: TerminalErrorPlan(SessionErrorType.Query,
+                InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", input.Message)}), failed)
             default: TerminalErrorPlan(SessionErrorType.Query, InterfaceStrings.Format(StringKeys.S05_012,
                 []StringSlot{StringSlot("error", input.Message)}), failed)
         }

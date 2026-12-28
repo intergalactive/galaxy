@@ -49,9 +49,9 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 55 || 45 }}
+    timeout-minutes: ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid) || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')) && 55 || 45 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ contains(fromJSON('["linux-x64","linux-musl-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 55 || 45 }}
+      CI_JOB_TIMEOUT_MINUTES: ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid) || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')) && 55 || 45 }}
       CI_METRICS: "1"
       CI_CLEAN_BUILD_TIER: ${{ ((github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced') || (inputs.validation_mode == 'pilot' && fromJSON(inputs.target).rid != 'osx-arm64')) && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
       EXPECTED_SHA: ${{ inputs.validation_sha || github.sha }}
@@ -60,7 +60,8 @@ jobs:
       # Product packages use a representative per OS/libc family on PRs.
       # The separate full-trim probe keeps its existing RID coverage.
       RUN_PUBLISH_AOT: ${{ inputs.run_publish_aot && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
-      RUN_PUBLISH_R2R: ${{ inputs.run_publish_r2r && (github.event_name != 'pull_request' || fromJSON(inputs.target).pr_publish == true) }}
+      # ReadyToRun is contingency coverage, not a PR publish form.
+      RUN_PUBLISH_R2R: ${{ inputs.run_publish_r2r && github.event_name != 'pull_request' }}
       RUN_CONNECTION_TOKEN_PROBE: ${{ inputs.run_connection_token_probe }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
@@ -374,3 +375,15 @@ jobs:
           path: artifacts/ci-metrics/report.json
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload built OS coverage verifier
+        # Reuse the advisory deadline guard so this optional upload does not crowd the job ceiling.
+        if: ${{ github.event_name == 'pull_request' && fromJSON(inputs.target).rid == 'linux-x64' && steps.ci-metrics.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-coverage-tool-${{ github.run_attempt }}
+          path: tools/Galaxy.OsCoverage/bin/Release/net11.0/
+          if-no-files-found: error
+          retention-days: 1

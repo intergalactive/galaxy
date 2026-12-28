@@ -200,10 +200,10 @@ internal class CompatUseSites {
                 for arm in field.Value.EnumerateArray() {
                     Walk(arm, isExperimental, referenced, true, direction, AdditivePath.EventChoice, constraints)
                 }
-            } else if field.Name == "items" && !underOpaque && PlainEventHistoryArray(node, field.Value) {
-                // An unconstrained homogeneous event array does not affect the choice of record tag.
-                Walk(field.Value, isExperimental, referenced, false, direction, AdditivePath.Ordinary, constraints,
-                    inheritRequired: false)
+            } else if field.Name == "items" && !opaqueShape && !constraints.Opaque &&
+                      IsPlainEventArray(node, field.Value) {
+                Walk(field.Value, isExperimental, referenced, false, direction, AdditivePath.Ordinary,
+                    constraints, inheritRequired: false)
             } else if field.Name == "allOf" && members != nil {
                 var i = 0
                 for arm in field.Value.EnumerateArray() {
@@ -230,9 +230,9 @@ internal class CompatUseSites {
             "propertyNames" or "unevaluatedProperties" or "dependencies" or "dependentRequired" or "dependentSchemas" or
             "minProperties" or "maxProperties")
 
-    private func PlainEventHistoryArray(node JsonElement, items JsonElement) bool {
+    private func IsPlainEventArray(node JsonElement, items JsonElement) bool {
         if Text(node, "type") != "array" || !PlainReference(items) ||
-           !node.EnumerateObject().All(entry -> (entry.Name is "type" or "items") || SchemaDiffEngine.IsAnnotation(entry.Name)) {
+           !node.EnumerateObject().All(entry -> entry.Name is ("type" or "items") || SchemaDiffEngine.IsAnnotation(entry.Name)) {
             return false
         }
         return if let target = index.Resolve(items, "$$ref") { referenceEventUnions.Contains(target) } else { false }

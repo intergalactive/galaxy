@@ -178,6 +178,9 @@ avoid reruns; neither changes the selected checks or publish forms.
 
 ## Update (2026-12-26): macOS ReadyToRun deferral
 
+This historical policy and its rollback steps were superseded by
+[ADR-0180](0180-nativeaot-only-pr-product-publishing.md).
+
 For #504, opt in by setting the repository Actions variable
 `CI_DEFER_MACOS_R2R` to `true` after verifying the seven-RID publish baseline
 and reviewing the negative verification fixtures. With the variable set,
@@ -371,6 +374,9 @@ clock directly with a PR run that skips product publish. Keep the
 
 ## Update (2026-12-27): Headroom for four product legs
 
+[ADR-0180](0180-nativeaot-only-pr-product-publishing.md) supersedes this
+section's macOS ceiling for PRs only.
+
 [The Windows x64 incident][win-x64-timeout-594] reached the 45-minute job
 ceiling after 12:17 building and 23:03 testing, in the last ReadyToRun
 publish before verification. GitHub still uploaded the test evidence.
@@ -471,3 +477,47 @@ not depend on short real-time bounds.
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297
 [win-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51587155620
 [linux-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51658884329/job/159683096499
+
+## Update (2026-12-28): Windows x64 overlap rejected
+
+We tried again to run two MSBuild test projects on Windows x64. The
+experiment failed, so Windows x64 and Windows ARM64 stay serial. The
+2026-12-27 serial update still applies.
+
+Before the trial, these changes removed the failures that the serial update
+cites and other Windows flakes found later:
+
+- [#638](https://github.com/intergalactive/galaxy/pull/638) removed the
+  event-order golden's 15-second drain cutoff and the provider audit's
+  unrelated containment-helper launch.
+- [#642](https://github.com/intergalactive/galaxy/pull/642) closed the stdio
+  stage-channel accept race.
+- [#643](https://github.com/intergalactive/galaxy/pull/643) replaced the peer
+  drain's wall-clock wait with completion signals.
+
+The acceptance bar was three green full workflow attempts on the same head,
+each with a `win-x64` log that shows two MSBuild test workers. Two of four
+attempts failed, each in a different short wall-clock bound:
+
+- `SdkProcessLaunchTests.StdioLaunchUsesTheSelectedEnvironmentAndPipes` hit
+  the 15-second bound of its `dotnet` child-process helper.
+- In [run 52303134353][overlap-fail], three `EmbeddedHostStartTests` cases
+  failed during `Start`. All three hit the suite's default five-second startup
+  watchdog. The reported 5–10 s are elapsed test durations, not separate
+  bounds.
+
+Each fix exposed another bound, so the overlap is not worth the flake risk.
+This change keeps one improvement: the SDK child-process helper now uses the
+shared test watchdog. On timeout, it kills the probe and reports its output,
+so a hang is distinguishable from slow startup. Cleanup is bounded
+separately, and a cleanup failure is added to the original timeout instead of
+replacing it.
+
+Revisit overlap only after the Windows suites no longer use short real-time
+bounds for work completion. Before that, replace the remaining bounds with
+completion signals, using the shared watchdog as a backstop. The remaining
+bounds are the `EmbeddedHostStartTests` five-second startup default, the conformance wire-tier and runner
+subprocess scenarios, the SDK inherit-all probe, the containment fixture and
+the native regex worker. Use the same three-green acceptance bar.
+
+[overlap-fail]: https://github.com/intergalactive/galaxy/actions/runs/52303134353/job/161754808000

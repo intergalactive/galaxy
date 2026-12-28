@@ -303,7 +303,70 @@ public static class RethrowFixture
 
     public static bool DropsObservedTask() => Task.Delay(1).IsCompleted;
 
-    public static void DropsConfiguredTask() => _ = Task.Delay(1).ConfigureAwait(false);
+    public static void DropsConfiguredTask()
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("unrelated");
+#endif
+        _ = Task.Delay(1).ConfigureAwait(false);
+    }
+
+    public static Task RepeatedTaskFactory()
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("unrelated");
+#endif
+        _ = Task.Delay(1);
+#if INSERT_UNRELATED
+        _ = Task.Delay(2);
+#endif
+        return Task.Delay(3);
+    }
+
+    public static Task SwappedTaskFactory()
+    {
+#if INSERT_UNRELATED
+        _ = Task.Delay(3);
+        return Task.Delay(1);
+#else
+        _ = Task.Delay(1);
+        return Task.Delay(3);
+#endif
+    }
+
+    public static void CollidingTaskFactory(object marker)
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("second");
+        GC.KeepAlive(marker);
+        _ = Task.Delay(1);
+#endif
+        GC.KeepAlive("first");
+        _ = Task.Delay(1);
+        GC.KeepAlive(marker);
+#if !INSERT_UNRELATED
+        GC.KeepAlive("second");
+        GC.KeepAlive(marker);
+        _ = Task.Delay(1);
+#endif
+    }
+
+    private static void KeepSlot(ref int value) => GC.KeepAlive(value);
+
+    public static Task RenumberedLocalTaskFactory()
+    {
+#if INSERT_UNRELATED
+        int other = 5;
+        KeepSlot(ref other);
+#endif
+        int delay = 7;
+        KeepSlot(ref delay);
+        _ = Task.Delay(delay);
+#if INSERT_UNRELATED
+        KeepSlot(ref other);
+#endif
+        return Task.Delay(3);
+    }
 
     public static bool DropsWaitAsyncTask() => Task.Delay(1).WaitAsync(TimeSpan.FromSeconds(1)).IsCompleted;
 
@@ -328,7 +391,12 @@ public static class RethrowFixture
     public static Task ReturnsProxyOnly() => Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1));
 
     public static async Task AwaitsProxyOnly()
-        => await Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+    {
+#if INSERT_UNRELATED
+        GC.KeepAlive("unrelated");
+#endif
+        await Task.Run(static () => { }).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+    }
 
     public static Task ReturnsProxyAndTransfersOriginal(Action<Task> owner)
     {

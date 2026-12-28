@@ -6,6 +6,20 @@ import System.Collections.Generic
 import System.Globalization
 import System.Text.Json
 
+public partial class AbortData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasReason {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        if Reason == nil {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class AccountingSnapshot {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -232,6 +246,20 @@ public partial class AssistantUsageTimings {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
         defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class ExternalToolCompletedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasRequestId {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if RequestId == nil {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
         return nil
     }
 }
@@ -5243,6 +5271,57 @@ public partial class WorkingDirectoryContextBuilder {
     }
 }
 
+public partial class AbortEventBuilder : SessionEventBuilder {
+    private var hasReason bool = false
+    private let data AbortData = AbortData()
+
+    public init() : base("abort", false) { }
+
+    public init($reason string) : base("abort", false) {
+        let _ = WithReason($reason)
+    }
+
+    public func WithReason(value string) AbortEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Reason = value
+        hasReason = true
+        return this
+    }
+
+    public func BuildData() AbortData {
+        if !hasReason {
+            throw InvalidOperationException("Missing required field '" + "reason" + "' on event '" + "abort" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "abort" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AbortData)
+        let validation = SessionEventRecordValidator.ValidatePayload("abort", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "abort" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AbortData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AbortData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AbortEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "abort" {
+            throw ArgumentException("Expected envelope type '" + "abort" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AbortData)
+        let wireEnvelope = envelope.CopyWithPayload("abort", raw, "envelope")
+        return AbortEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
 public partial class AssistantIdleEventBuilder : SessionEventBuilder {
     private let data AssistantIdleData = AssistantIdleData()
 
@@ -6180,6 +6259,60 @@ public partial class AssistantUsageEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantUsageData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.usage", raw, "envelope")
         return AssistantUsageEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class ExternalToolCompletedEventBuilder : SessionEventBuilder {
+    private var hasRequestId bool = false
+    private let data ExternalToolCompletedData = ExternalToolCompletedData()
+
+    public init() : base("external_tool.completed", true) { }
+
+    public init($requestId string) : base("external_tool.completed", true) {
+        let _ = WithRequestId($requestId)
+    }
+
+    public func WithRequestId(value string) ExternalToolCompletedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.RequestId = value
+        hasRequestId = true
+        return this
+    }
+
+    public func BuildData() ExternalToolCompletedData {
+        if !hasRequestId {
+            throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "external_tool.completed" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "external_tool.completed" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("external_tool.completed", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "external_tool.completed" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) ExternalToolCompletedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "external_tool.completed" {
+            throw ArgumentException("Expected envelope type '" + "external_tool.completed" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "external_tool.completed" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.ExternalToolCompletedData)
+        let wireEnvelope = envelope.CopyWithPayload("external_tool.completed", raw, "envelope")
+        return ExternalToolCompletedEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

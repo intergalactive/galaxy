@@ -73,6 +73,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
         private var active int32 = 1
+        internal var TurnEnd EventEmission?
+        internal var TerminalError EventEmission?
+        internal var FailSendWait bool
         internal prop Parent RunFrame? -> parent
         internal prop IsActive bool -> Volatile.Read(in active) != 0
 
@@ -83,6 +86,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private let activeRun AsyncLocal[RunFrame?] = AsyncLocal[RunFrame?]()
+    internal var RunEndBoundaryForTest Func[bool, Task]? = nil
+    internal var SetupTokenForTest Action[CancellationToken]? = nil
     private let queue Channel[TurnRunWork] = Channel.CreateUnbounded[TurnRunWork](UnboundedChannelOptions{
         SingleReader: true, AllowSynchronousContinuations: false
     })
@@ -150,15 +155,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let configured = ConfigureRun(work)
         let root = string.IsNullOrEmpty(configured.AgentId)
         if root { await writer.EmitAsync(RunStart(configured)).ConfigureAwait(false) }
-        using let setup = CancellationTokenSource.CreateLinkedTokenSource(run.MainToken, reservationToken)
+        using let setup = TurnCancellationSignal()
+        using let mainLink = setup.Link(run.MainToken)
+        using let reservationLink = setup.Link(reservationToken)
+        SetupTokenForTest?.Invoke(setup.Token)
         var result RunResult? = nil
         var fault ExceptionDispatchInfo? = nil
         try {
             let completed = await RunWithHistoryAsync(configured, root, run, writer, setup.Token).ConfigureAwait(false)
-            let settled = if setup.IsCancellationRequested { PreferCancellation(completed, writer) } else { completed }
+            let settled = if setup.Token.IsCancellationRequested { PreferCancellation(completed, writer) } else { completed }
             result = settled
             if let settle = configured.Settle { await settle(settled).ConfigureAwait(false) }
-            if !setup.IsCancellationRequested && (settled as RunResult.Completed)?.Flags.UserHalted == true {
+            if !setup.Token.IsCancellationRequested && (settled as RunResult.Completed)?.Flags.UserHalted == true {
                 if let clear = clearPending { await clear().ConfigureAwait(false) }
                 while queue.Reader.TryRead(out _) {}
             }
@@ -182,8 +190,15 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 default: "failed"
             }
         }
-        if root { await writer.EmitRunEndAsync(configured.OriginatingMessageId!!, finish).ConfigureAwait(false) }
-        else { let _ = finish() }
+        if let boundary = RunEndBoundaryForTest { await boundary(false).ConfigureAwait(false) }
+        let terminalError = await writer.EmitRunEndAsync(if root { configured.OriginatingMessageId } else { nil },
+            finish, frame.TurnEnd, frame.TerminalError).ConfigureAwait(false)
+        if frame.FailSendWait && terminalError != nil && result is RunResult.Failed failed {
+            let message = EventEmissionFields.Text(terminalError.Snapshot().Data, "message") ?? failed.Message
+            result = RunResult.Failed(failed.Failure, failed.Message, failed.Continuation, failed.Outcome,
+                MessageCompletionException(message, terminalError.Id))
+        }
+        if let boundary = RunEndBoundaryForTest { await boundary(true).ConfigureAwait(false) }
         if suppressed { writer.ReportSuppressedRunFailure() }
         fault?.Throw()
         return result!!
@@ -266,13 +281,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             if setupToken.IsCancellationRequested && error is not OperationCanceledException {
                 writer.ReportSuppressedRunFailure()
             }
-            return await FinishPreparationFailureAsync(work, writer,
-                setupToken.IsCancellationRequested, (error as McpDiscoveryChurnException)?.Message).ConfigureAwait(false)
+            return FinishPreparationFailure(work, setupToken.IsCancellationRequested, (error as McpDiscoveryChurnException)?.Message)
         }
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
         if let missing = MissingRequiredTool(work.Input?.Item, preparedRun.Prompt?.Surface) {
-            return await FinishPreparationFailureAsync(work, writer, setupToken.IsCancellationRequested,
-                "Required tool '$missing' is not available.", failSendWait: true).ConfigureAwait(false)
+            return FinishPreparationFailure(work, setupToken.IsCancellationRequested,
+                "Required tool '$missing' is not available.", failSendWait: true)
         }
         let captured = preparedRun.Capture
         let model = captured?.Model
@@ -289,12 +303,18 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let refreshOnAttempt = captured?.BuildTools != nil
         let connectionPolicy = ModelConnectionPolicy()
         for {
+            if setupToken.IsCancellationRequested { return CancelledRun(state) }
             let context = AttemptContext(work, number, state, phase, conversation, origin, flagSnapshot, captured, prompt, progress)
                 with { ConnectionPolicy = connectionPolicy }
-            let pending = DriveTurnAsync(work, context, cancellation, writer, if refreshOnAttempt { refresh } else { nil })
-            let result = await pending.ConfigureAwait(false)
+            var result RetryResult
+            try {
+                let pending = DriveTurnAsync(work, context, cancellation, writer, if refreshOnAttempt { refresh } else { nil })
+                result = await pending.ConfigureAwait(false)
+            } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
+                return CancelledRun(state)
+            }
             if let failed = result as RetryResult.Failed {
-                return await FinishRunFailureAsync(work, context, cancellation, writer, failed).ConfigureAwait(false)
+                return FinishRunFailure(work, context, cancellation, writer, failed)
             }
             let succeeded = (result as RetryResult.Succeeded)!!
             let flags = AttemptResults.TurnFlags(succeeded.Outcome)
@@ -313,8 +333,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return CancelledRun(state)
                 } catch (error McpDiscoveryChurnException) {
-                    return await FinishPreparationFailureAsync(work with { Continuation = state }, writer,
-                        cancellation.MainToken.IsCancellationRequested, error.Message).ConfigureAwait(false)
+                    return FinishPreparationFailure(work with { Continuation = state },
+                        cancellation.MainToken.IsCancellationRequested, error.Message)
                 }
             }
             number++
@@ -416,9 +436,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         return PreparedRun(captured, prompt)
     }
 
-    private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter,
-                                                     cancelled bool, safeMessage string? = nil,
-                                                     failSendWait bool = false) Task[RunResult] {
+    private func FinishPreparationFailure(work TurnRunWork, cancelled bool, safeMessage string? = nil,
+                                          failSendWait bool = false) RunResult {
         // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
         let diagnostic = safeMessage ?? "User-message preparation failed."
         let failure FailedRun = if cancelled {
@@ -428,12 +447,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             else { diagnostic }
         let input = TerminalErrorPlanner.FromAttempt(failure.LastAttempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
-        let builder = plan.Event(input, work.OriginatingMessageId)
-        let record = if builder == nil { nil } else { await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false) }
-        let waitFailure = if failSendWait && record != nil {
-            MessageCompletionException(EventEmissionFields.Text(record.Snapshot().Data, "message") ?? plan.Message, record.Id)
-        } else { nil }
-        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome, waitFailure)
+        let frame = activeRun.Value!!
+        frame.FailSendWait = failSendWait
+        if let builder = plan.Event(input, work.OriginatingMessageId) {
+            frame.TerminalError = EventEmission(builder.EventType, builder.BuildRawData(), AgentId: work.AgentId)
+        }
+        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome)
     }
 
     private func MissingRequiredTool(item FifoItem?, surface SessionToolSurface?) string? {
@@ -464,9 +483,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                      cancellation RunCancellation, writer SessionEventCore.RunWriter,
                                      refreshPrompt Func[CancellationToken, Task[PreparedPromptContext]]?) Task[RetryResult] {
         using let modelTurn = ModelTurnScope()
+        let frame = activeRun.Value!!
         let start = AssistantTurnStartEventBuilder(context.TurnId).WithModel(work.Config.Model).WithInteractionId(work.InteractionId)
             .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
-        await EmitAsync(writer, start, work.AgentId).ConfigureAwait(false)
+        let _ = await writer.EmitTurnStartAsync(EventEmission(start.EventType, start.BuildRawData(), AgentId: work.AgentId),
+            frame.TurnEnd, cancellation.MainToken).ConfigureAwait(false)
+        frame.TurnEnd = nil
         try {
             let pending = RetryLoopAsync(work, context with { ModelTurn = modelTurn, UsageWriter = writer }, cancellation, writer,
                 refreshPrompt)
@@ -474,7 +496,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         } finally {
             let end = AssistantTurnEndEventBuilder(context.TurnId).WithModel(work.Config.Model)
                 .WithParentToolCallId(work.ParentToolCallId)
-            await EmitAsync(writer, end, work.AgentId).ConfigureAwait(false)
+            frame.TurnEnd = EventEmission(end.EventType, end.BuildRawData(), AgentId: work.AgentId)
         }
     }
 
@@ -837,8 +859,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private func EmitAsync(writer SessionEventCore.RunWriter, builder SessionEventBuilder, agentId string?) Task[RecordedSessionEvent?] ->
         writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), AgentId: agentId))
 
-    private async func FinishRunFailureAsync(work TurnRunWork, context TurnAttemptContext, cancellation RunCancellation,
-                                            writer SessionEventCore.RunWriter, failed RetryResult.Failed) Task[RunResult] {
+    private func FinishRunFailure(work TurnRunWork, context TurnAttemptContext, cancellation RunCancellation,
+                                  writer SessionEventCore.RunWriter, failed RetryResult.Failed) RunResult {
         let attempt = ApplyAbort(context, cancellation, failed.Failure.LastAttempt)
         let abort = attempt as AttemptOutcome.UserAbort
         if abort != nil && failed.Failure is not FailedRun.AbortedRun { writer.ReportSuppressedRunFailure() }
@@ -846,7 +868,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let input = TerminalErrorPlanner.FromAttempt(attempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
         if let builder = plan.Event(input, work.OriginatingMessageId) {
-            await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
+            activeRun.Value!!.TerminalError = EventEmission(builder.EventType, builder.BuildRawData(), AgentId: work.AgentId)
         }
         return RunResult.Failed(if abort == nil || failed.Failure is FailedRun.AbortedRun { failed.Failure }
             else { FailedRun.AbortedRun(abort, failed.TotalWait) },

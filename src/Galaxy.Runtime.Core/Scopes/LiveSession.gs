@@ -300,6 +300,8 @@ internal sealed class SessionQueueAndTurnState(session SessionScope, cancellatio
     internal let Drainer SessionQueueDrainer = drainer
     internal let Admission SessionSendAdmission = admission
     internal let Activity SessionActivity = activity
+    internal let AbortHooks SetOnce[SessionAbortHooks] = SetOnce[SessionAbortHooks]()
+    internal var BeforeRunTokenForTest Func[Task]? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -375,12 +377,15 @@ internal sealed class LiveSession : IDisposable {
     internal prop Phase LiveSessionPhase -> LifecycleFlags.Phase
 
     internal async func PublishPendingRequestAsync(kind string, plan PendingRequestPlan, token CancellationToken) Task[RecordedSessionEvent] {
+        var published RecordedSessionEvent?
         try {
-            return await Events.EmitAsync(Key.Id, EventEmission(plan.Event.Type, plan.Event.Data), token).ConfigureAwait(false)
+            published = await Events.TryEmitClaimedAsync(EventEmission(plan.Event.Type, plan.Event.Data),
+                () -> PendingRequests.Store.TryClaimPublication(kind, plan.RequestId), token).ConfigureAwait(false)
         } catch {
             let _ = await PendingRequests.Store.CancelAsync(kind, plan.RequestId, "Requested event publication failed").ConfigureAwait(false)
             rethrow
         }
+        return published ?? throw EventEmissionException("The request is no longer pending or has already been published.")
     }
 
     // Routing counters are protected by the registry map lock, not the state lock.
@@ -428,7 +433,8 @@ internal sealed class LiveSession : IDisposable {
                 case SessionMode.Autopilot: "autopilot"
             }, engine.HostEvents.DrainPendingAsync,
             error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
-            beginSetup: session.TurnCancellation.BeginSetup, clock: engine.Clock)
+            beginSetup: session.TurnCancellation.BeginSetup, clock: engine.Clock,
+            finishSetup: session.TurnCancellation.ClearFinishedSetupAbort)
         // The event writer already holds an admission lease for this route's generation.
         let admission = SessionSendAdmission(key, queue, drainer,
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
@@ -448,6 +454,7 @@ internal sealed class LiveSession : IDisposable {
                 capturePromptAsync: PromptInputs.CaptureAsync),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity
+        session.PendingRequests.AbortInProgress = () -> drainer.HasUserAbort
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)

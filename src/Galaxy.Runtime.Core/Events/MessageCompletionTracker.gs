@@ -57,6 +57,27 @@ internal class MessageCompletionTracker : IDisposable {
         }
     }
 
+    internal prop HasBackground bool {
+        get {
+            lock gate {
+                for entry in requests.Values { if entry.AutopilotOwned && !entry.Finished { return true } }
+                return false
+            }
+        }
+    }
+
+    internal func AbortBackground(record RecordedSessionEvent) {
+        lock gate {
+            for entry in requests {
+                if !entry.Value.AutopilotOwned || entry.Value.Finished { continue }
+                entry.Value.Completion.SetResult(MessageCompletion(record, entry.Value.Response, true))
+                entry.Value.Finished = true
+                completed.Enqueue(entry.Key)
+            }
+            while completed.Count > CompletedCapacity { let _ = requests.Remove(completed.Dequeue()) }
+        }
+    }
+
     internal func AtClose(messageId string) MessageCompletion {
         lock gate {
             if requests.TryGetValue(messageId, out let entry) {
@@ -111,6 +132,8 @@ internal class MessageCompletionTracker : IDisposable {
             }
             if record.Type == "session.run_ended" && origin != nil && requests.TryGetValue(origin, out let ended) {
                 ended.RunAborted = EventEmissionFields.Text(data, "outcome") == "aborted"
+                // A reserved run may be aborted before it publishes its user message.
+                if ended.RunAborted == true { ended.Started = true }
             }
             let idle = record.Type == "session.idle"
             if !idle && record.Type != "session.error" && request == nil { return }

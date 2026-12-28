@@ -554,6 +554,14 @@
     }
   },
   "session": {
+    "abort": {
+      "rpcMethod": "session.abort",
+      "description": "Cancel the session's current work and clear its pending queue.",
+      "stability": "stable",
+      "feature": "core",
+      "params": { "$ref": "#/$defs/SessionAbortParams" },
+      "result": { "$ref": "#/$defs/SessionAbortResult" }
+    },
     "send": {
       "rpcMethod": "session.send",
       "description": "Submit a user message to the session.",
@@ -845,6 +853,20 @@
     }
   },
   "$defs": {
+    "SessionAbortParams": {
+      "type": "object",
+      "required": ["sessionId"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string" },
+        "reason": { "type": "string", "enum": ["user_initiated", "user_abort"] }
+      }
+    },
+    "SessionAbortResult": {
+      "type": "object",
+      "required": ["success"],
+      "properties": { "success": { "type": "boolean" }, "error": { "type": "string" } }
+    },
     "SendRpcRequest": {
       "type": "object",
       "required": ["sessionId", "prompt"],

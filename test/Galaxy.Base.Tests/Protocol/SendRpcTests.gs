@@ -94,28 +94,88 @@ public class SendRpcTests {
     }
 
     @Theory
-    @InlineData("session.destroy")
-    @InlineData("session.detach")
-    public async func LastOwnerClosesWhileAnotherConnectionWaitsOnPausedQueue(method string) Task {
+    @InlineData("session.destroy", "session.sendAndWait")
+    @InlineData("session.detach", "session.sendAndWait")
+    @InlineData("session.destroy", "session.send")
+    @InlineData("session.detach", "session.send")
+    @InlineData("session.destroy", "session.sendMessages")
+    @InlineData("session.detach", "session.sendMessages")
+    public async func LastOwnerClosesWhileAnotherConnectionWaitsOnPausedQueue(method string, send string) Task {
         await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
         using let owner = fixture.OpenPeer()
         let session = await fixture.ConnectAsync(peer: owner)
-        let _ = await fixture.SendAsync("connect", "{}")
+        let _ = await fixture.SendAsync("connect", "{\"experimental\":true}")
         let route = session.Route!!
         let _ = await route.QueueAndTurn.Queue.SetPauseAsync(QueuePause.Suspend, true)
         let (_, feed) = route.Events.SubscribeForGoldenTest()
         using let subscription = feed
-        let pending = fixture.SendAsync("session.sendAndWait",
-            "{\"sessionId\":\"fixture\",\"prompt\":\"paused\",\"wait\":true}")
+        let pending = fixture.SendAsync(send, WaitingSendArgs(send, "\"prompt\":\"paused\""))
         let _ = await ReadEventAsync(feed.Reader, "pending_messages.modified")
         Assert.False(pending.IsCompleted)
         let closed = await owner.SendAsync(method, "{\"sessionId\":\"fixture\"}")
         Assert.True(closed.GetProperty("result").GetProperty("success").GetBoolean())
-        let result = (await pending).GetProperty("result")
-        Assert.True(result.GetProperty("aborted").GetBoolean())
-        Assert.False(result.TryGetProperty("completionEventId", out _))
+        let reply = await pending
+        if send == "session.sendAndWait" {
+            let result = reply.GetProperty("result")
+            Assert.True(result.GetProperty("aborted").GetBoolean())
+            Assert.False(result.TryGetProperty("completionEventId", out _))
+        } else {
+            Assert.Equal(RequestErrorCode.RequestCancelled, reply.GetProperty("error").GetProperty("code").GetInt32())
+        }
         Assert.Null(session.Engine.FindSession("fixture"))
         Assert.Empty(fixture.Capture.Calls)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CloseReportsTheStartedSendOutcomeEvenWhenIdleIsBlocked(pausedSuccessor bool) Task {
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"), _ -> {
+            entered.SetResult()
+            release.Task.WaitAsync(TestWatchdog.Timeout).GetAwaiter().GetResult()
+        })
+        using let owner = fixture.OpenPeer()
+        let session = await fixture.ConnectAsync(peer: owner)
+        let _ = await fixture.SendAsync("connect", "{}")
+        let route = session.Route!!
+        let (_, feed) = route.Events.SubscribeForGoldenTest()
+        using let subscription = feed
+        let cancelled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = session.TurnCancellation.BeginLifecycleWork().Register(() -> { let _ = cancelled.TrySetResult() })
+        let pending = fixture.SendAsync("session.sendAndWait",
+            WaitingSendArgs("session.sendAndWait", "\"prompt\":\"Where should I run the example?\""))
+        try {
+            await entered.Task.WaitAsync(TestWatchdog.Timeout)
+            if pausedSuccessor {
+                let _ = await route.QueueAndTurn.Queue.SetPauseAsync(QueuePause.Suspend, true)
+                let successor = await owner.SendAsync("session.send", "{\"sessionId\":\"fixture\",\"prompt\":\"paused successor\"}")
+                Assert.True(successor.TryGetProperty("result", out _), successor.GetRawText())
+                release.SetResult()
+                let ended = await ReadEventAsync(feed.Reader, "session.run_ended")
+                Assert.Equal("completed", ended.Snapshot().Data.GetProperty("outcome").GetString())
+                Assert.False(pending.IsCompleted)
+            }
+            let closing = owner.SendAsync("session.destroy", "{\"sessionId\":\"fixture\"}")
+            if !pausedSuccessor {
+                await cancelled.Task.WaitAsync(TestWatchdog.Timeout)
+                release.SetResult()
+            }
+            let closed = await closing
+            Assert.True(closed.GetProperty("result").GetProperty("success").GetBoolean())
+            let result = (await pending).GetProperty("result")
+            Assert.Equal(!pausedSuccessor, result.GetProperty("aborted").GetBoolean())
+            if pausedSuccessor {
+                Assert.Equal("assistant.message", result.GetProperty("response").GetProperty("type").GetString())
+                Assert.False(result.TryGetProperty("completionEventId", out _))
+            } else {
+                let idle = await ReadEventAsync(feed.Reader, "session.idle")
+                Assert.Equal(idle.Id, result.GetProperty("completionEventId").GetString())
+            }
+            Assert.Null(session.Engine.FindSession("fixture"))
+            Assert.Single(fixture.Capture.Calls)
+        } finally { let _ = release.TrySetResult() }
     }
 
     @Fact
@@ -133,15 +193,18 @@ public class SendRpcTests {
         Assert.False(result.GetProperty("aborted").GetBoolean())
     }
 
-    @Fact
-    public async func MissingRequiredToolFailsBeforeSendingToTheProvider() Task {
+    @Theory
+    @InlineData("session.sendAndWait")
+    @InlineData("session.send")
+    @InlineData("session.sendMessages")
+    public async func MissingRequiredToolFailsBeforeSendingToTheProvider(method string) Task {
         await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml"))
         let session = await fixture.ConnectAsync(experimental: true)
         let core = session.Route!!.Events
         let (_, feed) = core.SubscribeForGoldenTest()
         using let subscription = feed
-        let reply = await fixture.SendAsync("session.sendAndWait",
-            "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\",\"requiredTool\":\"view\",\"wait\":true}")
+        let reply = await fixture.SendAsync(method,
+            WaitingSendArgs(method, "\"prompt\":\"Where should I run the example?\",\"requiredTool\":\"view\""))
         let error = await ReadEventAsync(feed.Reader, "session.error")
         let user = Assert.Single(core.Read(nil, 100), item -> item.Type == "user.message")
         Assert.Equal(user.Snapshot().Data.GetProperty("messageId").GetString(),
@@ -150,6 +213,10 @@ public class SendRpcTests {
         Assert.Equal(error.Id, reply.GetProperty("error").GetProperty("data").GetProperty("completionEventId").GetString())
         Assert.Empty(fixture.Capture.Calls)
     }
+
+    private func WaitingSendArgs(method string, fields string) string ->
+        "{\"sessionId\":\"fixture\",\"wait\":true," +
+            (if method == "session.sendMessages" { "\"messages\":[{" + fields + "}]" } else { fields }) + "}"
 
     @Fact
     public async func SendAndWaitFailureCarriesItsErrorEventIdAndInvalidSendPublishesNothing() Task {

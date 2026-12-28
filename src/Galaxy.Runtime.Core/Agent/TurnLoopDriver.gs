@@ -32,7 +32,7 @@ internal abstract class RunResult(continuation ContinuationState, outcome RunOut
     internal let Continuation ContinuationState = continuation
     internal let Outcome RunOutcome = outcome
     internal func ToDrainStep(salvagedUserPromptOrder int64? = nil) DrainStep ->
-        DrainStep.TurnCompleted(salvagedUserPromptOrder, Outcome)
+        DrainStep.TurnCompleted(salvagedUserPromptOrder, Outcome, (this as Failed)?.WaitFailure)
 
     internal sealed class Completed(flags TurnResultFlags, continuation ContinuationState, outcome RunOutcome? = nil,
                                     terminalTool bool = false)
@@ -40,10 +40,12 @@ internal abstract class RunResult(continuation ContinuationState, outcome RunOut
         internal let Flags TurnResultFlags = flags
         internal let TerminalTool bool = terminalTool
     }
-    internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState, outcome RunOutcome)
+    internal sealed class Failed(failure FailedRun, message string, continuation ContinuationState, outcome RunOutcome,
+                                 waitFailure MessageCompletionException? = nil)
         : RunResult(continuation, outcome) {
         internal let Failure FailedRun = failure
         internal let Message string = message
+        internal let WaitFailure MessageCompletionException? = waitFailure
     }
 }
 
@@ -270,7 +272,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         if preparedRun.Skip { return RunResult.Completed(TurnResultFlags(false, false), state) }
         if let missing = MissingRequiredTool(work.Input?.Item, preparedRun.Prompt?.Surface) {
             return await FinishPreparationFailureAsync(work, writer, setupToken.IsCancellationRequested,
-                "Required tool '$missing' is not available.").ConfigureAwait(false)
+                "Required tool '$missing' is not available.", failSendWait: true).ConfigureAwait(false)
         }
         let captured = preparedRun.Capture
         let model = captured?.Model
@@ -415,7 +417,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func FinishPreparationFailureAsync(work TurnRunWork, writer SessionEventCore.RunWriter,
-                                                     cancelled bool, safeMessage string? = nil) Task[RunResult] {
+                                                     cancelled bool, safeMessage string? = nil,
+                                                     failSendWait bool = false) Task[RunResult] {
         // Preparation errors may carry prompt or attachment contents. Publish only a fixed diagnostic.
         let diagnostic = safeMessage ?? "User-message preparation failed."
         let failure FailedRun = if cancelled {
@@ -425,10 +428,12 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             else { diagnostic }
         let input = TerminalErrorPlanner.FromAttempt(failure.LastAttempt, message)
         let plan = TerminalErrorPlanner.Plan(input)
-        if let builder = plan.Event(input, work.OriginatingMessageId) {
-            await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false)
-        }
-        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome)
+        let builder = plan.Event(input, work.OriginatingMessageId)
+        let record = if builder == nil { nil } else { await EmitAsync(writer, builder, work.AgentId).ConfigureAwait(false) }
+        let waitFailure = if failSendWait && record != nil {
+            MessageCompletionException(EventEmissionFields.Text(record.Snapshot().Data, "message") ?? plan.Message, record.Id)
+        } else { nil }
+        return RunResult.Failed(failure, message, work.Continuation, plan.Outcome, waitFailure)
     }
 
     private func MissingRequiredTool(item FifoItem?, surface SessionToolSurface?) string? {

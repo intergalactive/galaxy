@@ -994,7 +994,7 @@ internal class SessionEventCore : IDisposable {
 
     internal func WatchMessage(messageId string) Task[MessageCompletion] -> completion.Watch(messageId)
     internal func RemoveMessageWatch(messageId string) -> completion.Remove(messageId)
-    internal func SealSendWatches(includeStarted bool = false) -> completion.SealRpcWatches(includeStarted)
+    internal func MessageAtClose(messageId string) MessageCompletion -> completion.AtClose(messageId)
 
     internal func ModifiedAt() DateTimeOffset {
         lock publicationLock { return modifiedAt }

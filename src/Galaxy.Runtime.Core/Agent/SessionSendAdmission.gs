@@ -16,8 +16,7 @@ internal data class SendDrainReceipt(Reservation Task[Exception?]?, Failure Exce
 internal sealed class SendDrainWait(onRemoved Action? = nil) {
     private let completion TaskCompletionSource[SendDrainReceipt] =
         TaskCompletionSource[SendDrainReceipt](TaskCreationOptions.RunContinuationsAsynchronously)
-    internal func WaitUntilConsumedAsync(token CancellationToken) Task[SendDrainReceipt] ->
-        completion.Task.WaitAsync(token)
+    internal prop Consumption Task[SendDrainReceipt] -> completion.Task
 
     internal func Finish(reservation Task[Exception?]?, failure Exception? = nil) {
         let _ = completion.TrySetResult(SendDrainReceipt(reservation, failure))

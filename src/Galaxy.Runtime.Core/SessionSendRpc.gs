@@ -27,12 +27,17 @@ internal shared class SessionSendRpc {
 
     private async func SendAsync(connection ConnectionScope, session SessionScope, args JsonElement,
                                  token CancellationToken) Task[JsonElement] {
-        let id = await ReadyRoute(session).QueueAndTurn.Admission.SendAsync(args, token,
-            SendAdmissionOptions(Experimental: Experimental(connection))).ConfigureAwait(false)
-        if EventEmissionFields.BooleanOption(args, "wait", false) {
+        try {
+            let id = await ReadyRoute(session).QueueAndTurn.Admission.SendAsync(args, token,
+                SendAdmissionOptions(Experimental: Experimental(connection))).ConfigureAwait(false)
+            if EventEmissionFields.BooleanOption(args, "wait", false) {
+                await session.EventDelivery.DrainDispatchedAsync().WaitAsync(token).ConfigureAwait(false)
+            }
+            return JsonSerializer.SerializeToElement(SendResult{MessageId: id}, RpcJsonContext.Default.SendResult)
+        } catch (error MessageCompletionException) {
             await session.EventDelivery.DrainDispatchedAsync().WaitAsync(token).ConfigureAwait(false)
+            throw CompletionError(error)
         }
-        return JsonSerializer.SerializeToElement(SendResult{MessageId: id}, RpcJsonContext.Default.SendResult)
     }
 
     private async func SendBatchAsync(connection ConnectionScope, session SessionScope, args JsonElement,
@@ -42,7 +47,11 @@ internal shared class SessionSendRpc {
         let waiter = if request.Options.Wait { SendDrainWait() } else { nil }
         let batch = await route.QueueAndTurn.Queue.EnqueueMessagesAsync(request, token, waiter).ConfigureAwait(false)
         if waiter != nil {
-            await route.QueueAndTurn.Drainer.WaitForSendAsync(waiter, token).ConfigureAwait(false)
+            try { await route.QueueAndTurn.Drainer.WaitForSendAsync(waiter, token).ConfigureAwait(false) }
+            catch (error MessageCompletionException) {
+                await session.EventDelivery.DrainDispatchedAsync().WaitAsync(token).ConfigureAwait(false)
+                throw CompletionError(error)
+            }
             await session.EventDelivery.DrainDispatchedAsync().WaitAsync(token).ConfigureAwait(false)
         }
         return JsonSerializer.SerializeToElement(SendMessagesResult{MessageIds: List[string](batch.Items.Select(item -> item.MessageId))},
@@ -59,36 +68,40 @@ internal shared class SessionSendRpc {
         try {
             let _ = await route.QueueAndTurn.Admission.SendAsync(args, token, SendAdmissionOptions(MessageId: id,
                 Experimental: Experimental(connection), CompletionWaiter: waiter)).ConfigureAwait(false)
-            let finished = await completion.WaitAsync(token).ConfigureAwait(false)
+            let reached = await route.QueueAndTurn.Drainer.ReachesSendBoundaryAsync(completion, token).ConfigureAwait(false)
+            let finished = if reached { await completion.ConfigureAwait(false) } else { events.MessageAtClose(id) }
             if finished.Terminal != nil {
                 await DrainCompletionAsync(session, waiter, EventEmissionFields.BooleanOption(args, "wait", false), token)
                     .ConfigureAwait(false)
+            } else if finished.Response != nil {
+                await session.EventDelivery.DrainDispatchedAsync().WaitAsync(token).ConfigureAwait(false)
             }
-            let terminal = finished.Terminal?.Snapshot()
-            let aborted = terminal == nil || EventEmissionFields.BooleanOption(terminal.Data, "aborted", false)
             let response = if let assistant = finished.Response {
                 if let delivered = events.ExternalizeLive(assistant) {
                     JsonSerializer.SerializeToElement(delivered, SessionEventsJsonContext.Default.SessionEventEnvelope)
                 } else { default(JsonElement) }
             } else { default(JsonElement) }
             return JsonSerializer.SerializeToElement(SendAndWaitResult{
-                MessageId: id, Response: response, Aborted: aborted, CompletionEventId: terminal?.Id
+                MessageId: id, Response: response, Aborted: finished.Aborted, CompletionEventId: finished.Terminal?.Id
             }, RpcJsonContext.Default.SendAndWaitResult)
         } catch (error MessageCompletionException) {
             await DrainCompletionAsync(session, waiter,
                 EventEmissionFields.BooleanOption(args, "wait", false), token).ConfigureAwait(false)
-            throw StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InternalError, error.Message,
-                RequestErrorFinalization.StringData("completionEventId", error.EventId)))
+            throw CompletionError(error)
         } finally {
             events.RemoveMessageWatch(id)
         }
     }
 
+    private func CompletionError(error MessageCompletionException) StructuredRequestException ->
+        StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InternalError, error.Message,
+            RequestErrorFinalization.StringData("completionEventId", error.EventId)))
+
     private async func DrainCompletionAsync(session SessionScope, waiter SendDrainWait, wait bool,
                                             token CancellationToken) Task {
         let route = session.Route!!
         if wait {
-            await route.QueueAndTurn.Drainer.WaitForSendAsync(waiter, token).ConfigureAwait(false)
+            await route.QueueAndTurn.Drainer.WaitForSendAsync(waiter, token, reportRunFailure: false).ConfigureAwait(false)
         } else {
             await route.Events.DrainAsync().WaitAsync(token).ConfigureAwait(false)
         }

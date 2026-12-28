@@ -10,7 +10,7 @@ internal class MessageCompletionException(message string, eventId string) : Exce
     internal let EventId string = eventId
 }
 
-internal data class MessageCompletion(Terminal RecordedSessionEvent?, Response RecordedSessionEvent?)
+internal data class MessageCompletion(Terminal RecordedSessionEvent?, Response RecordedSessionEvent?, Aborted bool)
 
 internal class MessageCompletionTracker : IDisposable {
     private const CompletedCapacity int32 = 128
@@ -20,8 +20,8 @@ internal class MessageCompletionTracker : IDisposable {
             TaskCompletionSource[MessageCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Started bool
         internal var Finished bool
-        internal var RpcWatch bool
         internal var AutopilotOwned bool
+        internal var RunAborted bool?
         internal var Response RecordedSessionEvent?
     }
 
@@ -29,7 +29,6 @@ internal class MessageCompletionTracker : IDisposable {
     private let requests Dictionary[string, Request] = Dictionary[string, Request](StringComparer.Ordinal)
     private let completed Queue[string] = Queue[string]()
     private var closed bool
-    private var rpcWatchesSealed bool
 
     internal func Accept(messageId string, autopilotOwned bool = false) {
         ArgumentException.ThrowIfNullOrEmpty(messageId)
@@ -54,23 +53,16 @@ internal class MessageCompletionTracker : IDisposable {
     internal func Watch(messageId string) Task[MessageCompletion] {
         lock gate {
             if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
-            if rpcWatchesSealed { throw SessionSendAdmission.QueueCleared() }
-            let request = GetOrAccept(messageId)
-            request.RpcWatch = true
-            return request.Completion.Task
+            return GetOrAccept(messageId).Completion.Task
         }
     }
 
-    internal func SealRpcWatches(includeStarted bool) {
+    internal func AtClose(messageId string) MessageCompletion {
         lock gate {
-            rpcWatchesSealed = true
-            let removed = List[string]()
-            for entry in requests {
-                if entry.Value.RpcWatch && !entry.Value.Finished && (includeStarted || !entry.Value.Started) {
-                    removed.Add(entry.Key)
-                }
+            if requests.TryGetValue(messageId, out let entry) {
+                return MessageCompletion(nil, entry.Response, entry.RunAborted ?? true)
             }
-            for id in removed { RemoveLocked(id) }
+            return MessageCompletion(nil, nil, true)
         }
     }
 
@@ -81,7 +73,7 @@ internal class MessageCompletionTracker : IDisposable {
     private func RemoveLocked(messageId string) {
         if requests.TryGetValue(messageId, out let entry) && !entry.Finished {
             let _ = requests.Remove(messageId)
-            entry.Completion.SetResult(MessageCompletion(nil, nil))
+            entry.Completion.SetResult(MessageCompletion(nil, nil, true))
         }
     }
 
@@ -117,6 +109,9 @@ internal class MessageCompletionTracker : IDisposable {
                 started.Started = true
                 if record.Type == "assistant.message" { started.Response = record }
             }
+            if record.Type == "session.run_ended" && origin != nil && requests.TryGetValue(origin, out let ended) {
+                ended.RunAborted = EventEmissionFields.Text(data, "outcome") == "aborted"
+            }
             let idle = record.Type == "session.idle"
             if !idle && record.Type != "session.error" && request == nil { return }
             for entry in requests {
@@ -130,7 +125,8 @@ internal class MessageCompletionTracker : IDisposable {
                     let _ = outcome.Task.Exception
                 } else if (idle && !entry.Value.AutopilotOwned &&
                     entry.Value.Started && (origin == nil || origin == id)) || request == id {
-                    outcome.SetResult(MessageCompletion(record, entry.Value.Response))
+                    outcome.SetResult(MessageCompletion(record, entry.Value.Response,
+                        entry.Value.RunAborted ?? EventEmissionFields.BooleanOption(data, "aborted", false)))
                 } else { continue }
                 entry.Value.Finished = true
                 completed.Enqueue(id)

@@ -225,7 +225,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                     Volatile.Write(ref attachmentCloseClaimed, true)
                     Route!!.TurnDriver.StopAccepting()
                     requests.Close()
-                    Route!!.Events.SealSendWatches()
                 } else if pending == nil {
                     orphaned = connection.DetachLifecycleAttachmentLocked(target)
                 }
@@ -355,12 +354,17 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             trackClose?.Invoke(disposal)
             return true
         }
-        if TurnCancellation.HasActiveRun {
-            let abort = TurnCancellation.AbortAsync()
-            await AwaitCloseStepAsync(abort, token).ConfigureAwait(false)
+        if let drainer = Route?.QueueAndTurn.Drainer {
+            let active = drainer.StopStartingSends()
+            try {
+                // Cancel setup too: an item may have been popped just before the close fence.
+                let abort = TurnCancellation.AbortAsync()
+                await AwaitCloseStepAsync(abort, token).ConfigureAwait(false)
+                await AwaitCloseStepAsync(active, token).ConfigureAwait(false)
+            } finally {
+                drainer.ReleaseSendWaits()
+            }
         }
-        // A paused queue cannot settle the send RPCs that hold request leases.
-        Route?.Events.SealSendWatches()
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         var failure ExceptionDispatchInfo? = nil
         if !resourceReleased {
@@ -483,7 +487,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             PendingCreateLifecycleLocked = nil
         }
         Route?.TurnDriver.StopAccepting()
-        Route?.Events.SealSendWatches(includeStarted: true)
+        Route?.QueueAndTurn.Drainer.ReleaseSendWaits()
         return true
     }
 

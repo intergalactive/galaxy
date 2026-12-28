@@ -58,7 +58,7 @@ internal shared class ApiRetryPolicy {
 
     private func IsPermanent(status int32?, code string?, failure ProviderFailure?) bool ->
         status == 402 || code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") ||
-        (status == nil && code is ("cyber_policy" or "content_policy_violation" or "invalid_prompt" or "content_filter")) ||
+        code is ("cyber_policy" or "content_policy_violation" or "invalid_prompt" or "content_filter") ||
         (failure?.NeverRetry == true && failure.Class != "bad_request")
 
     private func RetryDirective(headers ResponseMetadata?) bool? {

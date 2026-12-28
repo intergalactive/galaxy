@@ -165,6 +165,11 @@ public partial class AssistantUsageData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop FinishReason string?
 
+    @JsonPropertyName("content_filter_triggered")
+    @JsonPropertyOrder(30)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ContentFilterTriggered bool?
+
     public init() {
         _v_Model = ""
         _hasModel = false
@@ -197,6 +202,7 @@ public partial class AssistantUsageData {
         ProviderCallId = nil
         ApiEndpoint = nil
         FinishReason = nil
+        ContentFilterTriggered = nil
     }
 }
 

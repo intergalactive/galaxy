@@ -6070,6 +6070,11 @@ public partial class AssistantUsageEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithContentFilterTriggered(value bool?) AssistantUsageEventBuilder {
+        data.ContentFilterTriggered = value
+        return this
+    }
+
     public func BuildData() AssistantUsageData {
         if !hasModel {
             throw InvalidOperationException("Missing required field '" + "model" + "' on event '" + "assistant.usage" + "'.")

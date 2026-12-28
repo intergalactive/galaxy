@@ -22,6 +22,7 @@ public shared class SessionEventPersistence {
         "command.execute",
         "command.queued",
         "commands.changed",
+        "conversation.repetition.detected",
         "elicitation.completed",
         "elicitation.requested",
         "exit_plan_mode.completed",
@@ -95,6 +96,7 @@ public shared class SessionEventPersistence {
     private let InternalTypes HashSet[string] = HashSet[string](StringComparer.Ordinal) {
         "agent.interrupted",
         "assistant.turn_retry",
+        "conversation.repetition.detected",
         "instruction.update_delivery",
         "model.call_final_result",
         "model.call_start",
@@ -140,6 +142,7 @@ public shared class SessionEventPersistence {
         "command.execute",
         "command.queued",
         "commands.changed",
+        "conversation.repetition.detected",
         "elicitation.completed",
         "elicitation.requested",
         "exit_plan_mode.completed",

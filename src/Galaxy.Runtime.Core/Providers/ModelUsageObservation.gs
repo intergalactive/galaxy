@@ -82,6 +82,7 @@ internal sealed class ModelUsageObservation(turn ProviderTurn, attempt ProviderA
             .WithProviderCallId(providerCallId)
             .WithApiEndpoint(metadata.ApiEndpoint)
             .WithFinishReason(FinishReason(result))
+            .WithContentFilterTriggered(if result?.Response?.Completion.Choices[0].FinishReason == "content_filter" { true } else { nil })
         if turn.Origin.Class == ProviderOriginClass.Local && reported?.Timings is ProviderTimings timings &&
             (timings.PrefillMs != nil || timings.DecodeMs != nil) {
             let _ = builder.WithTimings(AssistantUsageTimingsBuilder().WithPrefillMs(timings.PrefillMs).WithDecodeMs(timings.DecodeMs))

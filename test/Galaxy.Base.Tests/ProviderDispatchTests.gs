@@ -3286,6 +3286,60 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public async func SizeRecoveryAfterLengthNudgeKeepsTheCurrentAttachment() Task {
+        let clock = PlacementRetryClock()
+        let stop = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
+        let length = stop.Replace("\"end_turn\"", "\"max_tokens\"", StringComparison.Ordinal)
+        Assert.NotEqual(stop, length)
+        let handler = CaptureHandler(script: (attempt int32) -> {
+            let response = HttpResponseMessage(if attempt == 2 { HttpStatusCode(413) } else { HttpStatusCode.OK })
+            response.Content = if attempt == 2 { StringContent("{\"error\":{\"message\":\"fixture\"}}") }
+                else { StringContent(if attempt == 1 { length } else { stop }, Encoding.UTF8, "text/event-stream") }
+            return response
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), ManualTimeProvider(), _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let hooks = ModelRequestHooks(MeasureRequestBytes: (attempt ProviderAttempt) -> {
+            let canonical = attempt.CanonicalBody.GetRawText()
+            let reasoning = if canonical.Contains("old-reasoning-for-sizing", StringComparison.Ordinal) { 18_000_000 } else { 0 }
+            let attachment = if canonical.Contains("Q1VSUg==", StringComparison.Ordinal) { 18_000_000 } else { 0 }
+            return reasoning + attachment
+        })
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent),
+            _ -> JsonElement.Parse("{}"), hooks: hooks, clock: clock)
+        let session = RegistryKey.Issue("size-after-nudge")
+        using let events = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await events.EmitAsync(session.Id, EventEmission("user.message",
+            JsonElement.Parse("{\"content\":\"Earlier prompt\"}")), CancellationToken.None)
+        let _ = await events.EmitAsync(session.Id, EventEmission("assistant.message",
+            JsonElement.Parse("{\"messageId\":\"old\",\"content\":\"Earlier answer\",\"reasoningText\":\"old-reasoning-for-sizing\"}")),
+            CancellationToken.None)
+        let _ = await events.EmitAsync(session.Id, EventEmission("session.binary_asset", JsonElement.Parse(
+            "{\"assetId\":\"current\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":4,\"data\":\"Q1VSUg==\"}")),
+            CancellationToken.None)
+        let _ = await events.EmitAsync(session.Id, EventEmission("user.message", JsonElement.Parse(
+            "{\"content\":\"Current prompt\",\"attachments\":[{\"type\":\"blob\",\"mimeType\":\"image/png\",\"assetId\":\"current\"}]}")),
+            CancellationToken.None)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = 1U }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(TimeSpan.FromSeconds(1), delay)
+        Assert.Equal(2, handler.Attempts)
+        clock.Advance(delay)
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(3, handler.Attempts)
+        let nudge = Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "session.context_message")).Snapshot().Data
+        let outgoing = handler.Requests[2].Body
+        Assert.Contains(nudge.GetProperty("content").GetString()!!, outgoing)
+        Assert.Contains("Q1VSUg==", outgoing)
+    }
+
+    @Fact
     public async func OversizedTextOnlyChatIsSentUnchanged() Task {
         let clock = ManualTimeProvider()
         let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"send unchanged\"}]}")
@@ -4446,6 +4500,7 @@ public class ProviderDispatchTests {
     @InlineData("numeric-secret")
     @InlineData("failed-publication")
     @InlineData("undecodable-finish")
+    @InlineData("content-filter")
     public async func UsageFollowsDeltasAndRequiresAResponseBody(mode string) Task {
         let failed = mode is ("empty-500" or "body-500" or "cancelled" or "undecodable-finish")
         var body = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", "text.sse"))
@@ -4466,6 +4521,9 @@ public class ProviderDispatchTests {
         if mode == "undecodable-finish" {
             body = body.Substring(0, body.IndexOf("event: message_stop", StringComparison.Ordinal))
                 .Replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"\\uD800\"", StringComparison.Ordinal)
+        }
+        if mode == "content-filter" {
+            body = body.Replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"refusal\"", StringComparison.Ordinal)
         }
         let content = if mode == "empty-500" { "" } else if mode == "body-500" { "{}" } else { body }
         let status = if mode is ("empty-500" or "body-500") { HttpStatusCode.InternalServerError } else { HttpStatusCode.OK }
@@ -4565,9 +4623,14 @@ public class ProviderDispatchTests {
             Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
         } else { Assert.Equal("/v1/messages", data.GetProperty("apiEndpoint").GetString()) }
         if mode is ("cancelled" or "undecodable-finish") { Assert.False(data.TryGetProperty("finishReason", out _)) }
+        if mode == "content-filter" {
+            Assert.True(data.GetProperty("content_filter_triggered").GetBoolean())
+            let answer = Assert.Single(answers.Where(record -> record.Type == "assistant.message"))
+            Assert.Equal("content_filter", answer.Snapshot().Data.GetProperty("finishReason").GetString())
+        } else { Assert.False(data.TryGetProperty("content_filter_triggered", out _)) }
         Assert.False(data.TryGetProperty("timings", out _))
         Assert.False(data.TryGetProperty("reasoningTokens", out _))
-        if mode is ("reported" or "redacted" or "numeric-secret" or "cancelled" or "undecodable-finish") {
+        if mode is ("reported" or "redacted" or "numeric-secret" or "cancelled" or "undecodable-finish" or "content-filter") {
             if mode == "numeric-secret" {
                 Assert.False(data.TryGetProperty("inputTokens", out _))
                 Assert.Contains(events.Read(nil, 100), record -> record.Type == "assistant.message")
@@ -4579,7 +4642,7 @@ public class ProviderDispatchTests {
                 Assert.False(data.TryGetProperty(name, out _))
             }
         }
-        if mode is ("reported" or "redacted" or "numeric-secret" or "undecodable-finish") {
+        if mode is ("reported" or "redacted" or "numeric-secret" or "undecodable-finish" or "content-filter") {
             Assert.Equal(0L, data.GetProperty("outputTokens").GetInt64())
         }
         else { Assert.False(data.TryGetProperty("outputTokens", out _)) }
@@ -4750,7 +4813,7 @@ public class ProviderDispatchTests {
     }
 
     @Fact
-    public async func EmptyResponseIsTerminalEvenWhenInterruptionRecoveryIsEnabled() Task {
+    public async func EmptyResponseIsTerminalWhenTheRetryBudgetIsSpent() Task {
         let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
             "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n" +
             "event: message_stop\ndata: {}\n\n"
@@ -4768,10 +4831,12 @@ public class ProviderDispatchTests {
         let seen = List[string]()
         using let listener = events.Listen(record -> seen.Add(record.Type))
         let result = await TurnLoopDriver(events, cancellation, clock, flags: flags).RunAsync(
-            TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState()), run).WaitAsync(TestLiveness.Watchdog)
+            TurnRunWork(ScriptedModelClient.Config() with { MaxRetries = 0U }, model, ContinuationState()), run)
+            .WaitAsync(TestLiveness.Watchdog)
         Assert.IsType[RunResult.Completed](result)
         Assert.Single(handler.Requests)
         Assert.Contains("assistant.message", seen)
+        Assert.DoesNotContain("assistant.turn_retry", seen)
         Assert.DoesNotContain("model.call_failure", seen)
     }
 
@@ -4992,6 +5057,84 @@ public class ProviderDispatchTests {
         Assert.Equal("one two", Assert.IsType[TextContent](choice.Message.Content).Value)
         Assert.Equal("first second", choice.Message.ReasoningText)
         Assert.Equal("length", choice.FinishReason)
+    }
+
+    @Theory
+    @InlineData("tool_use", "tool_calls", false)
+    @InlineData("max_tokens", "length", true)
+    public async func SingleAnthropicRefusalDiscardsValidToolCalls(stopReason string, finishReason string, split bool) Task {
+        let start = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_read\",\"name\":\"read\",\"input\":{}}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n"
+        let thinking = "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"Checked\",\"signature\":\"sig\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":1}\n\n"
+        let body = start + (if split { thinking } else { "" }) +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"$stopReason\",\"refusal\":\"Refused\"}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent),
+            _ -> JsonElement.Parse("{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\"}}}]}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("single-refusal"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) -> {
+                Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+                let response = result.Response!!
+                let choice = Assert.Single(response.Completion.Choices)
+                Assert.Equal(finishReason, choice.FinishReason)
+                Assert.Null(choice.Message.ToolCalls)
+                Assert.Empty(response.RunnableTools)
+                Assert.Empty(response.ToolFailures)
+                return Task.FromResult(result)
+            })
+        Assert.IsType[RunResult.Completed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        Assert.Single(handler.Requests)
+        Assert.Null(Assert.Single(events.ReadConversation().ChatMessages).ToolCalls)
+        let records = events.Read(nil, 100)
+        let published = Assert.Single(records.Where(item -> item.Type == "assistant.message")).Snapshot().Data
+        Assert.Equal("Refused", published.GetProperty("content").GetString())
+        Assert.False(published.TryGetProperty("toolRequests", out _))
+        Assert.False(published.TryGetProperty("toolRequestMetadata", out _))
+        Assert.False(published.TryGetProperty("reasoningBlocks", out _))
+        Assert.DoesNotContain(records, item -> item.Type is ("tool.execution_complete" or "session.context_message"))
+    }
+
+    @Fact
+    public async func CallFreeSplitAnthropicRefusalPublishesAndProjectsVisibleText() Task {
+        let body = "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}\n\n" +
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":0}\n\n" +
+            "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"Checked\",\"signature\":\"sig\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"index\":1}\n\n" +
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\",\"refusal\":\"Refused\"}}\n\n" +
+            "event: message_stop\ndata: {}\n\n"
+        let handler = CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("split-refusal"), RecursiveReadWriteLock.CreateSessionLock(clock),
+            clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
+        Assert.IsType[RunResult.Completed](await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run))
+        Assert.Single(handler.Requests)
+        let published = events.Read(nil, 100).Where(item -> item.Type == "assistant.message").ToArray()
+        Assert.Equal(2, published.Length)
+        let last = published[1].Snapshot().Data
+        Assert.Equal("stop", last.GetProperty("finishReason").GetString())
+        Assert.Equal("Refused", last.GetProperty("content").GetString())
+        let projected = Assert.Single(events.ReadConversation().ChatMessages.Where(message ->
+            CompletionPostProcessing.VisibleText(message.Content) != ""))
+        Assert.Equal("Refused", CompletionPostProcessing.VisibleText(projected.Content))
     }
 
     @Theory

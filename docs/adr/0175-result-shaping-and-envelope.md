@@ -39,3 +39,5 @@ does not specify where to persist their source names. Store them in an
 optional `tool.execution_complete.result.toolReferences` list alongside
 `content`. Existing logs still replay with the text path; a malformed list
 does not partially replace the text. This keeps `result.content` a string.
+The durable representation remains open in
+[issue #628](https://github.com/intergalactive/galaxy/issues/628).

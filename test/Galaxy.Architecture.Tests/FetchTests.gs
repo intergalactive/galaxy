@@ -26,6 +26,32 @@ import Xunit
 public class FetchTests {
     private const Ok string = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 
+    @Fact
+    public async func UploadRetryRedialAsksOfflineAdmissionBeforeResolving() Task {
+        var resolutions = 0
+        var dials = 0
+        using let written = MemoryStream()
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
+            resolve: (_, _) -> {
+                resolutions++
+                return Task.FromResult([]IPAddress{IPAddress.Loopback})
+            }, dial: (_, _, _) -> {
+                dials++
+                return ValueTask[Stream](ScriptedHttpStream(written,
+                    "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+            })
+        let provider = fetch.CreateProviderClient()
+        let headers = Array.Empty[FetchHeader]()
+        let body = []uint8{123, 125}
+        using let response = await provider.OpenAsync(Uri("http://127.0.0.1/"), HttpMethod.Post, headers,
+            body.AsMemory(), CancellationToken.None)
+        Assert.Equal(408, response.Status)
+        let _ = await Assert.ThrowsAsync[OfflineRequestRefusal](() -> provider.OpenAsync(Uri("http://provider.invalid/"),
+            HttpMethod.Post, headers, body.AsMemory(), CancellationToken.None, freshConnection: true))
+        Assert.Equal(1, dials)
+        Assert.Equal(0, resolutions)
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)

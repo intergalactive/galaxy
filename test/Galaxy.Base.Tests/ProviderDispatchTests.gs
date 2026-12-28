@@ -2837,6 +2837,234 @@ public class ProviderDispatchTests {
             Uri("https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages")))
     }
 
+    @Theory
+    @InlineData(3, false, "upload", 3, 3, 1)
+    @InlineData(2, false, "408", 3, 3, 0)
+    @InlineData(2, false, "headers", 3, 2, 0)
+    @InlineData(2, false, "read", 3, 2, 0)
+    @InlineData(1, false, "upload", 2, 2, 0)
+    @InlineData(0, false, "upload", 1, 1, 0)
+    @InlineData(3, true, "408", 1, 1, 0)
+    public async func UploadRetryUsesWriteEvidenceAndSharesTheTurnBudget(maxRetries int32, veto bool, firstFailure string,
+                                                                        sends int32, connections int32, removals int32) Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(script: (attempt int32) -> {
+            let status = if attempt == 1 && firstFailure == "408" { HttpStatusCode(408) } else { HttpStatusCode.OK }
+            let response = HttpResponseMessage(status)
+            let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", "0")
+            if veto { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "false") }
+            response.Content = StringContent("{\"error\":{\"code\":\"user_request_timeout\",\"message\":\"fixture\"}}")
+            return response
+        }, failSend: (attempt int32) -> if attempt == 1 { firstFailure } else if attempt == 2 { "upload" } else { "" })
+        var clients = 0
+        using let fetch = EngineFetch(LaunchConfiguration(), ManualTimeProvider(), _ -> nil, _ -> {}, buildClient: _ -> {
+            clients++
+            return HttpMessageInvoker(handler, disposeHandler: false)
+        })
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let requests = List[ProviderAttemptMetadata]()
+        let body = SizeRecoveryInput("SElTVDE=", nil, "Y3VycmVudA==")
+        let hooks = ModelRequestHooks(Dispatch: (_ TurnAttemptContext, attempt ProviderAttempt, token CancellationToken) -> {
+            requests.Add(attempt.Metadata)
+            return attempt.OpenAsync(token)
+        })
+        let responseReader IProviderStreamReader = if firstFailure == "read" { ReadTimeoutOnce() } else { FixtureStreamReader() }
+        var inputBuilds = 0
+        let client = ProviderModelClient((_ TurnAttemptContext) -> Turn(fetch, registry, key, fixtureAgent), (_ TurnAttemptContext) -> {
+            inputBuilds++
+            return if maxRetries == 1 && inputBuilds > 1 { JsonElement.Parse("{}") } else { body }
+        },
+            responseReader, hooks: hooks, clock: clock)
+        using let events = SessionEventCore(RegistryKey.Issue("upload-retry"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let subscription = events.SubscribeBroadcast()
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = uint32(maxRetries) }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        for i in 1 ... sends {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            Assert.Equal(i, handler.Attempts)
+            clock.Advance(delay)
+        }
+        let _ = await pending.WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(sends, handler.Attempts)
+        Assert.Equal(connections, clients)
+        if maxRetries == 1 { Assert.Equal(1, inputBuilds) }
+        Assert.Single(requests.Select(item -> item.CallId).Distinct())
+        Assert.Equal(sends, requests.Select(item -> item.CorrelationId).Distinct().Count())
+        if sends >= 2 { Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body) }
+        if sends >= 3 {
+            if removals == 0 { Assert.Equal(handler.Requests[1].Body, handler.Requests[2].Body) }
+            else {
+                Assert.True(handler.Requests[2].BodyBytes.Length < handler.Requests[1].BodyBytes.Length)
+                Assert.DoesNotContain("SElTVDE=", handler.Requests[2].Body)
+                Assert.Contains("Y3VycmVudA==", handler.Requests[2].Body)
+            }
+        }
+        Assert.Contains("SElTVDE=", body.GetRawText())
+        var notices = 0
+        while subscription.TryRead(out let item) {
+            if item.Type == "session.binary_removed" { notices++ }
+        }
+        Assert.Equal(removals, notices)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func TimeoutAfterFirstOutputByteNeverResends() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(responseContent: () -> StreamContent(InterruptedBody(TimeoutException("fixture"))))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{ApiKey: "fixture"})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), BodyReader())
+        using let events = SessionEventCore(RegistryKey.Issue("output-started"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        let failure = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.IsType[AttemptOutcome.NonRetryableError](failure.Failure.LastAttempt)
+        Assert.Equal(1, handler.Attempts)
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func CorruptImagesUseSharedCreditOnlyWhenTheWireChanges() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(status: HttpStatusCode.BadRequest, responseContent: () ->
+            StringContent("{\"error\":{\"message\":\"invalid image data: the image could not be decoded\"}}"))
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")})
+        let body = SizeRecoveryInput("SElTVDE=", nil, "Y3VycmVudA==")
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> body, FixtureStreamReader())
+        using let events = SessionEventCore(RegistryKey.Issue("corrupt-image"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = 0U }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        Assert.Equal(TimeSpan.FromSeconds(1), delay)
+        clock.Advance(delay)
+        let _ = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(2, handler.Attempts)
+        Assert.Contains("Y3VycmVudA==", handler.Requests[0].Body)
+        Assert.Contains("[Image omitted]", handler.Requests[1].Body)
+        Assert.DoesNotContain("Y3VycmVudA==", handler.Requests[1].Body)
+        Assert.Contains("Y3VycmVudA==", body.GetRawText())
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func HeaderPreparationNetworkFailureRetriesWithoutSending() Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{ApiKey: "fixture"})
+        var preparations = 0
+        let hooks = ModelRequestHooks(Observe: (step ModelRequestStep) -> {
+            if step == ModelRequestStep.Headers {
+                preparations++
+                if preparations <= 2 { throw HttpRequestException("fixture header-acquisition failure") }
+            }
+        })
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"),
+            FixtureStreamReader(), hooks: hooks)
+        using let events = SessionEventCore(RegistryKey.Issue("header-retry"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
+            TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+        for i in 0 ... 2 {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            Assert.Equal(0, handler.Attempts)
+            clock.Advance(delay)
+        }
+        let _ = Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(3, preparations)
+        Assert.Equal(1, handler.Attempts)
+    }
+
+    @Theory
+    @InlineData(401, 3)
+    @InlineData(403, 1)
+    @InlineData(421, 1)
+    @InlineData(503, 3)
+    public async func ProviderRetryCountsAndTerminalStrings(status int32, sends int32) Task {
+        let fixture = CommandFixture()
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode(status))
+            let _ = response.Headers.TryAddWithoutValidation("x-request-id", "fixture-id")
+            let _ = response.Headers.TryAddWithoutValidation("retry-after-ms", "0")
+            // An affirmative retry hint cannot turn a 401 into an unbounded status-policy retry.
+            if status == 401 { let _ = response.Headers.TryAddWithoutValidation("x-should-retry", "true") }
+            response.Content = StringContent("{\"error\":{\"message\":\"fixture\"}}")
+            return response
+        })
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FixtureStreamReader())
+        using let events = SessionEventCore(RegistryKey.Issue("provider-retry"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = if status == 503 { 2U } else { 5U } }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        for i in 1 ... sends {
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            Assert.Equal(i, handler.Attempts)
+            clock.Advance(delay)
+        }
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        if status is (401 or 403) {
+            Assert.Equal("Authentication failed with provider at https://provider.invalid (HTTP $status).\n" +
+                "  Check the provider's credential (apiKey, apiKeyCommand, bearerToken or the bearer-token callback).", failed.Message)
+        } else if status == 503 {
+            let _ = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+            Assert.Equal("Error: Failed to get response from the AI model; retried 2 times (total retry wait time: 2.00 seconds)" +
+                " (Request-ID fixture-id) Last error: Provider error: 503 fixture (Cause: Provider error: 503 fixture)", failed.Message)
+        } else { Assert.IsType[FailedRun.RawApiFailure](failed.Failure) }
+        Assert.Equal(sends, fixture.Target.Requests.Count)
+        Assert.Equal(sends, handler.Attempts)
+        for i in 1 ... sends + 1 {
+            Assert.Equal("Bearer command-fixture-$i-secret", handler.Requests[i - 1].Headers["authorization"])
+        }
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+        await fixture.Router.CloseAsync()
+    }
+
+    @Theory
+    @InlineData(401, "user_request_timeout", false)
+    @InlineData(408, "user_request_timeout", true)
+    @InlineData(408, nil, false)
+    public func StructuredUploadTimeoutRequiresCopilotAndTheErrorCode(status int32, code string?, recognized bool) {
+        let body = if code == nil { "{\"error\":{\"message\":\"user_request_timeout\"}}" } else {
+            "{\"error\":{\"code\":\"$code\"}}"
+        }
+        let wire = WireError(status, nil, body)
+        Assert.Equal(recognized, RequestSizeRecovery.IsStructuredUploadTimeout(ProviderKind.GitHubCopilot, status, wire))
+        Assert.False(RequestSizeRecovery.IsStructuredUploadTimeout(ProviderKind.OpenAi, status, wire))
+    }
+
+    private sealed class ReadTimeoutOnce : IProviderStreamReader {
+        private var reads int32
+        public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                              onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+            reads++
+            return if reads == 1 { Task.FromException[ModelAttemptResult](TimeoutException("read deadline")) }
+                else { Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation)) }
+        }
+    }
+
     @Fact
     public async func SizeGuardRetriesAfterOneSecondWithExactImageNotice() Task {
         let clock = PlacementRetryClock()
@@ -4924,7 +5152,7 @@ public class ProviderDispatchTests {
                                         responseContent Func[HttpContent]? = nil, responseRequestId string? = nil,
                                         script Func[int32, HttpResponseMessage]? = nil,
                                         echoRequest Func[Uri, HttpResponseMessage]? = nil,
-                                        waitForResponse Func[Task]? = nil) : HttpMessageHandler {
+                                        waitForResponse Func[Task]? = nil, failSend Func[int32, string]? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
         private var attempts int32
         internal prop Attempts int32 -> Volatile.Read(in attempts)
@@ -4935,8 +5163,15 @@ public class ProviderDispatchTests {
             for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
             let content = message.Content!!
             for field in content.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
+            let failure = failSend?.Invoke(attempt)
+            if failure == "upload" {
+                using let destination = UploadTimeoutStream()
+                try { await content.CopyToAsync(destination, token) }
+                finally { Requests.Add(Captured(message.Method, message.RequestUri!!, headers, destination.ToArray())) }
+            }
             let body = await content.ReadAsByteArrayAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
+            if failure == "headers" { throw TimeoutException("header deadline") }
             beforeResponse?.Invoke()
             if let wait = waitForResponse { await wait() }
             if let echo = echoRequest { return echo(message.RequestUri!!) }
@@ -4945,6 +5180,13 @@ public class ProviderDispatchTests {
             if responseRequestId != nil { response.Headers.Add("x-request-id", responseRequestId) }
             response.Content = responseContent?.Invoke() ?? StringContent("{}")
             return response
+        }
+
+        private sealed class UploadTimeoutStream : MemoryStream {
+            public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+                base.Write(buffer.Span)
+                return ValueTask(Task.FromException(TimeoutException("outbound write")))
+            }
         }
     }
 }

@@ -36,6 +36,11 @@ internal shared class ApiRetryPolicy {
             } else { nil }
         }
         if api.CredentialRefreshed { return TurnRetryPlan(TimeSpan.Zero, reason) }
+        if status == 401 {
+            return if budget.Retries < Math.Min(config.MaxRetries, 2U) && policy.MaxRetryAfterSeconds >= 1.0 {
+                TurnRetryPlan(TimeSpan.FromSeconds(1), reason)
+            } else { nil }
+        }
         if explicitlyRetryable || api.RejectedInlineIndices != nil || status == nil ||
             status is (408 or 409 or 429 or 499) || status >= 500 || config.AllowsExtraStatus(status.Value) {
             let fallback = if status == 429 {
@@ -49,7 +54,6 @@ internal shared class ApiRetryPolicy {
                     !api.ExemptsFinalRetryShrink(status))
             } else { nil }
         }
-        return if status == 401 && budget.Retries < Math.Min(config.MaxRetries, 2U) &&
-            policy.MaxRetryAfterSeconds >= 1.0 { TurnRetryPlan(TimeSpan.FromSeconds(1), reason) } else { nil }
+        return nil
     }
 }

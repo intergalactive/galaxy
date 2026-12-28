@@ -22,6 +22,10 @@ internal data class ModelRequestHooks(
 
 internal data class ModelCallOrigin(SessionId string, AgentId string?, InteractionId string?, AgentTaskId string? = nil)
 
+internal sealed class ModelConnectionPolicy {
+    internal var ChatReuseDisabled bool
+}
+
 internal sealed class ModelDispatchState(main CancellationToken, interrupt CancellationToken) {
     internal var PreparingToDispatch bool
     internal var OutputObserved bool

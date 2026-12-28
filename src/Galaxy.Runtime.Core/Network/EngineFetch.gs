@@ -38,6 +38,7 @@ internal sealed class FetchRequest(url Uri) {
     internal prop BodyLimitBytes int64?
     internal prop Decompress bool
     internal prop DisableConnectionReuse bool
+    internal prop TrackUpload bool
     internal prop ProxyEnv FetchProxyEnvironment?
     internal prop ProxyPolicy ProxyMode?
     internal var PinnedAddresses []IPAddress = Array.Empty[IPAddress]()
@@ -391,7 +392,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             let exclusive = request.DisableConnectionReuse || (authorization != nil && target.Scheme == "https")
             request.ObserveHop?.Invoke(target)
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
-                exclusive, cancellation, request.Dispatch ?? request.DispatchState?.Written,
+                exclusive, request.TrackUpload, cancellation, request.Dispatch ?? request.DispatchState?.Written,
                 if hop == 0 { request.DispatchState } else { nil })
             let response = await pending.ConfigureAwait(false)
             var transferred = false
@@ -434,7 +435,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     }
 
     private async func SendHopAsync(key FetchClientKey, target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?,
-                                    headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool,
+                                    headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool, trackUpload bool,
                                     cancellation CancellationToken, dispatch RequestWriteMarker?,
                                     dispatchState ModelDispatchState?) Task[FetchStream] {
         let (lease, send) = Rent(key, pins.Length != 0 || exclusive, cancellation)
@@ -442,7 +443,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         var transferred = false
         try {
             using let transport = CancellationTokenSource.CreateLinkedTokenSource(cancellation, send.Cancellation.Token)
-            using let message = MakeMessage(target, method, body, headers, crossedOrigin)
+            using let message = MakeMessage(target, method, body, headers, crossedOrigin, trackUpload)
             if target.Scheme == "http" && key.ProxyAuthorization != nil {
                 let _ = message.Headers.TryAddWithoutValidation("Proxy-Authorization", key.ProxyAuthorization)
             }
@@ -527,10 +528,12 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     }
 
     private func MakeMessage(target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?, headers []FetchHeader,
-                             crossedOrigin bool) HttpRequestMessage {
+                             crossedOrigin bool, trackUpload bool) HttpRequestMessage {
         let message = HttpRequestMessage(method, target)
         try {
-            if let bytes = body { message.Content = ReadOnlyMemoryContent(bytes) }
+            if let bytes = body {
+                message.Content = if trackUpload { ProviderUploadContent(bytes) } else { ReadOnlyMemoryContent(bytes) }
+            }
             for header in headers {
                 let name = header.Name.ToLowerInvariant()
                 if crossedOrigin && name != "accept" && name != "accept-encoding" && name != "accept-language" { continue }

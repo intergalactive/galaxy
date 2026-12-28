@@ -6,8 +6,12 @@ import tempfile
 from textwrap import dedent
 import unittest
 
+from audit_rid_allowlist import check_allowlist, findings
 import classify_changes
 from classify_changes import DEFAULT_PR_RIDS, RIDS, classify, select_rids, toolchain_spikes
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class ClassifyChangesTests(unittest.TestCase):
@@ -16,7 +20,7 @@ class ClassifyChangesTests(unittest.TestCase):
             "src/Galaxy.Base/Ids/IdTable.gs", "docs/adr/example.md",
             "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs",
             "src/Galaxy.Runtime.Core/Agent/ContinuationNudge.gs", "schema/api.schema.json",
-            "src/Galaxy.Contracts/Generated/NativeRouter.g.gs", "tools/Galaxy.SchemaGen/Parser.gs",
+            "src/Galaxy.Contracts/Generated/NativeRouter.g.gs", "tools/Galaxy.SchemaGen/WireEmitter.gs",
         ], []))
         for path in (
             "src/Galaxy.Base/Network/IByteStream.gs", "src/Galaxy.Base/IO/Atomics.gs",
@@ -64,7 +68,7 @@ class ClassifyChangesTests(unittest.TestCase):
             directory = root / "src/Galaxy.Base/Ids"
             directory.mkdir(parents=True)
             gated = directory / "IdTable.gs"
-            gated.write_text("@OsFact(TestOs.MacOS, \"example\")\n")
+            gated.write_text("example before\n")
             risky = root / "unknown.gs"
             risky.write_text("test bytes\n")
             base = commit()
@@ -91,27 +95,12 @@ class ClassifyChangesTests(unittest.TestCase):
                 return results
 
             for before, after, expected in (
-                (base, untagged, RIDS), (untagged, renamed, RIDS),
+                (base, untagged, ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")),
+                (untagged, renamed, RIDS),
                 (renamed, head, ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")),
             ):
                 self.assertEqual(list(expected), json.loads(plan(before, after)["selected_rids"]))
 
-            for source in (
-                'import System.IO\nlet info = FileInfo("file")',
-                'import System.IO\nlet info = DirectoryInfo("dir")',
-                'import System.IO\nFile.Exists("file")',
-                'import System.IO\nDirectory.Exists("dir")',
-                'import System.IO\nPath .GetFullPath("file")',
-                'import System.IO\nlet stream = FileStream("file", mode)',
-                'import System.Diagnostics\nlet child Process',
-                'import System.Diagnostics\nlet info = ProcessStartInfo("command")',
-                'import Microsoft.Win32.SafeHandles\nlet handle SafeFileHandle',
-            ):
-                with self.subTest(source=source):
-                    gated.write_text(source)
-                    self.assertEqual(list(RIDS), json.loads(plan(head, commit())["selected_rids"]))
-
-            gated.write_text("example edit\n")
             (root / "ci/classify_changes.py").write_text('raise RuntimeError("head policy must not run")\n')
             (root / "ci/rid-change-map.json").write_text("{}\n")
             self.assertEqual(list(RIDS), json.loads(plan(head, commit())["selected_rids"]))
@@ -141,45 +130,50 @@ class ClassifyChangesTests(unittest.TestCase):
             git("checkout", "--detach", renamed)
             map_path = root / "ci/rid-change-map.json"
             policy = json.loads(map_path.read_text())
-            policy["full"].append("src/Galaxy.Base/Ids/*")
+            policy["reduced"].remove("src/Galaxy.Base/Ids/IdTable.gs")
             map_path.write_text(json.dumps(policy))
             self.assertEqual(list(RIDS), json.loads(plan(commit(), head)["selected_rids"]))
 
-    def test_fixture_reads_and_unchanged_metadata_are_not_platform_edits(self):
+    def test_committed_portable_paths_pass_required_audit(self):
+        failures = check_allowlist(ROOT, classify_changes.load_rid_map(classify_changes.RID_MAP))
+        self.assertFalse(failures, "\n".join(failures))
+
+    def test_review_paths_remain_full_even_for_edits_far_from_platform_constructs(self):
+        for path in (
+            "src/Galaxy.Runtime.Core/Network/ProviderHttpClient.gs",
+            "src/Galaxy.Runtime.Core/Network/EngineFetch.gs",
+            "src/Galaxy.Runtime.Core/Network/FetchStream.gs",
+            "src/Galaxy.Runtime.Core/PromptPreparation/SessionPromptInputs.gs",
+            "src/Galaxy.Runtime.Core/Providers/ProviderDispatcher.gs",
+            "src/Galaxy.Base/Tools/BuiltinToolPlan.gs",
+            "src/Galaxy.Runtime.Core/Logging/ProcessLogging.gs",
+            "src/Galaxy.Runtime.Replay/ReplayJson.gs",
+            "src/Galaxy.Runtime.Replay/ReplayNormalizationState.gs",
+            "src/Galaxy.Runtime.Replay/ReplayPathTokens.gs",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(RIDS, select_rids([path], [], lambda _: False))
+                self.assertTrue(findings(path, (ROOT / path).read_text()))
+
+    def test_audit_rejects_host_mechanisms_added_to_an_allowlisted_file(self):
+        path = "src/Galaxy.Base/Ids/IdTable.gs"
+        mapping = classify_changes.load_rid_map(classify_changes.RID_MAP)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            def git(*args):
-                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
-            def commit():
-                git("add", ".")
-                git("-c", "user.name=Test", "-c", "user.email=test@example.com",
-                    "-c", "commit.gpgsign=false", "commit", "-qm", "test")
-                return git("rev-parse", "HEAD")
+            (root / path).parent.mkdir(parents=True)
+            for text in ('request.HeadersTimeoutOnly = true',
+                         'let result = await body.ReadAsync(buffer, linked.Token)',
+                         'Environment.GetEnvironmentVariable("USERPROFILE")',
+                         'RuntimeInformation.RuntimeIdentifier',
+                         'facts.IsWindows', 'Environment.NewLine',
+                         'Path\n   .GetFullPath(input)', 'File.SetUnixFileMode(path, mode)',
+                         '@DllImport("kernel32")', 'let client = Socket(address)'):
+                with self.subTest(text=text):
+                    (root / path).write_text(text)
+                    self.assertTrue(check_allowlist(root, {**mapping, "reduced": [path]}))
 
-            git("init", "-q")
-            test = Path("test/Galaxy.Base.Tests/TurnLoopDriverTests.gs")
-            metadata = Path("test/Galaxy.Architecture.Tests/core-exposed.txt")
-            for path in (test, metadata):
-                (root / path).parent.mkdir(parents=True, exist_ok=True)
-            read = 'let fixture = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "fixture.sse"))'
-            (root / test).write_text("import System.IO.Pipelines\n" + read + "\n")
-            (root / metadata).write_text("Unchanged signature: System.Net.Sockets.Socket\n")
-            base = commit()
-            (root / metadata).write_text((root / metadata).read_text() + "New managed member\n")
-            (root / test).write_text(read + '\nAssert.Equal("expected", result)\n')
-            revised = commit()
-            paths = [str(test), str(metadata)]
-            self.assertFalse(classify_changes.git_platform_source(base, revised, paths, cwd=root))
-
-            (root / test).write_text(read + '\nFile.SetUnixFileMode(path, mode)\n')
-            native = commit()
-            self.assertTrue(classify_changes.git_platform_source(revised, native, paths, cwd=root))
-            self.assertTrue(classify_changes.git_platform_source(native, revised, paths, cwd=root))
-
-            (root / metadata).write_text("Changed signature: System.Net.Sockets.Socket\n")
-            self.assertTrue(classify_changes.git_platform_source(native, commit(), [str(metadata)], cwd=root))
-
-    def test_reviewed_graph_and_managed_build_edges_but_not_executable_build_changes(self):
+    def test_only_pinned_version_bumps_and_reviewed_links_can_reduce(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
@@ -195,74 +189,61 @@ class ClassifyChangesTests(unittest.TestCase):
             git("init", "-q")
             project = "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj"
             graph = "ci/project-graph.json"
-            for path in (project, graph):
+            shared = "src/Shared/JsonNesting.gs"
+            windows = "src/Shared/WindowsProcessStructures.gs"
+            for path in (project, graph, shared):
                 (root / path).parent.mkdir(parents=True)
+            for path in (shared, windows):
+                (root / path).write_bytes((ROOT / path).read_bytes())
             (root / graph).write_text("{}")
             xml = '<Project Sdk="Example"><ItemGroup>{}</ItemGroup></Project>'
-            (root / project).write_text(xml.format('<Compile Include="Agent.gs" />'))
+            initial = '<PackageReference Include="Example" Version="1.2.3" />'
+            (root / project).write_text(xml.format(initial))
             base = commit()
             (root / graph).write_text('{"reported-entry":"System.Net.Sockets.Socket"}')
+            bumped = initial.replace("1.2.3", "1.2.4")
+            link = '<Compile Include="../Shared/JsonNesting.gs" Link="JsonNesting.gs" />'
             reference = '<ProjectReference Include="../Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj" />'
-            link = '<Compile Include="../Shared/ToolRoutes.gs" Link="ToolRoutes.gs" />'
-            (root / project).write_text(xml.format('<Compile Include="Agent.gs" />' + reference + link))
-            managed = commit()
+            native_link = ('<Compile Include="../Shared/WindowsProcessStructures.gs" '
+                           'Link="Processes/WindowsProcessStructures.gs" />')
 
             def plan(before, after):
                 paths = classify_changes.decode_diff(subprocess.check_output(
                     ["git", "-C", root, "diff", "--name-only", "-z", before, after]))
-                return select_rids(paths, [], lambda paths: classify_changes.git_platform_source(
+                return select_rids(paths, [], lambda paths: classify_changes.git_requires_full(
                     before, after, paths, cwd=root))
 
-            self.assertEqual(DEFAULT_PR_RIDS, plan(base, managed))
-            for replacement in (
-                reference.replace(" />", ' Condition="\'$(RuntimeIdentifier)\' == \'win-x64\'" />'),
-                '<ProjectReference Include="../Galaxy.Native/Galaxy.Native.gsproj" />',
-                '<PackageReference Include="Example" />',
-                '<Compile Include="../Shared/ToolRoutes.gs" Link="Native.gs" />',
+            for allowed in (bumped, initial + link, bumped + link):
+                (root / project).write_text(xml.format(allowed))
+                self.assertEqual(DEFAULT_PR_RIDS, plan(base, commit()))
+            (root / project).write_text(xml.format(initial.replace("Version=", "VersionOverride=")))
+            override_base = commit()
+            (root / project).write_text(xml.format(bumped.replace("Version=", "VersionOverride=")))
+            self.assertEqual(DEFAULT_PR_RIDS, plan(override_base, commit()))
+            for rejected in (
+                initial + native_link, bumped + reference,
+                bumped + '<PackageReference Include="Other" Version="1.2.3" />',
+                initial.replace("1.2.3", "1.2.2"), initial.replace("Example", "Other"),
+                initial + link.replace("Link=", 'Condition="true" Link='),
+                initial + link.replace('../Shared/', '../Shared/../Shared/'),
+                initial + link.replace('Link="JsonNesting.gs"', 'Link="Windows.gs"'),
+                initial + link + link,
             ):
-                with self.subTest(replacement=replacement):
-                    (root / project).write_text(xml.format('<Compile Include="Agent.gs" />' + replacement))
-                    changed = commit()
-                    self.assertEqual(RIDS, plan(managed, changed))
-                    self.assertEqual(RIDS, plan(changed, managed))
-
+                with self.subTest(rejected=rejected):
+                    (root / project).write_text(xml.format(rejected))
+                    self.assertEqual(RIDS, plan(base, commit()))
+            (root / project).unlink()
+            self.assertEqual(RIDS, plan(base, commit()))
+            (root / project).write_text(xml.format(initial + link))
+            (root / shared).unlink()
+            missing = commit()
+            self.assertEqual(RIDS, plan(base, missing))
+            (root / shared).symlink_to("WindowsProcessStructures.gs")
+            self.assertEqual(RIDS, plan(base, commit()))
             (root / graph).unlink()
             (root / graph).symlink_to("arbitrary-data.json")
             symlink = commit()
             self.assertEqual(RIDS, plan(symlink + "^", symlink))
-
-    def test_provider_turn_change_cannot_exempt_the_transport_implementation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            path = "src/Galaxy.Runtime.Core/Network/EngineFetch.gs"
-            source = root / path
-            source.parent.mkdir(parents=True)
-            subprocess.run(["git", "init", "-q", directory], check=True)
-
-            def commit(body):
-                source.write_text(body)
-                subprocess.run(["git", "add", path], cwd=root, check=True)
-                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                                "-c", "commit.gpgsign=false", "commit", "-qm", "test"], cwd=root, check=True)
-                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-
-            body = dedent("""\
-                internal class EngineFetch {
-                    internal func CreateProviderTurn(providers ProviderRegistry, key ProviderKey, id string) {
-                        let label = "before"
-                    }
-                    internal async func SendAsync(request Request) {
-                        let socket = Socket(SocketType.Stream, ProtocolType.Tcp)
-                    }
-                }
-                """)
-            base = commit(body)
-            managed = commit(body.replace('"before"', '"after"'))
-            self.assertFalse(classify_changes.git_platform_source(base, managed, [path], cwd=root))
-            socket = commit(body.replace("SocketType.Stream", "SocketType.Dgram"))
-            self.assertTrue(classify_changes.git_platform_source(base, socket, [path], cwd=root))
-            os_branch = commit(body.replace('let label = "before"', "let label = OperatingSystem.IsLinux()"))
-            self.assertTrue(classify_changes.git_platform_source(os_branch, base, [path], cwd=root))
 
     def test_required_markdown_fixture_deletion_runs_tests_without_publishing(self):
         # A deletion is reported by git diff --name-only as the fixture's path.

@@ -7,6 +7,8 @@ and its first parent with rename detection disabled. Labels are the latest
 available values, not a historical event timeline. The starting policy is
 `86b4a327`. The rule counts below count distinct PRs within the 36
 explicit-full cases; rules overlap, so their counts do not sum to 36.
+The following trigger lists and judgments describe the historical
+policies, not the [current exact-path policy](#reviewed-exact-path-replay).
 
 ## Explicit-full triggers in the starting policy
 
@@ -145,5 +147,36 @@ reason:
 
 The four omitted legs cost a historical median of **106 runner-minutes**
 (90–131). This is not a hosted post-change measurement. The existing
-Linux-once clean-build tier can now apply to more eligible reduced PRs;
-this policy does not modify the tier or the required gate.
+Linux-once clean-build tier could apply to more eligible reduced PRs under
+that proposal.
+
+## Reviewed exact-path replay
+
+| Result | Deployed baseline | Starting PR policy | Hunk-guard policy | Exact-path policy |
+| --- | ---: | ---: | ---: | ---: |
+| Full | 60 | 54 | 37 | 59 |
+| Reduced | 0 | 6 | 23 | 1 |
+| Reduced among the 28 P03-titled merges | 0 | 1 | 11 | 0 |
+
+After review, a file containing host-sensitive behavior stays full even
+when nearby edits look portable. Of the 59 full plans, 58 touch an
+out-of-scope path, and one is forced by `ci:full`. The only reduced merge
+was #581, with the three default RIDs. The most frequent out-of-scope paths
+were `test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt`
+(27 PRs), `test/Galaxy.Base.Tests/ProviderDispatchTests.gs` (19), and
+`src/Galaxy.Runtime.Core/Agent/ModelClient.gs` (15); counts overlap.
+
+The exact map still covers generated schema and contract inputs, catalog
+data, and `ci/project-graph.json`. It excludes mixed files such as provider
+transport, host environment selection, and replay path normalization.
+A link to `src/Shared/WindowsProcessStructures.gs` stays full even when
+only the project file changes. At the historical median the single
+eligible merge represents about **106 runner-minutes** saved across this
+sample, not a hosted post-change guarantee.
+
+To re-audit the committed inventory, run `python3 ci/audit_rid_allowlist.py`
+from the repository root. The initial candidate scan used the globs at
+`14df6c66` with `--candidates-from`; that mode lists candidates but never
+approves paths. Before adding a path, review its behavior and dependencies
+in full. If approved source gains host-sensitive behavior, remove the path
+in the same PR. The map edit itself forces the full matrix.

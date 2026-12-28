@@ -19,75 +19,10 @@ DOC_TREES = ("docs/adr/", "docs/checkpoints/", "docs/protocol/", "docs/runtime/"
              "docs/sdk/", "docs/verify/")
 # This document ships in the SDK package.
 DOC_BUILD_INPUTS = {"docs/sdk/connections.md"}
-OS_NAME = re.compile(r"windows|macos|linux|osx", re.IGNORECASE)
-PLATFORM_SOURCE = (
-    r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
-    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.(Pipes|MemoryMappedFiles)|System\.Net\.Sockets|System\.Net\.Security|"
-    r"(^|[^a-zA-Z0-9_])(FileInfo|DirectoryInfo|FileStream|FileSystemInfo|FileSystemWatcher|SafeFileHandle|"
-    r"UnixFileMode|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
-    r"System\.Diagnostics\.Process|(^|[^a-zA-Z0-9_.])Process[[:space:]]*(\[|[.)?,{:]|$)|"
-    r"(^|[^a-zA-Z0-9_])(File|Directory|Path)[[:space:]]*\."
-)
-FIXTURE_READERS = {
-    "test/Galaxy.Architecture.Tests/EventSubscriptionTests.gs",
-    "test/Galaxy.Architecture.Tests/ToolPlanningTests.gs",
-    "test/Galaxy.Base.Tests/AnthropicStreamTests.gs",
-    "test/Galaxy.Base.Tests/Protocol/ConversationProjectionTests.gs",
-    "test/Galaxy.Base.Tests/ToolDispatchTests.gs",
-    "test/Galaxy.Base.Tests/ToolVocabularyTests.gs",
-    "test/Galaxy.Base.Tests/TurnLoopDriverTests.gs",
-    "test/Galaxy.StringCatalog.Tests/VerificationTests.gs",
-}
-FIXTURE_PATH_CALL = re.compile(
-    r"\b(?:(?:File\s*\.\s*(?:OpenRead|Read(?:AllBytes|AllLines|AllText|Lines)(?:Async)?)|"
-    r"Path\s*\.\s*Combine)(?=\s*\()|DirectoryInfo\(AppContext\.BaseDirectory\)\.Parent!!\.Name)"
-)
-FIXTURE_ROOT = re.compile(r'\b(?:RepoPaths\.FindRepoRoot\(\)|AppContext\.BaseDirectory|FileName\("strings\.)')
-METADATA_BASELINES = {
-    "test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt",
-    "test/Galaxy.Architecture.Tests/core-exposed.txt",
-}
-GENERATED_PROJECT_GRAPH = "ci/project-graph.json"
-REVIEWED_PROJECT_REFERENCES = {
-    "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
-    "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
-}
-# Leave transport implementation outside these reviewed managed portions.
-MANAGED_SECTIONS = {
-    "src/Galaxy.Base/Network/WireResponse.gs": (
-        r"(?m)^public sealed class WireError \{", r"(?m)^public enum TransportFailureKind\b"),
-    "src/Galaxy.Runtime.Core/Network/EngineFetch.gs": (
-        r"(?m)^    internal func CreateProviderTurn\(providers ProviderRegistry, key ProviderKey,",
-        r"(?m)^    internal async func SendAsync\("),
-}
-MIXED_FIXTURES_AND_ADAPTERS = {
-    "src/Galaxy.Runtime.Core/Agent/SendRequests.gs",
-    "src/Galaxy.Runtime.Core/Network/ProviderHttpClient.gs",
-    "src/Galaxy.Runtime.Core/PromptPreparation/SessionPromptInputs.gs",
-    "src/Galaxy.Runtime.Core/Scopes/EngineScope.gs",
-    "src/Galaxy.Runtime.Core/Scopes/LiveSession.gs",
-    "test/Galaxy.Architecture.Tests/RequestPipelineTests.gs",
-    "test/Galaxy.Architecture.Tests/SystemPromptPurityTests.gs",
-    "test/Galaxy.Base.Tests/BuiltinToolPlanTests.gs",
-    "test/Galaxy.Base.Tests/PreparedPromptContextTests.gs",
-    "test/Galaxy.Base.Tests/Protocol/SessionKernelTests.gs",
-    "test/Galaxy.Base.Tests/ProviderDispatchTests.gs",
-    "test/Galaxy.Base.Tests/SystemPromptAssemblerTests.gs",
-    "test/Galaxy.SchemaGen.Tests/SessionEventUnionTests.gs",
-    "test/Galaxy.StringCatalog.Tests/VerificationTests.gs",
-    "tools/Galaxy.StringCatalog/Program.gs",
-}
-DIFF_PLATFORM_SOURCE = re.compile(
-    PLATFORM_SOURCE.replace("[[:space:]]", r"\s") +
-    r"|SocketException|SocketError|TlsVersionUnsupportedException|X509|DllNotFoundException|"
-    r"PublishAot|RuntimeIdentifier|[a-zA-Z0-9_]\.ConnectAsync\s*\(|"
-    r"HttpRequestError\.(?:SecureConnectionError|NameResolutionError|ConnectionError|VersionNegotiationError)"
-)
-MANAGED_CATALOG_READ = re.compile(
-    r'\bFile\.ReadAllText\((?:Path\.Combine\(directory, |FileName\()'
-    r'"(?:prompt-)?strings\.map\.json"\)\)'
-)
-SESSION_SETTINGS_FIXTURE = re.compile(r'\bFile\.WriteAllText\(directory\.ChildPath\("(?:settings|providers)\.json"\),')
+PROJECT_SUFFIXES = (".gsproj", ".csproj")
+PRODUCT_PROJECT = re.compile(r"(?:src|test|bench)/Galaxy\.[A-Za-z0-9.]+/Galaxy\.[A-Za-z0-9.]+\.(?:gsproj|csproj)")
+PATH_COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+PINNED_VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 def lightweight(path):
@@ -125,149 +60,133 @@ def matching(path, patterns, recursive=False):
                for pattern in patterns)
 
 
-def select_rids(paths, labels, platform_source=lambda _: False):
-    mapping = json.loads(RID_MAP.read_text(encoding="utf-8"))
-    if (set(mapping) != {"full", "reduced"} or
-            any(not isinstance(globs, list) or not globs or
-                any(not isinstance(glob, str) or not glob for glob in globs)
-                for globs in mapping.values())):
+def load_rid_map(path):
+    mapping = json.loads(path.read_text(encoding="utf-8"))
+    if (set(mapping) != {"shadow_full", "reduced", "compile_links"} or
+            not isinstance(mapping["shadow_full"], list) or
+            any(not isinstance(glob, str) or not glob for glob in mapping["shadow_full"])):
         raise ValueError("Invalid RID change map")
+    reduced, links = mapping["reduced"], mapping["compile_links"]
+    for entries in (reduced, links):
+        if (not isinstance(entries, list) or not entries or
+                any(not isinstance(name, str) or
+                    not all(PATH_COMPONENT.fullmatch(part) for part in name.split("/"))
+                    for name in entries) or sorted(set(entries)) != entries):
+            raise ValueError("Expected sorted, unique literal RID paths")
+    if any(not path.startswith("src/Shared/") or not path.endswith((".gs", ".cs"))
+           or path not in reduced for path in links):
+        raise ValueError("Compile-link targets must be explicitly allowlisted shared sources")
+    if any(path.startswith((".github/", "ci/")) and path != "ci/project-graph.json" or
+           path.endswith(PROJECT_SUFFIXES) for path in reduced):
+        raise ValueError("CI and project policy files cannot be in the portable allowlist")
+    return mapping
+
+
+def select_rids(paths, labels, requires_full=None):
     if not paths or "ci:full" in labels:
         return RIDS
-    reduced = []
-    for path in paths:
-        if path != GENERATED_PROJECT_GRAPH and matching(path, mapping["full"], recursive=True):
-            return RIDS
-        if lightweight(path):
-            continue
-        if OS_NAME.search(path) or not matching(path, mapping["reduced"]):
-            return RIDS
-        reduced.append(path)
-    if reduced and platform_source(reduced):
+    portable = set(load_rid_map(RID_MAP)["reduced"])
+    product = [path for path in paths if not lightweight(path)]
+    if any(path not in portable and (requires_full is None or not PRODUCT_PROJECT.fullmatch(path))
+           for path in product):
+        return RIDS
+    if requires_full is not None and requires_full(paths):
         return RIDS
     requested = {rid for rid in RIDS if f"ci:{rid}" in labels}
-    if reduced or requested:
+    if product or requested:
         requested.update(DEFAULT_PR_RIDS)
     return tuple(rid for rid in RIDS if rid in requested)
 
 
-def managed_project_shape(path, text):
-    root = ElementTree.fromstring(text)
+def project_shape(path, xml, approved_links):
+    xml = xml.decode("utf-8")
+    if "\0" in xml or "<!DOCTYPE" in xml:
+        raise ValueError("Project encoding or DTD is outside the reviewed edits")
+    root = ElementTree.fromstring(xml)
     if root.tag != "Project":
         raise ValueError("Unrecognized project file")
-    for group in root.findall("ItemGroup"):
-        if group.attrib:
+    link_targets = {posixpath.relpath(target, posixpath.dirname(path)): target for target in approved_links}
+    versions, links = [], {}
+    for group_index, group in enumerate(root):
+        if group.tag != "ItemGroup" or group.attrib or (group.text or "").strip():
             continue
         for item in list(group):
-            attributes = item.attrib
-            include = attributes.get("Include", "")
-            shared = re.fullmatch(r"\.\./Shared/([A-Za-z][A-Za-z0-9]*\.gs)", include)
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), include.replace("\\", "/")))
-            if len(item) == 0 and not (item.text or "").strip() and (
-                item.tag == "Compile" and shared and target == f"src/Shared/{shared[1]}"
-                and attributes == {"Include": include, "Link": shared[1]}
-                or item.tag == "ProjectReference" and re.fullmatch(r"[A-Za-z0-9.\\/-]+", include)
-                and target in REVIEWED_PROJECT_REFERENCES
-                and attributes == {"Include": include}
-            ):
-                group.remove(item)
+            attrs = item.attrib
+            include = attrs.get("Include", "")
+            version = item.find("Version")
+            if item.tag == "PackageReference" and include and "Condition" not in attrs:
+                override = item.find("VersionOverride")
+                pins = [(name, attrs[name]) for name in ("Version", "VersionOverride") if name in attrs]
+                if (len(pins) == 1 and version is None and override is None
+                        and PINNED_VERSION.fullmatch(pin := pins[0][1])):
+                    versions.append(tuple(map(int, pin.split("."))))
+                    attrs[pins[0][0]] = "<reviewed-version>"
+                elif (not pins and override is None and version is not None and len(item.findall("Version")) == 1
+                      and not version.attrib and not len(version)
+                      and PINNED_VERSION.fullmatch(version.text or "")):
+                    versions.append(tuple(map(int, version.text.split("."))))
+                    version.text = "<reviewed-version>"
+            if (item.tag == "Compile" and len(item) == 0 and not (item.text or "").strip()
+                    and not (item.tail or "").strip()
+                    and (target := link_targets.get(include))):
+                if attrs == {"Include": include, "Link": posixpath.basename(target)}:
+                    link = (group_index, target)
+                    if link in links:
+                        raise ValueError("Duplicate reviewed compile link")
+                    links[link] = (group, item)
     for element in root.iter():
-        if len(element) and not (element.text or "").strip():
+        if (len(element) or element.tag == "ItemGroup") and not (element.text or "").strip():
             element.text = None
         if not (element.tail or "").strip():
             element.tail = None
-        if element.tag == "ItemGroup" and not len(element) and not (element.text or "").strip():
-            element.text = None
-    return ElementTree.canonicalize(ElementTree.tostring(root))
+    return root, versions, links
 
 
-def git_platform_source(base, head, paths, *, cwd=None):
+def project_change_is_portable(path, before, after, approved_links):
+    try:
+        old, old_versions, old_links = project_shape(path, before, approved_links)
+        new, new_versions, new_links = project_shape(path, after, approved_links)
+    except (ElementTree.ParseError, ValueError):
+        return False
+    for own, other in ((old_links, new_links), (new_links, old_links)):
+        for key in own.keys() - other.keys():
+            group, item = own[key]
+            group.remove(item)
+    return (ElementTree.canonicalize(ElementTree.tostring(old)) ==
+            ElementTree.canonicalize(ElementTree.tostring(new))
+            and len(old_versions) == len(new_versions)
+            and all(a <= b for a, b in zip(old_versions, new_versions))
+            and (old_versions != new_versions or old_links.keys() != new_links.keys()))
+
+
+def git_requires_full(base, head, paths, *, cwd=None):
+    # Inspect only entry modes and structured project metadata, never product source.
     modes = subprocess.check_output(
-        ["git", "--literal-pathspecs", "diff", "--raw", "-z", "--no-renames", base, head, "--", *paths], cwd=cwd,
+        ["git", "diff", "--raw", "-z", "--no-renames", base, head, "--"], cwd=cwd,
     ).split(b"\0")
+    if set(map(os.fsdecode, modes[1::2])) != set(paths):
+        return True
     for record in modes[:-1:2]:
         before, after, *_ = record.split()
         if before[1:] not in {b"000000", b"100644"} or after not in {b"000000", b"100644"}:
             return True
-
-    def grep(candidates, quiet):
-        result = subprocess.run(
-            ["git", "--literal-pathspecs", "grep", "-q" if quiet else "-h", "-a", "-E",
-             PLATFORM_SOURCE, base, head, "--", *candidates],
-            check=False, cwd=cwd, capture_output=not quiet,
-        )
-        if result.returncode not in (0, 1):
-            result.check_returncode()
-        return result
-
-    def blob(revision, path):
-        result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=cwd, capture_output=True)
-        return result.stdout.decode("utf-8") if result.returncode == 0 else None
-
-    def changed(paths, context):
-        diff = subprocess.check_output(
-            ["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
-             f"--unified={context}", base, head, "--", *paths], cwd=cwd,
-        )
-        return [line[1:] for line in os.fsdecode(diff).splitlines()
-                if line.startswith(("+", "-", " ")) and not line.startswith(("+++", "---"))]
-
-    projects = [p for p in paths if p.endswith(".gsproj")]
+    projects = [path for path in paths if PRODUCT_PROJECT.fullmatch(path)]
+    if not projects:
+        return False
+    approved_links = load_rid_map(RID_MAP)["compile_links"]
+    for revision in (base, head):
+        if not approved_links:
+            break
+        entries = subprocess.check_output(["git", "ls-tree", "-rz", revision, "--", *approved_links], cwd=cwd)
+        regular = {os.fsdecode(name) for entry in entries.split(b"\0") if entry
+                   for metadata, name in [entry.split(b"\t", 1)] if metadata.startswith(b"100644 blob ")}
+        approved_links = [path for path in approved_links if path in regular]
     for path in projects:
-        before, after = (blob(revision, path) for revision in (base, head))
-        if before is None or after is None:
+        before, after = (subprocess.run(["git", "show", f"{revision}:{path}"], cwd=cwd, capture_output=True)
+                         for revision in (base, head))
+        if before.returncode or after.returncode or not project_change_is_portable(
+                path, before.stdout, after.stdout, approved_links):
             return True
-        try:
-            if managed_project_shape(path, before) != managed_project_shape(path, after):
-                return True
-        except (ElementTree.ParseError, ValueError):
-            return True
-
-    for path in MANAGED_SECTIONS.keys() & set(paths):
-        portions = []
-        for revision in (base, head):
-            text = blob(revision, path)
-            if text is None:
-                return True
-            markers = [list(re.finditer(pattern, text)) for pattern in MANAGED_SECTIONS[path]]
-            if any(len(matches) != 1 for matches in markers):
-                return True
-            start, end = (matches[0].start() for matches in markers)
-            if start >= end or DIFF_PLATFORM_SOURCE.search(text[start:end]):
-                return True
-            prefix = text[:start]
-            if path == "src/Galaxy.Base/Network/WireResponse.gs":
-                prefix = re.sub(r"(?m)^import System\.Collections\.Immutable\n", "", prefix)
-            portions.append((prefix, text[end:]))
-        if portions[0] != portions[1]:
-            return True
-
-    mixed = [p for p in paths if p in MIXED_FIXTURES_AND_ADAPTERS]
-    for path in mixed:
-        lines = changed([path], 2)
-        if path == "test/Galaxy.Base.Tests/Protocol/SessionKernelTests.gs":
-            lines = [SESSION_SETTINGS_FIXTURE.sub("", line) for line in lines]
-        if not lines or any(DIFF_PLATFORM_SOURCE.search(
-                MANAGED_CATALOG_READ.sub("", FIXTURE_PATH_CALL.sub("", line) if FIXTURE_ROOT.search(line) else line))
-                for line in lines):
-            return True
-
-    ordinary = [p for p in paths if p.endswith((".gs", ".cs")) and
-                p not in FIXTURE_READERS | METADATA_BASELINES | MIXED_FIXTURES_AND_ADAPTERS |
-                MANAGED_SECTIONS.keys()]
-    if ordinary and grep(ordinary, True).returncode == 0:
-        return True
-
-    platform = re.compile(PLATFORM_SOURCE.replace("[[:space:]]", r"\s"))
-    fixtures = [p for p in paths if p in FIXTURE_READERS - MIXED_FIXTURES_AND_ADAPTERS]
-    if fixtures and any(platform.search(FIXTURE_PATH_CALL.sub("", line) if FIXTURE_ROOT.search(line) else line)
-                        for line in os.fsdecode(grep(fixtures, False).stdout).splitlines()):
-        return True
-
-    metadata = [p for p in paths if p in METADATA_BASELINES]
-    if metadata:
-        # Unchanged platform signatures in a baseline do not imply a platform change.
-        return any(platform.search(line) for line in changed(metadata, 0))
     return False
 
 
@@ -331,7 +250,7 @@ def main():
         if not re.fullmatch(r"[0-9a-f]{40}", merge_base):
             raise ValueError("Invalid merge base; running full CI")
         paths = decode_diff(sys.stdin.buffer.read())
-        selected = select_rids(paths, pr_labels(), lambda candidates: git_platform_source(merge_base, head, candidates))
+        selected = select_rids(paths, pr_labels(), lambda candidates: git_requires_full(merge_base, head, candidates))
         _, publishing, wire = classify(paths)
         outputs = {
             "plan_base_sha": base, "selected_rids": selected, "docs_only": not selected,

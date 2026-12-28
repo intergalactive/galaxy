@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from classify_changes import (
-    DEFAULT_PR_RIDS, PLATFORM_SOURCE, classify, decode_diff, git_platform_source, lightweight,
+    DEFAULT_PR_RIDS, classify, decode_diff, git_requires_full, lightweight,
     matching, pr_labels, select_rids,
 )
 from checkpoint_p02 import RIDS
@@ -30,6 +30,14 @@ POLICY = ("ci/component-map.json", RID_MAP_PATH, PROJECT_GRAPH, RID_DEFINITION,
           "ci/classify_changes.py", "ci/component_shadow.py")
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_PUBLISH_RIDS = ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")
+PLATFORM_SOURCE = (
+    r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
+    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.(Pipes|MemoryMappedFiles)|System\.Net\.Sockets|System\.Net\.Security|"
+    r"(^|[^a-zA-Z0-9_])(FileInfo|DirectoryInfo|FileStream|FileSystemInfo|FileSystemWatcher|SafeFileHandle|"
+    r"UnixFileMode|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
+    r"System\.Diagnostics\.Process|(^|[^a-zA-Z0-9_.])Process[[:space:]]*(\[|[.)?,{:]|$)|"
+    r"(^|[^a-zA-Z0-9_])(File|Directory|Path)[[:space:]]*\."
+)
 EXTRA_PLATFORM = (
     r"(^|[^[:alnum:]_])(windows|linux|macos|osx|win32|darwin|freebsd|android|"
     r"x64|x86|arm64|musl|glibc|libc)([^[:alnum:]_]|$)"
@@ -385,7 +393,8 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
         else:
             reason = "unsafe-prompt-input"
     elif all(lightweight(path) or path in policy["pilot"] for path in paths):
-        rids = select_rids(paths, labels, platform_source)
+        rids = select_rids(paths, labels, lambda changed: platform_source(
+            [path for path in changed if not lightweight(path)]))
         if set(rids) == set(RIDS):
             reason = "platform-or-full-rid"
     else:
@@ -477,7 +486,7 @@ def plan(workspace, base, head, checkout, event, labels):
             raise ValueError("Invalid graph catalog")
         projects, suites = graph["projects"], graph["suites"]
         mapping = json.loads((ROOT / "ci/component-map.json").read_text())
-        full_globs = json.loads((ROOT / RID_MAP_PATH).read_text())["full"]
+        full_globs = json.loads((ROOT / RID_MAP_PATH).read_text())["shadow_full"]
         broad_policy = {key: mapping[key] for key in ("owners", "full-owners", "mandatory")}
         # The graph has its own identity in the existing policy digest. A graph
         # refresh or an enforced reduced-list promotion does not restart this RID cohort.
@@ -502,7 +511,7 @@ def plan(workspace, base, head, checkout, event, labels):
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
         mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
         detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
-        deployed_platform = lambda risky: git_platform_source(merge_base, head, risky, cwd=workspace)
+        deployed_platform = lambda risky: git_requires_full(merge_base, head, risky, cwd=workspace)
         detect_broad_platform = lambda risky: broad_platform_risk(workspace, merge_base, head, risky)
         prompt_safe = lambda inputs: prompt_inputs_safe(workspace, merge_base, head, inputs)
         selected = candidate(graph, mapping, paths, labels, detect_platform, prompt_safe=prompt_safe)

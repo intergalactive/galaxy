@@ -260,7 +260,8 @@ public class PeerEntryTests {
         using let proc = Process.Start(start)!!
         try {
             // Deliberately leave stdout unread until the process exits.
-            await proc.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
+            // This bound checks the peer's own deadline, so it isn't a watchdog.
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
             if proc.ExitCode != 124 {
                 Assert.Equal(1, proc.ExitCode)
                 let err = await proc.StandardError.ReadToEndAsync()
@@ -284,7 +285,8 @@ public class PeerEntryTests {
         using let proc = Process.Start(start)!!
         try {
             // The failure diagnostic exceeds the pipe buffer; leave stderr undrained.
-            await proc.WaitForExitAsync().WaitAsync(TestWatchdog.Timeout)
+            // This bound checks the peer's own deadline, so it isn't a watchdog.
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8))
             Assert.Equal(124, proc.ExitCode)
             let verdict = PeerJson.Parse(File.ReadAllText(dir.ChildPath("incarnation-0.verdict.json")))
             Assert.Equal("failed", verdict.GetProperty("status").GetString())

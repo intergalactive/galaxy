@@ -954,7 +954,6 @@ public class TurnLoopDriverTests {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
         using let events = rig.Events.SubscribeBroadcast()
-        let timeout = TimeSpan.FromSeconds(10)
         let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
@@ -969,9 +968,9 @@ public class TurnLoopDriverTests {
             return Task.FromResult(result)
         } }
         let completion = rig.Driver.RunAsync(work, run)
-        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         await rig.Cancellation.InterruptAttemptAsync()
-        let failed = Assert.IsType[RunResult.Failed](await completion.WaitAsync(timeout))
+        let failed = Assert.IsType[RunResult.Failed](await completion.WaitAsync(TestLiveness.Watchdog))
         let observed = Assert.IsType[AttemptOutcome.UserAbort](completedWith)
         Assert.Equal(TurnCancellationSource.Main, observed.Source)
         Assert.Same(observed, Assert.IsType[FailedRun.AbortedRun](failed.Failure).LastAttempt)
@@ -1039,7 +1038,7 @@ public class TurnLoopDriverTests {
         Assert.IsType[QueueDrainResult.Aborted](await drain)
         Assert.False(session.CloseCompletion.IsCompleted)
         admission.Dispose()
-        await session.CloseCompletion.WaitAsync(TimeSpan.FromSeconds(15))
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
         Assert.False(engine.Routes.IsRegistered(route.Key))
         AssertPairs(route.Events, []string{"0"}, prepared: true, terminal: disconnectOwner && !retain)
     }
@@ -1270,7 +1269,7 @@ public class TurnLoopDriverTests {
             total += delay
             rig.Clock.Advance(delay)
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         let exhaustion = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
         Assert.Equal(5U, exhaustion.RetryCount)
         Assert.Equal(total, exhaustion.TotalWait)
@@ -1318,7 +1317,7 @@ public class TurnLoopDriverTests {
         let work = Work(model)
         let config = TurnLoopConfig.ForTurn(work.Config, "fixture", "{}", wire, Array.Empty[string]())
         let failure = Assert.IsType[RunResult.Failed](await driver.RunAsync(work with { Config = config }, run)
-            .WaitAsync(TimeSpan.FromSeconds(10)))
+            .WaitAsync(TestLiveness.Watchdog))
         Assert.Same(error, Assert.IsType[FailedRun.RawApiFailure](failure.Failure).LastAttempt)
         Assert.Equal("provider failed", failure.Message)
         Assert.Single(model.Calls)
@@ -1339,7 +1338,7 @@ public class TurnLoopDriverTests {
             Assert.Equal(TimeSpan.FromSeconds(1), delay)
             rig.Clock.Advance(delay)
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
         Assert.Equal(3, model.Calls.Length)
         Assert.False(clock.Armed.Reader.TryRead(out _))
@@ -1382,7 +1381,7 @@ public class TurnLoopDriverTests {
                     run.RequestCancellation()
                 })
             } else { CancellationTokenRegistration() }
-            run.CancelAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            run.CancelAsync().WaitAsync(TestLiveness.Watchdog).GetAwaiter().GetResult()
             // Task.Delay cannot resume the turn until CreateTimer returns.
             rig.Clock.Advance(TimeSpan.FromSeconds(5))
         } } else { nil }
@@ -1397,7 +1396,7 @@ public class TurnLoopDriverTests {
             rig.Clock.Advance(waited)
             run.RequestCancellation()
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal("user_abort", failed.Outcome.TerminalReason)
         Assert.Equal("Error: Request was aborted.", failed.Message)
         Assert.Equal(waited, Assert.IsType[FailedRun.AbortedRun](failed.Failure).TotalWait)
@@ -1450,7 +1449,7 @@ public class TurnLoopDriverTests {
     private sealed class RetryClock(inner ManualTimeProvider, beforeTimerReturns Action? = nil) : TimeProvider {
         internal let Armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
 
-        internal func NextDelayAsync() Task[TimeSpan] -> Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        internal func NextDelayAsync() Task[TimeSpan] -> Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
         public override func GetTimestamp() int64 -> inner.GetTimestamp()
         public override prop TimestampFrequency int64 -> inner.TimestampFrequency

@@ -6,6 +6,7 @@
       "finishReason": "tool_calls",
       "messageId": "__id_1__",
       "model": "fixture",
+      "originatingMessageId": "__id__",
       "toolRequests": [
         {
           "toolCallId": "__id_2__",

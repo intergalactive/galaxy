@@ -554,6 +554,30 @@
     }
   },
   "session": {
+    "send": {
+      "rpcMethod": "session.send",
+      "description": "Submit a user message to the session.",
+      "stability": "stable",
+      "feature": "core",
+      "params": { "$ref": "#/$defs/SendRpcRequest" },
+      "result": { "$ref": "#/$defs/SendResult" }
+    },
+    "sendMessages": {
+      "rpcMethod": "session.sendMessages",
+      "description": "Submit a batch of messages for one turn.",
+      "stability": "experimental",
+      "feature": "session",
+      "params": { "$ref": "#/$defs/SendBatchRpcRequest" },
+      "result": { "$ref": "#/$defs/SendMessagesResult" }
+    },
+    "sendAndWait": {
+      "rpcMethod": "session.sendAndWait",
+      "description": "Submit a user message and wait for its correlated completion.",
+      "stability": "stable",
+      "feature": "sendAndWait",
+      "params": { "$ref": "#/$defs/SendRpcRequest" },
+      "result": { "$ref": "#/$defs/SendAndWaitResult" }
+    },
     "metadata": {
       "snapshot": {
         "rpcMethod": "session.metadata.snapshot",
@@ -821,6 +845,71 @@
     }
   },
   "$defs": {
+    "SendRpcRequest": {
+      "type": "object",
+      "required": ["sessionId", "prompt"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {"type": "string"},
+        "prompt": {"type": "string"},
+        "displayPrompt": {"type": "string"},
+        "attachments": {"type": "array", "items": {"$ref": "session-events.schema.json#/definitions/SendAttachment"}},
+        "mode": {"anyOf": [{"$ref": "#/$defs/SendDeliveryMode"}, {"type": "null"}], "default": "enqueue"},
+        "prepend": {"type": "boolean"},
+        "requiredTool": {"type": "string", "x-stability": "experimental"},
+        "source": {"$ref": "#/$defs/SendSource", "x-stability": "experimental"},
+        "agentMode": {"type": "string", "enum": ["interactive", "plan", "autopilot", "shell"], "x-stability": "experimental"},
+        "requestHeaders": {"type": "object", "additionalProperties": {"type": "string"}, "x-stability": "experimental"},
+        "responseFormat": {"$ref": "#/$defs/SendResponseFormat"},
+        "reasoningEffort": {"$ref": "#/$defs/SendReasoningEffort"},
+        "traceparent": {"type": "string"},
+        "tracestate": {"type": "string"},
+        "clientTurnId": {"type": "string"},
+        "wait": {"type": "boolean", "default": false},
+        "actor": {
+          "type": "object",
+          "x-stability": "experimental",
+          "description": "Participant attributed by the session's owning host.",
+          "required": ["id", "name", "kind"],
+          "additionalProperties": false,
+          "properties": {
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "kind": {"type": "string", "enum": ["idp", "guest"]}
+          }
+        }
+      }
+    },
+    "SendBatchRpcRequest": {
+      "type": "object",
+      "required": ["sessionId", "messages"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {"type": "string"},
+        "messages": {"type": "array", "items": {
+          "type": "object",
+          "required": ["prompt"],
+          "additionalProperties": false,
+          "properties": {
+            "prompt": {"type": "string"},
+            "displayPrompt": {"type": "string"},
+            "attachments": {"type": "array", "items": {"$ref": "session-events.schema.json#/definitions/SendAttachment"}},
+            "requiredTool": {"type": "string"},
+            "source": {"$ref": "#/$defs/SendSource"}
+          }
+        }},
+        "mode": {"anyOf": [{"$ref": "#/$defs/SendDeliveryMode"}, {"type": "null"}], "default": "enqueue"},
+        "prepend": {"type": "boolean"},
+        "agentMode": {"type": "string", "enum": ["interactive", "plan", "autopilot", "shell"]},
+        "requestHeaders": {"type": "object", "additionalProperties": {"type": "string"}},
+        "responseFormat": {"$ref": "#/$defs/SendResponseFormat"},
+        "reasoningEffort": {"$ref": "#/$defs/SendReasoningEffort"},
+        "traceparent": {"type": "string"},
+        "tracestate": {"type": "string"},
+        "clientTurnId": {"type": "string"},
+        "wait": {"type": "boolean", "default": false}
+      }
+    },
     "SendRequest": {
       "type": "object",
       "required": ["sessionId", "prompt"],

@@ -1052,7 +1052,11 @@ internal class SessionEventCore : IDisposable {
         completion.WaitAsync(messageId, token)
 
     // Send admission registers the minted ID before exposing work to the queue.
-    internal func AcceptMessage(messageId string) -> completion.Accept(messageId)
+    internal func AcceptMessage(messageId string, autopilotOwned bool = false) -> completion.Accept(messageId, autopilotOwned)
+
+    internal func WatchMessage(messageId string) Task[MessageCompletion] -> completion.Watch(messageId)
+    internal func RemoveMessageWatch(messageId string) -> completion.Remove(messageId)
+    internal func MessageAtClose(messageId string) MessageCompletion -> completion.AtClose(messageId)
 
     internal func ModifiedAt() DateTimeOffset {
         lock publicationLock { return modifiedAt }

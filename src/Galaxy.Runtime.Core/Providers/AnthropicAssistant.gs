@@ -70,7 +70,7 @@ internal shared class AnthropicAssistant {
             if !string.IsNullOrEmpty(trimmed) {
                 if ProjectionField.Text(block, "text") == trimmed { blocks.Add(block) }
                 else { blocks.Add(ProviderRequestJson.RewriteMembers(block, []KeyValuePair[string, string?]{
-                    KeyValuePair[string, string?]("text", JsonSerializer.Serialize(trimmed))
+                    KeyValuePair[string, string?]("text", "\"" + JsonEncodedText.Encode(trimmed).ToString() + "\"")
                 })) }
             }
         }

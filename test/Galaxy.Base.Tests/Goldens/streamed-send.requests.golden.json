@@ -1,0 +1,3 @@
+[
+  {"messages":[{"role":"system","content":"Stable system block"},{"role":"system","content":"Session system block"},{"role":"user","content":"Where should I run the example?"}]}
+]

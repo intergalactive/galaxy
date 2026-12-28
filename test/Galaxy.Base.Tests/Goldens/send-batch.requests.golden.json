@@ -1,0 +1,5 @@
+[
+  {"messages":[{"role":"system","content":"Stable system block"},{"role":"system","content":"Session system block"},{"role":"user","content":"first"},{"role":"user","content":"second"},{"role":"user","content":"third"}]},
+  {"reasoning_effort":"low","messages":[{"role":"system","content":"Stable system block"},{"role":"system","content":"Session system block"},{"role":"user","content":"first"},{"role":"user","content":"second"},{"role":"user","content":"third"}]},
+  {"messages":[{"role":"system","content":"Stable system block"},{"role":"system","content":"Session system block"},{"role":"user","content":"first"},{"role":"user","content":"second"},{"role":"user","content":"third"},{"role":"assistant","content":"Batch continuation complete."},{"role":"user","content":"later"}]}
+]

@@ -194,6 +194,25 @@ public class SessionRpcProxy {
         return ContractWire.RequestAsync(transport, "session.model.list", payload, RpcJsonContext.Default.SessionModelListResult, token)
     }
 
+    public func SendAsync(parameters SessionSendParams, token CancellationToken) Task[SessionSendResult] {
+        let bound = SessionSendParams{SessionId: sessionId, Prompt: parameters.Prompt, DisplayPrompt: parameters.DisplayPrompt, Attachments: parameters.Attachments, Mode: parameters.Mode, Prepend: parameters.Prepend, RequiredTool: parameters.RequiredTool, Source: parameters.Source, AgentMode: parameters.AgentMode, RequestHeaders: parameters.RequestHeaders, ResponseFormat: parameters.ResponseFormat, ReasoningEffort: parameters.ReasoningEffort, Traceparent: parameters.Traceparent, Tracestate: parameters.Tracestate, ClientTurnId: parameters.ClientTurnId, Wait: parameters.Wait, Actor: parameters.Actor}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionSendParams)
+        return ContractWire.RequestAsync(transport, "session.send", payload, RpcJsonContext.Default.SessionSendResult, token)
+    }
+
+    public func SendAndWaitAsync(parameters SessionSendAndWaitParams, token CancellationToken) Task[SessionSendAndWaitResult] {
+        let bound = SessionSendAndWaitParams{SessionId: sessionId, Prompt: parameters.Prompt, DisplayPrompt: parameters.DisplayPrompt, Attachments: parameters.Attachments, Mode: parameters.Mode, Prepend: parameters.Prepend, RequiredTool: parameters.RequiredTool, Source: parameters.Source, AgentMode: parameters.AgentMode, RequestHeaders: parameters.RequestHeaders, ResponseFormat: parameters.ResponseFormat, ReasoningEffort: parameters.ReasoningEffort, Traceparent: parameters.Traceparent, Tracestate: parameters.Tracestate, ClientTurnId: parameters.ClientTurnId, Wait: parameters.Wait, Actor: parameters.Actor}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionSendAndWaitParams)
+        return ContractWire.RequestAsync(transport, "session.sendAndWait", payload, RpcJsonContext.Default.SessionSendAndWaitResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func SendMessagesAsync(parameters SessionSendMessagesParams, token CancellationToken) Task[SessionSendMessagesResult] {
+        let bound = SessionSendMessagesParams{SessionId: sessionId, Messages: parameters.Messages, Mode: parameters.Mode, Prepend: parameters.Prepend, AgentMode: parameters.AgentMode, RequestHeaders: parameters.RequestHeaders, ResponseFormat: parameters.ResponseFormat, ReasoningEffort: parameters.ReasoningEffort, Traceparent: parameters.Traceparent, Tracestate: parameters.Tracestate, ClientTurnId: parameters.ClientTurnId, Wait: parameters.Wait}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionSendMessagesParams)
+        return ContractWire.RequestAsync(transport, "session.sendMessages", payload, RpcJsonContext.Default.SessionSendMessagesResult, token)
+    }
+
     @Experimental("GALAXY0001")
     public func ToolsGetCurrentMetadataAsync(parameters SessionToolsGetCurrentMetadataParams, token CancellationToken) Task[SessionToolsGetCurrentMetadataResult] {
         let bound = SessionToolsGetCurrentMetadataParams{SessionId: sessionId}

@@ -60,7 +60,8 @@ public class TurnLoopDriverTests {
             Response("stop", "done")
         })
         var dispatched = false
-        let result = await rig.Driver.RunAsync(Work(model) with { FinishAttempt = async (context, attempt) -> {
+        let result = await rig.Driver.RunAsync(Work(model) with { OriginatingMessageId = "origin",
+            FinishAttempt = async (context, attempt) -> {
             if attempt.Outcome is AttemptOutcome.ToolCallsReady {
                 let recorded = rig.Events.Read(nil, 100).Where(row ->
                     row.Type is ("assistant.message" or "tool.execution_start" or "tool.execution_complete")).ToArray()
@@ -68,6 +69,7 @@ public class TurnLoopDriverTests {
                     (ProjectionField.Text(row.Snapshot().Data, "toolCallId") ?? ""))
                 Assert.Equal[string]([]string{"assistant.message:", "tool.execution_start:first", "tool.execution_start:second",
                     "tool.execution_start:invalid", "tool.execution_complete:invalid"}, ids)
+                Assert.Equal("origin", recorded[0].Snapshot().Data.GetProperty("originatingMessageId").GetString())
                 Assert.Equal("b", recorded[2].Snapshot().Data.GetProperty("arguments").GetProperty("path").GetString())
                 Assert.Equal("failure", recorded[4].Snapshot().Data.GetProperty("error").GetProperty("code").GetString())
                 Assert.False(recorded[4].Snapshot().Data.TryGetProperty("result", out _))

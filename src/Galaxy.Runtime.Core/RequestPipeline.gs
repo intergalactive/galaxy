@@ -471,6 +471,9 @@ internal class RequestPipeline {
                 engine.Queries != nil && router.HasInboundBinding(method) {
                 return InvokeBodyAsync(connection, method, parameters, token)
             }
+            if SessionQueries.IsLifecycle(method) && router.HasInboundBinding(method) {
+                return Task.FromResult(SessionQueries.Invoke(connection, method, parameters, token))
+            }
             if let lifecycle = hooks.DispatchLifecycle {
                 return engine.InvokeWorkAsync[JsonElement](() -> {
                     if let result = lifecycle.Invoke(connection, method, parameters, token) { return result.Response }
@@ -532,7 +535,7 @@ internal class RequestPipeline {
             }
             Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
             Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
-            if !engine.IsSessionLiveLocked(session) {
+            if !engine.IsSessionRequestVisibleLocked(session, method) {
                 if metadata.Access.OwnerOnly {
                     throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
                 }

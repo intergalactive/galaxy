@@ -58,15 +58,18 @@ internal sealed class ProviderHttpClient {
     internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
                                            body ReadOnlyMemory[uint8]?, token CancellationToken,
                                            requestRegistration FetchCancellation.Registration? = nil,
-                                           dispatchState ModelDispatchState? = nil) Task[ProviderHttpResponse] {
+                                           dispatchState ModelDispatchState? = nil,
+                                           refreshedCredential FetchHeader? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         RequireLive()
         fetch.Admission.Demand(url)
-        using let acquired = await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
-        let requestHeaders = if acquired == nil { headers } else {
+        using let acquired = await (if refreshedCredential == nil { AcquireAsync(config, url, token, requestRegistration) }
+            else { Task.FromResult[AcquiredProviderCredential?](nil) }).ConfigureAwait(false)
+        let credential = refreshedCredential ?? acquired?.Header
+        let requestHeaders = if credential == nil { headers } else {
             let updated = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
             ProviderHeaders.Apply(updated, headers)
-            updated[acquired.Header.Name] = acquired.Header
+            updated[credential.Name] = credential
             updated.Values.ToArray()
         }
         let registration = config.RegisterRequestCredentials(requestHeaders)
@@ -85,9 +88,12 @@ internal sealed class ProviderHttpClient {
         if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
     }
 
-    private async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
-                                    registration FetchCancellation.Registration?) Task[AcquiredProviderCredential?] {
+    internal async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
+                                     registration FetchCancellation.Registration? = nil) Task[AcquiredProviderCredential?] {
         if config.ApiKeyCommand == nil { return nil }
+        config.RequireRequestOrigin(url)
+        RequireLive()
+        fetch.Admission.Demand(url)
         let command = credentialCommand ?? throw ProviderCredentialCommand.Failure()
         using let lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, registration?.Token ?? CancellationToken.None)
         return await command.AcquireAsync(config, url, lifetime.Token).ConfigureAwait(false)

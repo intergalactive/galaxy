@@ -137,10 +137,11 @@ missed violation. When product code is safe despite a diagnostic, record the
 emitted suppression key and a reason establishing safety in the checked-in
 [`async-discipline-suppressions.txt`](../../test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt).
 The key uses the rule ID, assembly, full declaring metadata type and method
-signature, and a site within the method body. For async state machines it uses
-the originating method's signature. Copy the key verbatim. It does not depend
-on metadata row numbers; inserting unrelated methods does not change it.
-Edits to the suppressed method can shift its IL offset or site ordinal.
+signature, and a stable site identity within the body. For async state machines
+it uses the originating method's signature. See
+[ADR-0177](0177-stable-async-discipline-suppression-keys.md) for the key format
+and regeneration command. IL offsets appear in diagnostics and only in keys
+whose repeated call sites have colliding fingerprints.
 Review suppressions like code. Missing reasons, duplicate entries, and entries
 matching zero or multiple findings fail the gate. The existing blocking/polling
 allowlist still records intentional exceptions to those rules.

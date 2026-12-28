@@ -155,7 +155,7 @@ public class RequestPipelineTests {
             "\"clientInfo\":{\"editorName\":\"ed\",\"editorVersion\":\"unreleased\",\"extensionVersion\":\"2.4.0-rc.1\"}," +
             "\"supportedTaskKinds\":[\"shell\",\"client\"],\"encodings\":[\"msgpack\"]}"))
         let upgraded = (await host.ReadAsync()).GetProperty("result")
-        let experimentalFeatures = "[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\",\"session.tools\",\"tools\"]"
+        let experimentalFeatures = "[\"featureFlags\",\"host\",\"secrets\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]"
         Assert.Equal(experimentalFeatures, upgraded.GetProperty("features").GetRawText())
         Assert.Equal("json", upgraded.GetProperty("encoding").GetString())
         Assert.Equal("[\"agent\",\"shell\"]", upgraded.GetProperty("taskKinds").GetRawText())
@@ -234,14 +234,14 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("2", "connect", "{\"experimental\":true}"))
             let upgraded = await host.ReadAsync()
             Assert.Equal(2, upgraded.GetProperty("id").GetInt32())
-            Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\",\"session.tools\",\"tools\"]",
+            Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]",
                 upgraded.GetProperty("result").GetProperty("features").GetRawText())
         } finally {
             release.SetResult()
         }
         let older = await host.ReadAsync()
         Assert.Equal(1, older.GetProperty("id").GetInt32())
-        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session.featureFlags\",\"session.model\",\"session.tools\",\"tools\"]",
+        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]",
             older.GetProperty("result").GetProperty("features").GetRawText())
     }
 

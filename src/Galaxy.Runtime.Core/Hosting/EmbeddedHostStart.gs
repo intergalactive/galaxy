@@ -137,7 +137,7 @@ internal shared class EmbeddedHostStart {
         }
     }
 
-    private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
+    internal func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                                 windows bool, standalone bool, connectionToken ConnectionToken?,
                                 executionLaunchers ExecutionLaunchers?) uint32 {

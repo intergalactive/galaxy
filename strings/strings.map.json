@@ -353,6 +353,12 @@
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "SessionRequestsValidateAndStripTheirBindingBeforeInvocation"
   },
+  "S02-005": {
+    "sliceId": "P03.105",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SessionKernelTests",
+    "testMethod": "SessionHistoryProjectsPublicEventsAndNamesAnInactiveId"
+  },
   "S02-006": {
     "sliceId": "P02.26",
     "testAssembly": "Galaxy.Architecture.Tests",

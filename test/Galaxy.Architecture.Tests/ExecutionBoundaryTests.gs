@@ -209,6 +209,15 @@ public class ExecutionBoundaryTests {
                 call.DeclaringType == "System.IO.Directory" && call.MethodName == "SetCurrentDirectory"
         }
         if assembly == "Galaxy.Runtime" {
+            // These helpers transform supplied strings; the driver still opens files through the target.
+            if owner == "Galaxy.Runtime.FileEffectEndings" && method == "ApplyAttributes" {
+                return call.DeclaringType == "Galaxy.Base.IO.GlobPattern" &&
+                    (call.MethodName is "Compile" or "IsMatch" or "IsPathMatch")
+            }
+            if owner == "Galaxy.Runtime.FileEffectDriver" && method == "WriteAsync" {
+                return (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiff" && call.MethodName == "Create") ||
+                    (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiffResult" && call.MethodName == "get_Patch")
+            }
             return owner == "Galaxy.Runtime.RuntimeModule" &&
                 ((method == "LinuxMappedPath" && call.DeclaringType == "System.IO.File" && call.MethodName == "ReadAllText") ||
                  (method == "RecoverLinuxPath" && call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" && call.MethodName == "ReadLink"))

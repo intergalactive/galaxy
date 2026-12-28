@@ -454,7 +454,9 @@ internal sealed class ExecutionSessionHooks : ISessionConstruction, ISessionCont
 
 internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     stat Func[string, CancellationToken, ValueTask[WorkspaceStat?]]? = nil,
-    read Func[string, Stream]? = nil) : IExecutionTarget, IWorkspaceFiles {
+    read Func[string, Stream]? = nil,
+    openRead Func[string, CancellationToken, ValueTask[Stream]]? = nil,
+    openWrite Func[string, bool, CancellationToken, ValueTask[Stream]]? = nil) : IExecutionTarget, IWorkspaceFiles {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
@@ -480,10 +482,12 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     }
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
         Calls.Add("read:$path")
+        if let handler = openRead { return handler(path, token) }
         return ValueTask.FromResult[Stream](read?.Invoke(path) ?? Stream.Null)
     }
     public func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream] {
         Calls.Add("write:$path:$overwrite")
+        if let handler = openWrite { return handler(path, overwrite, token) }
         return ValueTask.FromResult[Stream](Stream.Null)
     }
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {

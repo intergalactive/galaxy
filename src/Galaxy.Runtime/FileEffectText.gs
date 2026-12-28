@@ -1,0 +1,118 @@
+package Galaxy.Runtime
+
+import Galaxy.Base.IO
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.IO
+import System.Text
+
+internal data struct FileTextChange(Start int32, Length int32, Replacement string)
+internal data struct InvalidFileTextSpan(TextOffset int32, ByteOffset int32, ByteLength int32)
+
+internal sealed class FileEffectText {
+    internal let Text string
+    internal let InvalidSpans IReadOnlyList[InvalidFileTextSpan]
+    private let bytes []uint8
+    private let offsets List[int32]
+
+    internal init(input []uint8) {
+        bytes = input
+        let text = StringBuilder()
+        offsets = List[int32]()
+        let invalid = List[InvalidFileTextSpan]()
+        var byteOffset = 0
+        while byteOffset < bytes.Length {
+            let status = Rune.DecodeFromUtf8(bytes.AsSpan(byteOffset), out let rune, out let consumed)
+            if status != OperationStatus.Done {
+                invalid.Add(InvalidFileTextSpan(text.Length, byteOffset, consumed))
+            }
+            offsets.Add(byteOffset)
+            if rune.IsBmp {
+                let _ = text.Append(char(rune.Value))
+            } else {
+                // The boundary inside a surrogate pair is not a valid edit offset.
+                offsets.Add(-1)
+                let _ = text.Append(rune.ToString())
+            }
+            byteOffset += consumed
+        }
+        offsets.Add(byteOffset)
+        Text = text.ToString()
+        InvalidSpans = invalid.AsReadOnly()
+    }
+
+    internal func Apply(changes IReadOnlyList[FileTextChange], ending string) []uint8 {
+        using let output = MemoryStream()
+        // The BOM is exposed as a character, but retained as file metadata during rewrites.
+        let bomLength = Text.Length > 0 && Text[0] == '\ufeff' ? 3 : 0
+        output.Write(bytes, 0, bomLength)
+        var cursor = bomLength
+        var textEnd = 0
+        for change in changes {
+            if change.Start < 0 || change.Length < 0 || change.Start > Text.Length - change.Length {
+                throw ArgumentOutOfRangeException(nameof(changes))
+            }
+            let start = Math.Max(bomLength, Offset(change.Start))
+            let end = Math.Max(bomLength, Offset(change.Start + change.Length))
+            if change.Start < textEnd { throw ArgumentException("File edits must be ordered and nonoverlapping.", nameof(changes)) }
+            output.Write(bytes, cursor, start - cursor)
+            let replacement = FileEffectEndings.Normalize(change.Replacement, ending)
+            let encoded = Encoding.UTF8.GetBytes(if bomLength > 0 && change.Start == 0 &&
+                replacement.StartsWith('\ufeff') { replacement.Substring(1) } else { replacement })
+            output.Write(encoded, 0, encoded.Length)
+            cursor = end
+            textEnd = change.Start + change.Length
+        }
+        output.Write(bytes, cursor, bytes.Length - cursor)
+        return output.ToArray()
+    }
+
+    private func Offset(index int32) int32 {
+        let offset = offsets[index]
+        if offset < 0 { throw ArgumentException("A file edit cannot split a Unicode scalar.", nameof(index)) }
+        return offset
+    }
+}
+
+internal shared class FileEffectEndings {
+    internal func Detect(text string, windows bool) string {
+        var observed = 0
+        var crlf = 0
+        for i in 0 ... text.Length {
+            if text[i] != '\n' { continue }
+            observed++
+            if i > 0 && text[i - 1] == '\r' { crlf++ }
+            if observed == 5 { break }
+        }
+        return if crlf * 2 > observed || (observed == 0 && windows) { "\r\n" } else { "\n" }
+    }
+
+    internal func Normalize(text string, ending string) string {
+        if ending.Length == 0 { return text }
+        let lf = text.Replace("\r\n", "\n").Replace('\r', '\n')
+        return if ending == "\n" { lf } else { lf.Replace("\n", ending) }
+    }
+
+    internal func ApplyAttributes(contents string, relativePath string, inherited string?) string? {
+        var ending = inherited
+        for line in contents.Split('\n') {
+            let fields = line.TrimStart('\ufeff').Split([]char{' ', '\t', '\r'}, StringSplitOptions.RemoveEmptyEntries)
+            if fields.Length < 2 || fields[0].StartsWith('#') || fields[0].StartsWith('!') ||
+               fields[0].EndsWith('/') { continue }
+            let pattern = fields[0].TrimStart('/')
+            let glob = GlobPattern.Compile(pattern)
+            let anchored = fields[0].StartsWith('/') || pattern.Contains('/')
+            if !(anchored ? glob.IsPathMatch(relativePath) : glob.IsMatch(relativePath)) { continue }
+            for i in 1 ... fields.Length {
+                ending = switch fields[i] {
+                    case "eol=lf": "\n"
+                    case "eol=crlf": "\r\n"
+                    case "!eol" or "-eol": nil
+                    default: ending
+                }
+            }
+        }
+        return ending
+    }
+}

@@ -7,6 +7,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Runtime")
+
 public abstract class ToolPermissionRequest(Kind string, ToolCallId string?) {}
 
 public data class ShellPermissionCommand(Identifier string, ReadOnly bool, AllowMatchIdentifier string? = nil)
@@ -87,7 +89,7 @@ public class SessionToolInvoker(gate IToolPermissionGate? = nil) {
         return ToolResultShaping.Shape(call, result)
     }
 
-    private func Denial(call ToolCall, request ToolPermissionRequest) ToolExecutionEnvelope? {
+    internal func Denial(call ToolCall, request ToolPermissionRequest) ToolExecutionEnvelope? {
         let decision = Evaluate(request)
         if decision.Outcome == ToolPermissionOutcome.Approved { return nil }
         let text = decision.Message ?? InterfaceStrings.Format("S09-003")

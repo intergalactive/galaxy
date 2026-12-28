@@ -39,6 +39,11 @@ public shared class StringKeys {
     public let S08_001 string = "S08-001"
     public let S08_012 string = "S08-012"
     public let S08_164 string = "S08-164"
+    public let S08_165 string = "S08-165"
+    public let S08_166 string = "S08-166"
+    public let S08_167 string = "S08-167"
+    public let S08_168 string = "S08-168"
+    public let S08_169 string = "S08-169"
     public let S11_006 string = "S11-006"
     public let S11_027 string = "S11-027"
     public let S11_028 string = "S11-028"
@@ -304,6 +309,11 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
         StringEntry.Literal(StringKeys.S08_164, "<shell context is being reconfigured; retry the command>"),
+        StringEntry.Literal(StringKeys.S08_165, "path not absolute"),
+        StringEntry.Literal(StringKeys.S08_166, "UNC paths are not allowed."),
+        StringEntry.Literal(StringKeys.S08_167, "File operation timed out after 30 seconds."),
+        StringEntry.Literal(StringKeys.S08_168, "The file change exceeds the permission diff limit."),
+        StringEntry.Literal(StringKeys.S08_169, "Could not access the file."),
         StringEntry.Literal("S09-003", "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."),
         StringEntry(StringKeys.S11_006, []string{
             "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",

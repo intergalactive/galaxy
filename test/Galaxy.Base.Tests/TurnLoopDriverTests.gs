@@ -30,6 +30,227 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func LengthContinuesTwiceAndToolCallsResetTheStreak(withTool bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let scripts = List[ModelScript]{Response("length", "partial one"), Response("length", "partial two")}
+        let call = ToolCall("call", FunctionInput("read", "{}"))
+        if withTool {
+            scripts.Add(Response("length", calls: []ToolCall{call}))
+            scripts.Add(Response("length", "partial three"))
+            scripts.Add(Response("length", "partial four"))
+        }
+        scripts.Add(Response("length", "truncated final"))
+        let model = ScriptedModelClient(rig.Clock, scripts)
+        let result = await rig.Driver.RunAsync(Work(model) with { FinishAttempt = (_, attempt) -> {
+            if let tools = attempt.Outcome as AttemptOutcome.ToolCallsReady {
+                Assert.Equal(call.Id, Assert.Single(tools.CallIds))
+                Assert.Equal(0U, attempt.Continuation.ConsecutiveTokenExhaustions)
+                Assert.Equal(0U, attempt.Continuation.ConsecutiveReasoningOnlyTurns)
+                Assert.Equal(call.Id, Assert.Single(rig.Events.ReadConversation().ChatMessages.Last().ToolCalls!!).Id)
+            }
+            return Task.FromResult(attempt)
+        } }, run)
+        Assert.IsType[RunResult.Completed](result)
+        let records = rig.Events.Read(nil, 100)
+        let nudges = records.Where(record -> record.Type == "session.context_message").ToArray()
+        Assert.Equal(if withTool { 4 } else { 2 }, nudges.Length)
+        Assert.All(nudges, record -> Assert.Equal("thinking-exhausted-continuation", record.Snapshot().Data.GetProperty("source").GetString()))
+        let messages = records.Where(record -> record.Type == "assistant.message").ToArray()
+        Assert.Equal(scripts.Count, messages.Length)
+        Assert.Equal("partial one", messages[0].Snapshot().Data.GetProperty("content").GetString())
+        Assert.True(messages[0].Ordinal < nudges[0].Ordinal)
+        Assert.Equal("truncated final", messages.Last().Snapshot().Data.GetProperty("content").GetString())
+        Assert.Equal("length", messages.Last().Snapshot().Data.GetProperty("finishReason").GetString())
+        Assert.Equal(3U, result.Continuation.ConsecutiveTokenExhaustions)
+    }
+
+    @Fact
+    public async func ReasoningExhaustionReplacesHistoryAndFailsAtTheCap() Task {
+        using let rig = Rig(flagOverrides: Dictionary[string, bool]{["REASONING_EXHAUSTION_RECOVERY"] = true})
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("length", reasoning: "first"), Response("length", reasoning: "second"), Response("length", reasoning: "third")
+        })
+        let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
+        let expected = InterfaceStrings.Format(StringKeys.S05_002)
+        Assert.Equal("The model reached its output token limit on several consecutive responses while still reasoning, without writing a reply or making a tool call. Try again with a lower reasoning effort or a narrower request.", expected)
+        Assert.Equal(expected, result.Message)
+        Assert.True(result.Outcome.LifecycleFailed)
+        let records = rig.Events.Read(nil, 100)
+        let error = Assert.Single(records.Where(record -> record.Type == "session.error")).Snapshot().Data
+        Assert.Equal("Error: " + expected, error.GetProperty("message").GetString())
+        Assert.Equal(2, records.Count(record -> record.Type == "assistant.message"))
+        let history = rig.Events.ReadConversation().ChatMessages
+        Assert.Equal(2, history.Count)
+        Assert.All(history, message -> {
+            Assert.Equal(MessageRole.User, message.Role)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S18_025), Assert.IsType[TextContent](message.Content).Value)
+        })
+    }
+
+    @Theory
+    @InlineData(false, 5, 0)
+    @InlineData(true, 5, 3)
+    @InlineData(true, 1, 1)
+    public async func EmptyResponsesRetryOnlyWithFlagAndBudget(enabled bool, maxRetries int32, retries int32) Task {
+        using let rig = Rig(flagOverrides: if enabled { Dictionary[string, bool]{["STREAM_INTERRUPTION_RECOVERY"] = true} } else { nil })
+        let clock = RetryClock(rig.Clock)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock, flags: rig.Flags)
+        using let run = rig.Cancellation.BeginRun()
+        using let stream = rig.Events.SubscribeBroadcast()
+        let model = ScriptedModelClient(clock, Enumerable.Repeat(Response("stop"), retries + 1))
+        let work = Work(model)
+        let pending = driver.RunAsync(work with { Config = work.Config with { MaxRetries = uint32(maxRetries) } }, run)
+        for i in 0 ... retries {
+            let delay = await clock.NextDelayAsync()
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            Assert.Equal(i + 1, model.Calls.Length)
+            rig.Clock.Advance(delay)
+        }
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal(retries + 1, model.Calls.Length)
+        Assert.All(model.Calls, call -> Assert.Equal("0", call.TurnId))
+        var observed = 0
+        while stream.TryRead(out let record) {
+            if record.Type != "assistant.turn_retry" { continue }
+            Assert.Equal("empty_response", record.Snapshot().Data.GetProperty("reason").GetString())
+            observed++
+        }
+        Assert.Equal(retries, observed)
+        let final = Assert.Single(rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.message"))
+        Assert.Equal("", final.Snapshot().Data.GetProperty("content").GetString())
+    }
+
+    @Theory
+    @InlineData("reasoning", 3, "reasoning-only-continuation", "")
+    @InlineData("content_filter", 1, nil, "The model returned no content because the response was blocked by content filtering.")
+    @InlineData("refusal", 1, nil, "Refused")
+    public async func TerminalClassificationDoesNotRetryOrContinueBeyondTheCap(kind string, attempts int32,
+                                                                                source string?, expected string) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let script = switch kind {
+            case "reasoning": Response("stop", reasoning: "still thinking")
+            case "refusal": Response("length", refusal: "Refused")
+            default: Response(kind, reasoning: "filtered")
+        }
+        let model = ScriptedModelClient(rig.Clock, Enumerable.Repeat(script, attempts))
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(Work(model), run))
+        Assert.Equal(attempts, model.Calls.Length)
+        let records = rig.Events.Read(nil, 100)
+        let nudges = records.Where(record -> record.Type == "session.context_message").ToArray()
+        Assert.Equal(attempts - 1, nudges.Length)
+        Assert.All(nudges, record -> Assert.Equal(source, record.Snapshot().Data.GetProperty("source").GetString()))
+        let final = records.Last(record -> record.Type == "assistant.message").Snapshot().Data
+        Assert.Equal(expected, final.GetProperty("content").GetString())
+    }
+
+    @Fact
+    public async func InterruptedPrefixIsPrependedOnlyToTheTerminalReply() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{Response("length", "partial"), Response("stop", "answer")})
+        let work = Work(model) with { Continuation = ContinuationState(InterruptedReplyPrefix: "kept ") }
+        let result = Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(work, run))
+        Assert.Null(result.Continuation.InterruptedReplyPrefix)
+        let messages = rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.message").ToArray()
+        Assert.Equal([]string{"partial", "kept answer"}, messages.Select(record ->
+            record.Snapshot().Data.GetProperty("content").GetString()).ToArray())
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func RepetitionEmitsOnceAndDoesNotCancelTheProvider(streaming bool, cancelled bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        using let stream = rig.Events.SubscribeBroadcast()
+        let chunks = StreamingChunkBuilder("repeated")
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let steps = List[ModelStep]()
+        if cancelled {
+            steps.Add(ModelStep.Chunk(chunks.Build(true, content: string.Join(" ", Enumerable.Repeat("word", 10)))))
+            steps.Add(delay)
+        } else {
+            for i in 0 ... 20 { steps.Add(ModelStep.Chunk(chunks.Build(true, content: "again "))) }
+            steps.Add(ModelStep.Chunk(chunks.Build(true, content: "done")))
+        }
+        let script = Response("length", "repeated text") with { Steps = steps }
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{script})
+        var chunksSeen = 0
+        let work = Work(model)
+        let pending = rig.Driver.RunAsync(work with { Config = work.Config with { Streaming = streaming },
+            OnChunk = _ -> {
+                chunksSeen++
+                return ValueTask.CompletedTask
+            } }, run)
+        if cancelled {
+            let token = await delay.NextArmingAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.False(token.IsCancellationRequested)
+            await rig.Cancellation.AbortAsync()
+            Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](await pending).Failure)
+        } else {
+            let result = Assert.IsType[RunResult.Completed](await pending)
+            Assert.Equal(0U, result.Continuation.ConsecutiveTokenExhaustions)
+        }
+        Assert.Equal(steps.Count - (if cancelled { 1 } else { 0 }), chunksSeen)
+        var seen = 0
+        var publishedText = false
+        while stream.TryRead(out let record) {
+            publishedText = publishedText || record.Type == "assistant.message_delta"
+            if record.Type != "conversation.repetition.detected" { continue }
+            Assert.Equal("0", record.Snapshot().Data.GetProperty("turnId").GetString())
+            seen++
+        }
+        Assert.Equal(1, seen)
+        Assert.Equal(streaming, publishedText)
+        Assert.DoesNotContain(rig.Events.Read(nil, 100), record -> record.Type == "session.context_message")
+    }
+
+    @Theory
+    @InlineData(1, 10)
+    @InlineData(10, 30)
+    @InlineData(20, 45)
+    @InlineData(30, 60)
+    @InlineData(60, 120)
+    public func RepetitionWindowsAcceptTheMaximumPeriodButNotOneLonger(maxPeriod int32, window int32) {
+        Assert.True(RepetitionDetector.Detect(Enumerable.Range(0, window).Select(i -> (i % maxPeriod).ToString()).ToArray()))
+        Assert.False(RepetitionDetector.Detect(Enumerable.Range(0, window).Select(i -> (i % (maxPeriod + 1)).ToString()).ToArray()))
+    }
+
+    @Fact
+    public func RepetitionIgnoresWhitespaceChunksInTheTrailingWindow() {
+        let interleaved = List[string]()
+        for i in 1 ... 11 {
+            interleaved.Add(String(' ', i))
+            interleaved.Add("repeat")
+        }
+        Assert.True(RepetitionDetector.Detect(interleaved))
+        interleaved.AddRange(Enumerable.Range(0, 120).Select(i -> i.ToString()))
+        Assert.False(RepetitionDetector.Detect(interleaved))
+    }
+
+    private func Response(finish string, text string? = nil, reasoning string? = nil, refusal string? = nil,
+                          calls ([]ToolCall)? = nil) ModelScript {
+        let message = CanonicalMessage(MessageRole.Assistant, if text != nil { TextContent(text) } else { nil },
+            ToolCalls: calls, ReasoningText: reasoning, Refusal: refusal)
+        let completion = CanonicalCompletion("id", "fixture", 0L, []CompletionChoice{CompletionChoice(0, message, finish)},
+            nil, ProviderReportedUsage())
+        let tools = calls ?? []ToolCall{}
+        let buffered = AnthropicStreamResult(default(JsonElement), completion,
+            tools.Select(call -> CheckedToolCall(ToolArgumentStatus.Ready, call)).ToArray(), tools, []CanonicalMessage{},
+            tools.Select(_ -> AnthropicToolMetadata("read", nil, false)).ToArray())
+        let context = TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(), "turnStart")
+        let result = ProviderModelClient.CompleteResponse(buffered, context, Guid.NewGuid().ToString("N"))
+        return ModelScript(result.Outcome, Response: result.Response)
+    }
+
     @Fact
     public async func RetryReusesPreparedBatchAndContinuationProjectsItAsHistory() Task {
         var preparations = 0
@@ -1479,6 +1700,11 @@ public class TurnLoopDriverTests {
             responseStatus: 200)
         let plan = ApiRetryPolicy.Plan(ScriptedModelClient.Config(), TurnRetryBudget(), api, ManualTimeProvider())
         Assert.Equal(canRetry, plan.HasValue)
+        if !canRetry {
+            let withStatus = AttemptOutcome.ApiError("api_error", payload, 0.0, nil, true, false, false, nil, "provider failed",
+                responseStatus: 500)
+            Assert.Null(ApiRetryPolicy.Plan(ScriptedModelClient.Config(), TurnRetryBudget(), withStatus, ManualTimeProvider()))
+        }
     }
 
     private func ApiError(status int32, name string = "", value string? = nil, processorDelay float64? = nil,
@@ -1578,15 +1804,17 @@ public class TurnLoopDriverTests {
         internal let Cancellation SessionTurnCancellation = SessionTurnCancellation()
         internal let Events SessionEventCore
         internal let Driver TurnLoopDriver
+        internal let Flags SessionFeatureFlags?
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                       stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
                       documentStage NativeDocumentStage? = nil, userHooks UserMessagePreparationHooks? = nil,
-                      redaction RedactionFilter? = nil) {
+                      redaction RedactionFilter? = nil, flagOverrides IReadOnlyDictionary[string, bool]? = nil) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp,
                 redaction: redaction)
-            Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs,
+            Flags = if flagOverrides == nil { nil } else { SessionFeatureFlags(ImmutableDictionary[string, bool].Empty, flagOverrides) }
+            Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs, flags: Flags,
                 userMessages: UserMessagePreparation(Clock, hooks: userHooks, authorizedImageFiles: authorizedImageFiles,
                     documentStage: documentStage))
         }

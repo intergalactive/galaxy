@@ -14,11 +14,15 @@ internal class SdkOutboundRequest {
     @JsonPropertyName("params")
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Parameters JsonElement? { get; }
+    @JsonPropertyName("galaxyWrappedResponseSchema")
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop WrappedResponseSchema bool { get; }
 
-    public init(id int64, method string, parameters JsonElement?) {
+    public init(id int64, method string, parameters JsonElement?, wrappedResponseSchema bool = false) {
         Id = id
         Method = method
         Parameters = parameters
+        WrappedResponseSchema = wrappedResponseSchema
     }
 }
 

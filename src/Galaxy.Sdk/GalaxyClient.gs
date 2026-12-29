@@ -192,6 +192,7 @@ public partial class GalaxyClient : IAsyncDisposable {
             handshake: true).ConfigureAwait(false)
         afterConnectResponse?.Invoke()
         let negotiated = SdkHandshake.Read(reply)
+        candidate.Rpc.EnableWrappedResponseSchema(negotiated.Features)
         await RegisterAsync(candidate, negotiated.Features, token).ConfigureAwait(false)
         await candidate.CheckStartupAsync(token).ConfigureAwait(false)
         QueueDigestMismatch(negotiated.Digest)

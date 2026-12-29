@@ -89,7 +89,7 @@ public class SdkSessionEventTests {
     public async func SendOptionsReachTheWireWithStructuredOutputAndTraceContext() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
-        let client = await ConnectAsync(data, peer, experimental: true)
+        let client = await ConnectAsync(data, peer, wrappedResponseSchema: true)
         let timeout = TimeSpan.FromSeconds(10)
         try {
             let session = client.RegisterSession("known")
@@ -113,27 +113,51 @@ public class SdkSessionEventTests {
             options.ResponseSchema = JsonElement.Parse("{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}")
             let send = session.SendAsync(options)
             let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
-            Assert.Equal("session.sendStructured", request.GetProperty("method").GetString())
-            let args = request.GetProperty("params")
             let golden = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "send-response-format.golden.json"))
-            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(golden), args.GetProperty("responseFormat")))
-            Assert.Equal(activity.Id, args.GetProperty("traceparent").GetString())
-            Assert.Equal("galaxy=test", args.GetProperty("tracestate").GetString())
-            Assert.True(args.GetProperty("prepend").GetBoolean())
-            Assert.True(args.GetProperty("wait").GetBoolean())
-            Assert.Equal("enqueue", args.GetProperty("mode").GetString())
-            Assert.Equal("lookup", args.GetProperty("requiredTool").GetString())
-            Assert.Equal("opaque", args.GetProperty("clientTurnId").GetString())
-            Assert.Equal("plan", args.GetProperty("agentMode").GetString())
-            Assert.Equal("Hello", args.GetProperty("displayPrompt").GetString())
-            Assert.Equal("high", args.GetProperty("reasoningEffort").GetString())
-            Assert.Equal("one", args.GetProperty("requestHeaders").GetProperty("X-Turn").GetString())
-            let attachments = args.GetProperty("attachments")
-            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
-                "[{\"type\":\"file\",\"path\":\"/workspace/diagram.png\"},{\"type\":\"directory\",\"path\":\"/workspace\"}]"), attachments))
+            let id = request.GetProperty("id").GetInt64()
+            let expected = JsonElement.Parse("{\"jsonrpc\":\"2.0\",\"id\":" + id.ToString() +
+                ",\"method\":\"session.send\",\"galaxyWrappedResponseSchema\":true,\"params\":{" +
+                "\"sessionId\":\"known\",\"prompt\":\"hello\",\"displayPrompt\":\"Hello\",\"clientTurnId\":\"opaque\"," +
+                "\"mode\":\"enqueue\",\"agentMode\":\"plan\",\"reasoningEffort\":\"high\",\"requiredTool\":\"lookup\"," +
+                "\"prepend\":true,\"wait\":true,\"requestHeaders\":{\"X-Turn\":\"one\"}," +
+                "\"traceparent\":\"" + activity.Id + "\",\"tracestate\":\"galaxy=test\",\"attachments\":[" +
+                "{\"type\":\"file\",\"path\":\"/workspace/diagram.png\"},{\"type\":\"directory\",\"path\":\"/workspace\"}]," +
+                "\"responseFormat\":" + golden + "}}")
+            Assert.True(JsonElement.DeepEquals(expected, request), request.GetRawText())
             Assert.Equal("not trusted", file.TaggedFilesEntry)
             await ReplyToSendTestAsync(peer, request, "{\"messageId\":\"processed\"}")
             Assert.Equal("processed", await send.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Theory
+    @InlineData("{}")
+    @InlineData("true")
+    @InlineData("false")
+    public async func UnsupportedResponseSchemaDoesNotWriteAFrame(schema string) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let booleanSchema = schema != "{}"
+        let client = await ConnectAsync(data, peer, wrappedResponseSchema: booleanSchema)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            let options = MessageOptions("hello")
+            options.ResponseSchema = JsonElement.Parse(schema)
+            if booleanSchema {
+                let _ = Assert.Throws[ArgumentException](() -> { let _ = session.SendAsync(options) })
+            } else {
+                let _ = await Assert.ThrowsAsync[FeatureUnavailableException](() -> session.SendAsync(options).WaitAsync(timeout))
+            }
+            let plain = session.SendAsync("plain send")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            Assert.False(request.TryGetProperty("galaxyWrappedResponseSchema", out _))
+            let args = request.GetProperty("params")
+            Assert.Equal("plain send", args.GetProperty("prompt").GetString())
+            Assert.False(args.TryGetProperty("responseFormat", out _))
+            await ReplyToSendTestAsync(peer, request, "{\"messageId\":\"accepted\"}")
+            Assert.Equal("accepted", await plain.WaitAsync(timeout))
         } finally { await client.ForceStopAsync() }
     }
 
@@ -626,13 +650,17 @@ public class SdkSessionEventTests {
     }
 
     private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer,
-                                   clock TimeProvider? = nil, logger ILogger? = nil, experimental bool = false) Task[GalaxyClient] {
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path, Experimental: experimental}, clock ?? TimeProvider.System,
+                                   clock TimeProvider? = nil, logger ILogger? = nil, wrappedResponseSchema bool = false) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System,
             logger: logger, spawn: () -> peer)
         let startup = client.StartAsync()
         let connect = await peer.ReadAsync()
-        if experimental { Assert.True(connect!!.GetProperty("params").GetProperty("experimental").GetBoolean()) }
-        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+        if wrappedResponseSchema {
+            let args = connect!!.GetProperty("params")
+            Assert.False(args.TryGetProperty("experimental", out let experimental) && experimental.GetBoolean())
+        }
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1" +
+            (if wrappedResponseSchema { ",\"features\":[\"sendResponseSchemaEnvelope\"]}" } else { "}" }))
         await startup
         return client
     }

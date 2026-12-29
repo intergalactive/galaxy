@@ -637,20 +637,30 @@ public class SendRpcTests {
     }
 
     @Fact
-    public async func StructuredSendRequiresAnEnvelopeAndUsesNormalAdmission() Task {
+    public async func StableSendValidatesOnlyExplicitlyWrappedSchemas() Task {
         await using let fixture = Fixture(oneTurn)
-        let session = await fixture.ConnectAsync(experimental: true)
+        let session = await fixture.ConnectAsync(requireWrappedResponseSchema: true)
         let parameters = "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\""
-        let rejected = await fixture.SendAsync("session.sendStructured", "$parameters}")
-        Assert.Equal(-32602, rejected.GetProperty("error").GetProperty("code").GetInt32())
-        let invalid = await fixture.SendAsync("session.sendStructured",
-            "$parameters,\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}}")
-        Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
+        let marker = ",\"galaxyWrappedResponseSchema\":true"
+        let missing = await fixture.SendAsync("session.send", "$parameters}", marker)
+        Assert.Equal(-32602, missing.GetProperty("error").GetProperty("code").GetInt32())
+        for value in []string{"true", "false"} {
+            let invalid = await fixture.SendAsync("session.send", "$parameters,\"responseFormat\":" +
+                "{\"type\":\"json_schema\",\"jsonSchema\":{\"name\":\"response\",\"strict\":true,\"schema\":" + value + "}}}", marker)
+            Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
+        }
+        let malformed = await fixture.SendAsync("session.send", "$parameters}", marker + marker)
+        Assert.Equal(-32602, malformed.GetProperty("error").GetProperty("code").GetInt32())
         Assert.DoesNotContain(session.Route!!.Events.Read(nil, 100), row -> row.Type == "user.message")
-        let admitted = await fixture.SendAsync("session.sendStructured", "$parameters,\"responseFormat\":" +
-            "{\"type\":\"json_schema\",\"jsonSchema\":{\"name\":\"response\",\"strict\":true,\"schema\":{\"type\":\"object\"}}}}")
+        let admitted = await fixture.SendAsync("session.send", "$parameters,\"responseFormat\":" +
+            "{\"type\":\"json_schema\",\"jsonSchema\":{\"name\":\"response\",\"strict\":true,\"schema\":{\"type\":\"object\"}}}}", marker)
         Assert.True(admitted.TryGetProperty("result", out let result), admitted.GetRawText())
         Assert.False(string.IsNullOrEmpty(result.GetProperty("messageId").GetString()))
+        for bare in []string{"true", "false", "{\"name\":\"annotation\",\"strict\":false,\"schema\":false}"} {
+            let legacy = await fixture.SendAsync("session.send", "$parameters,\"responseFormat\":" +
+                "{\"type\":\"json_schema\",\"jsonSchema\":" + bare + "}}")
+            Assert.True(legacy.TryGetProperty("result", out _), legacy.GetRawText())
+        }
     }
 
     private func WaitingSendArgs(method string, fields string) string ->
@@ -830,11 +840,16 @@ public class SendRpcTests {
         internal func OpenPeer() RpcPeer -> RpcPeer(engine)
 
         internal async func ConnectAsync(experimental bool = false, peer RpcPeer? = nil,
-                                        options string = "", baseUrl string = "https://provider.invalid") Task[SessionScope] {
+                                        options string = "", baseUrl string = "https://provider.invalid",
+                                        requireWrappedResponseSchema bool = false) Task[SessionScope] {
             let client = peer ?? primary
             let connected = await client.SendAsync("connect", if experimental { "{\"experimental\":true}" } else { "{}" })
             Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
                 item -> item.ValueEquals("sendAndWait"))
+            if requireWrappedResponseSchema {
+                Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
+                    item -> item.ValueEquals("sendResponseSchemaEnvelope"))
+            }
             let created = await client.SendAsync("session.create", "{\"sessionId\":\"fixture\",\"availableTools\":[]," +
                 "\"streaming\":true,\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"$baseUrl\"," +
                 "\"apiKey\":\"test-only\"}" + options + "}")
@@ -843,7 +858,8 @@ public class SendRpcTests {
             return engine.FindSession("fixture")!!
         }
 
-        internal func SendAsync(method string, args string) Task[JsonElement] -> primary.SendAsync(method, args)
+        internal func SendAsync(method string, args string, envelopeFields string = "") Task[JsonElement] ->
+            primary.SendAsync(method, args, envelopeFields)
 
         private async func DialA0Async(port int32, token CancellationToken) Task[Stream] {
             let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
@@ -895,10 +911,10 @@ public class SendRpcTests {
 
         internal func CaptureWindowAsync() Task[[]JsonElement] -> window.Task.WaitAsync(TestWatchdog.Timeout)
 
-        internal async func SendAsync(method string, args string) Task[JsonElement] {
+        internal async func SendAsync(method string, args string, envelopeFields string = "") Task[JsonElement] {
             requestId++
             let request = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
-                "{\"jsonrpc\":\"2.0\",\"id\":" + requestId.ToString() + ",\"method\":\"" + method + "\",\"params\":" + args + "}")))
+                "{\"jsonrpc\":\"2.0\",\"id\":" + requestId.ToString() + ",\"method\":\"" + method + "\",\"params\":" + args + envelopeFields + "}")))
             let dispatch = engine.Requests.Start(connection, request, output)
             await dispatch.Completion.WaitAsync(TestWatchdog.Timeout)
             return await frames.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)

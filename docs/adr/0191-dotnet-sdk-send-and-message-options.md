@@ -27,16 +27,17 @@ SDK surface in spec 16 §9.1 to that RPC.
   from outbound file and directory attachments without changing caller data.
   Leave file attachments as path references at admission rather than reading
   the SDK host's filesystem.
-- Wrap `ResponseSchema` as the strict JSON Schema response format named
-  `response`. Use `session.sendStructured` when sending this envelope in
-  `responseFormat.jsonSchema`. The method distinguishes envelopes without
-  adding a field to a closed, stable request. The new method is experimental
-  in protocol v1 and requires connection opt-in. For `session.send` and the other
-  existing send methods, `jsonSchema` is always the bare schema. Structured
-  sends use the same admission and wait semantics as `session.send` and apply
-  the format through tool iterations. Older runtimes do not know the new
-  method; the SDK does not retry or fall back to a bare-schema send.
-  Reject `immediate` and `interrupt` locally when a response schema is supplied.
+- Wrap object-valued `ResponseSchema` as the strict JSON Schema response format
+  named `response`. Send it through stable `session.send` with
+  `galaxyWrappedResponseSchema: true` on the JSON-RPC envelope, outside `params`.
+  The marker leaves the closed `session.send` params unchanged and does not
+  require experimental mode. Without the marker, `jsonSchema` remains bare,
+  even on the same connection. The SDK requires the connection to advertise
+  `sendResponseSchemaEnvelope` in `connect.result.features`; otherwise it
+  fails locally rather than sending or falling back. Both the SDK and the
+  runtime reject wrapped Boolean schemas: Anthropic requires an object schema.
+  The format applies through tool iterations. Reject `immediate` and
+  `interrupt` locally when a response schema is supplied.
 - Fill each unset trace field from the current W3C `Activity`. Preserve explicit
   values and do not send a hierarchical activity ID as a W3C trace header.
 - Supported local file images (PNG, JPEG, WebP and GIF) use the existing

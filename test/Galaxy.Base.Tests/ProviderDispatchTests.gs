@@ -4781,7 +4781,6 @@ public class ProviderDispatchTests {
             structured: structured)
         let input = Path.Combine(AppContext.BaseDirectory, "AnthropicStreams")
         let tool = File.ReadAllText(Path.Combine(input, "thinking-tool.sse"))
-            .Replace("\\\"test\\\"}", "}", StringComparison.Ordinal)
         let answer = File.ReadAllText(Path.Combine(input, "text.sse"))
         let handler = CaptureHandler(script: (index int32) -> {
             let reply = HttpResponseMessage(HttpStatusCode.OK)
@@ -4802,7 +4801,19 @@ public class ProviderDispatchTests {
         let _ = await queue.EnqueueMessageAsync(request)
         let queued = Assert.Single((await queue.SnapshotAsync()).Items)
         let driver = TurnLoopDriver(events, cancellation, clock, (_, _, _) ->
-            PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"},\"variables\":{}}")))
+            PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"},\"variables\":{}}")),
+            prepareDispatch: async (_, attempt, writer, _, token) -> {
+                if attempt.Outcome is AttemptOutcome.ToolCallsReady {
+                    let call = Assert.Single(attempt.Response!!.RunnableTools)
+                    let invocation = Assert.IsType[FunctionInput](call.Input)
+                    Assert.Equal("read", invocation.Name)
+                    Assert.Equal("test", JsonElement.Parse(invocation.Arguments).GetProperty("path").GetString())
+                    let read = ToolExecutionCompleteEventBuilder(call.Id, true)
+                        .WithResult(ToolExecutionResultBuilder("fixture read result"))
+                    await writer.EmitCompletionAsync(EventEmission(read.EventType, read.BuildRawData()), token)
+                }
+                return attempt
+            })
         Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), Input: queued)))
         let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
         Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
@@ -4815,7 +4826,9 @@ public class ProviderDispatchTests {
         let results = followUp.GetProperty("messages").EnumerateArray()
             .SelectMany(message -> message.GetProperty("content").EnumerateArray())
             .Where(block -> block.GetProperty("type").ValueEquals("tool_result"))
-        Assert.Equal("call_read", Assert.Single(results).GetProperty("tool_use_id").GetString())
+        let result = Assert.Single(results)
+        Assert.Equal("call_read", result.GetProperty("tool_use_id").GetString())
+        Assert.Contains("fixture read result", result.GetProperty("content").GetRawText())
         for captured in handler.Requests {
             let actual = JsonElement.Parse(captured.Body).GetProperty("output_config").GetProperty("format")
             Assert.True(JsonElement.DeepEquals(expected, actual), actual.GetRawText())

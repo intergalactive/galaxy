@@ -58,9 +58,7 @@ internal shared class SendRequests {
 
     internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool, experimental bool = false,
                                   structured bool = false) ValidatedSend {
-        if !experimental {
-            RejectExperimentalAttachments(args, if structured { "session.sendStructured" } else { "session.send" }, batch: false)
-        }
+        if !experimental { RejectExperimentalAttachments(args, "session.send", batch: false) }
         CheckAdmissionMode(args)
         return ReadSingleCore(WithoutClientMessageIds(args), owningHost, sessionId, structured)
     }
@@ -423,7 +421,7 @@ internal shared class SendRequests {
     private func ResponseFormat(args JsonElement, mode SendMode, structured bool) JsonElement? {
         let format = Field(args, "responseFormat")
         if format.ValueKind == JsonValueKind.Undefined {
-            if structured { throw Invalid("session.sendStructured requires responseFormat.") }
+            if structured { throw Invalid("A wrapped JSON schema requires responseFormat.") }
             return nil
         }
         if mode != SendMode.Enqueue { throw Invalid("responseFormat requires enqueue mode.") }
@@ -437,8 +435,8 @@ internal shared class SendRequests {
             CheckFields(schema, []string{"name", "strict", "schema"})
             if Field(schema, "name").ValueKind != JsonValueKind.String ||
                 Field(schema, "strict").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-                Field(schema, "schema").ValueKind is not (JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False) {
-                throw Invalid("A wrapped JSON schema requires name, strict, and schema.")
+                Field(schema, "schema").ValueKind != JsonValueKind.Object {
+                throw Invalid("A wrapped JSON schema requires a name, a strict flag, and an object schema.")
             }
         }
         using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions { Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping })

@@ -220,13 +220,6 @@ public class SessionRpcProxy {
     }
 
     @Experimental("GALAXY0001")
-    public func SendStructuredAsync(parameters SessionSendStructuredParams, token CancellationToken) Task[SessionSendStructuredResult] {
-        let bound = SessionSendStructuredParams{SessionId: sessionId, Prompt: parameters.Prompt, DisplayPrompt: parameters.DisplayPrompt, Attachments: parameters.Attachments, Mode: parameters.Mode, Prepend: parameters.Prepend, RequiredTool: parameters.RequiredTool, Source: parameters.Source, AgentMode: parameters.AgentMode, RequestHeaders: parameters.RequestHeaders, ResponseFormat: parameters.ResponseFormat, ReasoningEffort: parameters.ReasoningEffort, Traceparent: parameters.Traceparent, Tracestate: parameters.Tracestate, ClientTurnId: parameters.ClientTurnId, Wait: parameters.Wait, Actor: parameters.Actor}
-        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionSendStructuredParams)
-        return ContractWire.RequestAsync(transport, "session.sendStructured", payload, RpcJsonContext.Default.SessionSendStructuredResult, token)
-    }
-
-    @Experimental("GALAXY0001")
     public func ToolsGetCurrentMetadataAsync(parameters SessionToolsGetCurrentMetadataParams, token CancellationToken) Task[SessionToolsGetCurrentMetadataResult] {
         let bound = SessionToolsGetCurrentMetadataParams{SessionId: sessionId}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsGetCurrentMetadataParams)

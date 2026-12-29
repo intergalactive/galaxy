@@ -11,12 +11,16 @@ import System.Threading
 import System.Threading.Tasks
 
 internal shared class SdkMessageSend {
+    internal const WrappedResponseSchemaFeature string = "sendResponseSchemaEnvelope"
     private let documentOptions JsonDocumentOptions = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}
     internal func Parameters(id string, options MessageOptions) JsonElement {
         if options == nil { throw ArgumentNullException(nameof(options)) }
         if options.Prompt == nil { throw ArgumentException("A prompt is required.", nameof(options)) }
         let mode = options.Mode
         let responseFormat = if let schema = options.ResponseSchema {
+            if schema.ValueKind != JsonValueKind.Object {
+                throw ArgumentException("A response schema must be a JSON object.", nameof(options))
+            }
             if mode is SendDeliveryMode.Immediate or SendDeliveryMode.Interrupt {
                 throw ArgumentException("A response schema cannot be used with immediate or interrupt mode.", nameof(options))
             }
@@ -53,8 +57,8 @@ internal shared class SdkMessageSend {
         let timeout = if parameters.TryGetProperty("wait", out let wait) && wait.ValueKind == JsonValueKind.True {
             Timeout.Infinite
         } else { SdkTimeouts.SendAndWaitMilliseconds }
-        let method = if parameters.TryGetProperty("responseFormat", out _) { "session.sendStructured" } else { "session.send" }
-        let result = await rpc.CallAsync(method, parameters, token, timeout).ConfigureAwait(false)
+        let result = await rpc.CallAsync("session.send", parameters, token, timeout,
+            wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _)).ConfigureAwait(false)
         guard let id = SdkJsonMembers.FindLast(result, "messageId") else {
             throw GalaxyProtocolException("The session.send response did not contain a message ID.")
         }

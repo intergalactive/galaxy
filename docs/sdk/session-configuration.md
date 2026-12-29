@@ -52,10 +52,11 @@ subscribe to session events for the reply. Pass a cancellation token to
 request cancellation of a waiting call.
 
 Omit `Mode` to enqueue, or choose `immediate` or `interrupt` for steering.
-`ResponseSchema` applies to the whole turn, including model calls after tools;
-it cannot be combined with either steering mode. To use it, set
-`GalaxyClientOptions.Experimental = true` and connect to a runtime that supports
-`session.sendStructured`. `ClientTurnId` is echoed on
+`ResponseSchema` must be a JSON object and applies to the whole turn, including
+model calls after tools. It cannot be combined with either steering mode. It
+uses `session.send` without experimental opt-in. If the connected runtime does
+not advertise `sendResponseSchemaEnvelope`, the SDK throws
+`FeatureUnavailableException` without sending the message. `ClientTurnId` is echoed on
 `user.message` and forwarded to MCP servers during the turn, so use an opaque
 value that contains no identifying data. Unset trace fields come from the
 current W3C `Activity`.

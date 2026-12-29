@@ -9,11 +9,10 @@ import System.Threading
 import System.Threading.Tasks
 
 internal shared class SessionSendRpc {
+    internal const WrappedResponseSchemaFeature string = "sendResponseSchemaEnvelope"
+
     internal func Register(registry NativeHandlerRegistry) {
-        registry.RegisterSessionWithConnection("session.send", (connection, session, args, token) ->
-            SendAsync(connection, session, args, token, false))
-        registry.RegisterSessionWithConnection("session.sendStructured", (connection, session, args, token) ->
-            SendAsync(connection, session, args, token, true))
+        registry.RegisterSendWithResponseSchema(SendAsync)
         registry.RegisterSessionWithConnection("session.sendAndWait", SendAndWaitAsync)
         registry.RegisterSessionWithConnection("session.sendMessages", SendBatchAsync)
     }

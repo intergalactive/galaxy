@@ -3004,13 +3004,14 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("true", 1)
-    @InlineData("true", 0)
-    @InlineData("false", 1)
-    public async func ContextLimitDoesNotRetryWithoutPromptReduction(hint string, maxRetries int32) Task {
+    @InlineData(500, "true", 1)
+    @InlineData(500, "true", 0)
+    @InlineData(500, "false", 1)
+    @InlineData(401, "true", 1)
+    public async func ContextLimitDoesNotRetryWithoutPromptReduction(status int32, hint string, maxRetries int32) Task {
         let clock = PlacementRetryClock()
         let handler = CaptureHandler(script: (_ int32) -> {
-            let response = HttpResponseMessage(HttpStatusCode.InternalServerError)
+            let response = HttpResponseMessage(HttpStatusCode(status))
             response.Content = StringContent("{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Prompt is too long\"}}")
             let _ = response.Headers.TryAddWithoutValidation("request-id", "req-context")
             let _ = response.Headers.TryAddWithoutValidation("x-should-retry", hint)
@@ -3035,7 +3036,11 @@ public class ProviderDispatchTests {
         let failed = Assert.IsType[RunResult.Failed](await pending)
         let raw = Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
         let api = Assert.IsType[AttemptOutcome.ApiError](raw.LastAttempt)
-        Assert.Equal("Provider error: 500 Prompt is too long", failed.Message)
+        let expected = "Provider error: $status Prompt is too long"
+        Assert.Equal(expected, failed.Message)
+        let terminal = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data
+        Assert.Equal("context_limit", terminal.GetProperty("errorType").GetString())
+        Assert.Equal(expected, terminal.GetProperty("message").GetString())
         Assert.Equal("req-context", api.LastRequestId)
         Assert.False(api.RequestChangedByProcessor)
         Assert.True(failed.Continuation.RetryBudgetRemaining)

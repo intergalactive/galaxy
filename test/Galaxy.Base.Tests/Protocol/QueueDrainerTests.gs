@@ -654,19 +654,24 @@ public class QueueDrainerTests {
     }
 
     @Theory
-    @InlineData("7", 7, false)
-    @InlineData(nil, 120, false)
-    @InlineData("7", 7, true)
-    public async func Terminal429PausesQueuedRunsUntilRetryAfterOrAbort(retryAfter string?, seconds int32, abort bool) Task {
+    @InlineData("7", 7, false, false)
+    @InlineData(nil, 120, false, false)
+    @InlineData("7", 7, true, false)
+    @InlineData(nil, 0, false, true)
+    public async func Terminal429PausesQueuedRunsOnlyForRateLimits(retryAfter string?, seconds int32,
+                                                                  abort bool, contextLimit bool) Task {
         let clock = ObservedClock()
         using let cancellation = SessionTurnCancellation()
         await using let fixture = Fixture(setup: cancellation.BeginSetup, pauseClock: clock)
         using let feed = fixture.Events.SubscribeBroadcast()
         let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase){
-            ["x-should-retry"] = []string{"false"}
+            ["x-should-retry"] = []string{if contextLimit { "true" } else { "false" }}
         }
         if retryAfter != nil { headers.Add("retry-after", []string{retryAfter}) }
-        let wire = WireError(429, headers, "{\"error\":{\"message\":\"Busy\"}}")
+        let body = if contextLimit {
+            "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Prompt is too long\"}}"
+        } else { "{\"error\":{\"message\":\"Busy\"}}" }
+        let wire = WireError(429, headers, body)
         let failure = ProviderErrors.Classify(wire, ProviderKind.OpenAi, "https://provider.invalid", nil, clock)
         let limited = AttemptOutcome.ApiError(failure.Class, JsonElement.Parse("{\"status\":429}"), nil, nil,
             false, false, false, nil, failure.Message, wire: wire, providerFailure: failure)
@@ -687,25 +692,38 @@ public class QueueDrainerTests {
         }))
 
         Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
-        Assert.Equal(TimeSpan.FromSeconds(seconds), await clock.Armed.Task.WaitAsync(timeout))
-        Assert.True(fixture.Queue.IsPaused)
-        Assert.Equal(first.Order, Assert.Single(processed))
-        if abort {
-            await cancellation.AbortAsync()
+        if contextLimit {
+            Assert.False(fixture.Queue.IsPaused)
         } else {
-            clock.Advance(TimeSpan.FromSeconds(seconds - 1))
+            Assert.Equal(TimeSpan.FromSeconds(seconds), await clock.Armed.Task.WaitAsync(timeout))
             Assert.True(fixture.Queue.IsPaused)
             Assert.Equal(first.Order, Assert.Single(processed))
-            clock.Advance(TimeSpan.FromSeconds(1))
+            if abort {
+                await cancellation.AbortAsync()
+            } else {
+                clock.Advance(TimeSpan.FromSeconds(seconds - 1))
+                Assert.True(fixture.Queue.IsPaused)
+                Assert.Equal(first.Order, Assert.Single(processed))
+                clock.Advance(TimeSpan.FromSeconds(1))
+            }
         }
         let records = await UntilSettledAsync(feed)
         Assert.False(fixture.Queue.IsPaused)
         Assert.Equal([]int64{first.Order, second.Order, third.Order}, processed)
         let error = Assert.Single(records, item -> item.Type == "session.error")
-        let pause = Assert.Single(records, item -> item.Type == "session.info" &&
+        let pauses = records.Where(item -> item.Type == "session.info" &&
             item.Snapshot().Data.GetProperty("infoType").GetString() == "rate_limit_pause")
-        let firstIdle = records.First(item -> item.Type == "assistant.idle")
-        Assert.True(error.Ordinal < pause.Ordinal && pause.Ordinal < firstIdle.Ordinal)
+        if contextLimit {
+            Assert.False(clock.Armed.Task.IsCompleted)
+            Assert.Empty(pauses)
+            let data = error.Snapshot().Data
+            Assert.Equal("context_limit", data.GetProperty("errorType").GetString())
+            Assert.Equal("Provider error: 429 Prompt is too long", data.GetProperty("message").GetString())
+        } else {
+            let pause = Assert.Single(pauses)
+            let firstIdle = records.First(item -> item.Type == "assistant.idle")
+            Assert.True(error.Ordinal < pause.Ordinal && pause.Ordinal < firstIdle.Ordinal)
+        }
         Assert.Empty(fixture.Faults)
     }
 

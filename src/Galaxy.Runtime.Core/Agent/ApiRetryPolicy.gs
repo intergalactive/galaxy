@@ -23,7 +23,8 @@ internal shared class ApiRetryPolicy {
         if directive == false { return nil }
         let policy = config.RateLimitRetryPolicy
         if api.ProviderFailure?.ContextLimit == true || api.ResultClass == "context_limit" {
-            return if api.PromptReducedForContextLimit && policy.MaxRetryAfterSeconds >= 1.0 {
+            return if api.PromptReducedForContextLimit && policy.MaxRetryAfterSeconds >= 1.0 &&
+                WithinDelayCap(config, headers, clock) {
                 TurnRetryPlan(TimeSpan.FromSeconds(1), api.ProcessorRetryReason ?? "context_overflow")
             } else { nil }
         }

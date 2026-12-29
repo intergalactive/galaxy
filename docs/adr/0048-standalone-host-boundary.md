@@ -64,3 +64,12 @@ features whose schema and policy owners have not landed.
   prompt with one `requestId`. Later slices will implement shared settlement:
   the first answer wins, remaining direct requests receive `$/cancelRequest`,
   and a late event-path answer returns `success: false`.
+
+## 2026-12-29 amendment: draining providers ([#135](https://github.com/intergalactive/galaxy/issues/135))
+
+- A connection is closing for capability routing as soon as it can no longer
+  accept callbacks, not only once its phase leaves `Active`. A reliable encode
+  failure seals the writer and can close callback input while the writer
+  flushes earlier frames. During that flush, the connection cannot declare a
+  capability and selection skips it, so the request reaches the most recent
+  live provider instead of failing with `-32096`.

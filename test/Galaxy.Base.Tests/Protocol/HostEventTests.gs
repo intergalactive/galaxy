@@ -1412,7 +1412,7 @@ public class HostEventTests {
         public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] -> body
     }
 
-    private class RejectFrameMemory : MemoryManager[uint8] {
+    internal class RejectFrameMemory : MemoryManager[uint8] {
         internal let Failure InvalidDataException = InvalidDataException("Unable to read the frame body.")
         internal prop Body ReadOnlyMemory[uint8] -> CreateMemory(1)
         public override func GetSpan() Span[uint8] { throw Failure }
@@ -1421,7 +1421,7 @@ public class HostEventTests {
         protected override func Dispose(disposing bool) {}
     }
 
-    private class GatedFailureFlushSink(beforeFlush Action, timeout TimeSpan) : IOutboundFrameSink {
+    internal class GatedFailureFlushSink(beforeFlush Action, timeout TimeSpan) : IOutboundFrameSink {
         internal let FlushStarted TaskCompletionSource[CancellationToken] =
             TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         internal let ReleaseFlush TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

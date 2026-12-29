@@ -20,10 +20,15 @@ python3 ci/preflight.py --suite Galaxy.Base.Tests --filter 'FullyQualifiedName~N
 ```
 
 After a base update, prioritize `NoticeAndLayoutTests`, `RequestPipelineTests`
-and `WireTierIntegrationTests`. Record the reviewed base SHA, head SHA,
-integration tree SHA and local checks (including any filter) in the PR.
-If base, head or tree changes before submission, refresh the review and
-local results. Recheck labels and any live waiver before landing.
+and `WireTierIntegrationTests`. Run preflight on a clean worktree without
+editing it during the checks. Paste its `Preflight evidence:` line into the
+PR. It records HEAD, its tree, and the merge base with the configured upstream
+(or local `origin/main` if no upstream is configured). If the base is
+unavailable or differs from the reviewed base, record the reviewed base
+separately. `--allow-dirty` is for diagnostics only: the reported tree is
+the committed tree, not the uncommitted changes. Refresh review and local
+results if base, head or tree moves before submission. Recheck labels and any
+live waiver before landing.
 Keep unrelated PRs independent; diagnostic pushes are fine when a problem
 needs hosted hardware. Local results do not replace CI or `gate`.
 

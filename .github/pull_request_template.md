@@ -5,7 +5,7 @@
 - [ ] Batched local review fixes, necessary base syncs and generated-file
   fixes into one reviewed candidate; ran `python3 ci/preflight.py` on that
   integration tree (record any subset or hosted-only diagnostic).
-- Reviewed base SHA / head SHA / integration tree SHA:
+- Preflight evidence (paste the `Preflight evidence:` line):
 - Local checks and results:
 
 ## Architecture review

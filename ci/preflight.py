@@ -25,10 +25,25 @@ def parse_args(argv, suites):
     parser.add_argument("--suite", action="append", choices=sorted(suites),
                         help="run this solution test project (repeatable; default: all)")
     parser.add_argument("--filter", help="VSTest filter for the selected suites (must match tests)")
+    parser.add_argument("--allow-dirty", action="store_true",
+                        help="allow uncommitted changes for diagnostics only")
     args = parser.parse_args(argv)
     if args.filter is not None and (not args.suite or not args.filter.strip()):
         parser.error("--filter requires a nonempty filter and at least one --suite")
     return args
+
+
+def git(*arguments, optional=False):
+    result = subprocess.run(["git", *arguments], cwd=ROOT, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL if optional else None, check=not optional)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def candidate_identity():
+    head, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+    upstream = git("rev-parse", "--verify", "@{upstream}", optional=True) or "refs/remotes/origin/main"
+    base = git("merge-base", head, upstream, optional=True)
+    return base or "unavailable", head, tree
 
 
 def executed_tests(report):
@@ -50,6 +65,13 @@ def main(argv=None):
         args = parse_args(argv, projects)
         if not projects:
             raise ValueError("Galaxy.slnx contains no test projects")
+        dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+        if dirty and not args.allow_dirty:
+            raise ValueError("Worktree is dirty; commit or stash changes (or use --allow-dirty for diagnostics)")
+        base, head, tree = candidate_identity()
+        identity = f"base={base} head={head} tree={tree}"
+        print(f"Preflight candidate: {identity}", flush=True)
+
         pinned = json.loads((ROOT / "global.json").read_text(encoding="utf-8"))["sdk"]["version"]
         sdk = subprocess.check_output(["dotnet", "--version"], cwd=ROOT, text=True).strip()
         if sdk != pinned:
@@ -66,13 +88,22 @@ def main(argv=None):
         results.mkdir(parents=True)
         print(f"Preflight test results: {results}", flush=True)
         filter_args = ["--filter", args.filter] if args.filter else []
-        for name in dict.fromkeys(args.suite or projects):
+        suites = list(dict.fromkeys(args.suite or projects))
+        for name in suites:
             report = f"{name}.trx"
             dotnet("test", str(projects[name]), "-c", "Release", "--no-build", "-m:1",
                    "--blame-hang-timeout", "10m", "--blame-hang-dump-type", "none",
                    "--results-directory", str(results), "--logger", f"trx;LogFileName={report}",
                    *filter_args)
             print(f"{name}: {executed_tests(results / report)} executed", flush=True)
+        if candidate_identity() != (base, head, tree):
+            raise ValueError("Base, HEAD or tree moved during preflight; rerun on the candidate you will push")
+        final_dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+        if final_dirty and not args.allow_dirty:
+            raise ValueError("Worktree became dirty during preflight; rerun on a clean candidate")
+        worktree = "dirty (diagnostic only)" if dirty or final_dirty else "clean"
+        print(f"Preflight evidence: {identity} | worktree={worktree} | Release build, catalog, tests passed"
+              f" | suites={','.join(suites)} | filter={json.dumps(args.filter)}", flush=True)
     except (OSError, subprocess.CalledProcessError, ET.ParseError, ValueError) as error:
         print(f"Preflight failed: {error}", file=sys.stderr)
         return 1

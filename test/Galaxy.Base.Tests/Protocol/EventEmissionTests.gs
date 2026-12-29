@@ -227,6 +227,32 @@ public class EventEmissionTests {
     }
 
     @Fact
+    public async func CompletionRetentionEvictsOnlyTheOldestFinishedRequests() Task {
+        let retained = 128
+        using let core = CreateCore()
+        core.AcceptMessage("pending")
+        let pending = core.WaitForMessageAsync("pending", CancellationToken.None)
+        let idles = List[RecordedSessionEvent]()
+        for i in 0 ... retained + 1 {
+            let id = "request-" + i.ToString()
+            core.AcceptMessage(id)
+            let _ = await EmitAsync(core, "user.message", "{\"content\":\"\",\"messageId\":\"" + id + "\"}")
+            idles.Add(await core.EmitSessionIdleAsync(nil, nil, CancellationToken.None))
+        }
+        Assert.Throws[KeyNotFoundException](() -> {
+            let _ = core.WaitForMessageAsync("request-0", CancellationToken.None)
+        })
+        for i in 1 ... retained + 1 {
+            Assert.Same(idles[i], await core.WaitForMessageAsync("request-" + i.ToString(), CancellationToken.None)
+                .WaitAsync(timeout))
+        }
+        Assert.False(pending.IsCompleted)
+        let stopped = await EmitAsync(core, "session.autopilot_stopped", "{\"reason\":\"task_complete\",\"requestId\":\"pending\"}")
+        Assert.Same(stopped, await pending.WaitAsync(timeout))
+        Assert.Same(stopped, await core.WaitForMessageAsync("pending", CancellationToken.None).WaitAsync(timeout))
+    }
+
+    @Fact
     public async func EphemeralityIsOverriddenByEmissionSite() Task {
         using let core = CreateCore()
         let reasoning = await EmitAsync(core, "assistant.reasoning", "{}", false)

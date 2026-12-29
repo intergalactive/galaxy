@@ -52,8 +52,13 @@ public class ClockHookTests {
         inspectOptions.Arguments.Add(fixtureDll)
         inspectOptions.Arguments.Add("inspect-hooks")
         let inspectDiagnostics = ChildClockDiagnostics(inspectOptions)
-        let inspectResult = await inspectDiagnostics.WaitAsync("inspect-hooks child run",
-            ChildProcessRunner.RunAsync(inspectOptions), TestLiveness.Watchdog)
+        var inspectResult ChildProcessResult? = nil
+        {
+            // Disposal kills the inspect child's tree if the exit bound trips.
+            await using let inspecting = inspectDiagnostics.Attach(ChildProcessRunner.Start(inspectOptions))
+            inspectResult = await inspectDiagnostics.WaitAsync("inspect-hooks child exit",
+                inspecting.WaitForExitAsync(), TestLiveness.Watchdog)
+        }
         Assert.Equal(0, inspectResult.ExitCode)
         Assert.Contains("HOOKS_COMPILED=True", inspectResult.StdoutUtf8, StringComparison.Ordinal)
         Assert.Contains("CLIENT_TYPE_PRESENT=True", inspectResult.StdoutUtf8, StringComparison.Ordinal)

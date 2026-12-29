@@ -56,7 +56,8 @@ The retained Windows process handle has terminate and synchronize access.
 If termination reports `ERROR_ACCESS_DENIED`, the SDK only treats it as an
 already-exited child when the handle signals within the exit budget.
 Disposal records a stop failure for the owner instead of throwing it from
-cleanup, and always releases the local pipes and process handle.
+cleanup, and always releases the local pipes. The process handle follows the
+ownership rule in the 2026-12-29 amendment below.
 
 The spec does not give a catalog string for an absent executable; the SDK
 reports a `GalaxyStartupException` explaining how to supply the path. Bundled
@@ -98,3 +99,14 @@ closed in the child and failure to list the open descriptors, respectively.
 Resolve descriptor isolation before registering the child working directory.
 If libc lacks the spawn working-directory action, report a
 `GalaxyStartupException` rather than changing the parent's directory.
+
+## Amendment — 2026-12-29 ([#132](https://github.com/intergalactive/galaxy/issues/132))
+
+Before the connection owns exit observation, Windows teardown waits up to the
+existing ten-second termination budget for the process handle to signal, even
+when `TerminateProcess` succeeds. An unconfirmed exit records a stop failure
+and keeps the process handle; disposal still closes the local pipes and may
+retry without closing them again. If startup rollback has no caller to retry,
+it reports the cleanup failure with the startup error and hands the process to
+the exit watcher. Unix cleanup still waits for the child to be reaped. Connected
+teardown already retains ownership on timeout under [ADR-0060](0060-sdk-graceful-stop.md).

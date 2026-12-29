@@ -167,8 +167,12 @@ public partial class GalaxyClient : IAsyncDisposable {
         try {
             return SdkClientConnection(child, Connection.Kind, clock, logger, stderrEcho,
                 Connection.Kind == RuntimeConnectionKind.Tcp ? effectiveToken : nil)
-        } catch (Exception) {
-            child?.Dispose()
+        } catch (failure Exception) {
+            if child is SdkStdioChild stdio {
+                if let stopError = stdio.DisposeAfterFailedStart() {
+                    throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(failure, stopError))
+                }
+            } else { child?.Dispose() }
             rethrow
         }
     }
@@ -232,6 +236,8 @@ public partial class GalaxyClient : IAsyncDisposable {
         CancelLifetime(attempt.Lifetime)
         if candidate != nil {
             attempt.CleanupErrors = await candidate.ClaimStop().Completion.ConfigureAwait(false)
+        } else if error.InnerException is SdkStdioRollbackException rollback {
+            attempt.CleanupErrors = []Exception{rollback.StopFailure}
         }
         lock gate {
             if candidate?.HasLiveChild == true { retained = candidate }

@@ -956,6 +956,43 @@ public class SdkLifecycleTests {
         Assert.Equal(GalaxyClientState.Disconnected, client.State)
     }
 
+    @Fact
+    public async func FailedLaunchRollbackRetainsChildUntilStopConfirmsExit() Task {
+        using let data = SdkPrivateDirectory()
+        using let peer = LifecyclePeer(survivesKill: true)
+        let replacement = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.KilledProcessExitMilliseconds)
+        let failure = SdkErrorMessages.CannotStart(SdkStdioRollbackException(
+            IOException("Could not finish launching the runtime."), TimeoutException("Launch rollback timed out."), peer))
+        var launches = 0
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock, spawn: () -> {
+            launches += 1
+            if launches == 1 { throw failure }
+            return replacement
+        })
+
+        Assert.Same(failure, await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync()))
+        let refused = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_034), refused.Message)
+        let stopped = client.StopAsync()
+        Assert.Same(clock.Armed.Task, await Task.WhenAny(clock.Armed.Task, stopped))
+        clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+        Assert.IsType[TimeoutException](Assert.Single(await stopped))
+        Assert.Equal(GalaxyClientState.Disconnected, client.State)
+        let stillRefused = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
+        Assert.Equal(refused.Message, stillRefused.Message)
+        Assert.Equal(1, launches)
+        Assert.False(peer.Exited.Task.IsCompleted)
+
+        await client.ForceStopAsync()
+        Assert.Equal(2, peer.Kills)
+        Assert.True(peer.Forced)
+        try {
+            await ConnectAsync(client, replacement)
+            Assert.Equal(2, launches)
+        } finally { await client.ForceStopAsync() }
+    }
+
     private func Client(data SdkPrivateDirectory, peer LifecyclePeer, clock TimeProvider? = nil) GalaxyClient ->
         GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? ManualTimeProvider(), spawn: () -> peer)
 

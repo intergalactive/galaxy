@@ -9,10 +9,21 @@ import System.Runtime.InteropServices
 import System.Threading
 import System.Threading.Tasks
 
+internal class SdkStdioRollbackException : AggregateException {
+    internal prop StopFailure Exception { get; }
+    internal prop Child ISdkStdioChild { get; }
+    internal init(startFailure Exception, stopFailure Exception, child ISdkStdioChild) : base(startFailure, stopFailure) {
+        StopFailure = stopFailure
+        Child = child
+    }
+}
+
 internal class SdkStdioChild : ISdkStdioChild {
+    private let gate object = Object()
     private let process SafeFileHandle?
+    private let stopWindows Action[SafeFileHandle]?
     private var error Stream?
-    private var disposing int32
+    private var pipesDisposed bool
     private var stopFailure Exception?
     private var lifetime SdkChildExit?
 
@@ -23,17 +34,20 @@ internal class SdkStdioChild : ISdkStdioChild {
     public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
         throw InvalidOperationException("The runtime stderr stream is no longer owned by the child.")
     internal prop StopFailure Exception? -> stopFailure
-    public func WatchExit(signal SdkChildExitSignal? = nil) Task[SdkObservedExit] ->
-        (lifetime ??= SdkChildExit(Id, process, signal)).Completion
+    public func WatchExit(signal SdkChildExitSignal? = nil) Task[SdkObservedExit] {
+        lock gate { return (lifetime ??= SdkChildExit(Id, process, signal)).Completion }
+    }
     public func ProbeExit() SdkObservedExit? -> lifetime!!.ProbeExit()
     public func Kill(force bool) { lifetime!!.Kill(force) }
 
-    private init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?) {
+    internal init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?,
+                  stopWindows Action[SafeFileHandle]? = nil) {
         Id = id
         Input = input
         Output = output
         this.error = error
         this.process = process
+        this.stopWindows = stopWindows
     }
 
     shared {
@@ -66,11 +80,10 @@ internal class SdkStdioChild : ISdkStdioChild {
                 stdout.DisposeLocalCopyOfClientHandle()
                 stderr.DisposeLocalCopyOfClientHandle()
                 return SdkStdioChild(pid, ignoreInput ? Stream.Null : stdin, stdout, stderr, process)
-            } catch (Exception) {
+            } catch (failure Exception) {
                 try {
-                    let _ = TryStop(pid, process)
+                    Rollback(pid, process, failure)
                 } finally {
-                    process?.Dispose()
                     input?.Dispose()
                     output?.Dispose()
                     error?.Dispose()
@@ -82,10 +95,22 @@ internal class SdkStdioChild : ISdkStdioChild {
         private func ChildFd(pipe AnonymousPipeServerStream) int32 ->
             pipe.ClientSafePipeHandle.DangerousGetHandle().ToInt32()
 
-        private func TryStop(pid int32, process SafeFileHandle?) Exception? {
+        internal func Rollback(pid int32, process SafeFileHandle?, startFailure Exception) {
+            let failure = TryStop(pid, process)
+            if failure == nil { process?.Dispose() }
+            else {
+                let child = SdkStdioChild(pid, Stream.Null, Stream.Null, Stream.Null, process)
+                SdkClientConnection.Observe(child.WatchExit())
+                throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(startFailure, failure, child))
+            }
+        }
+
+        private func TryStop(pid int32, process SafeFileHandle?, stopWindows Action[SafeFileHandle]? = nil) Exception? {
             try {
-                if let handle = process { SdkWindowsStdio.Stop(handle) }
-                else if pid > 0 { StopUnix(pid) }
+                if let handle = process {
+                    if stopWindows == nil { SdkWindowsStdio.Stop(handle) }
+                    else { stopWindows.Invoke(handle) }
+                } else if pid > 0 { StopUnix(pid) }
                 return nil
             } catch (failure Exception) {
                 return failure
@@ -125,14 +150,26 @@ internal class SdkStdioChild : ISdkStdioChild {
     }
 
     public func Dispose() {
-        if Interlocked.Exchange(ref disposing, 1) != 0 { return }
-        try {
-            if lifetime == nil { stopFailure = TryStop(Id, process) }
-        } finally {
-            Input.Dispose()
-            Output.Dispose()
-            Interlocked.Exchange(ref error, nil)?.Dispose()
-            if lifetime == nil { process?.Dispose() }
+        lock gate {
+            if pipesDisposed && stopFailure == nil { return }
+            if lifetime == nil {
+                stopFailure = TryStop(Id, process, stopWindows)
+                if stopFailure == nil { process?.Dispose() }
+            }
+            if !pipesDisposed {
+                pipesDisposed = true
+                Input.Dispose()
+                Output.Dispose()
+                Interlocked.Exchange(ref error, nil)?.Dispose()
+            }
         }
+    }
+
+    internal func DisposeAfterFailedStart() Exception? {
+        try { Dispose() }
+        finally {
+            if stopFailure != nil { SdkClientConnection.Observe(WatchExit()) }
+        }
+        return stopFailure
     }
 }

@@ -3,6 +3,7 @@ package Galaxy.Sdk.Tests
 import Galaxy.Base.Strings
 import Galaxy.Sdk
 import Galaxy.Testing.Common
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.ComponentModel
@@ -11,6 +12,60 @@ import System.Runtime.InteropServices
 import Xunit
 
 public class SdkStdioLaunchTests {
+    @Fact
+    public func TimedOutWindowsStopRetainsHandleAndRetriesAfterPipesClose() {
+        let process = SafeFileHandle(IntPtr(1), false)
+        let input = MemoryStream()
+        var exited = false
+        var kills = 0
+        let child = SdkStdioChild(1, input, Stream.Null, Stream.Null, process, handle ->
+            SdkWindowsStdio.Stop(milliseconds -> {
+                Assert.False(handle.IsClosed)
+                if milliseconds != 0 { Assert.Equal(uint32(SdkTimeouts.KilledProcessExitMilliseconds), milliseconds) }
+                return exited ? uint32(0) : uint32(258)
+            }, () -> {
+                kills += 1
+                return 1
+            }))
+
+        child.Dispose()
+        Assert.IsType[TimeoutException](child.StopFailure)
+        Assert.False(process.IsClosed)
+        Assert.False(input.CanWrite)
+
+        child.Dispose()
+        Assert.IsType[TimeoutException](child.StopFailure)
+        Assert.False(process.IsClosed)
+        Assert.Equal(2, kills)
+
+        exited = true
+        child.Dispose()
+        Assert.Null(child.StopFailure)
+        Assert.True(process.IsClosed)
+        child.Dispose()
+        Assert.Equal(2, kills)
+    }
+
+    @Fact
+    public func WindowsStopReleasesHandleWhenBoundedWaitConfirmsExit() {
+        let process = SafeFileHandle(IntPtr(1), false)
+        var terminated = false
+        let child = SdkStdioChild(1, Stream.Null, Stream.Null, Stream.Null, process, handle ->
+            SdkWindowsStdio.Stop(milliseconds -> {
+                Assert.False(handle.IsClosed)
+                if milliseconds == 0 { return uint32(258) }
+                Assert.True(terminated)
+                return uint32(0)
+            }, () -> {
+                terminated = true
+                return 1
+            }))
+
+        child.Dispose()
+        Assert.Null(child.StopFailure)
+        Assert.True(process.IsClosed)
+    }
+
     @Fact
     public func BuildsDefaultAndConfiguredArgv() {
         let data = Path.Combine(AppContext.BaseDirectory, "data with spaces")

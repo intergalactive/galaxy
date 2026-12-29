@@ -33,6 +33,7 @@ internal class SdkClientConnection {
     private var rpcStopped bool
     private var startupProbeFailure Exception?
     internal prop Rpc SdkRpcRequests -> rpc!!
+    internal prop RpcClosed bool -> rpc?.Termination.IsCompleted != false
     internal let Exit Task[SdkObservedExit]
     internal prop StderrBytesAtEof int64? -> stderr?.BytesAtEof
     internal prop StartupInterrupted bool -> ProbeStartupExit() != nil || startupProbeFailure != nil || Exit.IsCompleted || Rpc.ClosedError != nil
@@ -69,6 +70,19 @@ internal class SdkClientConnection {
             Exit = neverExited
         }
         cleanup = Lazy[Task](DisposeConnectionAsync)
+    }
+
+    internal init(child ISdkStdioChild, clock TimeProvider) {
+        this.child = child
+        this.clock = clock
+        diagnostics = SdkStderrDiagnostics(nil, tailOnly: true)
+        Exit = child.WatchExit()
+        Observe(Exit)
+        // Failed launch rollback already closed the pipes; only the child remains owned.
+        drain = Lazy[Task](() -> Task.FromResult(true))
+        cleanup = drain
+        rpcStopped = true
+        stop.Dispose()
     }
 
     internal func AttachRpc(framing RuntimeFraming, logger ILogger?,

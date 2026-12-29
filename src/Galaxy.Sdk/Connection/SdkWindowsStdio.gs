@@ -61,14 +61,15 @@ internal shared class SdkWindowsStdio {
             let (result, code, child) = SpawnWithDuplicates(info, args, block, ref startup, handles, input, output, error)
             if result == 0 { throw Win32Exception(code) }
             using let thread = SafeFileHandle(child.Thread, true)
-            using let process = SafeFileHandle(child.Process, true)
+            let process = SafeFileHandle(child.Process, true)
             let owner = GetCurrentProcess()
             if DuplicateProcessHandle(owner, process, owner, out let retained, ProcessStopAccess, 0, 0) == 0 {
                 let errorCode = Marshal.GetLastWin32Error()
-                try { Stop(process) }
-                catch (Exception) { }
-                throw Win32Exception(errorCode, "Could not retain the runtime process handle.")
+                let error = Win32Exception(errorCode, "Could not retain the runtime process handle.")
+                SdkStdioChild.Rollback(int32(child.Pid), process, error)
+                throw error
             }
+            process.Dispose() // Ownership continues through the retained duplicate.
             return (int32(child.Pid), SafeFileHandle(retained, true))
         } finally {
             Marshal.FreeHGlobal(args)
@@ -101,22 +102,23 @@ internal shared class SdkWindowsStdio {
         return SafeFileHandle(duplicate, true)
     }
 
-    internal func Stop(process SafeFileHandle) {
-        let state = Wait(process, 0)
+    internal func Stop(process SafeFileHandle) -> Stop(milliseconds -> Wait(process, milliseconds), () -> Terminate(process, 1))
+
+    internal func Stop(wait Func[uint32, uint32], terminate Func[int32]) {
+        let state = wait.Invoke(0)
         if state == WaitSignaled { return }
         if state != WaitTimedOut { Check(0) }
-        if Terminate(process, 1) == 0 {
+        var failure Win32Exception? = nil
+        if terminate.Invoke() == 0 {
             let code = Marshal.GetLastWin32Error()
-            if code == AccessDenied {
-                let observed = Wait(process, 0)
-                if observed == WaitSignaled { return }
-                // Exit can already be in progress without the process handle being signaled yet.
-                if observed == WaitTimedOut && Wait(process, uint32(SdkTimeouts.KilledProcessExitMilliseconds)) == WaitSignaled {
-                    return
-                }
-            }
-            throw Win32Exception(code, "Could not stop the runtime process.")
+            failure = Win32Exception(code, "Could not stop the runtime process.")
+            if code != AccessDenied { throw failure }
         }
+        // Even a successful TerminateProcess only requests exit.
+        let observed = wait.Invoke(uint32(SdkTimeouts.KilledProcessExitMilliseconds))
+        if observed == WaitSignaled { return }
+        if observed != WaitTimedOut { Check(0) }
+        throw TimeoutException("The runtime did not exit after termination was requested.", failure)
     }
 
     internal func RequestKill(process SafeFileHandle) {

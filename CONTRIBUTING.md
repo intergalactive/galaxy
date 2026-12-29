@@ -3,6 +3,36 @@
 See the [build and test instructions](README.md#building-and-testing) and
 [CI checkpoint guide](docs/checkpoints/README.md).
 
+## Before pushing a PR candidate
+
+Batch local review fixes, necessary base syncs, and generated-file fixes into
+one independently reviewed candidate. On that exact integration tree, run
+`python3 ci/preflight.py` with the .NET SDK in `global.json` on `PATH`.
+It builds `Galaxy.slnx` in Release, verifies the string catalog, and runs its
+normal Release test projects with `--no-build`. Each selected suite must
+produce a fresh, nonempty TRX in `artifacts/preflight/`.
+
+For affected local checks, repeat `--suite` with the test project names
+listed by `--help`. For example:
+
+```sh
+python3 ci/preflight.py --suite Galaxy.Base.Tests --filter 'FullyQualifiedName~NoticeAndLayoutTests'
+```
+
+After a base update, prioritize `NoticeAndLayoutTests`, `RequestPipelineTests`
+and `WireTierIntegrationTests`. Run preflight on a clean worktree without
+editing it during the checks. Paste its `Preflight evidence:` line into the
+PR. It records HEAD, its tree, the PR target ref (`base_ref`), and the merge
+base SHA (`base`). The target defaults to the local `refs/remotes/origin/main`,
+not the current branch's upstream. Use `--base <ref>` for a different PR
+target. If the merge base is unavailable or differs from the reviewed base,
+record the reviewed base separately. `--allow-dirty` is for diagnostics
+only: the reported tree is the committed tree, not the uncommitted changes.
+Refresh review and local results if base, head or tree moves before
+submission. Recheck labels and any live waiver before landing.
+Keep unrelated PRs independent; diagnostic pushes are fine when a problem
+needs hosted hardware. Local results do not replace CI or `gate`.
+
 ## PR CI coverage
 
 Low-risk PRs run `linux-x64`, `linux-musl-arm64`, and `win-x64`. Platform,

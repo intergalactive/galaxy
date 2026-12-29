@@ -103,6 +103,16 @@ PR authors get narrower feedback. A packaging regression outside the publish
 inputs may first surface on `main`; update the list when adding a build input
 or entry point. Use manual dispatch to request full validation before merge.
 
+### Local preflight update (2026-12-29)
+
+Batch local review fixes, necessary base syncs and generated-file fixes
+before pushing one reviewed candidate. Use the
+[local preflight](../../CONTRIBUTING.md#before-pushing-a-pr-candidate) on
+the exact integration tree and record the base, head and tree IDs. Refresh
+local results and independent review when that candidate changes. Local
+checks do not change triggers, labels, waiver rechecks, or the required
+`gate`. There is no hook; use diagnostic pushes for hosted-only faults.
+
 ## Amendment — 2026-12-19
 
 [ADR-0054](0054-ci-gate-phase-exit-and-scheduled-failures.md) makes `gate` the

@@ -72,3 +72,14 @@ as the Base tests. There is no new CI job. The Base tests also verify stable
 diagnostics, catastrophic-backtracking budget results, native interruption
 before task completion, and cancellation. The staged package smoke exercises
 the regex engine in both publish forms.
+
+## Update (2026-12-29)
+
+[#366](https://github.com/intergalactive/galaxy/issues/366) closes three
+`u`/`v`-mode conformance gaps with further
+[vendored parser patches](../../src/Galaxy.Base/Patterns/native/quickjs/PATCHES.md).
+An empty Unicode property value such as `\p{ASCII=}` is a syntax error.
+String-valued classes and properties inside lookbehind match backwards.
+Negated classes are rejected by the syntactic MayContainStrings rule from the
+specification, not by the strings left after set operations. The shared
+JIT/NativeAOT table covers each case and nearby controls.

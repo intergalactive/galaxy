@@ -160,6 +160,7 @@ typedef struct {
     uint32_t hash_size;
     int hash_bits;
     REString **hash_table;
+    bool may_contain_strings; /* ECMAScript MayContainStrings (syntactic) */
 } REStringList;
 
 static uint32_t re_string_hash(int len, const uint32_t *buf)
@@ -179,6 +180,7 @@ static void re_string_list_init(REParseState *s1, REStringList *s)
     s->hash_size = 0;
     s->hash_bits = 0;
     s->hash_table = NULL;
+    s->may_contain_strings = false;
 }
 
 static void re_string_list_free(REStringList *s)
@@ -915,6 +917,8 @@ static int parse_unicode_property(REParseState *s, REStringList *cr,
                 return re_parse_error(s, "unknown unicode property value");
             *q++ = *p++;
         }
+        if (q == value)
+            return re_parse_error(s, "unknown unicode property value");
     }
     *q = '\0';
     if (*p != '}')
@@ -970,6 +974,8 @@ static int parse_unicode_property(REParseState *s, REStringList *cr,
                 re_string_list_free(cr);
                 goto out_of_memory;
             }
+            if (ret >= 0)
+                cr->may_contain_strings = true;
         }
         if (ret < 0)
             goto unknown_property_name;
@@ -1035,6 +1041,8 @@ static int parse_class_string_disjunction(REParseState *s, REStringList *cr,
                 goto fail;
             }
         }
+        if (str.size / 4 != 1)
+            cr->may_contain_strings = true;
         if (re_string_add(cr, str.size / 4, (uint32_t *)str.buf)) {
             re_parse_out_of_memory(s);
             goto fail;
@@ -1307,7 +1315,30 @@ static void re_emit_char(REParseState *s, int c)
         re_emit_op_u32(s, s->ignore_case ? REOP_char32_i : REOP_char32, c);
 }
 
-static int re_emit_string_list(REParseState *s, const REStringList *sl)
+/* emit one character, consuming it backwards in lookbehind */
+static void re_emit_char_dir(REParseState *s, int c, bool is_backward_dir)
+{
+    if (is_backward_dir)
+        re_emit_op(s, REOP_prev);
+    re_emit_char(s, c);
+    if (is_backward_dir)
+        re_emit_op(s, REOP_prev);
+}
+
+static int re_emit_range_dir(REParseState *s, const CharRange *cr,
+                             bool is_backward_dir)
+{
+    if (is_backward_dir)
+        re_emit_op(s, REOP_prev);
+    if (re_emit_range(s, cr))
+        return -1;
+    if (is_backward_dir)
+        re_emit_op(s, REOP_prev);
+    return 0;
+}
+
+static int re_emit_string_list(REParseState *s, const REStringList *sl,
+                               bool is_backward_dir)
 {
     REString **tab, *p;
     int i, j, split_pos, last_match_pos, n;
@@ -1316,7 +1347,7 @@ static int re_emit_string_list(REParseState *s, const REStringList *sl)
     //    re_string_list_dump("sl", sl);
     if (sl->n_strings == 0) {
         /* simple case: only characters */
-        if (re_emit_range(s, &sl->cr))
+        if (re_emit_range_dir(s, &sl->cr, is_backward_dir))
             return -1;
     } else {
         /* at least one string list is present : match the longest ones first */
@@ -1350,7 +1381,8 @@ static int re_emit_string_list(REParseState *s, const REStringList *sl)
             else
                 split_pos = 0;
             for(j = 0; j < p->len; j++) {
-                re_emit_char(s, p->buf[j]);
+                re_emit_char_dir(s, p->buf[is_backward_dir ? p->len - 1 - j : j],
+                                 is_backward_dir);
             }
             if (!is_last) {
                 last_match_pos = re_emit_op_u32(s, REOP_goto, last_match_pos);
@@ -1369,7 +1401,7 @@ static int re_emit_string_list(REParseState *s, const REStringList *sl)
                 split_pos = re_emit_op_u32(s, REOP_split_next_first, 0);
             else
                 split_pos = 0; /* not used */
-            if (re_emit_range(s, &sl->cr))
+            if (re_emit_range_dir(s, &sl->cr, is_backward_dir))
                 goto fail;
             if (!is_last) {
                 if (dbuf_error(&s->byte_code))
@@ -1507,6 +1539,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
             class_atom:
                 if (c1 >= CLASS_RANGE_BASE) {
                 class_union:
+                    if (cr1->may_contain_strings)
+                        cr->may_contain_strings = true;
                     ret = re_string_list_op(cr, cr1, CR_OP_UNION);
                     re_string_list_free(cr1);
                     if (ret)
@@ -1532,6 +1566,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                     }
                     if (re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
+                    if (!cr1->may_contain_strings)
+                        cr->may_contain_strings = false;
                     ret = re_string_list_op(cr, cr1, CR_OP_INTER);
                     re_string_list_free(cr1);
                     if (ret)
@@ -1551,6 +1587,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                     }
                     if (re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
+                    /* MayContainStrings keeps the left operand's value */
                     ret = re_string_list_op(cr, cr1, CR_OP_SUB);
                     re_string_list_free(cr1);
                     if (ret)
@@ -1564,10 +1601,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
     p++;    /* skip ']' */
     *pp = p;
     if (invert) {
-        /* XXX: add may_contain_string syntax check to be fully
-           compliant. The test here accepts more input than the
-           spec. */
-        if (cr->n_strings != 0) {
+        if (cr->may_contain_strings) {
             re_parse_error(s, "negated character class with strings in regular expression debugger eval code");
             goto fail;
         }
@@ -1582,13 +1616,14 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
     return -1;
 }
 
-static int re_parse_char_class(REParseState *s, const uint8_t **pp)
+static int re_parse_char_class(REParseState *s, const uint8_t **pp,
+                               bool is_backward_dir)
 {
     REStringList cr_s, *cr = &cr_s;
 
     if (re_parse_nested_class(s, cr, pp))
         return -1;
-    if (re_emit_string_list(s, cr))
+    if (re_emit_string_list(s, cr, is_backward_dir))
         goto fail;
     re_string_list_free(cr);
     return 0;
@@ -2165,12 +2200,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
     case '[':
         last_atom_start = s->byte_code.size;
         last_capture_count = s->capture_count;
-        if (is_backward_dir)
-            re_emit_op(s, REOP_prev);
-        if (re_parse_char_class(s, &p))
+        if (re_parse_char_class(s, &p, is_backward_dir))
             return -1;
-        if (is_backward_dir)
-            re_emit_op(s, REOP_prev);
         break;
     case ']':
     case '}':
@@ -2185,17 +2216,19 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
     normal_char:
         last_atom_start = s->byte_code.size;
         last_capture_count = s->capture_count;
-        if (is_backward_dir)
-            re_emit_op(s, REOP_prev);
         if (c >= CLASS_RANGE_BASE) {
             int ret = 0;
             /* optimize the common 'space' tests */
-            if (c == (CLASS_RANGE_BASE + CHAR_RANGE_s)) {
-                re_emit_op(s, REOP_space);
-            } else if (c == (CLASS_RANGE_BASE + CHAR_RANGE_S)) {
-                re_emit_op(s, REOP_not_space);
+            if (c == (CLASS_RANGE_BASE + CHAR_RANGE_s) ||
+                c == (CLASS_RANGE_BASE + CHAR_RANGE_S)) {
+                if (is_backward_dir)
+                    re_emit_op(s, REOP_prev);
+                re_emit_op(s, c == (CLASS_RANGE_BASE + CHAR_RANGE_s) ?
+                           REOP_space : REOP_not_space);
+                if (is_backward_dir)
+                    re_emit_op(s, REOP_prev);
             } else {
-                ret = re_emit_string_list(s, cr);
+                ret = re_emit_string_list(s, cr, is_backward_dir);
             }
             re_string_list_free(cr);
             if (ret)
@@ -2203,10 +2236,8 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
         } else {
             if (s->ignore_case)
                 c = lre_canonicalize(c, s->is_unicode);
-            re_emit_char(s, c);
+            re_emit_char_dir(s, c, is_backward_dir);
         }
-        if (is_backward_dir)
-            re_emit_op(s, REOP_prev);
         break;
     }
 

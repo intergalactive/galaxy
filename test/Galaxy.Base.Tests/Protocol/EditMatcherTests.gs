@@ -55,6 +55,35 @@ public class EditMatcherTests {
             file.Apply(match.Changes, FileEffectEndings.Detect(file.Text, false)))
     }
 
+    @Theory
+    @InlineData("\n", "extra", "new\nkeepé\nextra")
+    @InlineData("\r\n", "\nextra", "new\r\nkeepé\r\n\r\nextra")
+    @InlineData("\n", "", "new\nkeepé\n")
+    public func ExactReplacementPreservesContextWhenItGainsATerminator(ending string, tail string, expected string) {
+        let file = FileEffectText(Encoding.Latin1.GetBytes("old${ending}keepé"))
+        let match = EditMatcher.Match(file.Text, "old${ending}keep�", "new\nkeep�\n${tail}")
+        Assert.Equal(EditMatchKind.Exact, match.Kind)
+        Assert.Equal(Encoding.Latin1.GetBytes(expected), file.Apply(match.Changes, ending))
+    }
+
+    @Theory
+    @InlineData("")
+    @InlineData("extra")
+    public func ExactReplacementPreservesContextWhenItLosesACrLf(tail string) {
+        let file = FileEffectText(Encoding.Latin1.GetBytes("old\r\nkeepé\r\n${tail}"))
+        let match = EditMatcher.Match(file.Text, "old\r\nkeep�\r\n${tail}", "new\nkeep�")
+        Assert.Equal(EditMatchKind.Exact, match.Kind)
+        Assert.Equal(Encoding.Latin1.GetBytes("new\r\nkeepé"), file.Apply(match.Changes, "\r\n"))
+    }
+
+    @Fact
+    public func ExactReplacementDoesNotConsumeAnEndingOutsideItsMatch() {
+        let file = FileEffectText(Encoding.Latin1.GetBytes("old\nkeepé\r\noutside"))
+        let match = EditMatcher.Match(file.Text, "old\nkeep�", "new\nkeep�\nextra")
+        Assert.Equal(EditMatchKind.Exact, match.Kind)
+        Assert.Equal(Encoding.Latin1.GetBytes("new\nkeepé\nextra\r\noutside"), file.Apply(match.Changes, "\n"))
+    }
+
     @Fact
     public func ExactReplacementPreservesInvalidBytesNextToAChangedUnicodeScalar() {
         let before = []uint8{0xe9, 0xf0, 0x9f, 0x98, 0x80, 0xf1}

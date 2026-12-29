@@ -97,13 +97,29 @@ internal shared class EditMatcher {
 
         let oldLines = Lines(old)
         let newLines = Lines(replacement)
-        let before = DiffLines.Parse(FileEffectEndings.Normalize(old, "\n"))
-        let after = DiffLines.Parse(FileEffectEndings.Normalize(replacement, "\n"))
-        let diff = (if before != nil && after != nil { BoundedMyersDiff().Find(before, after) } else { nil }) ??
-            AlignedLineChanges(oldLines.Count, newLines.Count, (a, b) ->
-                oldLines[a].Text == newLines[b].Text && HasEnding(oldLines[a]) == HasEnding(newLines[b]))
+        let diff = LineDiff(LineBodies(oldLines), LineBodies(newLines)) ??
+            AlignedLineChanges(oldLines.Count, newLines.Count, (a, b) -> oldLines[a].Text == newLines[b].Text)
         let changes = List[FileTextChange]()
-        for change in diff {
+        var oldIndex = 0
+        var newIndex = 0
+        for i in 0 ... diff.Count + 1 {
+            let change = if i < diff.Count { diff[i] } else { DiffChange(oldLines.Count, 0, newLines.Count, 0) }
+            while oldIndex < change.OldStart {
+                let previous = oldLines[oldIndex]
+                let next = newLines[newIndex]
+                let endingStart = previous.Start + previous.Text.Length
+                let endingLength = previous.End - endingStart
+                let needsEnding = next.End > next.Start + next.Text.Length
+                if (endingLength != 0) != needsEnding {
+                    // Copy the matched body from the preimage even if it gains or loses its terminator.
+                    changes.Add(FileTextChange(start + endingStart, endingLength, needsEnding ? "\n" : ""))
+                }
+                oldIndex++
+                newIndex++
+            }
+            if i == diff.Count { break }
+            oldIndex += change.OldCount
+            newIndex += change.NewCount
             var a = if change.OldStart < oldLines.Count { oldLines[change.OldStart].Start } else { old.Length }
             var b = if change.NewStart < newLines.Count { newLines[change.NewStart].Start } else { replacement.Length }
             var aEnd = if change.OldCount == 0 { a } else { oldLines[change.OldStart + change.OldCount - 1].End }
@@ -153,8 +169,6 @@ internal shared class EditMatcher {
         return changes
     }
 
-    private func HasEnding(line EditSourceLine) bool -> line.End > line.Start + line.Text.Length
-
     private func IsBreak(c char) bool -> c is '\r' or '\n'
 
     private func BreakWidth(text string, index int32, limit int32, backwards bool = false) int32 {
@@ -168,7 +182,10 @@ internal shared class EditMatcher {
 
     private func Pattern(text string, out endsAtLine bool) []string {
         endsAtLine = text.EndsWith('\n') || text.EndsWith('\r')
-        let lines = Lines(text)
+        return LineBodies(Lines(text))
+    }
+
+    private func LineBodies(lines List[EditSourceLine]) []string {
         let values = [lines.Count]string
         for i in 0 ... lines.Count { values[i] = lines[i].Text }
         return values

@@ -16,11 +16,12 @@ run against the locked preimage; it must not read the file independently.
   inclusive ranges. The exact pass reports all occurrences, including
   overlapping ones, and accepts a range if the caller has disambiguated
   them. A range must still select exactly one occurrence. Exact replacements
-  retain equal context, including equal prefixes and suffixes of changed
-  spans. At a new join, normalize a lone CR if it would otherwise fuse with
-  a following LF. Whole-line exact deletions include their terminating
-  newline. Matching and patch anchors exclude a leading UTF-8 BOM without
-  deleting it or shifting spans.
+  retain equal line bodies even when they gain or lose a terminator. They
+  also retain equal prefixes and suffixes of changed spans. At a new join,
+  normalize a lone CR if it would otherwise fuse with a following LF.
+  Whole-line exact deletions include their terminating newline. Matching
+  and patch anchors exclude a leading UTF-8 BOM without deleting it or
+  shifting spans.
 - Fuzzy search stops at the first qualifying level and fails on a tie.
   Consistent indentation means replacing one common leading prefix while
   keeping each nonblank line's relative indentation. A pattern terminator

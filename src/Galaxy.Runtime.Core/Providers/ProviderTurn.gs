@@ -33,7 +33,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       hasBinaryParts bool = false, originalInput JsonElement = default(JsonElement),
                                       freshConnection bool = false, imageParts int32 = 0,
                                       preparedCredential FetchHeader? = nil, originalMessages ImmutableList[CanonicalMessage]? = nil,
-                                      sentBinding bool = false) {
+                                      sentBinding bool = false, chatProjection ChatRequestProjection? = nil) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -48,6 +48,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let Input JsonElement = originalInput
     internal let Messages ImmutableList[CanonicalMessage]? = originalMessages
     internal let SentThinkingBinding bool = sentBinding
+    internal let ChatProjection ChatRequestProjection? = chatProjection
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
@@ -63,7 +64,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
         return ProviderAttempt(Metadata with { RequestId = requestId, CorrelationId = Guid.NewGuid().ToString("N") },
             Url, Method, repeatedHeaders, body, CanonicalBody, send, InlineSystemIndices, state, ProjectedTools,
             HasBinaryParts, Input, freshConnection: true, imageParts: ImageParts, preparedCredential: credential,
-            originalMessages: Messages, sentBinding: SentThinkingBinding)
+            originalMessages: Messages, sentBinding: SentThinkingBinding, chatProjection: ChatProjection)
     }
 }
 
@@ -213,7 +214,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                 defaults, wireHeaders.ToArray(), requestId, messages, interactionType)
         }
         observe?.Invoke(ModelRequestStep.Convert)
-        let wire = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+        let (wire, chatProjection) = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
         if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
             !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
             throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
@@ -234,7 +235,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         } else { (false, 0) }
         return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
             dispatchState, ProjectionField.Member(wire, "tools"), hasBinaries, originalInput, freshConnection, images,
-            refreshedCredential, originalMessages, messages && AnthropicRequest.SendsThinkingBinding(wire, headers))
+            refreshedCredential, originalMessages, messages && AnthropicRequest.SendsThinkingBinding(wire, headers),
+            chatProjection)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
@@ -243,7 +245,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                 betas List[string]? = nil) JsonElement {
         let (request, forcedChoice) = BuildCanonicalRequest(canonicalRequest, allowedTools, nil, nil)
         let options = WireOptions(reasoning, generation, allowInlineSystem, betas)
-        return ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+        let (wire, _) = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+        return wire
     }
 
     private func BuildCanonicalRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
@@ -265,15 +268,18 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     }
 
     private func ConvertBody(request JsonElement, options ProviderWireOptions, forcedChoice ForcedToolChoice?,
-                             verbosity string?, hostedWebSearch bool, reasoning ProviderReasoningOptions?) JsonElement {
+                             verbosity string?, hostedWebSearch bool, reasoning ProviderReasoningOptions?)
+        (JsonElement, ChatRequestProjection?) {
         let chat = Route.ClientKind == ClientKind.Chat
-        let wire = Converter.ToWireRequest(request, options)
+        let projected = if chat && Converter is ChatCompletionsConverter chatConverter { chatConverter.Project(request) }
+                        else { nil }
+        let wire = projected?.Body ?? Converter.ToWireRequest(request, options)
         let prepared = if chat {
                            ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId,
                                ResolveEffort(reasoning) == CatalogEffort.None, provider.Configuration.ServerKind)
                        } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
         if forcedChoice != nil { RequestToolOptions.ValidateWireChoice(forcedChoice, prepared, Route.ClientKind) }
-        return prepared
+        return (prepared, projected)
     }
 
     private func WireOptions(requested ProviderReasoningOptions?, generation bool,

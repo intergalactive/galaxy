@@ -34,6 +34,7 @@ internal class SdkRpcRequests {
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
+    private var supportsWrappedResponseSchema bool
     private var closed Exception?
     private var lifecycleWritesInvalidated bool
 
@@ -117,18 +118,30 @@ internal class SdkRpcRequests {
         return Task.WhenAll(reader, writer)
     }
 
+    internal func EnableWrappedResponseSchema(features IReadOnlyList[string]) {
+        lock gate {
+            for feature in features {
+                if feature == SdkMessageSend.WrappedResponseSchemaFeature {
+                    supportsWrappedResponseSchema = true
+                    break
+                }
+            }
+        }
+    }
+
     internal func CallAsync(method string, parameters JsonElement?, token CancellationToken,
                             timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
-                            handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) Task[JsonElement] ->
-        CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil, nil)
+                            handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil,
+                            wrappedResponseSchema bool = false) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil, nil, wrappedResponseSchema)
 
     internal func CallLifecycleAsync(method string, parameters JsonElement, token CancellationToken,
                                      holdSlot Action[Task], settlement SdkRpcSettlement? = nil) Task[JsonElement] ->
-        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot)
+        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot, false)
 
     private async func CallCoreAsync(method string, parameters JsonElement?, token CancellationToken, timeoutMilliseconds int32,
                                      handshake SdkConnectDeadline?, escalation SdkStopEscalation?,
-                                     settlement SdkRpcSettlement?, holdSlot Action[Task]?) Task[JsonElement] {
+                                     settlement SdkRpcSettlement?, holdSlot Action[Task]?, wrappedResponseSchema bool) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -141,17 +154,22 @@ internal class SdkRpcRequests {
             if let error = closed { throw error }
             if suppressWrites.IsCancellationRequested { throw GalaxyProtocolException("The SDK connection no longer accepts writes.") }
             if !started { throw InvalidOperationException("The SDK request engine is not running.") }
+            if wrappedResponseSchema && !supportsWrappedResponseSchema {
+                throw FeatureUnavailableException(SdkMessageSend.WrappedResponseSchemaFeature)
+            }
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
             let id = nextId
             call = PendingSdkRequest(id, token, handshake, escalation, settlement, holdSlot != nil)
             if let wire = call.WireSettled { holdSlot!!.Invoke(wire.Task) }
             pending.Add(id, call)
-            call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
+            call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call,
+                SdkOutboundRequest(id, method, ownedParameters, wrappedResponseSchema))))
         }
         try {
             using let registration = token.Register(() -> ScheduleCancellation(call))
-            using let timer = handshake != nil ? nil : clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
+            using let timer = handshake != nil || timeoutMilliseconds == Timeout.Infinite ? nil :
+                clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
                 RpcErrors.SendAndWaitTimeout() : TimeoutException("The runtime did not reply to $method before the deadline."),
                 retainAdmittedLifecycle: true), nil,
                 TimeSpan.FromMilliseconds(timeoutMilliseconds), Timeout.InfiniteTimeSpan)

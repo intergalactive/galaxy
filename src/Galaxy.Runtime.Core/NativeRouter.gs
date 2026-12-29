@@ -26,13 +26,15 @@ internal sealed class NativeResult : NativeDispatch {
 }
 
 internal data class BoundRoute(Metadata NativeContractRoute?, Handler NativeHandler?) {
-    internal func Invoke(connection ConnectionScope, session SessionScope?, args JsonElement, token CancellationToken) NativeDispatch {
+    internal func Invoke(connection ConnectionScope, session SessionScope?, args JsonElement, token CancellationToken,
+                         wrappedResponseSchema bool = false) NativeDispatch {
         if let native = Handler {
             let parameters = if Metadata?.DeclaresParams == false { default(JsonElement) } else { args }
             if Metadata?.WireName == ServerShutdown.Method {
-                return NativeResult(native.Body(connection, session, parameters, token))
+                return NativeResult(native.Body(connection, session, parameters, token, wrappedResponseSchema))
             }
-            return NativeResult(connection.Engine.InvokeWorkAsync[JsonElement](() -> native.Body(connection, session, parameters, token)))
+            return NativeResult(connection.Engine.InvokeWorkAsync[JsonElement](() ->
+                native.Body(connection, session, parameters, token, wrappedResponseSchema)))
         }
         return NativeEngine(Metadata!!)
     }
@@ -143,6 +145,10 @@ internal sealed class NativeRouter {
         complete.ExceptWith(incomplete)
         if !NativeRouterTable.RequiredCore.All(method -> core.Contains(method)) {
             let _ = complete.Remove("core")
+        }
+        if installed.GetValueOrDefault("session.send")?.Handler?.Kind == NativeHandlerKind.SessionSendWithResponseSchema {
+            let _ = complete.Add(SessionSendRpc.WrappedResponseSchemaFeature)
+            let _ = stable.Add(SessionSendRpc.WrappedResponseSchemaFeature)
         }
         Features = Array.AsReadOnly(complete.ToArray())
         StableFeatures = Array.AsReadOnly(complete.Where(stable.Contains).ToArray())

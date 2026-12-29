@@ -32,7 +32,10 @@ internal shared class HistoryPreparation {
         let prepared = Prepare(history, options)
         if validate != nil && prepared.Any(message -> message.Synthetic) { validate(prepared) }
         writer.WriteStartArray()
-        for message in prepared { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+        for message in prepared {
+            CanonicalMessageJson.Write(writer, message, modelVisible: true,
+                imageMetadata: options.Wire == ClientKind.Chat && message.Role == MessageRole.Tool)
+        }
         writer.WriteEndArray()
     }
 
@@ -154,7 +157,8 @@ internal shared class HistoryPreparation {
         IReadOnlyList[CanonicalMessage] {
         // On the ordinary final retry, freed slots can admit current images that the cap previously hid.
         let supported = options.NativeDocuments
-        let filtered = if supported != nil { FilterNativeDocuments(history, supported) } else { history }
+        let indexed = if options.Wire == ClientKind.Chat { history.ConvertAll(IndexToolImages) } else { history }
+        let filtered = if supported != nil { FilterNativeDocuments(indexed, supported) } else { indexed }
         let input = if options.OmitHistoricalBinaries {
             let shape = options.SizeShape ?? RequestHistoryShape()
             RequestHistoryShaping.Apply(filtered, shape with { OmitBinaryCount = int32.MaxValue },
@@ -301,6 +305,18 @@ internal shared class HistoryPreparation {
         }
     }
 
+    private func IndexToolImages(message CanonicalMessage) CanonicalMessage {
+        if message.Role != MessageRole.Tool || message.Content is not PartsContent parts { return message }
+        var index = 0
+        let indexed = parts.Value.Select(part -> {
+            if part is not ImagePart image { return part }
+            let source = index
+            index++
+            return ImagePart(image.Url, image.Detail, image.CacheControl, image.Description, image.Screenshot, source)
+        }).ToArray()
+        return if index == 0 { message } else { message with { Content = PartsContent(indexed) } }
+    }
+
     private func ProjectImages(message CanonicalMessage, options HistoryPreparationOptions, ref imageCount int32) MessageContent? {
         if message.Content is not PartsContent parts { return message.Content }
         let vision = options.Vision
@@ -334,7 +350,9 @@ internal shared class HistoryPreparation {
                 omittedForVision = true
                 if !tool { kept.Add(TextPart(ImageOmission())) }
             } else if tool {
-                let lead = if external {
+                let lead = if options.Wire == ClientKind.Chat {
+                    ChatCompletionsConverter.ImageLeadIn(image.Description, image.Screenshot)
+                } else if external {
                     InterfaceStrings.Format(StringKeys.S18_016, []StringSlot{StringSlot("url", image.Url)})
                         .Split("\n\n", StringSplitOptions.None)[0]
                 } else { image.Description ?? InterfaceStrings.Format(StringKeys.S06_001) }
@@ -349,7 +367,8 @@ internal shared class HistoryPreparation {
     }
 
     private func FetchableToolImage(image ImagePart, options HistoryPreparationOptions) bool ->
-        options.Wire == ClientKind.Anthropic && Uri.TryCreate(image.Url, UriKind.Absolute, out let target) &&
+        options.Wire is (ClientKind.Anthropic or ClientKind.Chat) &&
+        Uri.TryCreate(image.Url, UriKind.Absolute, out let target) &&
         target.Scheme == Uri.UriSchemeHttps && target.Host.Length != 0
 
     private func SupportsDocument(value string, supported IReadOnlySet[string]) bool {

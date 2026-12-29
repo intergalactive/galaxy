@@ -69,7 +69,8 @@ internal shared class RequestHistoryShaping {
                         if let scaled = resize?.Invoke(image) {
                             if scaled.Url.Length < image.Url.Length {
                                 if kept == nil { kept = List[ContentPart](parts.Value.Take(j)) }
-                                kept.Add(ImagePart(scaled.Url, image.Detail, image.CacheControl))
+                                kept.Add(ImagePart(scaled.Url, image.Detail, image.CacheControl,
+                                    image.Description, image.Screenshot, image.SourceImageIndex))
                                 continue
                             }
                         }

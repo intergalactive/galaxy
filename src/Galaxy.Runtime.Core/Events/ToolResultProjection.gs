@@ -38,6 +38,7 @@ internal class ToolResultProjection {
                 if !mime.StartsWith("image/", StringComparison.Ordinal) { continue }
                 let reason = ProjectionField.Text(entry, "omittedReason")
                 let description = ProjectionField.Text(entry, "description")
+                let screenshot = ProjectionField.Flag(entry, "galaxyScreenshot") == true
                 if mime is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif") ||
                     reason == "unsupported_format" {
                     lines.Add(if !string.IsNullOrEmpty(reason) {
@@ -48,7 +49,7 @@ internal class ToolResultProjection {
                 }
                 let bytes = ProjectionField.Text(entry, "data")
                 if bytes == nil && reason == nil && ProjectionField.Text(entry, "url") is string url {
-                    images.Add(ImagePart(url, nil, Description: description))
+                    images.Add(ImagePart(url, nil, Description: description, Screenshot: screenshot))
                     continue
                 }
                 var length = 0
@@ -62,7 +63,7 @@ internal class ToolResultProjection {
                 } else if reason == "asset_unavailable" || !valid {
                     lines.Add("[$mime omitted: ${Size(size)} binary asset unavailable]")
                 } else {
-                    images.Add(ImagePart("data:$mime;base64,$bytes", nil, Description: description))
+                    images.Add(ImagePart("data:$mime;base64,$bytes", nil, Description: description, Screenshot: screenshot))
                 }
             }
             if lines.Count != 0 { images.Insert(0, TextPart(string.Join("\n", lines))) }

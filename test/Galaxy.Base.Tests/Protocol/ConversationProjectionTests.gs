@@ -420,6 +420,34 @@ public class ConversationProjectionTests {
         Assert.Equal(expected, JsonElement.Parse(CanonicalText(completion)).GetProperty("content").GetRawText())
     }
 
+    @Fact
+    public func ChatWireUsesNativePersistedToolPartsToBuildFallbacks() {
+        let search = DurableRecord("tool.execution_complete",
+            "{\"toolCallId\":\"c\",\"success\":true,\"result\":{\"content\":\"fallback\",\"toolReferences\":[\"view\",\"grep\"]}}")
+        let history = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), search})
+        let options = HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", true)
+        let canonical = HistoryPreparation.BuildRequest(JsonElement.Parse("{}"), history.ChatMessages.ToImmutableList(),
+            options, default(JsonElement))
+        let wire = ChatCompletionsConverter().Project(canonical).Body
+        Assert.Equal("Found 2 matching tool(s): view, grep", wire.GetProperty("messages")[1].GetProperty("content").GetString())
+        Assert.Equal("[\"view\",\"grep\"]", search.Data.GetProperty("result").GetProperty("toolReferences").GetRawText())
+        Assert.Equal("tool_reference", canonical.GetProperty("messages")[1].GetProperty("content")[0].GetProperty("type").GetString())
+
+        let view = DurableRecord("tool.execution_complete",
+            "{\"toolCallId\":\"c\",\"success\":true,\"result\":{\"content\":\"viewed\",\"binaryResultsForLlm\":[" +
+            "{\"mimeType\":\"image/png\",\"data\":\"QUJDREVGRw==\",\"galaxyScreenshot\":true,\"description\":\"Another lead\"}]}}")
+        let images = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall("view"), view})
+        let request = HistoryPreparation.BuildRequest(JsonElement.Parse("{}"), images.ChatMessages.ToImmutableList(),
+            options with { SizeShape = RequestHistoryShape(ScaleImages: true),
+                ResizeImage = _ -> ImagePart("data:image/png;base64,QQ==", nil) }, default(JsonElement))
+        let messages = ChatCompletionsConverter().Project(request).Body.GetProperty("messages")
+        Assert.Equal("viewed", messages[1].GetProperty("content").GetString())
+        Assert.Equal("Here is a screenshot:", messages[2].GetProperty("content")[0].GetProperty("text").GetString())
+        Assert.Equal("data:image/png;base64,QQ==", messages[2].GetProperty("content")[1].GetProperty("image_url")
+            .GetProperty("url").GetString())
+        Assert.DoesNotContain("galaxyScreenshot", messages.GetRawText())
+    }
+
     @Theory
     @InlineData("success", true, nil)
     @InlineData("failure", false, "backend error")

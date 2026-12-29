@@ -33,7 +33,8 @@ internal data class StagedAttachmentFiles(Attachments JsonElement, HasImage bool
 internal shared class AttachmentImageStage {
     private const ImageLimit int32 = 3 * 1024 * 1024
     private const MessageReadLimit int32 = 2 * (ImageLimit + 1)
-    private const PathLimit int32 = 16
+    private const ImagePathLimit int32 = 16
+    private const OmissionPathLimit int32 = 16
 
     private sealed class ReadBudget {
         internal var Remaining int32 = MessageReadLimit
@@ -48,6 +49,15 @@ internal shared class AttachmentImageStage {
             case ".jpg" or ".jpeg": "image/jpeg"
             case ".webp": "image/webp"
             case ".gif": "image/gif"
+            case ".avif": "image/avif"
+            case ".bmp": "image/bmp"
+            case ".heic": "image/heic"
+            case ".heif": "image/heif"
+            case ".ico": "image/vnd.microsoft.icon"
+            case ".jp2": "image/jp2"
+            case ".jxl": "image/jxl"
+            case ".svg" or ".svgz": "image/svg+xml"
+            case ".tif" or ".tiff": "image/tiff"
             default: nil
         }
     }
@@ -56,7 +66,8 @@ internal shared class AttachmentImageStage {
     internal async func PrepareAsync(attachments JsonElement, authorizedFiles Func[string, IWorkspaceFiles?],
                                     record Func[StagedAttachmentAsset, Task],
                                     token CancellationToken) Task[StagedAttachmentFiles] {
-        let paths = Dictionary[string, ImageReference?](StringComparer.Ordinal)
+        let images = Dictionary[string, ImageReference?](StringComparer.Ordinal)
+        let omissions = Dictionary[string, ImageReference?](StringComparer.Ordinal)
         let budget = ReadBudget()
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: EventCoreLimits.RecordNesting})
@@ -71,9 +82,12 @@ internal shared class AttachmentImageStage {
                 ProjectionField.Member(item, "lineRange").ValueKind != JsonValueKind.Object &&
                 (line == nil || line == prefix || AttachmentIntake.HasLargeFileLine(line, prefix)) { MimeForPath(path) } else { nil }
             if mime != nil {
-                if !paths.TryGetValue(path, out var reference) && paths.Count < PathLimit {
+                let supported = IsSupported(mime)
+                let paths = if supported { images } else { omissions }
+                let limit = if supported { ImagePathLimit } else { OmissionPathLimit }
+                if !paths.TryGetValue(path, out var reference) && paths.Count < limit {
                     token.ThrowIfCancellationRequested()
-                    reference = await StageFileAsync(authorizedFiles, record, budget, path, mime, token).ConfigureAwait(false)
+                    reference = await StageFileAsync(authorizedFiles, record, budget, path, mime, supported, token).ConfigureAwait(false)
                     paths.Add(path, reference)
                 }
                 if reference != nil {
@@ -92,6 +106,8 @@ internal shared class AttachmentImageStage {
             JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}), hasImage)
     }
 
+    private func IsSupported(mime string) bool -> mime is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+
     private func WriteReference(writer Utf8JsonWriter, item JsonElement, reference ImageReference) {
         writer.WriteStartObject()
         for field in item.EnumerateObject() {
@@ -109,13 +125,16 @@ internal shared class AttachmentImageStage {
     }
 
     private async func StageFileAsync(authorizedFiles Func[string, IWorkspaceFiles?],
-        record Func[StagedAttachmentAsset, Task], budget ReadBudget, path string, mime string,
+        record Func[StagedAttachmentAsset, Task], budget ReadBudget, path string, mime string, supported bool,
         token CancellationToken) Task[ImageReference?] {
         var image StagedAttachmentAsset
         try {
             guard let files = authorizedFiles(path) else { return nil }
             let stat = await files.StatAsync(path, token).ConfigureAwait(false)
             if stat == nil || stat.Kind != WorkspaceEntryKind.File { return nil }
+            if !supported {
+                return ImageReference(nil, mime, 0, "unsupported_format")
+            }
             guard let size = stat.Length else { return nil }
             if size <= 0 { return nil }
             if size > ImageLimit { return ImageReference(nil, mime, 0, "too_large") }

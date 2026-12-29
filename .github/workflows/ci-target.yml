@@ -49,9 +49,17 @@ jobs:
     name: ${{ fromJSON(inputs.target).rid }} (${{ fromJSON(inputs.target).runner_mode }})
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
-    timeout-minutes: ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid) || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')) && 55 || 45 }}
+    timeout-minutes: >-
+      ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid)
+      || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')
+      || (fromJSON(inputs.target).rid == 'win-arm64' && inputs.run_publish_r2r && github.event_name != 'pull_request'))
+      && 55 || 45 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid) || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')) && 55 || 45 }}
+      CI_JOB_TIMEOUT_MINUTES: >-
+        ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid)
+        || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')
+        || (fromJSON(inputs.target).rid == 'win-arm64' && inputs.run_publish_r2r && github.event_name != 'pull_request'))
+        && 55 || 45 }}
       CI_METRICS: "1"
       CI_CLEAN_BUILD_TIER: ${{ ((github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced') || (inputs.validation_mode == 'pilot' && fromJSON(inputs.target).rid != 'osx-arm64')) && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
       EXPECTED_SHA: ${{ inputs.validation_sha || github.sha }}

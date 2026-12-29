@@ -57,7 +57,8 @@ internal class CanonicalMessageJson {
                 GalaxyCompactionInstruction: ProjectionField.Flag(value, "galaxyCompactionInstruction") == true)
         }
 
-        internal func Write(writer Utf8JsonWriter, message CanonicalMessage, modelVisible bool = false) {
+        internal func Write(writer Utf8JsonWriter, message CanonicalMessage, modelVisible bool = false,
+                            imageMetadata bool = false) {
             writer.WriteStartObject()
             writer.WriteString("role", message.Role)
             if message.Role == MessageRole.SdkToolUpdate {
@@ -73,7 +74,7 @@ internal class CanonicalMessageJson {
             }
             if let content = message.Content {
                 writer.WritePropertyName("content")
-                WriteContent(writer, content, modelVisible)
+                WriteContent(writer, content, modelVisible, imageMetadata)
             }
             WriteString(writer, "name", message.Name)
             if let calls = message.ToolCalls {
@@ -207,20 +208,21 @@ internal class CanonicalMessageJson {
         }
 
         private func ReadImage(value JsonElement, marker JsonElement?) ImagePart ->
-            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"), marker, ReadString(value, "description"))
+            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"), marker, ReadString(value, "description"),
+                ProjectionField.Flag(value, "galaxyScreenshot") == true)
 
         private func ReadFile(value JsonElement, marker JsonElement?) FilePart ->
             FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ProjectionField.Text(value, "title"),
                 ProjectionField.Flag(value, "citations") ?? ProjectionField.Flag(ProjectionField.Member(value, "citations"), "enabled"),
                 marker)
 
-        private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool) {
+        private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool, imageMetadata bool) {
             switch content {
                 case _ is NullContent: writer.WriteNullValue()
                 case text is TextContent: writer.WriteStringValue(text.Value)
                 case parts is PartsContent: {
                     writer.WriteStartArray()
-                    for part in parts.Value { WritePart(writer, part, modelVisible) }
+                    for part in parts.Value { WritePart(writer, part, modelVisible, imageMetadata) }
                     writer.WriteEndArray()
                 }
                 case system is SegmentedSystemContent: {
@@ -233,7 +235,7 @@ internal class CanonicalMessageJson {
             }
         }
 
-        private func WritePart(writer Utf8JsonWriter, part ContentPart, modelVisible bool) {
+        private func WritePart(writer Utf8JsonWriter, part ContentPart, modelVisible bool, imageMetadata bool) {
             writer.WriteStartObject()
             switch part {
                 case text is TextPart: {
@@ -245,7 +247,13 @@ internal class CanonicalMessageJson {
                     writer.WriteStartObject("image_url")
                     writer.WriteString("url", image.Url)
                     WriteString(writer, "detail", image.Detail)
-                    if !modelVisible { WriteString(writer, "description", image.Description) }
+                    if !modelVisible || imageMetadata {
+                        WriteString(writer, "description", image.Description)
+                        if image.Screenshot { writer.WriteBoolean("galaxyScreenshot", true) }
+                    }
+                    if imageMetadata && image.SourceImageIndex is int32 source {
+                        writer.WriteNumber(ChatCompletionsConverter.SourceImageIndexField, source)
+                    }
                     writer.WriteEndObject()
                 }
                 case file is FilePart: {

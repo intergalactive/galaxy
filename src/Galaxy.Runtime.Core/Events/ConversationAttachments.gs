@@ -52,6 +52,10 @@ internal class ConversationAttachments {
                 switch Field(attachment, "type") {
                     case "file" or "directory" {
                         let path = Field(attachment, "path")
+                        if Field(attachment, "type") == "file" && Field(attachment, "omittedReason") == "unsupported_format" {
+                            AddOmission(parts, "Image file at path " + path, StringKeys.S18_010,
+                                "mime type", Field(attachment, "mimeType"))
+                        }
                         let frozen = Field(attachment, "taggedFilesEntry")
                         if frozen != "" {
                             lines[0].Add(frozen)

@@ -379,7 +379,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             OriginatingMessageId = work.OriginatingMessageId ??
                 (if continuation || kind == RunKind.Recovery { previous?.LastOriginatingMessageId } else { nil }) ??
                 batch?.Primary?.MessageId ?? message?.MessageId ??
-                (if string.IsNullOrEmpty(work.AgentId) { Guid.NewGuid().ToString("D") } else { nil })
+                (if string.IsNullOrEmpty(work.AgentId) { SessionId.Mint() } else { nil })
         }
     }
 

@@ -337,13 +337,17 @@ public class TurnLoopDriverTests {
         using let run = rig.Cancellation.BeginRun()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{})
         using let feed = rig.Events.SubscribeBroadcast()
-        let result = await rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() with { SetupToken = setup } }, run)
+        let input = FifoWork(FifoItem.ResumePending(1L), SetupToken: setup)
+        let result = await rig.Driver.RunAsync(Work(model) with { Input = input }, run)
         Assert.Equal("user_abort", result.Outcome.TerminalReason)
         Assert.Empty(model.Calls)
         Assert.True(feed.TryRead(out let start))
         Assert.Equal("session.run_started", start.Type)
         Assert.True(feed.TryRead(out let end))
         Assert.Equal("session.run_ended", end.Type)
+        let origin = start.Snapshot().Data.GetProperty("originatingMessageId").GetString()
+        Assert.True(Guid.TryParseExact(origin, "D", out _))
+        Assert.Equal(origin, end.Snapshot().Data.GetProperty("originatingMessageId").GetString())
         Assert.Equal("aborted", end.Snapshot().Data.GetProperty("outcome").GetString())
         Assert.False(feed.TryRead(out _))
     }
@@ -447,6 +451,26 @@ public class TurnLoopDriverTests {
     }
 
     @Fact
+    public async func InputlessContinuationMintsThenInheritsTheRunOrigin() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let work = Work(model) with { ContinuationRun = true }
+        Assert.True(rig.Driver.TryEnqueue(work))
+        Assert.True(rig.Driver.TryEnqueue(work))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.Equal(2, drained.Runs.Length)
+        Assert.All(drained.Runs, result -> Assert.IsType[RunResult.Completed](result))
+        let starts = RunReceiptOrigins(rig, "session.run_started")
+        Assert.Equal(2, starts.Length)
+        let origin = starts[0]
+        Assert.True(Guid.TryParseExact(origin, "D", out _))
+        Assert.Equal(origin, starts[1])
+        Assert.Equal([]string?{origin, origin}, RunReceiptOrigins(rig, "session.run_ended"))
+    }
+
+    @Fact
     public async func RuntimeContinuationInheritsTheEffectiveModeOfAnOlderOrigin() Task {
         using let rig = Rig()
         var sessionMode = "interactive"
@@ -464,7 +488,14 @@ public class TurnLoopDriverTests {
         let modes = rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.turn_start")
             .Select(record -> record.Snapshot().Data.GetProperty("agentMode").GetString()).ToArray()
         Assert.Equal([]string?{"plan", "autopilot", "plan"}, modes)
+        let origins = []string?{"origin", "other-origin", "origin"}
+        Assert.Equal(origins, RunReceiptOrigins(rig, "session.run_started"))
+        Assert.Equal(origins, RunReceiptOrigins(rig, "session.run_ended"))
     }
+
+    private func RunReceiptOrigins(rig Rig, type string) []string? ->
+        rig.Events.Read(nil, 100).Where(record -> record.Type == type)
+            .Select(record -> record.Snapshot().Data.GetProperty("originatingMessageId").GetString()).ToArray()
 
     @Fact
     public async func AbortDuringRetiredAutopilotClaimLeavesTheNextRunQueued() Task {

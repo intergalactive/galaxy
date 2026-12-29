@@ -15,9 +15,12 @@ run against the locked preimage; it must not read the file independently.
 - The runtime matcher returns changes, match kind and level, and 1-based
   inclusive ranges. The exact pass reports all occurrences, including
   overlapping ones, and accepts a range if the caller has disambiguated
-  them. A range must still select exactly one occurrence. Whole-line exact
-  deletions include their terminating newline, treating the first line
-  after a UTF-8 BOM as a whole line without deleting the BOM.
+  them. A range must still select exactly one occurrence. Exact replacements
+  retain equal context, including equal prefixes and suffixes of changed
+  spans. At a new join, normalize a lone CR if it would otherwise fuse with
+  a following LF. Whole-line exact deletions include their terminating
+  newline. Matching and patch anchors exclude a leading UTF-8 BOM without
+  deleting it or shifting spans.
 - Fuzzy search stops at the first qualifying level and fails on a tie.
   Consistent indentation means replacing one common leading prefix while
   keeping each nonblank line's relative indentation. A pattern terminator
@@ -42,11 +45,13 @@ run against the locked preimage; it must not read the file independently.
   EOF anchors are strict relative to the active blank-line tolerance.
   Groups consuming only an insertion use the
   window start (EOF for an EOF group). EOF insertion separates lines only
-  when the already-planned output needs a separator. The matcher retries
-  without a final empty pattern line, then, if necessary, retries the hunk once in first
-  match order. First match is used for sorting only; an ambiguous group
-  cannot authorize a change. Identical patch lines do not count as a
-  fuzzy fallback; the result exposes the highest fallback level.
+  when the already-planned output needs a separator. At an unterminated EOF,
+  cleanup removes only a generated terminator, not an explicit new blank
+  line. The matcher retries without a final empty pattern line, then, if
+  necessary, retries the hunk once in first match order. First match is used
+  for sorting only; an ambiguous group cannot authorize a change. Identical
+  patch lines do not count as a fuzzy fallback; the result exposes the
+  highest fallback level.
 - The options resolver takes the session options, resolved model policy,
   and flag snapshot. Callers resolve once per tool invocation and reuse
   that value across all entries or groups. The matcher takes only the

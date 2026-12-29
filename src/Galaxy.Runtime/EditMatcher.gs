@@ -18,15 +18,16 @@ internal data class EditBlock(Start int32, End int32, Lines []int32, Before []st
 internal shared class EditMatcher {
     internal func Match(text string, oldText string, replacement string, maxFuzzyLevel int32 = 10, missFeedback bool = false,
                         exactRange EditLineRange? = nil) EditMatch {
-        if text.Length == 0 && oldText.Length == 0 {
+        let bom = BomLength(text)
+        if text.Length == bom && oldText.Length == 0 {
             return EditMatch(EditMatchKind.Exact, nil,
                 if replacement.Length == 0 { Array.Empty[FileTextChange]() }
-                else { []FileTextChange{FileTextChange(0, 0, replacement)} }, Array.Empty[EditLineRange]())
+                else { []FileTextChange{FileTextChange(bom, 0, replacement)} }, Array.Empty[EditLineRange]())
         }
-        let source = Lines(text)
+        let source = FileLines(text)
         let ranges = List[EditLineRange]()
         if oldText.Length != 0 {
-            var start = text.IndexOf(oldText, StringComparison.Ordinal)
+            var start = text.IndexOf(oldText, bom, StringComparison.Ordinal)
             var chosen = -1
             var selected = 0
             while start >= 0 {
@@ -44,14 +45,11 @@ internal shared class EditMatcher {
                 }
                 var end = chosen + oldText.Length
                 let lineStart = source[LineAt(source, chosen)].Start
-                if replacement.Length == 0 &&
-                    (chosen == lineStart || (lineStart == 0 && chosen == 1 && text[0] == '\ufeff')) {
+                if replacement.Length == 0 && chosen == lineStart {
                     let line = source[LineAt(source, end - 1)]
                     if end >= line.Start + line.Text.Length { end = line.End }
                 }
-                return EditMatch(EditMatchKind.Exact, nil,
-                    if oldText == replacement { Array.Empty[FileTextChange]() }
-                    else { []FileTextChange{FileTextChange(chosen, end - chosen, replacement)} }, ranges)
+                return EditMatch(EditMatchKind.Exact, nil, ExactChanges(chosen, end, oldText, replacement), ranges)
             }
         }
         let before = Pattern(oldText, out let endsAtLine)
@@ -71,10 +69,14 @@ internal shared class EditMatcher {
             if missFeedback { EditMissRegion.Find(source, before) } else { nil })
     }
 
-    internal func Lines(text string) List[EditSourceLine] {
+    internal func FileLines(text string) List[EditSourceLine] -> Lines(text, BomLength(text))
+
+    private func BomLength(text string) int32 -> text.StartsWith('\ufeff') ? 1 : 0
+
+    private func Lines(text string, first int32 = 0) List[EditSourceLine] {
         let lines = List[EditSourceLine]()
-        var start = 0
-        var i = 0
+        var start = first
+        var i = first
         while i < text.Length {
             if text[i] is not ('\r' or '\n') {
                 i++
@@ -88,6 +90,81 @@ internal shared class EditMatcher {
         if start < text.Length { lines.Add(EditSourceLine(text.Substring(start), start, text.Length)) }
         return lines
     }
+
+    private func ExactChanges(start int32, end int32, old string, replacement string) IReadOnlyList[FileTextChange] {
+        if old == replacement { return Array.Empty[FileTextChange]() }
+        if replacement.Length == 0 { return []FileTextChange{FileTextChange(start, end - start, "")} }
+
+        let oldLines = Lines(old)
+        let newLines = Lines(replacement)
+        let before = DiffLines.Parse(FileEffectEndings.Normalize(old, "\n"))
+        let after = DiffLines.Parse(FileEffectEndings.Normalize(replacement, "\n"))
+        let diff = (if before != nil && after != nil { BoundedMyersDiff().Find(before, after) } else { nil }) ??
+            AlignedLineChanges(oldLines.Count, newLines.Count, (a, b) ->
+                oldLines[a].Text == newLines[b].Text && HasEnding(oldLines[a]) == HasEnding(newLines[b]))
+        let changes = List[FileTextChange]()
+        for change in diff {
+            var a = if change.OldStart < oldLines.Count { oldLines[change.OldStart].Start } else { old.Length }
+            var b = if change.NewStart < newLines.Count { newLines[change.NewStart].Start } else { replacement.Length }
+            var aEnd = if change.OldCount == 0 { a } else { oldLines[change.OldStart + change.OldCount - 1].End }
+            var bEnd = if change.NewCount == 0 { b } else { newLines[change.NewStart + change.NewCount - 1].End }
+            // Keep equal partial-line context, comparing line endings as units.
+            let aStart = a
+            while a < aEnd && b < bEnd {
+                if IsBreak(old[a]) && IsBreak(replacement[b]) {
+                    a += BreakWidth(old, a, aEnd)
+                    b += BreakWidth(replacement, b, bEnd)
+                } else if old[a] == replacement[b] {
+                    a++
+                    b++
+                } else { break }
+            }
+            if a > aStart && (InsideScalar(old, a) || InsideScalar(replacement, b)) {
+                a--
+                b--
+            }
+            while aEnd > a && bEnd > b {
+                if IsBreak(old[aEnd - 1]) && IsBreak(replacement[bEnd - 1]) {
+                    aEnd -= BreakWidth(old, aEnd - 1, a, true)
+                    bEnd -= BreakWidth(replacement, bEnd - 1, b, true)
+                } else if old[aEnd - 1] == replacement[bEnd - 1] {
+                    aEnd--
+                    bEnd--
+                } else { break }
+            }
+            if InsideScalar(old, aEnd) || InsideScalar(replacement, bEnd) {
+                aEnd++
+                bEnd++
+            }
+            if a != aEnd || b != bEnd {
+                var inserted = replacement.Substring(b, bEnd - b)
+                let followsPreservedCr = a > 0 && old[a - 1] == '\r' && (a == old.Length || old[a] != '\n') &&
+                    (changes.Count == 0 || changes[changes.Count - 1].Start + changes[changes.Count - 1].Length < start + a)
+                let nextIsBreak = if inserted.Length != 0 { IsBreak(inserted[0]) }
+                    else { aEnd < old.Length && old[aEnd] == '\n' }
+                if followsPreservedCr && nextIsBreak {
+                    // Normalize both sides of this join so two line breaks cannot become one CRLF.
+                    a--
+                    inserted = "\n" + inserted
+                }
+                changes.Add(FileTextChange(start + a, aEnd - a, inserted))
+            }
+        }
+        return changes
+    }
+
+    private func HasEnding(line EditSourceLine) bool -> line.End > line.Start + line.Text.Length
+
+    private func IsBreak(c char) bool -> c is '\r' or '\n'
+
+    private func BreakWidth(text string, index int32, limit int32, backwards bool = false) int32 {
+        let pair = if backwards { index > limit && text[index - 1] == '\r' && text[index] == '\n' }
+            else { index + 1 < limit && text[index] == '\r' && text[index + 1] == '\n' }
+        return pair ? 2 : 1
+    }
+
+    private func InsideScalar(text string, index int32) bool ->
+        index > 0 && index < text.Length && Char.IsSurrogatePair(text, index - 1)
 
     private func Pattern(text string, out endsAtLine bool) []string {
         endsAtLine = text.EndsWith('\n') || text.EndsWith('\r')
@@ -111,42 +188,47 @@ internal shared class EditMatcher {
     }
 
     internal func AddChanges(text string, source List[EditSourceLine], block EditBlock,
-                             changes List[FileTextChange], patch bool = false) {
+                             changes List[FileTextChange], patchTerminators HashSet[int32]? = nil) {
         let diff = if block.Before.Length == 0 || block.After.Length == 0 { nil }
             else { LineDiff(block.Before, block.After) }
-        if diff != nil {
-            for change in diff {
-                AddMapped(text, source, block, change.OldStart, change.OldCount, change.NewStart,
-                    change.NewCount, changes, patch)
-            }
-        } else {
-            // Retain equal aligned lines and a common suffix even if the bounded diff declines the input.
-            var oldEnd = block.Before.Length
-            var newEnd = block.After.Length
-            while oldEnd > 0 && newEnd > 0 && block.Before[oldEnd - 1] == block.After[newEnd - 1] {
-                oldEnd--
-                newEnd--
-            }
-            var first = 0
-            for i in 0 ... Math.Min(oldEnd, newEnd) {
-                if block.Before[i] != block.After[i] { continue }
-                AddMapped(text, source, block, first, i - first, first, i - first, changes, patch)
-                first = i + 1
-            }
-            AddMapped(text, source, block, first, oldEnd - first, first, newEnd - first, changes, patch)
+        let spans = diff ?? AlignedLineChanges(block.Before.Length, block.After.Length,
+            (a, b) -> block.Before[a] == block.After[b])
+        for change in spans {
+            AddMapped(text, source, block, change.OldStart, change.OldCount, change.NewStart,
+                change.NewCount, changes, patchTerminators)
         }
-        if !patch && block.AfterEndsAtLine && block.End == source.Count && text.Length != 0 &&
+        if patchTerminators == nil && block.AfterEndsAtLine && block.End == source.Count && text.Length != 0 &&
             (text[text.Length - 1] is not ('\r' or '\n')) &&
             (changes.Count == 0 || changes[changes.Count - 1].Start + changes[changes.Count - 1].Length < text.Length) {
             changes.Add(FileTextChange(text.Length, 0, "\n"))
         }
     }
 
+    private func AlignedLineChanges(oldCount int32, newCount int32, equal Func[int32, int32, bool]) List[DiffChange] {
+        let changes = List[DiffChange]()
+        var oldEnd = oldCount
+        var newEnd = newCount
+        while oldEnd > 0 && newEnd > 0 && equal(oldEnd - 1, newEnd - 1) {
+            oldEnd--
+            newEnd--
+        }
+        var first = 0
+        for i in 0 ... Math.Min(oldEnd, newEnd) {
+            if !equal(i, i) { continue }
+            if i != first { changes.Add(DiffChange(first, i - first, first, i - first)) }
+            first = i + 1
+        }
+        if oldEnd != first || newEnd != first {
+            changes.Add(DiffChange(first, oldEnd - first, first, newEnd - first))
+        }
+        return changes
+    }
+
     private func AddMapped(text string, source List[EditSourceLine], block EditBlock, from int32, count int32,
-                           newFrom int32, newCount int32, changes List[FileTextChange], patch bool) {
+                           newFrom int32, newCount int32, changes List[FileTextChange], patchTerminators HashSet[int32]?) {
         if count == 0 {
             let point = from < block.Lines.Length ? block.Lines[from] : block.End
-            AddGap(text, source, block, point, point, newFrom, newFrom + newCount, changes, patch)
+            AddGap(text, source, block, point, point, newFrom, newFrom + newCount, changes, patchTerminators)
             return
         }
         var old = from
@@ -157,7 +239,7 @@ internal shared class EditMatcher {
             var limit = old + 1
             while limit < end && block.Lines[limit] == block.Lines[limit - 1] + 1 { limit++ }
             let after = limit == end ? newEnd : Math.Min(newEnd, next + limit - old)
-            AddGap(text, source, block, block.Lines[old], block.Lines[limit - 1] + 1, next, after, changes, patch)
+            AddGap(text, source, block, block.Lines[old], block.Lines[limit - 1] + 1, next, after, changes, patchTerminators)
             old = limit
             next = after
         }
@@ -170,7 +252,7 @@ internal shared class EditMatcher {
     }
 
     private func AddGap(text string, source List[EditSourceLine], block EditBlock, first int32, last int32,
-                        newFirst int32, newLast int32, changes List[FileTextChange], patch bool) {
+                        newFirst int32, newLast int32, changes List[FileTextChange], patchTerminators HashSet[int32]?) {
         if first == last && newFirst == newLast { return }
         let start = if first < source.Count { source[first].Start } else { text.Length }
         let end = if last < source.Count { source[last].Start } else { text.Length }
@@ -184,15 +266,16 @@ internal shared class EditMatcher {
                 let _ = result.Append(block.After[i])
             }
             if end < text.Length || (end > 0 && (text[end - 1] is '\r' or '\n')) ||
-                (!patch && block.AfterEndsAtLine) {
+                (patchTerminators == nil && block.AfterEndsAtLine) {
                 let _ = result.Append('\n')
+                let _ = patchTerminators?.Add(changes.Count)
             }
         }
         changes.Add(FileTextChange(start, end - start, result.ToString()))
     }
 
     private func NeedsEofSeparator(text string, changes List[FileTextChange]) bool {
-        let bom = if text.StartsWith('\ufeff') { 1 } else { 0 }
+        let bom = BomLength(text)
         var end = text.Length
         for var i = changes.Count - 1; i >= 0; i-- {
             let change = changes[i]

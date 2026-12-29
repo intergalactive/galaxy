@@ -46,6 +46,34 @@ public class EditMatcherTests {
     }
 
     @Fact
+    public func ExactReplacementPreservesShiftedContextBytesAndTheirMixedEndings() {
+        let file = FileEffectText(Encoding.Latin1.GetBytes("headé\r\nold\r\nmiddleñ\nlast\r\ntailü\noutside"))
+        let match = EditMatcher.Match(file.Text, "head�\r\nold\r\nmiddle�\nlast\r\ntail�",
+            "head�\nnew\nextra\nmiddle�\nfinal\ntail�")
+        Assert.Equal(EditMatchKind.Exact, match.Kind)
+        Assert.Equal(Encoding.Latin1.GetBytes("headé\r\nnew\r\nextra\r\nmiddleñ\nfinal\r\ntailü\noutside"),
+            file.Apply(match.Changes, FileEffectEndings.Detect(file.Text, false)))
+    }
+
+    @Fact
+    public func ExactReplacementPreservesInvalidBytesNextToAChangedUnicodeScalar() {
+        let before = []uint8{0xe9, 0xf0, 0x9f, 0x98, 0x80, 0xf1}
+        let expected = []uint8{0xe9, 0xf0, 0x9f, 0x98, 0x81, 0xf1}
+        let file = FileEffectText(before)
+        let match = EditMatcher.Match(file.Text, "�😀�", "�😁�")
+        Assert.Equal(EditMatchKind.Exact, match.Kind)
+        Assert.Equal(expected, file.Apply(match.Changes, "\n"))
+    }
+
+    @Fact
+    public func ExactInsertionDoesNotMergeALoneCrWithAnInsertedLf() {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("first\rnext\n"))
+        let match = EditMatcher.Match(file.Text, "first\rnext\n", "first\n\nnext\n")
+        Assert.Equal(EditMatchKind.Exact, match.Kind)
+        Assert.Equal(Encoding.UTF8.GetBytes("first\n\nnext\n"), file.Apply(match.Changes, "\n"))
+    }
+
+    @Fact
     public func LowestFuzzyLevelWinsEvenWhenAmbiguous() {
         let match = EditMatcher.Match("  one\n  two\n  one\n  two\nONE\nTWO\n", "one\ntwo", "new")
         Assert.Equal(EditMatchKind.Ambiguous, match.Kind)
@@ -130,6 +158,34 @@ public class EditMatcherTests {
         Assert.Equal("keep\r\nnew", Encoding.UTF8.GetString(file.Apply(result.Changes, "\r\n")))
     }
 
+    @Theory
+    @InlineData("\n")
+    @InlineData("\r\n")
+    public func PatchEofInsertionKeepsExplicitBlankLine(ending string) {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("old"))
+        let groups = []EditPatchGroup{
+            EditPatchGroup(nil, Array.Empty[string](), []string{"new", ""}, true)
+        }
+        let match = EditPatchMatcher.Match(file.Text, groups, 0)
+        Assert.Equal(EditPatchMatchKind.Matched, match.Kind)
+        Assert.Equal("old${ending}new${ending}", Encoding.UTF8.GetString(file.Apply(match.Changes, ending)))
+    }
+
+    @Theory
+    @InlineData(false, "new")
+    @InlineData(true, "new\n")
+    public func PatchEofDeletionRemovesOnlyTheSyntheticTerminator(blank bool, expected string) {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("change\nold"))
+        let after = if blank { []string{"new", ""} } else { []string{"new"} }
+        let groups = []EditPatchGroup{
+            EditPatchGroup(nil, []string{"change"}, after),
+            EditPatchGroup(nil, []string{"old"}, Array.Empty[string](), true)
+        }
+        let match = EditPatchMatcher.Match(file.Text, groups, 0)
+        Assert.Equal(EditPatchMatchKind.Matched, match.Kind)
+        Assert.Equal(expected, Encoding.UTF8.GetString(file.Apply(match.Changes, "\n")))
+    }
+
     @Fact
     public func PatchResolvesTheNextAnchorAfterTheCurrentBlockAndRejectsAmbiguity() {
         let file = FileEffectText(Encoding.UTF8.GetBytes("start\na\nnext\nb\nnext\nc\n"))
@@ -151,5 +207,27 @@ public class EditMatcherTests {
         let result = EditMatcher.Match(file.Text, "remove", "")
         Assert.Equal(EditMatchKind.Exact, result.Kind)
         Assert.Equal(Encoding.UTF8.GetBytes("\ufeffkeep\r\n"), file.Apply(result.Changes, "\r\n"))
+    }
+
+    @Fact
+    public func PatchUsesFirstLineAnchorAfterBomBeforeALaterDuplicate() {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("\ufeffanchor\nfirst\nanchor\nlast\n"))
+        let groups = []EditPatchGroup{
+            EditPatchGroup("anchor", []string{"first"}, []string{"one"}),
+            EditPatchGroup("anchor", []string{"last"}, []string{"two"})
+        }
+        let match = EditPatchMatcher.Match(file.Text, groups, 0)
+        Assert.Equal(EditPatchMatchKind.Matched, match.Kind)
+        Assert.Equal(Encoding.UTF8.GetBytes("\ufeffanchor\none\nanchor\ntwo\n"), file.Apply(match.Changes, "\n"))
+    }
+
+    @Fact
+    public func DirectBlockIncludesFirstLineAfterBomAtLevelZero() {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("\ufeffone\r\ntwo\none\nother\n"))
+        let match = EditMatcher.Match(file.Text, "one\ntwo", "first\nsecond", 0)
+        Assert.Equal(EditMatchKind.Fuzzy, match.Kind)
+        Assert.Equal[int32?](0, match.Level)
+        Assert.Equal(EditLineRange(1, 2), Assert.Single(match.Ranges))
+        Assert.Equal(Encoding.UTF8.GetBytes("\ufefffirst\nsecond\none\nother\n"), file.Apply(match.Changes, "\n"))
     }
 }

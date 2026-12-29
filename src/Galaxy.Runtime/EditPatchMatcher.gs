@@ -11,7 +11,7 @@ internal data struct IndexedEditPatchGroup(Group EditPatchGroup, Index int32, Po
 
 internal shared class EditPatchMatcher {
     internal func Match(text string, groups IReadOnlyList[EditPatchGroup], maxFuzzyLevel int32 = 10) EditPatchMatch {
-        let source = EditMatcher.Lines(text)
+        let source = EditMatcher.FileLines(text)
         let search = EditBlockSearch(source, maxFuzzyLevel)
         let indexed = List[IndexedEditPatchGroup](groups.Count)
         for i in 0 ... groups.Count { indexed.Add(IndexedEditPatchGroup(groups[i], i)) }
@@ -36,6 +36,7 @@ internal shared class EditPatchMatcher {
         var cursor = 0
         var highest int32? = nil
         let changes = List[FileTextChange]()
+        let terminators = HashSet[int32]()
         for i in 0 ... groups.Count {
             let entry = groups[i]
             let group = entry.Group
@@ -59,13 +60,13 @@ internal shared class EditPatchMatcher {
                     else { EditPatchMatchKind.Ambiguous }, entry.Index)
             }
             let block = matches[0]
-            EditMatcher.AddChanges(text, source, block, changes, patch: true)
+            EditMatcher.AddChanges(text, source, block, changes, terminators)
             cursor = block.End
             if let found = level {
                 if found > 0 { highest = Math.Max(highest ?? found, found) }
             }
         }
-        PreserveUnterminatedEnd(text, changes)
+        PreserveUnterminatedEnd(text, changes, terminators)
         return EditPatchMatch(EditPatchMatchKind.Matched, changes, highest)
     }
 
@@ -107,14 +108,14 @@ internal shared class EditPatchMatcher {
         return -1
     }
 
-    private func PreserveUnterminatedEnd(text string, changes List[FileTextChange]) {
+    private func PreserveUnterminatedEnd(text string, changes List[FileTextChange], terminators HashSet[int32]) {
         if text.Length == 0 || (text[text.Length - 1] is '\r' or '\n') || changes.Count == 0 { return }
         var end = text.Length
         for var i = changes.Count - 1; i >= 0; i-- {
             let change = changes[i]
             if change.Start + change.Length != end { break }
             if change.Replacement.Length != 0 {
-                if change.Replacement.EndsWith('\n') {
+                if terminators.Contains(i) {
                     changes[i] = FileTextChange(change.Start, change.Length,
                         change.Replacement.Substring(0, change.Replacement.Length - 1))
                 }

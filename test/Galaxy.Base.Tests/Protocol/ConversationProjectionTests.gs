@@ -421,13 +421,14 @@ public class ConversationProjectionTests {
     }
 
     @Theory
-    @InlineData("success", true)
-    @InlineData("failure", false)
-    public func ToolResultWithReferencesRoundTripsInOrderWithItsStringFallback(resultType string, success bool) {
-        let error = if success { "" } else { ",\"error\":\"backend error\"" }
+    @InlineData("success", true, nil)
+    @InlineData("failure", false, "backend error")
+    @InlineData("failure", false, "fallback")
+    public func ToolResultWithReferencesRoundTripsInOrderWithItsStringFallback(resultType string, success bool, errorText string?) {
+        let error = if errorText == nil { "" } else { ",\"error\":\"$errorText\"" }
+        let binaries = if success { "\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"eA==\"}]," } else { "" }
         let accepted = ToolResultNormalization.Read(JsonElement.Parse(
-            "{\"textResultForLlm\":\"fallback\",\"resultType\":\"$resultType\"$error," +
-            "\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"eA==\"}]," +
+            "{\"textResultForLlm\":\"fallback\",\"resultType\":\"$resultType\"$error,$binaries" +
             "\"toolReferences\":[\"rg\",false,\"bad name\",\"\\uD802\",\"view\",\"rg\"]}"))
         Assert.Equal[string]([]string{"rg", "view", "rg"}, accepted.ToolReferences!!)
         var published ToolPhasePublication? = nil
@@ -437,6 +438,7 @@ public class ConversationProjectionTests {
         let delivered = publisher.Deliver(envelope).Value.GetProperty("content")
         let receipt = DurableRecord("tool.execution_complete", published!!.Receipt.Data.GetRawText())
         Assert.Equal(success, receipt.Data.GetProperty("success").GetBoolean())
+        if errorText != nil { Assert.Equal(errorText, receipt.Data.GetProperty("error").GetProperty("message").GetString()) }
         let result = receipt.Data.GetProperty("result")
         Assert.Equal("fallback", result.GetProperty("content").GetString())
         Assert.Equal("[\"rg\",\"view\",\"rg\"]", result.GetProperty("toolReferences").GetRawText())
@@ -466,13 +468,15 @@ public class ConversationProjectionTests {
         Assert.False(receipt.Data.GetProperty("result").TryGetProperty("toolReferences", out _))
         let legacy = DurableRecord("tool.execution_complete",
             "{\"toolCallId\":\"c\",\"success\":true,\"result\":{\"content\":\"fallback\",$fields}}")
-        let history = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), legacy})
-        let replayed = Assert.Single(history.ChatMessages.Where(entry -> entry.Role == MessageRole.Tool))
-        let content = JsonElement.Parse(CanonicalText(replayed)).GetProperty("content")
-        Assert.Equal(2, content.GetArrayLength())
-        Assert.True(JsonElement.DeepEquals(message.GetProperty("content"), content))
-        Assert.Equal("fallback", content[0].GetProperty("text").GetString())
-        Assert.Equal("data:image/png;base64,eA==", content[1].GetProperty("image_url").GetProperty("url").GetString())
+        for completion in []SessionEventEnvelope{receipt, legacy} {
+            let history = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), completion})
+            let replayed = Assert.Single(history.ChatMessages.Where(entry -> entry.Role == MessageRole.Tool))
+            let content = JsonElement.Parse(CanonicalText(replayed)).GetProperty("content")
+            Assert.Equal(2, content.GetArrayLength())
+            Assert.True(JsonElement.DeepEquals(message.GetProperty("content"), content))
+            Assert.Equal("fallback", content[0].GetProperty("text").GetString())
+            Assert.Equal("data:image/png;base64,eA==", content[1].GetProperty("image_url").GetProperty("url").GetString())
+        }
     }
 
     @Fact

@@ -11,11 +11,12 @@ import System.Text.Json
 internal class EventValidationEmitter {
     private let references ApiReferences
     private let source Source = Source()
-    private let queued Dictionary[(JsonElement, JsonElement?, string, string, bool), string] = Dictionary[(JsonElement, JsonElement?, string, string, bool), string]()
-    private let pendingNodes Queue[(string, JsonElement, JsonElement?, string, SortedSet[string], bool)] = Queue[(string, JsonElement, JsonElement?, string, SortedSet[string], bool)]()
+    private let queued Dictionary[(JsonElement, JsonElement?, string, string, bool, bool), string] = Dictionary[(JsonElement, JsonElement?, string, string, bool, bool), string]()
+    private let pendingNodes Queue[(string, JsonElement, JsonElement?, string, SortedSet[string], bool, bool)] = Queue[(string, JsonElement, JsonElement?, string, SortedSet[string], bool, bool)]()
     private let exactNumbers List[string] = List[string]()
     private var nextNodeId int32 = 0
     private var activeAnchor JsonElement? = nil
+    private var strictOptionals bool = false
 
     internal init(references ApiReferences) {
         this.references = references
@@ -28,6 +29,7 @@ internal class EventValidationEmitter {
     internal func Emit(allCases SortedDictionary[string, PublicEventCase]) string {
         let names = Dictionary[string, string](StringComparer.Ordinal)
         let publicNames = Dictionary[string, string](StringComparer.Ordinal)
+        let writerNames = Dictionary[string, string](StringComparer.Ordinal)
         let tagsByName = Dictionary[string, string](StringComparer.Ordinal)
         for tag, found in allCases {
             let name = "ValidateEvent_${Identifier(tag)}"
@@ -36,6 +38,9 @@ internal class EventValidationEmitter {
             }
             tagsByName.Add(name, tag)
             names.Add(tag, name)
+            if Field(found.Payload, "x-write-schema").ValueKind == JsonValueKind.Object {
+                writerNames.Add(tag, "ValidateWriterEvent_${Identifier(tag)}")
+            }
             let properties = Field(found.Payload, "properties")
             if properties.ValueKind == JsonValueKind.Object &&
                properties.EnumerateObject().Any(prop -> Field(prop.Value, "x-public-items").ValueKind != JsonValueKind.Undefined) {
@@ -58,15 +63,17 @@ internal class EventValidationEmitter {
         }
 
         source.Line("    public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult ->")
-        source.Line("        Validate(tag, data, publicDelivery: false)\n")
+        source.Line("        Validate(tag, data, publicDelivery: false, writer: false)\n")
         source.Line("    public func ValidatePublicPayload(tag string, data JsonElement) SessionEventValidationResult ->")
-        source.Line("        Validate(tag, data, publicDelivery: true)\n")
-        source.Line("    private func Validate(tag string, data JsonElement, publicDelivery bool) SessionEventValidationResult {")
+        source.Line("        Validate(tag, data, publicDelivery: true, writer: false)\n")
+        source.Line("    internal func ValidateWriterPayload(tag string, data JsonElement) SessionEventValidationResult ->")
+        source.Line("        Validate(tag, data, publicDelivery: false, writer: true)\n")
+        source.Line("    private func Validate(tag string, data JsonElement, publicDelivery bool, writer bool) SessionEventValidationResult {")
         source.Line("        if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data, ContractWire.EventNestingLimit) {")
         source.Line("            return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, \"Duplicate object member in event payload.\")")
         source.Line("        }")
         source.Line("        try {")
-        source.Line("            return ValidatePayloadCore(tag, data, publicDelivery)")
+        source.Line("            return ValidatePayloadCore(tag, data, publicDelivery, writer)")
         source.Line("        } catch (InvalidOperationException) {")
         source.Line("            let raw = data.GetRawText()")
         source.Line("            if raw.IndexOf(\"\\\\u\", StringComparison.Ordinal) >= 0 {")
@@ -74,7 +81,7 @@ internal class EventValidationEmitter {
         source.Line("                if sanitized != raw {")
         source.Line("                    try {")
         source.Line("                        using let doc = JsonDocument.Parse(sanitized, JsonDocumentOptions{MaxDepth: ContractWire.EventNestingLimit})")
-        source.Line("                        return ValidatePayloadCore(tag, doc.RootElement, publicDelivery)")
+        source.Line("                        return ValidatePayloadCore(tag, doc.RootElement, publicDelivery, writer)")
         source.Line("                    } catch (InvalidOperationException) { }")
         source.Line("                }")
         source.Line("            }")
@@ -82,8 +89,21 @@ internal class EventValidationEmitter {
         source.Line("        }")
         source.Line("    }\n")
 
-        source.Line("    private func ValidatePayloadCore(tag string, data JsonElement, publicDelivery bool) SessionEventValidationResult {")
+        source.Line("    private func ValidatePayloadCore(tag string, data JsonElement, publicDelivery bool, writer bool) SessionEventValidationResult {")
         EmitLegacyContextTierCheck(allCases)
+        if writerNames.Count != 0 {
+            source.Line("        if writer {")
+            source.Line("            let error = switch tag {")
+            for tag, _ in allCases {
+                if writerNames.TryGetValue(tag, out let writerFn) {
+                    source.Line("                case ${Quote(tag)}: $writerFn(data, \"data\")")
+                }
+            }
+            source.Line("                default: nil")
+            source.Line("            }")
+            source.Line("            if error != nil { return Wrap(error) }")
+            source.Line("        }")
+        }
         if allCases.Count > 0 {
             source.Line("        return switch tag {")
             for tag, _ in allCases {
@@ -114,15 +134,28 @@ internal class EventValidationEmitter {
             }
         }
 
-        while pendingNodes.TryDequeue(out let next) {
-            EmitValidator(next.Item1, next.Item2, next.Item3, next.Item4, next.Item5, next.Item6)
+        EmitQueuedValidators()
+        for tag, found in allCases {
+            if writerNames.TryGetValue(tag, out let writerFn) {
+                let schema = Field(found.Payload, "x-write-schema")
+                let required = SortedSet[string](StringComparer.Ordinal)
+                CollectRequired(schema, found.Anchor, required)
+                EmitValidator(writerFn, schema, found.Anchor, "", required, publicItems: false, strict: true)
+            }
         }
+        EmitQueuedValidators()
         for i in 0 ... exactNumbers.Count {
             source.Line("    private let ExactNumber_$i JsonElement = JsonElement.Parse(${Quote(exactNumbers[i])})")
         }
 
         source.Line("}")
         return source.Finish()
+    }
+
+    private func EmitQueuedValidators() {
+        while pendingNodes.TryDequeue(out let next) {
+            EmitValidator(next.Item1, next.Item2, next.Item3, next.Item4, next.Item5, next.Item6, next.Item7)
+        }
     }
 
     private func EmitPayloadValidator(name string, found PublicEventCase, publicItems bool) {
@@ -209,7 +242,7 @@ internal class EventValidationEmitter {
         CollectRequired(schema, anchor, required)
         let encoded = List[string]()
         for name in required { encoded.Add(Quote(name)) }
-        let key = (schema, anchor, effective, string.Join(",", encoded), publicItems)
+        let key = (schema, anchor, effective, string.Join(",", encoded), publicItems, strictOptionals)
         if queued.TryGetValue(key, out let existing) {
             return existing
         }
@@ -217,12 +250,13 @@ internal class EventValidationEmitter {
         nextNodeId++
         let name = "ValidateNode_${id.ToString(CultureInfo.InvariantCulture)}"
         queued.Add(key, name)
-        pendingNodes.Enqueue((name, schema, anchor, effective, required, publicItems))
+        pendingNodes.Enqueue((name, schema, anchor, effective, required, publicItems, strictOptionals))
         return name
     }
 
     private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string,
-                               required SortedSet[string], publicItems bool) {
+                               required SortedSet[string], publicItems bool, strict bool = false) {
+        strictOptionals = strict
         activeAnchor = references.UpdateDynamicAnchor(schema, anchor)
         source.Line("    private func $funcName(value JsonElement, path string) string? {")
         if schema.ValueKind == JsonValueKind.True || IsRawJson(schema) {
@@ -510,7 +544,7 @@ internal class EventValidationEmitter {
             let v = "opt_${propVar.ToString(CultureInfo.InvariantCulture)}"
             propVar++
             // Per 03 §10.2, explicit null for an optional field is treated as absent.
-            let nonNull = if effectiveRequired.Contains(opt) { "" } else { " && $v.ValueKind != JsonValueKind.Null" }
+            let nonNull = if strictOptionals || effectiveRequired.Contains(opt) { "" } else { " && $v.ValueKind != JsonValueKind.Null" }
             source.Line("            if value.TryGetProperty(${Quote(opt)}, out let $v)$nonNull {")
             EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", opt, propSchema, "                ", publicItems, version)
             source.Line("            }")

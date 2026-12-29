@@ -89,6 +89,12 @@ acceptance merely by removing or replacing the override. An event may use
 `if`/`then`/`else` to check a reserved root version member against one exact
 integer and apply a legacy item schema when that member is absent. Otherwise
 its normal `items` definition governs durable validation.
+A payload in the session event `events` map may declare an `x-write-schema`
+object refinement. Generated builders and live writer admission apply it in
+addition to the shared payload schema; historical and public readers do not.
+Optional members of the write refinement may be omitted, but explicit nulls
+must satisfy their declared types. Persisted compatibility compares the
+shared read schema, not the writer-only refinement.
 Declare the shared event envelope's `ephemeral` and the money members
 `costUsd` and `maxSessionCostUsd` inline so their generated types cannot
 be replaced by wrappers. Peer references also cannot stand in for an

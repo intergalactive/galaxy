@@ -36,6 +36,42 @@ public class EventEnvelopeTests {
         return document.RootElement.Clone()
     }
 
+    @Theory
+    @InlineData("true")
+    @InlineData("[\"view\",false,\"view\"]")
+    @InlineData("null")
+    public func GeneratedCompletionWriterRejectsReferencesThatHistoricalReadersAccept(references string) {
+        let result = ToolExecutionResult{Content: "fallback", ToolReferences: Json(references)}
+        let builder = ToolExecutionCompleteEventBuilder("call", true).WithResult(result)
+        let error = Assert.Throws[InvalidOperationException](() -> builder.BuildRawData())
+        Assert.Contains("data.result.toolReferences", error.Message)
+
+        let data = "{\"toolCallId\":\"call\",\"success\":true,\"result\":{\"content\":\"fallback\",\"toolReferences\":$references}}"
+        let live = Assert.Throws[ArgumentException](() -> EventEnvelopeWriter(ManualTimeProvider()).Create("tool.execution_complete", Json(data)))
+        Assert.Contains("data.result.toolReferences", live.Message)
+        let wire = Json("{\"type\":\"tool.execution_complete\",\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null,\"data\":$data}")
+        let historical = EventEnvelopeReader().ClassifyDurable(wire, 0)
+        Assert.Equal(RecordClassification.Keep, historical.Classification)
+        Assert.Equal(references, historical.Envelope!!.Data.GetProperty("result").GetProperty("toolReferences").GetRawText())
+    }
+
+    @Fact
+    public func GeneratedCompletionWriterRequiresTheFallbackAndKeepsOrderedReferences() {
+        let names = Json("[\"view\",\"grep\",\"view\"]")
+        let result = ToolExecutionResult{ToolReferences: names}
+        let builder = ToolExecutionCompleteEventBuilder("call", false).WithResult(result)
+        let error = Assert.Throws[InvalidOperationException](() -> builder.BuildRawData())
+        Assert.Contains("data.result.content", error.Message)
+        let raw = Json("{\"toolCallId\":\"call\",\"success\":false,\"result\":{\"toolReferences\":[\"view\"]}}")
+        let live = Assert.Throws[ArgumentException](() -> EventEnvelopeWriter(ManualTimeProvider()).Create("tool.execution_complete", raw))
+        Assert.Contains("data.result.content", live.Message)
+
+        result.Content = ""
+        let written = builder.BuildRawData().GetProperty("result")
+        Assert.Equal("", written.GetProperty("content").GetString())
+        Assert.True(JsonElement.DeepEquals(names, written.GetProperty("toolReferences")))
+    }
+
     @Fact
     public func WriterMintsV4AndPreservesPremintedIdentityAndWireOrder() {
         let clock = ManualTimeProvider(DateTimeOffset(2024, 2, 29, 6, 6, 7, 8, TimeSpan.FromHours(1)).AddTicks(9999))

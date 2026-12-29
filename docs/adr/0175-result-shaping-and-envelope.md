@@ -42,9 +42,11 @@ names in emission order, including repeats, alongside the string
 `result.content` fallback even on failure. They do not store full parts or
 provider definitions.
 
-The schema's current result arm declares the string array and its historical
-arm retains the original raw field. The generated reader binds the shared
-field as raw JSON so malformed historical values cannot discard a completion.
+The event's `x-write-schema` requires string `content` whenever a result is
+written and checks that any `toolReferences` value is a string array. Generated
+builders and live writer admission apply this alongside the shared payload
+schema. Readers use only the shared schema, binding references as raw JSON so
+malformed historical values cannot discard a completion.
 Live normalization and replay ignore non-arrays and skip invalid entries
 individually using the ordinary tool-name rules, not the current tool catalog.
 Usable names replace text and binaries with ordered `tool_reference` parts.

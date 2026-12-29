@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests.Protocol
 
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Time
@@ -63,6 +64,53 @@ public class SessionEventDeliveryTests {
         Assert.Equal("session.info", delivered.GetProperty("type").GetString())
         Assert.Equal("{\"infoType\":\"notification\",\"message\":\"opaque\",\"public\\udC00\":\"******\",\"nested\":{\"__galaxyCaller\":3}}",
             delivered.GetProperty("data").GetRawText())
+    }
+
+    @Fact
+    public async func SessionCredentialStaysRedactedUntilEventDeliveryDrains() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        let canary = "provider-key-lifetime-canary"
+        let options = JsonElement.Parse("{\"model\":\"canary-model\",\"provider\":" +
+            "{\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"$canary\"}}")
+        let redaction = engine.Process.Redaction
+        let session = engine.OpenSession(CancellationToken.None, settingsOptions: options, sessionOptions: options,
+            suppressStart: true)
+        let route = session.Route!!
+        using let _ = connection.AttachSession(session)
+        Assert.True(redaction.HasRegisteredMatch(canary))
+
+        let selection = HoldPoint()
+        let draining = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let removing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = selection.Hold
+        session.EventDelivery.AfterDrainQueuedForTest = () -> { let _ = draining.TrySetResult() }
+        engine.Routes.OnDisposalWriterQueuedForTest = () -> { let _ = removing.TrySetResult() }
+        let record = await Emit(session, "fixture.held").WaitAsync(watchdog)
+        await record.Publication.WaitAsync(watchdog)
+        var disposal Task? = nil
+        {
+            // A state reader keeps the route from being removed after delivery drains.
+            using let owner = LockOwnerScope.Enter()
+            using let read = session.StateLock.TryAcquireRead()!!
+            try {
+                await selection.Entered.Task.WaitAsync(watchdog)
+                disposal = session.DisposeAsync(engine.Clock).AsTask()
+                // Tasks have drained, and the close waits for the held publication to reach the subscriber.
+                await draining.Task.WaitAsync(watchdog)
+                Assert.False(disposal.IsCompleted)
+                Assert.True(redaction.HasRegisteredMatch(canary))
+                Assert.DoesNotContain(canary, redaction.RedactLogText("echo: $canary"))
+            } finally { selection.Resume() }
+            await removing.Task.WaitAsync(watchdog)
+            Assert.Equal("fixture.held", (await NextEvent(frames)).GetProperty("type").GetString())
+            Assert.False(disposal.IsCompleted)
+            Assert.True(redaction.HasRegisteredMatch(canary))
+        }
+        await disposal.WaitAsync(watchdog)
+        Assert.False(engine.Routes.MatchesGeneration(route.Key))
+        Assert.False(redaction.HasRegisteredMatch(canary))
     }
 
     @Fact

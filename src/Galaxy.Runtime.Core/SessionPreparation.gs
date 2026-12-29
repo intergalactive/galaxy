@@ -9,7 +9,7 @@ import System.Text
 import System.Text.Encodings.Web
 import System.Text.Json
 
-internal data class PreparedSession(Scope SessionScope, Parameters JsonElement)
+internal data class PreparedSession(Scope SessionScope, Parameters JsonElement, WrappedResponseSchema bool = false)
 internal data class SessionPreparationResult(Session PreparedSession?, Error RequestErrorEnvelope?)
 
 internal shared class SessionPreparation {
@@ -41,7 +41,21 @@ internal shared class SessionPreparation {
         if session == nil {
             return SessionPreparationResult(nil, UnknownSession(request.Method, publicId))
         }
-        return SessionPreparationResult(PreparedSession(session, WithoutMember(parameters, "sessionId")), nil)
+        var wrapped = false
+        if request.Method == "session.send" {
+            for field in request.Message.Body.EnumerateObject() {
+                var marker = false
+                try { marker = field.NameEquals("galaxyWrappedResponseSchema") }
+                catch (InvalidOperationException) { } // An opaque envelope name cannot match the marker.
+                if !marker { continue }
+                if wrapped || field.Value.ValueKind != JsonValueKind.True {
+                    return SessionPreparationResult(nil, RequestErrorEnvelope(RequestErrorCode.InvalidParams,
+                        "galaxyWrappedResponseSchema must be true and appear only once.", nil))
+                }
+                wrapped = true
+            }
+        }
+        return SessionPreparationResult(PreparedSession(session, WithoutMember(parameters, "sessionId"), wrapped), nil)
     }
 
     private const MaxLiteralPrefix int32 = 64

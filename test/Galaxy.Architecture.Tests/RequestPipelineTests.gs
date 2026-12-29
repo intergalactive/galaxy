@@ -123,7 +123,7 @@ public class RequestPipelineTests {
         Assert.Equal("[\"agent\",\"shell\"]", result.GetProperty("taskKinds").GetRawText())
         Assert.Equal("json", result.GetProperty("encoding").GetString())
         Assert.Equal("ndjson", result.GetProperty("framing").GetString())
-        Assert.Equal("[\"sendAndWait\"]", result.GetProperty("features").GetRawText())
+        Assert.Equal("[\"sendAndWait\",\"sendResponseSchemaEnvelope\"]", result.GetProperty("features").GetRawText())
         let paths = JsonSerializer.Serialize([]string{first, second})
         let root = JsonSerializer.Serialize(data)
         let logs = JsonSerializer.Serialize(Path.Combine(data, "logs"))
@@ -155,7 +155,7 @@ public class RequestPipelineTests {
             "\"clientInfo\":{\"editorName\":\"ed\",\"editorVersion\":\"unreleased\",\"extensionVersion\":\"2.4.0-rc.1\"}," +
             "\"supportedTaskKinds\":[\"shell\",\"client\"],\"encodings\":[\"msgpack\"]}"))
         let upgraded = (await host.ReadAsync()).GetProperty("result")
-        let experimentalFeatures = "[\"featureFlags\",\"host\",\"secrets\",\"sendAndWait\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]"
+        let experimentalFeatures = "[\"featureFlags\",\"host\",\"secrets\",\"sendAndWait\",\"sendResponseSchemaEnvelope\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]"
         Assert.Equal(experimentalFeatures, upgraded.GetProperty("features").GetRawText())
         Assert.Equal("json", upgraded.GetProperty("encoding").GetString())
         Assert.Equal("[\"agent\",\"shell\"]", upgraded.GetProperty("taskKinds").GetRawText())
@@ -234,14 +234,14 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("2", "connect", "{\"experimental\":true}"))
             let upgraded = await host.ReadAsync()
             Assert.Equal(2, upgraded.GetProperty("id").GetInt32())
-            Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"sendAndWait\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]",
+            Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"sendAndWait\",\"sendResponseSchemaEnvelope\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]",
                 upgraded.GetProperty("result").GetProperty("features").GetRawText())
         } finally {
             release.SetResult()
         }
         let older = await host.ReadAsync()
         Assert.Equal(1, older.GetProperty("id").GetInt32())
-        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"sendAndWait\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]",
+        Assert.Equal("[\"featureFlags\",\"host\",\"secrets\",\"sendAndWait\",\"sendResponseSchemaEnvelope\",\"session\",\"session.featureFlags\",\"session.metadata\",\"session.model\",\"session.tools\",\"tools\"]",
             older.GetProperty("result").GetProperty("features").GetRawText())
     }
 

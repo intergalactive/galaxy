@@ -30,7 +30,11 @@
           "taskKinds": { "type": "array", "items": { "$ref": "#/definitions/ConnectTaskKind" } },
           "encoding": { "type": "string", "enum": ["json", "msgpack"] },
           "framing": { "$ref": "#/definitions/ConnectFraming" },
-          "features": { "type": "array", "items": { "type": "string" } },
+          "features": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Includes sendResponseSchemaEnvelope when the stable session.send method supports the galaxyWrappedResponseSchema JSON-RPC envelope member."
+          },
           "contractDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
           "runtimeConfiguration": { "$ref": "#/definitions/RuntimeConfiguration" }
         }
@@ -564,7 +568,7 @@
     },
     "send": {
       "rpcMethod": "session.send",
-      "description": "Submit a user message to the session.",
+      "description": "Submit a user message to the session. On runtimes advertising sendResponseSchemaEnvelope, the JSON-RPC envelope member galaxyWrappedResponseSchema: true selects a name, strict, and object schema wrapper in responseFormat.jsonSchema. Without it, jsonSchema is a bare schema.",
       "stability": "stable",
       "feature": "core",
       "params": { "$ref": "#/$defs/SendRpcRequest" },

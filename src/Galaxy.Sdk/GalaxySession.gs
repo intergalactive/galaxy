@@ -12,6 +12,7 @@ public class GalaxySession {
     private let gate object = Object()
     private let eventLog SdkSessionEventLog?
     private let detach Func[CancellationToken, Task]?
+    private let rpc SdkRpcRequests?
     private let subscriberQueue Channel[SessionDelivery] =
         Channel.CreateUnbounded[SessionDelivery](UnboundedChannelOptions{SingleReader: true})
     private let broadcasts Dictionary[string, SessionBroadcast] = Dictionary[string, SessionBroadcast](StringComparer.Ordinal)
@@ -40,10 +41,12 @@ public class GalaxySession {
     internal let OnUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]?
 
     internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?,
-                  onUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]? = nil) {
+                  onUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]? = nil,
+                  rpc SdkRpcRequests? = nil) {
         Id = id
         this.eventLog = eventLog
         this.detach = detach
+        this.rpc = rpc
         OnUserInputRequest = onUserInputRequest
         InvocationCancellation = invocationStop.Token
         StopSession = StopAdapter(this)
@@ -53,6 +56,17 @@ public class GalaxySession {
     internal let InvocationCancellation CancellationToken
     internal let StopSession ISdkStopSession
     internal prop DispatchStopped Task -> dispatchStopped.Task
+
+    public func SendAsync(prompt string, cancellationToken CancellationToken = default(CancellationToken)) Task[string] ->
+        SendAsync(MessageOptions(prompt), cancellationToken)
+
+    public func SendAsync(options MessageOptions, cancellationToken CancellationToken = default(CancellationToken)) Task[string] {
+        let parameters = SdkMessageSend.Parameters(Id, options)
+        if rpc == nil || Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
+            throw InvalidOperationException("The SDK session is disconnected.")
+        }
+        return SdkMessageSend.SendAsync(rpc, parameters, cancellationToken)
+    }
 
     public func On[T SessionEvent](handler Action[T]) IDisposable {
         if handler == nil { throw ArgumentNullException("handler") }

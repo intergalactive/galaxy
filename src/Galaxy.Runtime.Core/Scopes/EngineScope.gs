@@ -767,7 +767,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private func StartLoggingClose() Task {
         try {
-            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(OwnedStderr) }
+            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(OwnedStderr, Clock) }
             return Task.CompletedTask
         } catch (error Exception) {
             return Task.FromException(error)

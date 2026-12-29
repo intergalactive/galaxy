@@ -31,15 +31,15 @@ internal shared class EmbeddedHostStart {
             if diagnostic != nil {
                 if !standalone {
                     let text = diagnostic.Format(value -> SafeSlot(process, value))
-                    if diagnostic.Id == "S01-026" { WriteDiagnostic(stderr, text) }
-                    else { ReportFailure(stderr, text) }
+                    if diagnostic.Id == "S01-026" { WriteDiagnostic(process, stderr, text) }
+                    else { ReportFailure(process, stderr, text) }
                 }
                 return 0U
             }
             return StartParsed(process, launch!!, overrides, options, stderr, knobs, clock, windows,
                 standalone, connectionToken, executionLaunchers, runtimeModulePath)
         } catch (error Exception) {
-            if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
+            if !standalone { ReportFailure(process, stderr, SafeSlot(process, error.Message)) }
             return 0U
         }
     }
@@ -58,7 +58,7 @@ internal shared class EmbeddedHostStart {
                         if !standalone {
                             let (helper, path, reason) = ContainmentHelper.Resolve(launch.ContainmentHelperPath, runtimeModulePath)
                             if helper == nil {
-                                ReportFailure(stderr, InterfaceStrings.Format("S01-077",
+                                ReportFailure(process, stderr, InterfaceStrings.Format("S01-077",
                                     []StringSlot{StringSlot("path", SafeSlot(process, path)), StringSlot("reason", SafeSlot(process, reason!!))}))
                                 return
                             }
@@ -68,14 +68,14 @@ internal shared class EmbeddedHostStart {
                         result = StartValidated(process, launch, overrides, options, stderr, knobs, clock, windows,
                             standalone, connectionToken, launchers)
                     } catch (error Exception) {
-                        if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
+                        if !standalone { ReportFailure(process, stderr, SafeSlot(process, error.Message)) }
                     }
                 }))
             // This API is the synchronous entry point for callers that may have small stacks.
             WaitForStart(worker)
             return result
         } catch (error Exception) {
-            if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
+            if !standalone { ReportFailure(process, stderr, SafeSlot(process, error.Message)) }
             return 0U
         }
     }
@@ -181,7 +181,7 @@ internal shared class EmbeddedHostStart {
                 return effectiveLaunch
             })
         if fileFailure != nil {
-            Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)
+            Report(process, stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)
         }
         if standalone {
             let http = if let value = startupProxy.HttpProxy { StandaloneStartupEnvironment.ProxyForLog(value) } else { "unset" }
@@ -203,16 +203,19 @@ internal shared class EmbeddedHostStart {
         } else { escaped }
     }
 
-    private func ReportFailure(stderr TextWriter, reason string) -> Report(stderr, "S01-026", reason)
+    private func ReportFailure(process ProcessScope, stderr TextWriter, reason string) ->
+        Report(process, stderr, "S01-026", reason)
 
-    private func Report(stderr TextWriter, id string, reason string, variant int32 = 0, standalone bool = false) {
+    private func Report(process ProcessScope, stderr TextWriter, id string, reason string, variant int32 = 0,
+                        standalone bool = false) {
         let text = InterfaceStrings.Format(id, variant, []StringSlot{StringSlot("error", reason)})
-        WriteDiagnostic(stderr, if standalone { "galaxy-runtime: " + text } else { text })
+        WriteDiagnostic(process, stderr, if standalone { "galaxy-runtime: " + text } else { text })
     }
 
-    private func WriteDiagnostic(stderr TextWriter, text string) {
+    private func WriteDiagnostic(process ProcessScope, stderr TextWriter, text string) {
         try {
-            StderrDispatcher.ForWriter(stderr).WriteDiagnosticLine(text)
+            let logging = process.Logging
+            StderrDispatcher.ForWriter(stderr).WriteDiagnosticLine(text, () -> logging.Drop())
         } catch (Exception) {
             // A broken caller-owned stderr must not replace the operation's failure sentinel.
         }

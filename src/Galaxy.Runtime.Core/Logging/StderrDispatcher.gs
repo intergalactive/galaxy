@@ -19,6 +19,8 @@ internal class StderrLogSink(dispatcher StderrDispatcher, dropped Action) {
 }
 
 internal class StderrDispatcher(writer TextWriter) {
+    // Ordinary records cannot use the last part of the shared character budget.
+    internal const DiagnosticReserveChars int32 = 64 * 1024
     private let gate object = Object()
     private let writeGate object = Object()
     private let queue Queue[(string, Action, StderrLogSink?)] = Queue[(string, Action, StderrLogSink?)]()
@@ -29,8 +31,9 @@ internal class StderrDispatcher(writer TextWriter) {
 
     internal func TryOffer(line string, dropped Action, owner StderrLogSink? = nil) bool {
         lock gate {
+            let budget = 2L * ProcessLogFiles.SegmentBytes - (if owner == nil { 0L } else { int64(DiagnosticReserveChars) })
             if (if owner == nil { queuedDiagnostics >= 64 } else { owner.Closed || queuedLogs >= 64 }) ||
-                queuedChars + line.Length > 2 * ProcessLogFiles.SegmentBytes { return false }
+                queuedChars + line.Length > budget { return false }
             if !running {
                 if !ThreadPool.UnsafeQueueUserWorkItem[StderrDispatcher](dispatcher -> dispatcher.Drain(), this, false) {
                     return false
@@ -57,9 +60,20 @@ internal class StderrDispatcher(writer TextWriter) {
         }
     }
 
-    internal func WriteDiagnosticLine(text string) {
+    internal func WriteDiagnosticLine(text string, dropped Action) {
         if InCallback { return }
-        Write(text, diagnosticLine: true)
+        var idle = false
+        lock gate { idle = !running && Monitor.TryEnter(writeGate) }
+        if !idle {
+            // Queue once rather than wait on the caller's thread for a busy or blocked writer.
+            if !TryOffer(text + Environment.NewLine, dropped) { dropped() }
+            return
+        }
+        try {
+            WriteHeld(text, diagnosticLine: true)
+        } finally {
+            Monitor.Exit(writeGate)
+        }
     }
 
     private func Drain() {
@@ -76,7 +90,7 @@ internal class StderrDispatcher(writer TextWriter) {
             }
             let (line, dropped, owner) = entry
             try {
-                Write(line, diagnosticLine: false)
+                Write(line)
             } catch (Exception) {
                 dropped()
             } finally {
@@ -90,19 +104,21 @@ internal class StderrDispatcher(writer TextWriter) {
         }
     }
 
-    private func Write(text string, diagnosticLine bool) {
-        lock writeGate {
-            inCallback.Value = true
-            try {
-                if diagnosticLine {
-                    writer.WriteLine(text)
-                } else {
-                    writer.Write(text)
-                    writer.Flush()
-                }
-            } finally {
-                inCallback.Value = false
+    private func Write(text string) {
+        lock writeGate { WriteHeld(text, diagnosticLine: false) }
+    }
+
+    private func WriteHeld(text string, diagnosticLine bool) {
+        inCallback.Value = true
+        try {
+            if diagnosticLine {
+                writer.WriteLine(text)
+            } else {
+                writer.Write(text)
+                writer.Flush()
             }
+        } finally {
+            inCallback.Value = false
         }
     }
 

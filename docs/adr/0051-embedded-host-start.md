@@ -128,3 +128,23 @@ interim log-directory and publication decisions above.
   can use it after opening the first stderr sidecar with file logging off. An
   unarchived extension sidecar with no owner log uses its own PID and
   modification time for protection. This amendment adds no sidecar writer.
+
+## Amendment — 2026-12-29 (#200)
+
+[Issue #200](https://github.com/intergalactive/galaxy/issues/200) bounds the
+shared stderr writer when its consumer stops reading.
+
+- Host shutdown waits for its owned stderr sink for at most
+  `Limits.ServerShutdownTimeout` (30 seconds), measured on the engine clock
+  from the start of the logging stage. This is the bound already used for the
+  host-event flush. A timeout fails the shutdown like the other
+  finalization-stage timeouts, but the host still releases its stderr
+  registration so a later start can own stderr. The closed sink accepts no
+  more records; records already queued stay queued for the writer.
+- Launch diagnostics write synchronously only when the shared writer is idle.
+  If a record is queued or being written, the start queues the diagnostic once
+  in the diagnostic lane and returns its result without waiting. A rejected
+  diagnostic counts as a process log drop.
+- Ordinary stderr records cannot use the last 64 Ki characters of the shared
+  queued-character budget. Only diagnostics can use that reserve, so ordinary
+  traffic cannot crowd out a warning or launch diagnostic.

@@ -74,7 +74,7 @@ internal shared class ContractValidation {
         if data.ValueKind != JsonValueKind.Object {
             throw ArgumentException("Event data must be an object.", parameter)
         }
-        let validation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        let validation = SessionEventRecordValidator.ValidateWriterPayload(tag, data)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw ArgumentException(
                 "Invalid payload for event '$tag': ${validation.Reason ?? "schema validation failed"}",

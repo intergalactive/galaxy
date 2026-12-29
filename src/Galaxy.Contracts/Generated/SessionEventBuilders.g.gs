@@ -7903,7 +7903,7 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_complete" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionCompleteData)
-        let validation = SessionEventRecordValidator.ValidatePayload("tool.execution_complete", raw)
+        let validation = SessionEventRecordValidator.ValidateWriterPayload("tool.execution_complete", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_complete" + "': " + (validation.Reason ?? "schema validation failed"))
         }

@@ -74,7 +74,8 @@ public shared class ContractGenerator {
                     }
                 }
             }
-            let validation = EventValidationEmitter(references).Emit(inputs.Events.AllCases)
+            let (completionWriter, _, _) = SpecialEventDefinition(events, "ToolExecutionCompleteWriterResult")
+            let validation = EventValidationEmitter(references).Emit(inputs.Events.AllCases, completionWriter)
             session.Events(events, inputs.Events)
             session.ImportAssignmentTypes(rpc)
             let sessionTypes = session.Finish(rpc)

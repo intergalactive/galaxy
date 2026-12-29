@@ -55,17 +55,20 @@ public shared class SessionEventRecordValidator {
     }
 
     public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult ->
-        Validate(tag, data, publicDelivery: false)
+        Validate(tag, data, publicDelivery: false, writer: false)
 
     public func ValidatePublicPayload(tag string, data JsonElement) SessionEventValidationResult ->
-        Validate(tag, data, publicDelivery: true)
+        Validate(tag, data, publicDelivery: true, writer: false)
 
-    private func Validate(tag string, data JsonElement, publicDelivery bool) SessionEventValidationResult {
+    internal func ValidateWriterPayload(tag string, data JsonElement) SessionEventValidationResult ->
+        Validate(tag, data, publicDelivery: false, writer: true)
+
+    private func Validate(tag string, data JsonElement, publicDelivery bool, writer bool) SessionEventValidationResult {
         if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data, ContractWire.EventNestingLimit) {
             return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, "Duplicate object member in event payload.")
         }
         try {
-            return ValidatePayloadCore(tag, data, publicDelivery)
+            return ValidatePayloadCore(tag, data, publicDelivery, writer)
         } catch (InvalidOperationException) {
             let raw = data.GetRawText()
             if raw.IndexOf("\\u", StringComparison.Ordinal) >= 0 {
@@ -73,7 +76,7 @@ public shared class SessionEventRecordValidator {
                 if sanitized != raw {
                     try {
                         using let doc = JsonDocument.Parse(sanitized, JsonDocumentOptions{MaxDepth: ContractWire.EventNestingLimit})
-                        return ValidatePayloadCore(tag, doc.RootElement, publicDelivery)
+                        return ValidatePayloadCore(tag, doc.RootElement, publicDelivery, writer)
                     } catch (InvalidOperationException) { }
                 }
             }
@@ -81,11 +84,15 @@ public shared class SessionEventRecordValidator {
         }
     }
 
-    private func ValidatePayloadCore(tag string, data JsonElement, publicDelivery bool) SessionEventValidationResult {
+    private func ValidatePayloadCore(tag string, data JsonElement, publicDelivery bool, writer bool) SessionEventValidationResult {
         if (tag == "session.start" || tag == "session.resume") && data.ValueKind == JsonValueKind.Object &&
            data.TryGetProperty("contextTier", out let tier) && tier.ValueKind != JsonValueKind.Null &&
            !(ContractValidation.ReadString(tier) is "default" or "long_context") {
             return Wrap("Invalid enum value at 'data.contextTier'.")
+        }
+        if writer && tag == "tool.execution_complete" && data.ValueKind == JsonValueKind.Object &&
+           data.TryGetProperty("result", out let result) && result.ValueKind != JsonValueKind.Null {
+            if let error = ValidateToolExecutionCompleteWriterResult(result, "data.result") { return Wrap(error) }
         }
         return switch tag {
             case "abort": Wrap(ValidateEvent_Abort(data, "data"))
@@ -4002,6 +4009,46 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "character" + "'."
             }
             if !(ContractValidation.IsInt64(req_1)) { return "Expected integer at '" + path + "." + "character" + "'." }
+        }
+        return nil
+    }
+
+    private func ValidateToolExecutionCompleteWriterResult(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if !value.TryGetProperty("content", out let req_0) {
+                return "Missing required field '" + path + "." + "content" + "'."
+            }
+            if !(req_0.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "content" + "'." }
+            if value.TryGetProperty("toolReferences", out let opt_1) {
+                if let err = ValidateNode_304(opt_1, path + "." + "toolReferences") { return err }
+            }
+        }
+        return nil
+    }
+
+    private func ValidateNode_304(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Array {
+            var index = 0
+            for item in value.EnumerateArray() {
+                if let err = ValidateNode_305(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                index++
+            }
+        }
+        return nil
+    }
+
+    private func ValidateNode_305(value JsonElement, path string) string? {
+        if let err = ValidateNode_306(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_306(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.String &&
+           !System.Text.RegularExpressions.Regex.IsMatch(ContractValidation.ReadString(value) ?? "", "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])") {
+            return "Unexpected string at '" + path + "'."
         }
         return nil
     }

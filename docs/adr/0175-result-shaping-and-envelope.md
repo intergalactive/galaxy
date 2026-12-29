@@ -34,13 +34,22 @@ defines a live intent signal for a host-supplied tool.
 ## Replay representation
 
 Spec 18 §6.4 specifies tool-reference parts, but spec 03's completion result
-does not specify where to persist their source names. Store them in an
-optional `tool.execution_complete.result.toolReferences` list alongside
-`content`. The event reader accepts this optional field as raw JSON so a
-malformed field cannot discard the completion. Replay ignores non-array
-values and entries that fail the runtime's tool-name rules; usable names
-retain their original order. The durable `result.content` remains a string
-and supplies the fallback when no
-usable references remain.
-The durable representation remains open in
-[issue #628](https://github.com/intergalactive/galaxy/issues/628).
+does not specify where to persist their source names.
+[Decision #628](https://github.com/intergalactive/galaxy/issues/628) adopts the
+names-only representation: an optional experimental string array,
+`tool.execution_complete.result.toolReferences`. Writers store valid tool
+names in emission order, including repeats, alongside the string
+`result.content` fallback even on failure. They do not store full parts or
+provider definitions.
+
+The generated completion writer checks a non-null result against
+`ToolExecutionCompleteWriterResult` in addition to the shared payload schema.
+It requires string `content` and accepts only ordinary tool names in a
+`toolReferences` array. An omitted or explicitly null result still means no
+result. Readers use the shared schema and bind references as raw JSON so
+malformed historical values cannot discard a completion.
+Live normalization and replay ignore non-arrays and skip invalid entries
+individually using the ordinary tool-name rules, not the current tool catalog.
+Usable names replace text and binaries with ordered `tool_reference` parts.
+If no usable names remain, the ordinary text, error, and binary fallback
+applies. Replay does not rerun search.

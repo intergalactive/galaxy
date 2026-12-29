@@ -13,7 +13,7 @@ internal data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle 
 
 internal data class BuiltinToolDefinition(Name string, Description string, IsCustom bool = false,
                                           Grammar string? = nil, InputSchema JsonElement? = nil,
-                                          Instructions string? = nil)
+                                          Instructions string? = nil, IsTerminal bool = false)
 
 internal data class BuiltinToolPlanResult(Tools ImmutableArray[BuiltinToolDefinition], OfflineRemoved ImmutableArray[string])
 
@@ -40,6 +40,35 @@ internal shared class BuiltinToolPlan {
     private let edit BuiltinToolDefinition = BuiltinToolDefinition("edit", "Edit a file using search and replacement.")
     private let readMemories BuiltinToolDefinition = BuiltinToolDefinition("read_memories", "Read available memories.")
     private let emptySchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}")
+    private let canonicalApplyPatch BuiltinToolDefinition = BuiltinToolDefinition("apply_patch",
+        "Use the `apply_patch` tool to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.",
+        IsCustom: true, Grammar: String.Join("\n", []string{
+            "start: begin_patch hunk+ end_patch",
+            "begin_patch: \"*** Begin Patch\" LF",
+            "end_patch: \"*** End Patch\" LF?",
+            "",
+            "hunk: add_hunk | delete_hunk | update_hunk",
+            "add_hunk: \"*** Add File: \" filename LF add_line+",
+            "delete_hunk: \"*** Delete File: \" filename LF",
+            "update_hunk: \"*** Update File: \" filename LF change_move? change?",
+            "",
+            "filename: /(.+)/",
+            "add_line: \"+\" /(.*)/ LF -> line",
+            "",
+            "change_move: \"*** Move to: \" filename LF",
+            "change: (change_context | change_line)+ eof_line?",
+            "change_context: (\"@@\" | \"@@ \" /(.+)/) LF",
+            "change_line: (\"+\" | \"-\" | \" \") /(.*)/ LF",
+            "eof_line: \"*** End of File\" LF",
+            "",
+            "%import common.LF",
+            ""}))
+    private let taskComplete BuiltinToolDefinition = BuiltinToolDefinition("task_complete",
+        "Mark the current task as complete. Use this only when you are certain that the whole task is finished. " +
+        "Verify that your changes work before calling it. If you are unsure, keep working instead.",
+        InputSchema: JsonElement.Parse(
+            "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\",\"description\":\"A summary of the completed work.\"}},\"required\":[\"summary\"]}"),
+        IsTerminal: true)
 
     public func Assemble(facts BuiltinToolFacts, applyPatch BuiltinToolDefinition? = nil) BuiltinToolPlanResult {
         let requested = HashSet[string](StringComparer.Ordinal)
@@ -70,6 +99,26 @@ internal shared class BuiltinToolPlan {
         } else { []BuiltinToolDefinition{view, create, edit} }
         default: Array.Empty[BuiltinToolDefinition]()
     }
+
+    // Every built-in this build can materialize, on either platform and with either search name.
+    public func Catalog() ImmutableArray[BuiltinToolDefinition] {
+        let tools = List[BuiltinToolDefinition]()
+        tools.Add(runBash)
+        tools.Add(runPowerShell)
+        tools.AddRange(bashLifecycle)
+        tools.AddRange(powerShellLifecycle)
+        tools.Add(ShellInput(runBash.Name))
+        tools.Add(ShellInput(runPowerShell.Name))
+        tools.AddRange([]BuiltinToolDefinition{grep, rg, glob, canonicalApplyPatch, view, create, edit, readMemories, taskComplete})
+        return ToolOrder.Builtins[BuiltinToolDefinition](tools, (tool BuiltinToolDefinition) -> tool.Name)
+    }
+
+    // Tools whose permission requests carry a human-readable intention.
+    public func HasIntention(name string) bool ->
+        name is "bash" or "read_bash" or "stop_bash" or "list_bash" or "write_bash" or
+            "powershell" or "read_powershell" or "stop_powershell" or "list_powershell" or "write_powershell" or
+            "view" or "create" or "edit" or "apply_patch" or "edit_notebook" or
+            "grep" or "rg" or "glob" or "web_fetch" or "web_search"
 
     internal func ShellName(windows bool) string -> RunShell(windows).Name
 
@@ -110,6 +159,9 @@ internal shared class BuiltinToolPlan {
         BuiltinToolDefinition("stop_" + shell, "Stop a shell session."),
         BuiltinToolDefinition("list_" + shell, "List shell sessions.")
     }
+
+    private func ShellInput(shell string) BuiltinToolDefinition ->
+        BuiltinToolDefinition("write_" + shell, "Send input to a command running on a pseudo-terminal.")
 
     public func Serialize(tools IEnumerable[BuiltinToolDefinition]) JsonElement {
         let buffer = ArrayBufferWriter[uint8]()

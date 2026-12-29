@@ -797,6 +797,12 @@
     "testType": "Galaxy.Base.Tests.ToolPhaseTests",
     "testMethod": "BusyShellFailsBeforeDispatchAndGenericTimeoutUsesOnlyInjectedClock"
   },
+  "S08-179": {
+    "sliceId": "P03.89",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests",
+    "testMethod": "StaleGenerationRefusesAdmissionWithoutPendingEntryOrEvents"
+  },
   "S09-003": {
     "sliceId": "P03.75",
     "testAssembly": "Galaxy.Base.Tests",

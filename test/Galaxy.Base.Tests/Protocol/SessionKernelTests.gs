@@ -1215,8 +1215,8 @@ public class SessionKernelTests {
     @Theory
     @InlineData("remove", "External tool 'view' is no longer available")
     @InlineData("takeover", "External tool 'view' is no longer available")
-    @InlineData("keep", "External tool 'view' has no available handler.")
-    @InlineData("update", "External tool 'view' has no available handler.")
+    @InlineData("keep", "Tool execution failed")
+    @InlineData("update", "Tool execution failed")
     @InlineData("late", "Tool 'lookup' does not exist. Available tools that can be called are view.")
     public async func ExternalOverrideIsClaimedAtCallStartAndNeverFallsThrough(change string, message string) Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
@@ -1228,6 +1228,7 @@ public class SessionKernelTests {
         let session = engine.FindSession("removed-override")!!
         using let attached = peer.AttachSession(session)
         let route = session.Route!!
+        AnswerWithError(route)
         let owner = switch change {
             case "remove": nil
             case "takeover": peer.ExternalToolOwnerId
@@ -1365,8 +1366,10 @@ public class SessionKernelTests {
 
     @Fact
     public async func RegisteredToolWithoutHandlerDoesNotReportAnArgumentRepair() Task {
-        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(),
-            toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory())
+        let host = IntentDispatchHost()
+        host.Dispatch = (claim ExternalToolClaim, _ ToolCall) -> "External tool '${claim.Tool.Name}' has no available handler."
+        host.Dispatched = false
+        await using let engine = OpenTestEngine(host, toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory())
         using let connection = engine.OpenConnection(authenticated: true)
         let session = await OpenAnthropicToolFixtureAsync(engine, connection)
         let route = session.Route!!
@@ -1395,6 +1398,7 @@ public class SessionKernelTests {
         using let connection = engine.OpenConnection(authenticated: true)
         let session = await OpenAnthropicToolFixtureAsync(engine, connection, "\"custom:*\",\"mcp:server/scan\"")
         let route = session.Route!!
+        AnswerWithError(route)
         var discoveries = 0
         discovery.Discovering = id -> {
             Assert.Equal(session.PublicId, id)
@@ -1497,13 +1501,14 @@ public class SessionKernelTests {
 
     private sealed class IntentDispatchHost : SessionHost, IHostProtocolEngine {
         internal var Dispatch Func[ExternalToolClaim, ToolCall, string]?
+        internal var Dispatched bool = true
         public prop FeatureId string -> "intent-dispatch-test"
         public func CreateSessionHost() SessionHost -> this
         internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
                                              operation SessionConstructionOperation, token CancellationToken) SessionScope ->
             SessionCreate.Construct(connection, settings, operation, token)
-        internal override func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) ExternalToolStartResult ->
-            ExternalToolStartResult(Dispatch!!.Invoke(claim, call), true)
+        internal override func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) ExternalToolStartResult? ->
+            ExternalToolStartResult(Dispatch!!.Invoke(claim, call), Dispatched)
     }
 
     private sealed class IntentReportModel(tool string, arguments string) : IModelClient {
@@ -1559,6 +1564,7 @@ public class SessionKernelTests {
         let _ = await CreateAsync(connection, "{\"sessionId\":\"duplicate-calls\",\"availableTools\":[\"builtin:view\",\"custom:*\"]," +
             "\"tools\":[{\"name\":\"lookup\",\"description\":\"external\"}]}")
         let route = engine.FindSession("duplicate-calls")!!.Route!!
+        AnswerWithError(route)
         let finish Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]] = (_, result) -> {
             if let response = result.Response {
                 Assert.Equal("view", Assert.Single(response.RunnableTools).Input.Name)
@@ -1570,6 +1576,13 @@ public class SessionKernelTests {
         using let run = route.QueueAndTurn.Cancellation.BeginRun()
         Assert.IsType[RunResult.Completed](await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog))
         Assert.Equal(2, model.Requests)
+    }
+
+    private func AnswerWithError(route LiveSession) {
+        route.PendingRequests.ExternalToolRequestedForTest = id -> {
+            let _ = route.PendingRequests.Store.TryAnswer(ExternalToolPendingRequest.Kind.AnswerMethod, id,
+                JsonElement.Parse("{\"error\":\"boom\"}"))
+        }
     }
 
     private sealed class DuplicateExternalCallModel : IModelClient {
@@ -1588,7 +1601,7 @@ public class SessionKernelTests {
                     .Where(item -> item.GetProperty("role").GetString() == "tool").ToArray()
                 Assert.Equal(2, tools.Length)
                 Assert.Equal(InterfaceStrings.Format(StringKeys.S18_019), tools[0].GetProperty("content").GetString())
-                Assert.Equal("External tool 'lookup' has no available handler.", tools[1].GetProperty("content").GetString())
+                Assert.Equal("Tool execution failed", tools[1].GetProperty("content").GetString())
                 return Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation))
             }
             let view = ToolCall("same-id", FunctionInput("view", "{}"))

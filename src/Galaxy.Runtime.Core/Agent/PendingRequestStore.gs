@@ -133,6 +133,12 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
         return JsonElement.Parse(output.ToArray(), JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
+    internal func FindResponder(kind string, requestId Guid) PendingRequestResponder? {
+        lock gate {
+            return if kinds[kind].Entries.TryGetValue(requestId, out let entry) { entry.Value.Responder } else { nil }
+        }
+    }
+
     internal func ListPending(kind string) IReadOnlyList[PendingRequestInfo] {
         lock gate {
             let snapshot = List[PendingRequestInfo]()
@@ -186,7 +192,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
             RemoveMatchingLocked(kinds[ExternalToolPendingRequest.Kind.Name],
                 entry -> entry.Responder?.ConnectionId == connectionId, removed)
         }
-        return CompleteCancelled(removed, "Session attachment closed")
+        return CompleteCancelled(removed, ExternalToolPendingRequest.OwnerGoneReason)
     }
 
     // The caller supplies descendant identities; the store does not own the session tree.
@@ -277,6 +283,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
 }
 
 internal shared class ExternalToolPendingRequest {
+    internal const OwnerGoneReason string = "Session attachment closed"
     private let route HostRequestRoute = HostRequestRouting.Get(HostRequestKind.ExternalTool)
     private let emptyAnswer JsonElement = JsonElement.Parse("{\"result\":\"\"}")
     internal let Kind PendingRequestKind =

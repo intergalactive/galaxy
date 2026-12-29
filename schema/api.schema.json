@@ -718,6 +718,63 @@
           "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
         },
         "result": { "$ref": "#/definitions/ToolMetadataList" }
+      },
+      "handlePendingToolCall": {
+        "rpcMethod": "session.tools.handlePendingToolCall",
+        "description": "Answer a pending external tool request; the first answer wins.",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "requestId"],
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "requestId": { "type": "string" },
+            "result": { "x-raw-json": true },
+            "error": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["success"],
+          "properties": { "success": { "type": "boolean" } }
+        }
+      },
+      "listPendingRequests": {
+        "rpcMethod": "session.tools.listPendingRequests",
+        "description": "List the session's waiting external tool requests in request order.",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
+        },
+        "result": {
+          "type": "object",
+          "required": ["items"],
+          "properties": {
+            "items": { "type": "array", "items": { "$ref": "#/definitions/PendingToolRequest" } }
+          }
+        }
+      },
+      "getBuiltinDescriptors": {
+        "rpcMethod": "session.tools.getBuiltinDescriptors",
+        "description": "List the static descriptor of every built-in tool, whether or not the session offers it.",
+        "stability": "experimental",
+        "feature": "session.tools",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
+        },
+        "result": {
+          "type": "object",
+          "required": ["tools"],
+          "properties": {
+            "tools": { "type": "array", "items": { "$ref": "#/definitions/BuiltinToolDescriptorWire" } }
+          }
+        }
       }
     },
     "model": {
@@ -1122,6 +1179,33 @@
       "required": ["tools"],
       "properties": {
         "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } }
+      }
+    },
+    "PendingToolRequest": {
+      "type": "object",
+      "required": ["requestId", "toolCallId", "toolName"],
+      "properties": {
+        "requestId": { "type": "string" },
+        "toolCallId": { "type": "string" },
+        "toolName": { "type": "string" },
+        "arguments": { "x-raw-json": true },
+        "providerId": { "type": "string" },
+        "agentId": { "type": "string" }
+      }
+    },
+    "BuiltinToolDescriptorWire": {
+      "type": "object",
+      "required": ["name", "description", "isTerminal", "hasSummariseIntention"],
+      "properties": {
+        "name": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "input_schema": { "type": "object", "x-raw-json": true },
+        "instructions": { "type": "string" },
+        "type": { "type": "string" },
+        "format": { "x-raw-json": true },
+        "isTerminal": { "type": "boolean" },
+        "hasSummariseIntention": { "type": "boolean" }
       }
     },
     "SessionCloseResult": {

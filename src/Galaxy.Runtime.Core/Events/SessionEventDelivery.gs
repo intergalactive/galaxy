@@ -28,7 +28,7 @@ internal class SessionEventDelivery(session SessionScope) {
     }
     private data class DrainBarrier(Ordinal int64, Completion TaskCompletionSource)
     private data class Withdrawal(Recipient SessionEventRecipient, After int64, Through int64, Timestamp int64)
-    private data class Fanout(Envelope SessionEventEnvelope, Owner SessionEventRecipient?, Recipients List[SessionEventRecipient], Delivery Pending)
+    private data class Fanout(Envelope SessionEventEnvelope, Owner SessionEventRecipient?, Broadcast bool, Recipients List[SessionEventRecipient], Delivery Pending)
 
     private let tasks OwnedTaskScope = session.Engine.CreateOwnedTaskScope()
     private let queue Channel[Entry] = Channel.CreateUnbounded[Entry](UnboundedChannelOptions{
@@ -381,7 +381,7 @@ internal class SessionEventDelivery(session SessionScope) {
         var index = 0
         while index < recipients.Count {
             lock session.Engine.SessionGate {
-                if !TryCheckExpiryLocked() || !TryEvaluateWithdrawalsLocked(delivery.Ordinal, start, fanout.Envelope, fanout.Owner) {
+                if !TryCheckExpiryLocked() || !TryEvaluateWithdrawalsLocked(delivery.Ordinal, start, fanout.Envelope, fanout.Owner, fanout.Broadcast) {
                     return
                 }
                 let end = Math.Min(index + EventCoreLimits.DeliveryBatchSize, recipients.Count)
@@ -405,9 +405,14 @@ internal class SessionEventDelivery(session SessionScope) {
             session.Route!!.Events.ExternalizeLive(record)
         }
         var owner SessionAttachment? = nil
+        var broadcast = false
         if envelope != nil {
             host.DispatchRecordedEventCallbacks(session, record, envelope)
-            if envelope.Type == "external_tool.requested" { owner = host.FindExternalToolEventOwner(session, envelope) }
+            if envelope.Type == "external_tool.requested" {
+                let routing = host.FindExternalToolEventRoute(session, envelope)
+                owner = routing?.Owner
+                broadcast = routing?.Broadcast == true
+            }
         }
         BeforeSelectionForTest?.Invoke()
         var ownerRecipient SessionEventRecipient? = nil
@@ -415,7 +420,7 @@ internal class SessionEventDelivery(session SessionScope) {
         lock session.Engine.SessionGate {
             if !TryCheckExpiryLocked() { return nil }
             if owner != nil && Object.ReferenceEquals(owner.Session, session) { ownerRecipient = owner.EventRecipient }
-            if !TryEvaluateWithdrawalsLocked(record.Ordinal, start, envelope, ownerRecipient) { return nil }
+            if !TryEvaluateWithdrawalsLocked(record.Ordinal, start, envelope, ownerRecipient, broadcast) { return nil }
             if envelope == nil {
                 ReleasePublicationLocked(payloadBytes)
                 evaluated = record.Ordinal
@@ -423,7 +428,7 @@ internal class SessionEventDelivery(session SessionScope) {
             }
             let eligibleOwner = if owner != nil && owner.Connection.IsEventRecipientLocked(owner) { ownerRecipient } else { nil }
             for connection in session.Attachments.Snapshot() {
-                if let recipient = connection.FindEventRecipientLocked(session, record, envelope, eligibleOwner) {
+                if let recipient = connection.FindEventRecipientLocked(session, record, envelope, eligibleOwner, broadcast) {
                     recipients.Add(recipient)
                 }
             }
@@ -437,7 +442,7 @@ internal class SessionEventDelivery(session SessionScope) {
         let publicEnvelope = envelope!!
         let configuration = record.Type == "session.info" &&
             EventEmissionFields.Text(publicEnvelope.Data, "infoType") == SessionInfoType.Configuration
-        return Fanout(publicEnvelope, ownerRecipient, recipients,
+        return Fanout(publicEnvelope, ownerRecipient, broadcast, recipients,
             Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope), record.Id, record.Type,
                 record.Ephemeral, configuration))
     }
@@ -462,11 +467,11 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     private func TryEvaluateWithdrawalsLocked(ordinal int64, start int64, envelope SessionEventEnvelope?,
-                                             owner SessionEventRecipient?) bool {
+                                             owner SessionEventRecipient?, broadcast bool) bool {
         if envelope != nil {
             for withdrawal in withdrawals {
                 if ordinal > withdrawal.After && ordinal <= withdrawal.Through &&
-                   withdrawal.Recipient.IncludesEvent(envelope, owner) &&
+                   withdrawal.Recipient.IncludesEvent(envelope, owner, broadcast) &&
                    session.Engine.Clock.GetElapsedTime(start, withdrawal.Timestamp) >= Limits.SessionHostEventDeliveryDeadline {
                     FailAtDeadlineLocked()
                     return false

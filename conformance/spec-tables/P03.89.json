@@ -1,0 +1,24 @@
+{
+  "testCoverage": {
+    "02-U036": [
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.ListPendingRequestsShowsWaitingCallsInRequestOrder",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.ResultTypeIsNormalizedBeforeTheModelSeesTheAnswer",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.NullResultAnswersWithEmptyText",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.BuiltinDescriptorsListEveryBuiltinWithoutChangingTheActiveTools",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.ExecuteIsNotAvailable",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.InvalidAnswersAreRejectedWithoutSettlingTheCall"
+    ],
+    "03-U037": [
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.FirstOfTwoSubscribedAnswersWinsAndCompletesOnce",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.RoundTripExtendsTheToolEventOrderGolden"
+    ],
+    "08a-U030": [
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.FirstOfTwoSubscribedAnswersWinsAndCompletesOnce",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.OwnerDisconnectRejectsTheWaitingCallAndRoutesOnlyWhereTheOwnerAllows",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.DirectOwnerRequestIsBroadcastToEverySubscriber",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.ErrorAnswerReachesTheModelAsTheCatalogText",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.AbortWhileWaitingGivesTheCancelledTextAndSettlesTheRequest",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.ThrownHandlerGivesTheHandlerFailureTextAndErrorLog"
+    ]
+  }
+}

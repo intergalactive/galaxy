@@ -33,9 +33,10 @@ internal class SessionEventRecipient {
         IncludeSubAgentStreamingEvents = includeSubAgentStreamingEvents
     }
 
-    internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionEventRecipient?) bool {
+    internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionEventRecipient?, broadcast bool = false) bool {
         if envelope.Type == "external_tool.requested" {
-            return owner != nil && (!owner.IsExtension || Object.ReferenceEquals(owner, this))
+            if owner == nil { return broadcast }
+            return !owner.IsExtension || Object.ReferenceEquals(owner, this)
         }
         if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
             return if envelope.AgentId != nil { IncludeSubAgentStreamingEvents } else { !IsExtension || Streaming }
@@ -729,6 +730,9 @@ internal class ConnectionScope : IDisposable {
 
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
 
+    internal func FindAttachmentLocked(session SessionScope) SessionAttachment? ->
+        if attachments.TryGetValue(session, out let current) { current } else { nil }
+
     internal func CanSetExternalToolsLocked(session SessionScope) bool ->
         IsExternalToolOwnerLiveLocked && CanRouteHostCapabilityLocked && PassesTokenGateLocked && (IsDirect || attachments.ContainsKey(session))
 
@@ -959,13 +963,13 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func FindEventRecipientLocked(session SessionScope, record RecordedSessionEvent, envelope SessionEventEnvelope,
-                                           owner SessionEventRecipient?) SessionEventRecipient? {
+                                           owner SessionEventRecipient?, broadcast bool = false) SessionEventRecipient? {
         if IsDirect || closeReason != nil || !PassesTokenGateLocked ||
            !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
             return nil
         }
         if record.ResumeReplyConnection == ConnectionId { return nil }
-        return if target.EventRecipient.IncludesEvent(envelope, owner) { target.EventRecipient } else { nil }
+        return if target.EventRecipient.IncludesEvent(envelope, owner, broadcast) { target.EventRecipient } else { nil }
     }
 
     private func WithdrawSessionEventsLocked(target SessionAttachment) {
@@ -1155,13 +1159,18 @@ internal class ConnectionScope : IDisposable {
     private func CleanupRegistrations() {
         let orphaned = List[SessionScope]()
         let candidates = List[KeyValuePair[SessionScope, OrphanRetirementClaim]]()
+        let toolSessions = List[SessionScope]()
         lock Engine.SessionGate {
             SignalLifetimeLocked()
             for tracked in directToolSessions {
-                if tracked.TryGetTarget(out let session) { RemoveExternalLocked(session) }
+                if tracked.TryGetTarget(out let session) {
+                    RemoveExternalLocked(session)
+                    toolSessions.Add(session)
+                }
             }
             directToolSessions.Clear()
             let former = List[SessionAttachment](attachments.Values)
+            for entry in former { toolSessions.Add(entry.Session) }
             attachments.Clear()
             pendingHostEvents.Clear()
             for entry in former {
@@ -1196,9 +1205,16 @@ internal class ConnectionScope : IDisposable {
             closingOwners.Clear()
         }
         using let independent = LockOwnerScope.ResetForIndependentWork()
-        orphanRetirement = Task.WhenAll(candidates.Select(claim -> claim.Key.RetireOrphanAsync(claim.Value)))
+        // Owned tool calls are rejected before an orphaned session can retire with a different reason.
+        orphanRetirement = Task.WhenAll(toolSessions.Select(session -> RejectOwnedToolRequestsAsync(session))
+            .Concat(candidates.Select(claim -> claim.Key.RetireOrphanAsync(claim.Value))))
         for session in orphaned { NotifyOrphaned(session) }
     }
+
+    // A closed owner can never answer, so its waiting external tool calls fail now.
+    private func RejectOwnedToolRequestsAsync(session SessionScope) Task ->
+        session.PendingRequests.CancelResponderAsync(PendingRequestResponder(ConnectionId, ExternalToolOwnerId),
+            ExternalToolPendingRequest.OwnerGoneReason)
 
     private func ReleaseOwnerLocked(session SessionScope) bool {
         if !session.Attachments.ReleaseReference(this) { return false }

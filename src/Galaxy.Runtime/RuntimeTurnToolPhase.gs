@@ -103,8 +103,9 @@ internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase 
                 case TurnToolResult.Timeout: ToolResultType.Timeout
                 default: ToolResultType.Failure
             }
-            return ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds),
-                ToolResult(effect.Text, kind, NewMessages: effect.NewMessages), Dispatched: effect.Dispatched)
+            let result = if let answer = effect.Answer { ToolResultNormalization.Read(answer) }
+                else { ToolResult(effect.Text, kind, SessionLog: effect.SessionLog, NewMessages: effect.NewMessages) }
+            return ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds), result, Dispatched: effect.Dispatched)
         }
     }
 

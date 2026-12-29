@@ -32,7 +32,10 @@ internal shared class HistoryPreparation {
         let prepared = Prepare(history, options)
         if validate != nil && prepared.Any(message -> message.Synthetic) { validate(prepared) }
         writer.WriteStartArray()
-        for message in prepared { CanonicalMessageJson.Write(writer, message, modelVisible: true) }
+        for message in prepared {
+            CanonicalMessageJson.Write(writer, message, modelVisible: true,
+                imageMetadata: options.Wire == ClientKind.Chat && message.Role == MessageRole.Tool)
+        }
         writer.WriteEndArray()
     }
 

@@ -89,6 +89,10 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
         internal func Deactivate() -> Volatile.Write(ref active, 0)
 
+        // Domains whose cancellation runner has restored this frame for a callback.
+        // Guarded by cancellationDomains.
+        internal var CallbackDomains List[OwnedTaskDomain]? = nil
+
         internal init(owner OwnedTaskScope, parent ScopeFrame?) {
             Owner = owner
             Parent = parent
@@ -103,24 +107,44 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     }
 
     shared {
-        private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]()
+        private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]((change) -> TrackCallbackFrame(change))
         private let cancellationDomains Dictionary[int32, OwnedTaskDomain] = Dictionary[int32, OwnedTaskDomain]()
+        private var runningDomainCancellations int32 = 0
         private const DomainShutdownError string = "Cannot await shutdown from work owned by the same domain."
 
         internal func ThrowIfReentrantDomainShutdown(domain OwnedTaskDomain) {
-            if let runner = Task.CurrentId {
-                lock cancellationDomains {
-                    if cancellationDomains.TryGetValue(runner, out let owner) && Object.ReferenceEquals(owner, domain) {
-                        throw InvalidOperationException(DomainShutdownError)
-                    }
-                }
-            }
+            let runner = Task.CurrentId
             var frame = activeScopes.Value
-            while frame != nil {
-                if frame.IsActive && Object.ReferenceEquals(frame.Owner.domain, domain) {
+            lock cancellationDomains {
+                if runner != nil && cancellationDomains.TryGetValue(runner, out let owner) && Object.ReferenceEquals(owner, domain) {
                     throw InvalidOperationException(DomainShutdownError)
                 }
-                frame = frame.Parent
+                while frame != nil {
+                    // A callback's frame stays owned until the callback returns, so
+                    // sync-over-async helpers it starts cannot join its domain's shutdown.
+                    if (frame.IsActive && Object.ReferenceEquals(frame.Owner.domain, domain)) ||
+                       (frame.CallbackDomains?.Contains(domain) ?? false) {
+                        throw InvalidOperationException(DomainShutdownError)
+                    }
+                    frame = frame.Parent
+                }
+            }
+        }
+
+        // A domain's cancellation runner starts without a frame and restores each
+        // callback's captured frame around that callback. Runs inside execution-context
+        // switches, so it must not throw.
+        private func TrackCallbackFrame(change AsyncLocalValueChangedArgs[ScopeFrame?]) {
+            if Volatile.Read(in runningDomainCancellations) == 0 { return }
+            guard let runner = Task.CurrentId else { return }
+            lock cancellationDomains {
+                if !cancellationDomains.TryGetValue(runner, out let domain) { return }
+                if let left = change.PreviousValue {
+                    let _ = left.CallbackDomains?.Remove(domain)
+                }
+                if let entered = change.CurrentValue {
+                    (entered.CallbackDomains ??= List[OwnedTaskDomain]()).Add(domain)
+                }
             }
         }
     }
@@ -511,7 +535,11 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             RecordFault(ex)
         } finally {
             if domain != nil && cancelling != nil {
-                lock cancellationDomains { let _ = cancellationDomains.Remove(cancelling.Id) }
+                lock cancellationDomains {
+                    if cancellationDomains.Remove(cancelling.Id) {
+                        let _ = Interlocked.Decrement(ref runningDomainCancellations)
+                    }
+                }
             }
             var disposeScopeCts = false
             var cancelDone TaskCompletionSource? = nil
@@ -536,10 +564,28 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         lock cancellationDomains {
             // CancelAsync runs callbacks on its returned task, even when they
             // restore a different execution context. Publish before a guard can enter.
-            let runner = scopeCts.CancelAsync()
-            if !runner.IsCompleted { cancellationDomains.Add(runner.Id, owner) }
-            return runner
+            let _ = Interlocked.Increment(ref runningDomainCancellations)
+            try {
+                let runner = CancelWithoutInheritedFrame()
+                if runner.IsCompleted {
+                    let _ = Interlocked.Decrement(ref runningDomainCancellations)
+                } else {
+                    cancellationDomains.Add(runner.Id, owner)
+                }
+                return runner
+            } catch (Exception) {
+                let _ = Interlocked.Decrement(ref runningDomainCancellations)
+                rethrow
+            }
         }
+    }
+
+    // The runner must not carry the caller's frame: frame changes on the runner
+    // mark callback ownership.
+    private func CancelWithoutInheritedFrame() Task {
+        if ExecutionContext.IsFlowSuppressed() { return scopeCts.CancelAsync() }
+        using let _ = ExecutionContext.SuppressFlow()
+        return scopeCts.CancelAsync()
     }
 
     private func ReserveSpawnSlot(callerToken CancellationToken) (CancellationToken, CancellationTokenSource?) {

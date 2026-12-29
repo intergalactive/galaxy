@@ -312,7 +312,7 @@ public class ServerShutdownTests {
             Assert.Equal("{}", first.GetProperty("result").GetRawText())
             Assert.Equal("{}", second.GetProperty("result").GetRawText())
             await engine.Shutdown.ReplyFlushed.WaitAsync(watchdog)
-            Assert.Equal(1, Volatile.Read(in disposals))
+            Assert.Equal(1, disposals)
             Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
             Assert.Same(engine, process.FindServer(engine.ServerId))
             Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
@@ -664,21 +664,61 @@ public class ServerShutdownTests {
         }
     }
 
-    @Fact
-    public async func SessionCancellationCallbackCannotJoinItsEngineShutdown() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SessionCancellationCallbackCannotJoinItsEngineShutdown(viaHelper bool) Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
         using let session = engine.OpenSession(CancellationToken.None)
         let rejected = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let worker = session.Tasks.Spawn[CancellationTokenRegistration]((token) ->
             Task.FromResult(token.Register(() -> {
-                let join = process.ServerShutdownAsync(engine.ServerId)
-                rejected.SetResult(join.IsCompletedSuccessfully && !join.Result)
+                if viaHelper {
+                    // Sync-over-async: the helper runs as a different task while the callback blocks.
+                    let helper = Task.Run[bool](() -> process.ServerShutdownAsync(engine.ServerId))
+                    rejected.SetResult(helper.Wait(watchdog) && !helper.Result)
+                } else {
+                    let join = process.ServerShutdownAsync(engine.ServerId)
+                    rejected.SetResult(join.IsCompletedSuccessfully && !join.Result)
+                }
             })))
         using let registration = await worker.Completion.WaitAsync(watchdog)
 
         Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
         Assert.True(await rejected.Task.WaitAsync(watchdog))
+    }
+
+    @Fact
+    public async func WorkScheduledByCancellationCallbackCanJoinShutdownAfterCallbackReturns() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let callbackReturned = Signal()
+        let joinObserved = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let scheduled = TaskCompletionSource[Task[bool]](TaskCreationOptions.RunContinuationsAsynchronously)
+        // Callbacks run in reverse registration order: the scheduling callback returns
+        // first, then the holding callback keeps the attempt open while the work joins.
+        let holder = session.Tasks.Spawn[CancellationTokenRegistration]((token) ->
+            Task.FromResult(token.Register(() -> {
+                callbackReturned.SetResult()
+                let _ = joinObserved.Task.Wait(watchdog)
+            })))
+        using let holding = await holder.Completion.WaitAsync(watchdog)
+        let scheduler = session.Tasks.Spawn[CancellationTokenRegistration]((token) ->
+            Task.FromResult(token.Register(() -> {
+                scheduled.SetResult(Task.Run[bool](async () -> {
+                    await callbackReturned.Task.WaitAsync(watchdog)
+                    let join = process.ServerShutdownAsync(engine.ServerId)
+                    joinObserved.SetResult(join.IsCompleted)
+                    return await join.WaitAsync(watchdog)
+                }))
+            })))
+        using let scheduling = await scheduler.Completion.WaitAsync(watchdog)
+
+        Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+        Assert.False(await joinObserved.Task.WaitAsync(watchdog))
+        Assert.True(await (await scheduled.Task.WaitAsync(watchdog)).WaitAsync(watchdog))
     }
 
     @Fact
@@ -1119,6 +1159,55 @@ public class ServerShutdownTests {
             Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
             await (retried ?? shutdown).WaitAsync(watchdog)
             Assert.Equal(1, disposals)
+            Assert.True(session.IsClosing)
+            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+        } finally {
+            let _ = release.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func SessionShutdownWaitsForSettlementAdmittedBeforeDisposalAcrossRetry() Task {
+        let disposing = Signal()
+        let settling = Signal()
+        let release = Signal()
+        let registrar = DrainFixture(Signal(), Signal(), Signal(), settling, release)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: SettlementRoutes())
+        using let cancel = CancellationTokenSource()
+        var disposals int32 = 0
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
+            disposals += 1
+            let _ = disposing.TrySetResult()
+            return Task.CompletedTask
+        })
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let connection = OpenTracked(process, engine, replies.Writer)
+        Assert.NotEqual(0U, connection)
+        using let settlement = process.FindConnection(connection)!!.RegisterSettlement("fixture.dispose.settle", session.PublicId, JsonElement.Parse("1"))
+        engine.FinishShutdownPreparation()
+        try {
+            // The settlement holds its lease; no ordinary request is active.
+            await SendTrackedAsync(process, connection, RequestBody(1, "fixture.dispose.settle", "{\"sessionId\":\"leased\"}"))
+            await settling.Task.WaitAsync(watchdog)
+            let shutdown = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, cancel.Token)
+            // Give an unguarded disposer time to start.
+            let _ = await Task.WhenAny(shutdown, disposing.Task, Task.Delay(TimeSpan.FromMilliseconds(200))).WaitAsync(watchdog)
+            Assert.False(disposing.Task.IsCompleted)
+            Assert.False(shutdown.IsCompleted)
+
+            cancel.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> shutdown.WaitAsync(watchdog))
+            Assert.False(session.IsClosing)
+            let retried = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None)
+            let _ = await Task.WhenAny(retried, disposing.Task, Task.Delay(TimeSpan.FromMilliseconds(200))).WaitAsync(watchdog)
+            Assert.False(disposing.Task.IsCompleted)
+            Assert.False(retried.IsCompleted)
+
+            release.SetResult()
+            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            await retried.WaitAsync(watchdog)
+            Assert.Equal(1, Volatile.Read(in disposals))
             Assert.True(session.IsClosing)
             Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
         } finally {

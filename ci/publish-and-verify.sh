@@ -45,6 +45,82 @@ phase() {
   fi
 }
 
+sample_build_activity() {
+  local root=$1 timestamp activity
+  while kill -0 "$root" 2>/dev/null; do
+    timestamp="$(date +%s)" || return 0
+    activity="$(
+      { ps -ww -A -o pid,ppid,args 2>/dev/null || ps -A -o pid,ppid,args; } |
+        LC_ALL=C awk -v root="$root" '
+          $1 ~ /^[0-9]+$/ {
+            parent[$1] = $2
+            command = tolower(substr($0, index($0, $3)))
+            if (command ~ /^([^ ]*\/)?(ilc|crossgen2)( |$)/)
+              kind[$1] = command ~ /^([^ ]*\/)?ilc( |$)/ ? "ilc" : "crossgen"
+            else if (command ~ /^([^ ]*\/)?dotnet /) {
+              if (command ~ /^[^ ]+ (exec )?[^ ]*\/ilc\.dll( |$)/) kind[$1] = "ilc"
+              else if (command ~ /^[^ ]+ (exec )?[^ ]*\/crossgen2\.dll( |$)/) kind[$1] = "crossgen"
+              else if (command ~ /^[^ ]+ [^ ]*\/galaxy\.(schemagen|settingsgen)\.dll( |$)/) kind[$1] = "generator"
+              else if (command ~ /^[^ ]+ msbuild .* -t:ilccompile( |$)/) kind[$1] = "aot_fixture"
+              else if (command ~ /^[^ ]+ (build|publish) / && command !~ /^[^ ]+ build "?galaxy\.slnx("| |$)/) {
+                if (command ~ /(testchildfixture|galaxy-runtime)\.gsproj/ && command ~ / -c debug( |$)/)
+                  kind[$1] = "clock_fixture"
+                else kind[$1] = command ~ /publish(aot|readytorun)=true/ ? "aot_fixture" : "jit_fixture"
+              }
+            }
+          }
+          END {
+            for (pid in kind) {
+              child = pid
+              for (i = 0; i < 64 && child in parent && child != root; i++) child = parent[child]
+              if (child == root) active[kind[pid]] = 1
+            }
+            for (label in active) printf " %s", label
+          }'
+    )" || return 0
+    printf '%s%s\n' "$timestamp" "$activity" || return 0
+    sleep 2 || return 0
+  done
+}
+
+observe_restore() {
+  local line marker timestamp restore_state=waiting
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    marker=""
+    case "$line" in
+      *'Determining projects to restore...'*)
+        if [ "$restore_state" = waiting ]; then marker=start; restore_state=active
+        else restore_state=done; fi ;;
+      *'Restored '*|*'projects are up-to-date for restore.'*)
+        if [ "$restore_state" = active ]; then marker=end; fi ;;
+      *' -> '*) restore_state=done ;;
+    esac
+    if [ -n "$marker" ] && timestamp="$(date +%s)"; then
+      printf '{"restore":"%s","at":%s}\n' "$marker" "$timestamp" >> "$metrics_path" || true
+    fi
+  done
+}
+
+release_build() {
+  if [ -n "$metrics_path" ]; then dotnet build "$@" | observe_restore
+  else dotnet build "$@"; fi
+}
+
+if [ -n "$metrics_path" ]; then
+  sdk="$(dotnet --version 2>/dev/null)" || sdk=""
+  image="${ImageOS:-}-${ImageVersion:-}"
+  if [ -r /etc/alpine-release ] && read -r alpine_release < /etc/alpine-release; then
+    image="alpine-$alpine_release"
+  fi
+  [[ "$sdk" =~ ^[0-9][A-Za-z0-9.+-]{0,47}$ ]] || sdk=""
+  [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || image=""
+  printf '{"sdk":"%s","image":"%s"}\n' "$sdk" "$image" >> "$metrics_path" || true
+  sample_build_activity "$$" 2>/dev/null > artifacts/ci-metrics/activity.txt &
+  metrics_pid=$!
+  trap 'kill "$metrics_pid" 2>/dev/null || true' EXIT
+fi
+
 phase identity
 if [ "$publish_any" = "true" ] || [ "$RUN_CONNECTION_TOKEN_PROBE" = "true" ]; then
   host_rid="$(dotnet msbuild src/galaxy-runtime/galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | tr -d '\r\n')"
@@ -86,7 +162,7 @@ echo "==> Target RID: $TARGET_RID | Mode: $RUNNER_MODE | VersionPrefix: $VERSION
 if [ "$RUNNER_MODE" = "native" ]; then
   phase build
   echo "==> Building Galaxy.slnx (Release)"
-  dotnet build Galaxy.slnx -c Release \
+  release_build Galaxy.slnx -c Release \
     ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
     -p:GalaxyGitCommit="$COMMIT_SHA" \
     -p:GalaxyCiRunId="$CI_RUN_ID" \

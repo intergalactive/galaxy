@@ -58,6 +58,31 @@ public class ToolPhaseTests {
     }
 
     @Theory
+    @InlineData("[1,2]", "[1,2]")
+    @InlineData("a,b", "[\"a,b\"]")
+    @InlineData("a\nb", "[\"a\\nb\"]")
+    @InlineData("", "[\"\"]")
+    @InlineData("  ", "[\"  \"]")
+    @InlineData("true", "[\"true\"]")
+    @InlineData("null", "[\"null\"]")
+    @InlineData("42", "[\"42\"]")
+    @InlineData("\"x\"", "[\"\\\"x\\\"\"]")
+    @InlineData("{}", "\"{}\"")
+    @InlineData("[1,", "\"[1,\"")
+    public func StringArgumentsForArrayParametersFollowTheDecisionTable(input string, expectedJson string) {
+        let call = Call("search", "grep", "{\"pattern\":\"example\",\"paths\":" + JsonSerializer.Serialize(input) + "}")
+        let prepared = ToolBatchPreparation.Prepare(PlannedToolCall(call, false, nil), ToolDispatch(SearchInventory()),
+            repair: true)
+        let expected = Json(expectedJson)
+        let actual = prepared.Arguments.Value.GetProperty("paths")
+        Assert.True(JsonElement.DeepEquals(expected, actual), "Expected " + expectedJson + ", got " + actual.GetRawText())
+        if expected.ValueKind == JsonValueKind.String {
+            Assert.Same(call, prepared.Dispatch)
+            Assert.Null(prepared.RepairNote)
+        }
+    }
+
+    @Theory
     @InlineData(false, true, false)
     @InlineData(true, false, false)
     @InlineData(true, true, true)
@@ -85,39 +110,57 @@ public class ToolPhaseTests {
             Assert.Equal(ToolResultType.Failure, result.ToolResult.ResultType)
             Assert.False(backend.HasStarted())
         } else {
-            let note = InterfaceStrings.Format(StringKeys.S08_007) +
-                InterfaceStrings.Format(StringKeys.S08_007, 1, []StringSlot{
-                    StringSlot("arg", "view_range"), StringSlot("how", InterfaceStrings.Format(StringKeys.S08_007, 5))
-                }) + InterfaceStrings.Format(StringKeys.S08_007, 7)
-            let text = result.ToolResult.TextResultForLlm
-            Assert.Equal("view-id\n\n" + note, text)
             Assert.Equal("view-id\n\nNote: this tool call was repaired before it ran." +
                 " Argument 'view_range' was sent as a string and was parsed as a JSON array after dropping unmatched closing brackets." +
-                " Use the exact tool names and argument types from the tool schemas.", text)
+                " Use the exact tool names and argument types from the tool schemas.", result.ToolResult.TextResultForLlm)
         }
     }
 
     @Fact
-    public async func AliasAndRepairNotesAreAbsentWhenValidationOrPermissionStopsDispatch() Task {
+    public async func AliasThenRepairNotesAppearOnlyOnDispatchAndHistoryKeepsOriginalCalls() Task {
         let backend = PhaseFixture()
-        let view = ToolMetadata.FromBuiltin(BuiltinToolDescriptor("view", "", false, false,
-            InputSchema: Json("{\"properties\":{\"view_range\":{\"type\":\"array\"}}}")))
-        let grep = ToolMetadata.FromBuiltin(BuiltinToolDescriptor("grep", "", false, false))
-        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
-            []ToolCall{Call("invalid", "rg"), Call("denied", "view", "{\"path\":\"file\",\"view_range\":\"[2,3]]\"}")},
-            ToolDispatchInventory([]ToolMetadataEntry{view, grep}, nil, nil), IsClaude: true,
+        let args = "{\"pattern\":\"example\",\"paths\":\"src\"}"
+        let dispatched = Call("dispatched", "rg", args)
+        let invalid = Call("invalid", "rg", "{\"paths\":\"src\"}")
+        let denied = Call("denied", "rg", args)
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{}, []ToolCall{dispatched, invalid, denied}, SearchInventory(),
+            IsClaude: true,
             ResolvedSessionFlags: Dictionary[string, bool]{["TOOL_CALL_REPAIR"] = true})
         let phase = ToolPhaseSequencer(ManualTimeProvider()).InvokeAsync(batch,
-            SessionToolInvoker(FixedFixtureGate(ToolPermissionDecision.Deny("denied by fixture"))),
-            backend, CancellationToken.None)
-        let result = await phase.WaitAsync(TestLiveness.Watchdog)
+            SessionToolInvoker(DenyOneCall("denied")), backend, CancellationToken.None)
+        let request = await backend.NextAsync()
+        Assert.Equal("dispatched", request.Call.Id)
+        Assert.Equal("grep", request.Call.Input.Name)
+        Assert.Equal("[\"src\"]", request.Arguments.Value.GetProperty("paths").GetRawText())
+        backend.Finish("dispatched")
+        let outcome = await phase.WaitAsync(TestLiveness.Watchdog)
         Assert.False(backend.HasStarted())
-        let invalid = result.Executions[0].ToolResult
-        Assert.Equal(ToolResultType.Failure, invalid.ResultType)
-        Assert.StartsWith("Invalid input: ", invalid.TextResultForLlm)
-        Assert.DoesNotContain("\n\n", invalid.TextResultForLlm)
-        Assert.Equal(ToolResultType.Denied, result.Executions[1].ToolResult.ResultType)
-        Assert.Equal("denied by fixture", result.Executions[1].ToolResult.TextResultForLlm)
+        let executions = outcome.Executions.ToDictionary(execution -> execution.OriginalCall.Id)
+        let success = executions["dispatched"]
+        let aliasNote = InterfaceStrings.Format(StringKeys.S08_006,
+            []StringSlot{StringSlot("from", "rg"), StringSlot("to", "grep")})
+        let repairNote = InterfaceStrings.Format(StringKeys.S08_007) +
+            InterfaceStrings.Format(StringKeys.S08_007, 1, []StringSlot{
+                StringSlot("arg", "paths"), StringSlot("how", InterfaceStrings.Format(StringKeys.S08_007, 3))
+            }) + InterfaceStrings.Format(StringKeys.S08_007, 7)
+        Assert.Equal("dispatched\n\n" + aliasNote + "\n\n" + repairNote, success.ToolResult.TextResultForLlm)
+        let invalidResult = executions["invalid"].ToolResult
+        Assert.Equal(ToolResultType.Failure, invalidResult.ResultType)
+        Assert.StartsWith("Invalid input: ", invalidResult.TextResultForLlm)
+        Assert.DoesNotContain("\n\n", invalidResult.TextResultForLlm)
+        let deniedResult = executions["denied"].ToolResult
+        Assert.Equal(ToolResultType.Denied, deniedResult.ResultType)
+        Assert.Equal("denied by fixture", deniedResult.TextResultForLlm)
+        Assert.Same(dispatched, success.OriginalCall)
+        Assert.Same(dispatched, outcome.EffectiveToolCalls[0])
+        Assert.Same(invalid, outcome.EffectiveToolCalls[1])
+        Assert.Same(denied, outcome.EffectiveToolCalls[2])
+    }
+
+    private class DenyOneCall(id string) : IToolPermissionGate {
+        public func Evaluate(request ToolPermissionRequest) ToolPermissionDecision ->
+            if request.ToolCallId == id { ToolPermissionDecision.Deny("denied by fixture") }
+            else { ToolPermissionDecision.Approve() }
     }
 
     @Fact
@@ -434,6 +477,12 @@ public class ToolPhaseTests {
     private func Offered(names []string) ToolDispatchInventory ->
         ToolDispatchInventory(names.Select(name -> ToolMetadata.FromBuiltin(BuiltinToolDescriptor(name, "", false, false)))
             .ToArray(), nil, nil)
+
+    private func SearchInventory() ToolDispatchInventory ->
+        ToolDispatchInventory([]ToolMetadataEntry{
+            ToolMetadata.FromBuiltin(BuiltinToolDescriptor("grep", "", false, false,
+                InputSchema: Json("{\"type\":\"object\",\"properties\":{\"paths\":{\"type\":\"array\"}}}")))
+        }, nil, nil)
 }
 
 internal class PhaseFixture(inlineCompletions bool = false, readAgentClock TimeProvider? = nil)

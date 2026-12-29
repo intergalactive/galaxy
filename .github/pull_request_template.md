@@ -5,7 +5,7 @@
 - [ ] Batched local review fixes, necessary base syncs and generated-file
   fixes into one reviewed candidate; ran `python3 ci/preflight.py` on that
   integration tree (record any subset or hosted-only diagnostic).
-- Preflight evidence (paste the `Preflight evidence:` line):
+- Preflight evidence (paste the `Preflight evidence:` line, including `base_ref` and `base`):
 - Local checks and results:
 
 ## Architecture review

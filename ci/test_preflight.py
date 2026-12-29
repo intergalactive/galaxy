@@ -9,7 +9,7 @@ from unittest.mock import patch
 from preflight import ROOT, executed_tests, main, parse_args
 
 
-HEAD, TREE, BASE, UPSTREAM = (ch * 40 for ch in "abcd")
+HEAD, TREE, BASE, PREVIOUS_PUSH = (ch * 40 for ch in "abcd")
 
 
 class PreflightTests(unittest.TestCase):
@@ -48,9 +48,11 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(1, executed_tests(Path("results.trx")))
 
     def run_candidate(self, *, extra=(), statuses=("", ""), final=(HEAD, TREE),
-                      upstream=UPSTREAM, base=BASE):
+                      base_ref="refs/remotes/origin/main", bases=(BASE, BASE)):
         statuses = iter(statuses)
         identities = iter(((HEAD, TREE), final))
+        target_bases = iter(bases)
+        upstream_tips = iter((PREVIOUS_PUSH, HEAD))
         commands = []
 
         def run(command, **kwargs):
@@ -63,10 +65,14 @@ class PreflightTests(unittest.TestCase):
                 case ["rev-parse", "HEAD", "HEAD^{tree}"]:
                     output = "\n".join(next(identities))
                 case ["rev-parse", "--verify", "@{upstream}"]:
-                    output = upstream
-                case ["merge-base", _, ref]:
-                    self.assertEqual(upstream or "refs/remotes/origin/main", ref)
-                    output = base
+                    # The topic branch tracks its own remote copy, which advances during preflight.
+                    output = next(upstream_tips)
+                case ["merge-base", "--", _, ref] | ["merge-base", _, ref]:
+                    if ref in (PREVIOUS_PUSH, HEAD):
+                        output = ref
+                    else:
+                        self.assertEqual(base_ref, ref)
+                        output = next(target_bases)
                 case _:
                     self.fail(f"Unexpected command: {command}")
             return CompletedProcess(command, int(output is None), stdout=output or "")
@@ -82,9 +88,12 @@ class PreflightTests(unittest.TestCase):
         return rc, stdout.getvalue(), stderr.getvalue(), commands, sdk_check.called
 
     def test_refuses_a_dirty_worktree_before_invoking_dotnet(self):
-        rc, output, error, commands, sdk_checked = self.run_candidate(statuses=("?? notes.txt",))
+        rc, output, error, commands, sdk_checked = self.run_candidate(
+            statuses=("?? ci/__pycache__/test_preflight.cpython-314.pyc",))
         self.assertEqual(1, rc)
         self.assertIn("Worktree is dirty", error)
+        self.assertIn("__pycache__", error)
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", error)
         self.assertFalse(sdk_checked)
         self.assertTrue(all(command[0] == "git" for command in commands))
         self.assertNotIn("Preflight evidence:", output)
@@ -108,15 +117,28 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("became dirty", error)
         self.assertNotIn("Preflight evidence:", output)
 
-    def test_prints_one_pasteable_summary_with_upstream_or_fallback(self):
-        for upstream, base in ((UPSTREAM, BASE), (None, BASE), (None, None)):
-            with self.subTest(upstream=upstream, base=base):
-                rc, output, error, _, _ = self.run_candidate(upstream=upstream, base=base,
-                                                            extra=("--filter", "Name=Example"))
+    def test_ignores_topic_branch_upstream_even_if_its_last_push_moves(self):
+        rc, output, error, commands, _ = self.run_candidate()
+        self.assertEqual(0, rc, error)
+        self.assertIn(f'base_ref="refs/remotes/origin/main" base={BASE}', output.splitlines()[-1])
+        self.assertFalse(any("@{upstream}" in command for command in commands))
+
+    def test_prints_one_pasteable_summary_for_an_explicit_or_unavailable_target(self):
+        ref = "origin/release"
+        for base in (BASE, None):
+            with self.subTest(base=base):
+                rc, output, error, _, _ = self.run_candidate(base_ref=ref, bases=(base, base),
+                                                            extra=("--base", ref, "--filter", "Name=Example"))
                 self.assertEqual(0, rc, error)
-                identity = f"base={base or 'unavailable'} head={HEAD} tree={TREE}"
+                identity = f'base_ref="{ref}" base={base or "unavailable"} head={HEAD} tree={TREE}'
                 self.assertEqual(f"Preflight candidate: {identity}", output.splitlines()[0])
                 self.assertEqual(
                     [f"Preflight evidence: {identity} | worktree=clean | Release build, catalog, tests passed"
                      ' | suites=Galaxy.Base.Tests | filter="Name=Example"'],
                     [line for line in output.splitlines() if line.startswith("Preflight evidence:")])
+
+    def test_invalidates_if_the_target_merge_base_moves(self):
+        rc, output, error, _, _ = self.run_candidate(bases=(BASE, HEAD))
+        self.assertEqual(1, rc)
+        self.assertIn("Base, HEAD or tree moved", error)
+        self.assertNotIn("Preflight evidence:", output)

@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BASE = "refs/remotes/origin/main"
 
 
 def test_projects(root):
@@ -25,6 +26,8 @@ def parse_args(argv, suites):
     parser.add_argument("--suite", action="append", choices=sorted(suites),
                         help="run this solution test project (repeatable; default: all)")
     parser.add_argument("--filter", help="VSTest filter for the selected suites (must match tests)")
+    parser.add_argument("--base", metavar="REF", default=DEFAULT_BASE,
+                        help=f"PR target ref for the merge base (default: {DEFAULT_BASE})")
     parser.add_argument("--allow-dirty", action="store_true",
                         help="allow uncommitted changes for diagnostics only")
     args = parser.parse_args(argv)
@@ -39,10 +42,9 @@ def git(*arguments, optional=False):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def candidate_identity():
+def candidate_identity(base_ref):
     head, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
-    upstream = git("rev-parse", "--verify", "@{upstream}", optional=True) or "refs/remotes/origin/main"
-    base = git("merge-base", head, upstream, optional=True)
+    base = git("merge-base", "--", head, base_ref, optional=True)
     return base or "unavailable", head, tree
 
 
@@ -67,9 +69,11 @@ def main(argv=None):
             raise ValueError("Galaxy.slnx contains no test projects")
         dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
         if dirty and not args.allow_dirty:
-            raise ValueError("Worktree is dirty; commit or stash changes (or use --allow-dirty for diagnostics)")
-        base, head, tree = candidate_identity()
-        identity = f"base={base} head={head} tree={tree}"
+            raise ValueError("Worktree is dirty; check git status. Remove stray untracked __pycache__ files, "
+                             "commit or stash intended changes, or use --allow-dirty for diagnostics. "
+                             "Run Python tests with PYTHONDONTWRITEBYTECODE=1 to avoid creating bytecode files.")
+        base, head, tree = candidate_identity(args.base)
+        identity = f"base_ref={json.dumps(args.base)} base={base} head={head} tree={tree}"
         print(f"Preflight candidate: {identity}", flush=True)
 
         pinned = json.loads((ROOT / "global.json").read_text(encoding="utf-8"))["sdk"]["version"]
@@ -96,7 +100,7 @@ def main(argv=None):
                    "--results-directory", str(results), "--logger", f"trx;LogFileName={report}",
                    *filter_args)
             print(f"{name}: {executed_tests(results / report)} executed", flush=True)
-        if candidate_identity() != (base, head, tree):
+        if candidate_identity(args.base) != (base, head, tree):
             raise ValueError("Base, HEAD or tree moved during preflight; rerun on the candidate you will push")
         final_dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
         if final_dirty and not args.allow_dirty:

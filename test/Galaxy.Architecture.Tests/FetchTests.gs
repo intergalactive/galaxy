@@ -1082,6 +1082,202 @@ public class FetchTests {
         Assert.Equal(0, dials)
     }
 
+    @Fact
+    public async func PinnedAddressesBypassDnsAndNeverReuseConnections() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let stop = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token)
+        let token = watchdog.Token
+        using let listener = Listen()
+        let port = IPEndPoint(listener.LocalEndpoint).Port
+        let pins = []IPAddress{IPAddress.Loopback, IPAddress.IPv6Loopback}
+        let hosts = List[string]()
+        let dialed = List[[]IPAddress]()
+        var lookups = 0
+        let server = ServeKeepAliveAsync(listener, hosts, stop.Token)
+        try {
+            using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+                resolve: (_, _) -> {
+                    let _ = Interlocked.Increment(ref lookups)
+                    throw InvalidOperationException("Unexpected DNS lookup.")
+                }, dial: (addresses, target, cancellation) -> {
+                    lock dialed { dialed.Add(addresses) }
+                    return DialLoopbackAsync(addresses, target, cancellation)
+                })
+            let pinned = Uri("http://pinned.invalid:$port/")
+            for attempt in 0 ... 2 {
+                let request = PinnedRequest(pinned.AbsoluteUri, pins)
+                request.AllowLocalhost = true
+                Assert.Equal("ok", Encoding.ASCII.GetString((await fetch.SendAsync(request, token)).Body))
+            }
+            // The same keep-alive peer lets an unpinned client reuse its connection.
+            for attempt in 0 ... 2 {
+                Assert.Equal(200, (await fetch.SendAsync(FetchRequest(Uri("http://127.0.0.1:$port/")), token)).Status)
+            }
+            let _ = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.SendAsync(FetchRequest(pinned), token))
+            Assert.Equal(1, Volatile.Read(in lookups))
+            lock dialed {
+                Assert.Equal(3, dialed.Count)
+                Assert.Equal(pins, dialed[0])
+                Assert.Equal(pins, dialed[1])
+                Assert.Equal([]IPAddress{IPAddress.Loopback}, dialed[2])
+            }
+            lock hosts {
+                Assert.Equal([]string{"pinned.invalid:$port", "pinned.invalid:$port", "127.0.0.1:$port", "127.0.0.1:$port"},
+                    hosts.ToArray())
+            }
+        } finally {
+            stop.Cancel()
+            await server
+        }
+    }
+
+    @Fact
+    public async func PinnedAddressesRejectCrossHostRedirectsAndSelectedProxyRoutes() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = watchdog.Token
+        using let written = MemoryStream()
+        let pins = []IPAddress{IPAddress.Parse("192.0.2.10")}
+        let replies = Queue[string]()
+        var dials = 0
+        var routes = 0
+        await using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
+            key -> if key == "HTTP_PROXY" { "http://proxy.invalid:9" } else if key == "NO_PROXY" { "pinned.invalid" } else { nil },
+            _ -> {}, resolve: (_, _) -> { throw InvalidOperationException("Unexpected DNS lookup.") },
+            dial: (addresses, port, _) -> {
+                dials++
+                Assert.Equal(pins, addresses)
+                Assert.Equal(80, port)
+                return ValueTask[Stream](ScriptedHttpStream(written, replies.Dequeue()))
+            }, proxyResolver: (_, _) -> {
+                routes++
+                return ValueTask[FetchProxyRoute?](FetchProxyRoute(Uri("http://proxy.invalid:9")))
+            })
+        replies.Enqueue("HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        replies.Enqueue(Ok)
+        let followed = await fetch.SendAsync(PinnedRequest("http://pinned.invalid/start", pins), token)
+        Assert.Equal(Uri("http://pinned.invalid/next"), followed.Url)
+        Assert.Equal(2, dials)
+        replies.Enqueue("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://other.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let redirected = await Assert.ThrowsAsync[HttpRequestException](() ->
+            fetch.OpenAsync(PinnedRequest("http://pinned.invalid/start", pins), token))
+        Assert.Equal("Pinned addresses do not permit the HTTP target.", redirected.Message)
+        Assert.Equal(3, dials)
+        Assert.Empty(replies)
+        let environment = await Assert.ThrowsAsync[HttpRequestException](() ->
+            fetch.OpenAsync(PinnedRequest("http://proxied.invalid/", pins), token))
+        Assert.Equal("Pinned HTTP targets require a direct connection.", environment.Message)
+        let ambient = PinnedRequest("http://pinned.invalid/", pins)
+        ambient.ProxyPolicy = ProxyMode.Ambient
+        let resolved = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.OpenAsync(ambient, token))
+        Assert.Equal(environment.Message, resolved.Message)
+        Assert.Equal(1, routes)
+        Assert.Equal(3, dials)
+    }
+
+    @Theory
+    @InlineData(false, "http://pinned.invalid/", "127.0.0.1", false, "address")
+    @InlineData(false, "http://pinned.invalid/", "::ffff:127.0.0.1", false, "address")
+    @InlineData(false, "http://pinned.invalid/", "192.0.2.10,::1", false, "address")
+    @InlineData(false, "http://localhost/", "192.0.2.10", false, "target")
+    @InlineData(false, "http://[::1]/", "192.0.2.10", false, "target")
+    @InlineData(false, "http://pinned.invalid/", "127.0.0.1", true, "")
+    @InlineData(false, "http://localhost/", "192.0.2.10", true, "")
+    @InlineData(true, "http://localhost/", "192.0.2.10", true, "address")
+    @InlineData(true, "http://127.0.0.1/", "127.0.0.1,192.0.2.10", true, "address")
+    @InlineData(true, "http://localhost/", "::ffff:127.0.0.1,::1", true, "")
+    public async func PinnedAddressesEnforceLoopbackAndOfflineLocalhostRules(offline bool, url string, pinned string,
+                                                                              allowLocalhost bool, refusal string) Task {
+        using let written = MemoryStream()
+        let pins = ParsePins(pinned)
+        var dials = 0
+        using let fetch = EngineFetch(LaunchConfiguration(offline: offline), TimeProvider.System, _ -> nil, _ -> {},
+            resolve: (_, _) -> { throw InvalidOperationException("Unexpected DNS lookup.") },
+            dial: (addresses, _, _) -> {
+                dials++
+                Assert.Equal(pins, addresses)
+                return ValueTask[Stream](ScriptedHttpStream(written))
+            })
+        let request = PinnedRequest(url, pins)
+        request.AllowLocalhost = allowLocalhost
+        if refusal.Length == 0 {
+            Assert.Equal(200, (await fetch.SendAsync(request, CancellationToken.None)).Status)
+            Assert.Equal(1, dials)
+        } else {
+            let error = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.OpenAsync(request, CancellationToken.None))
+            Assert.Equal(if refusal == "target" { "Pinned addresses do not permit the HTTP target." }
+                else { "Pinned address is not permitted for the HTTP target." }, error.Message)
+            Assert.Equal(0, dials)
+        }
+    }
+
+    @Fact
+    public async func OfflineDialerRefusesNonLoopbackPinsForLoopbackHosts() Task {
+        var dials = 0
+        let resolve Func[string, CancellationToken, Task[[]IPAddress]] = (_, _) -> {
+            throw InvalidOperationException("Unexpected DNS lookup.")
+        }
+        let dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]] = (_, _, _) -> {
+            dials++
+            return ValueTask[Stream](MemoryStream())
+        }
+        let trust = FetchTrustRoots(_ -> nil, _ -> {})
+        let offline = FetchDialer(NetworkAdmission(LaunchConfiguration(offline: true)), trust, resolve, dial)
+        let target = Uri("http://localhost:8080/")
+        let endpoint = DnsEndPoint("localhost", 8080)
+        for pinned in []string{"192.0.2.10", "127.0.0.1,192.0.2.10"} {
+            let failure = await Assert.ThrowsAsync[InvalidOperationException](() ->
+                offline.ConnectAsync(target, endpoint, ParsePins(pinned), CancellationToken.None).AsTask())
+            Assert.Equal("Offline HTTP connection must use the admitted endpoint.", failure.Message)
+        }
+        Assert.Equal(0, dials)
+        using let loopback = await offline.ConnectAsync(target, endpoint, ParsePins("127.0.0.1,::1"), CancellationToken.None)
+        Assert.Equal(1, dials)
+        let online = FetchDialer(NetworkAdmission(LaunchConfiguration()), trust, resolve, dial)
+        using let remote = await online.ConnectAsync(target, endpoint, ParsePins("192.0.2.10"), CancellationToken.None)
+        Assert.Equal(2, dials)
+    }
+
+    private func PinnedRequest(url string, pins []IPAddress) FetchRequest {
+        let request = FetchRequest(Uri(url))
+        request.PinnedAddresses = pins
+        return request
+    }
+
+    private func ParsePins(text string) []IPAddress {
+        let pins = List[IPAddress]()
+        for part in text.Split(',') { pins.Add(IPAddress.Parse(part)) }
+        return pins.ToArray()
+    }
+
+    private async func ServeKeepAliveAsync(listener TcpListener, hosts List[string], token CancellationToken) Task {
+        let sessions = List[Task]()
+        try {
+            while true {
+                let client = await listener.AcceptTcpClientAsync(token)
+                sessions.Add(ServeKeepAliveConnectionAsync(client, hosts, token))
+            }
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {}
+        await Task.WhenAll(sessions)
+    }
+
+    private async func ServeKeepAliveConnectionAsync(client TcpClient, hosts List[string], token CancellationToken) Task {
+        using let owned = client
+        using let network = client.GetStream()
+        using let reader = StreamReader(network, Encoding.ASCII, leaveOpen: true)
+        try {
+            for {
+                let line = await reader.ReadLineAsync(token)
+                if line == nil { return }
+                if line.Length == 0 {
+                    await network.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").AsMemory(), token)
+                } else if line.StartsWith("Host: ", StringComparison.OrdinalIgnoreCase) {
+                    lock hosts { hosts.Add(line.Substring(6)) }
+                }
+            }
+        } catch (IOException) {}
+        catch (OperationCanceledException) when (token.IsCancellationRequested) {}
+    }
+
     @Theory
     @InlineData("X-Example", "value\r\nX-Injected: yes")
     @InlineData("X-Example", "value\n")
@@ -1626,12 +1822,17 @@ public class FetchTests {
         try {
             using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
             let launch = LaunchConfiguration(offline: true)
+            // Supplemental and replacement bundles both trust the localhost-only certificate.
             for variable in []string{"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"} {
                 using let listener = Listen()
                 let serve = ServeAsync(listener, []string{Ok}, watchdog.Token, certificate: certificate)
+                var dials = 0
                 using let fetch = EngineFetch(launch, TimeProvider.System, keyName ->
                     if keyName == variable { path } else if keyName == "HTTPS_PROXY" { "http://proxy.invalid:9" } else { nil },
-                    keyName -> { throw InvalidOperationException(keyName) }, dial: DialLoopbackAsync)
+                    keyName -> { throw InvalidOperationException(keyName) }, dial: (addresses, port, token) -> {
+                        let _ = Interlocked.Increment(ref dials)
+                        return DialLoopbackAsync(addresses, port, token)
+                    })
                 let url = LocalUrl(listener, "https")
                 let request = FetchRequest(url)
                 request.Headers = []FetchHeader{FetchHeader("Host", url.Authority)}
@@ -1644,6 +1845,17 @@ public class FetchTests {
                 let failure = await Assert.ThrowsAsync[ArgumentException](() -> fetch.OpenAsync(mismatch, watchdog.Token))
                 Assert.Contains("HTTPS Host", failure.Message)
                 Assert.False(listener.Pending())
+                Assert.Equal(1, Volatile.Read(in dials))
+                // With no caller Host header, the handshake reaches the peer and must fail on the IP literal name.
+                let unnamed = ServeAsync(listener, []string{Ok}, watchdog.Token, certificate: certificate)
+                let rejected = await Assert.ThrowsAsync[HttpRequestException](() ->
+                    fetch.SendAsync(FetchRequest(Uri("https://127.0.0.1:${url.Port}/")), watchdog.Token))
+                Assert.Equal(HttpRequestError.SecureConnectionError, rejected.HttpRequestError)
+                let _ = Assert.IsType[AuthenticationException](rejected.InnerException)
+                try { await unnamed }
+                catch (AuthenticationException) {}
+                catch (IOException) {}
+                Assert.Equal(2, Volatile.Read(in dials))
             }
             await AssertDowngradesNeverDialAsync(certificate, path, watchdog.Token)
             let unrelated = CertificateRequest("CN=Unrelated Root", leafKey, HashAlgorithmName.SHA256)

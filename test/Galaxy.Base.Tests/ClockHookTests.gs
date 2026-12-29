@@ -43,7 +43,6 @@ public class ClockHookTests {
 
     @Fact
     public async func TestHooksBuild_ChildWaiting60s_CompletesWhenClockAdvances() Task {
-        output.WriteLine("Environment.ProcessorCount=${Environment.ProcessorCount}")
         let root = RepoPaths.FindRepoRoot()
         let fixtureDll = FixtureDll("TestChildFixture")
 
@@ -52,7 +51,9 @@ public class ClockHookTests {
         inspectOptions.WorkingDirectory = root
         inspectOptions.Arguments.Add(fixtureDll)
         inspectOptions.Arguments.Add("inspect-hooks")
-        let inspectResult = await ChildProcessRunner.RunAsync(inspectOptions)
+        let inspectDiagnostics = ChildClockDiagnostics(inspectOptions)
+        let inspectResult = await inspectDiagnostics.WaitAsync("inspect-hooks child run",
+            ChildProcessRunner.RunAsync(inspectOptions), TestLiveness.Watchdog)
         Assert.Equal(0, inspectResult.ExitCode)
         Assert.Contains("HOOKS_COMPILED=True", inspectResult.StdoutUtf8, StringComparison.Ordinal)
         Assert.Contains("CLIENT_TYPE_PRESENT=True", inspectResult.StdoutUtf8, StringComparison.Ordinal)
@@ -75,22 +76,19 @@ public class ClockHookTests {
             }
         }
 
-        let diagnostics = ChildClockDiagnostics(options)
-        await using let running = ChildProcessRunner.Start(options)
+        let diagnostics = ChildClockDiagnostics(options, output)
+        await using let running = diagnostics.Attach(ChildProcessRunner.Start(options))
         let _ = await diagnostics.WaitAsync("child WAITING stdout readiness", waitingReady.Task, TestLiveness.Watchdog)
         if let server = running.ClockServer {
-            let handshake = Stopwatch.StartNew()
-            let connected = await TestLiveness.RunDedicated[bool](() -> server.WaitForClientConnected(TestLiveness.Watchdog))
-            Assert.True(connected, diagnostics.Describe("clock client handshake", handshake.Elapsed))
+            let connected = await diagnostics.WaitAsync("clock hook client handshake",
+                server.WaitForClientConnectedAsync(), TestLiveness.Watchdog)
+            Assert.True(connected, diagnostics.Describe("clock hook client handshake (server closed)", TimeSpan.Zero))
         } else {
             Assert.Fail("Expected ClockServer to be initialized when EnableClockHook is true.")
         }
 
-        await diagnostics.WaitAsync("clock advance and client ACK",
-            TestLiveness.RunDedicated[bool](() -> {
-                clock.Advance(TimeSpan.FromSeconds(60))
-                return true
-            }), TestLiveness.Watchdog)
+        // The exit bound starts after the advance, so child startup time never counts against it.
+        await diagnostics.AdvanceAsync(clock, TimeSpan.FromSeconds(60), TestLiveness.Watchdog)
 
         let result = await diagnostics.WaitAsync("child exit and pipe drain after clock advance",
             running.WaitForExitAsync(), TestLiveness.Watchdog)
@@ -109,6 +107,7 @@ public class ClockHookTests {
         let waitingReady = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         var earlierListenerTriggered = false
         var childHandle RunningChildProcess? = nil
+        let diagnostics = ChildClockDiagnostics(nil, output)
 
         // Subscribe an earlier listener BEFORE server registers its advance listener.
         // During Advance(10s), activeEarlierSub runs first in the +10s snapshot, re-entrantly advances +5s,
@@ -133,10 +132,13 @@ public class ClockHookTests {
                         let _ = waitingReady.TrySetResult(true)
                     }
                 }
-                let started = ChildProcessRunner.Start(options)
+                diagnostics.Capture(options)
+                let started = diagnostics.Attach(ChildProcessRunner.Start(options))
                 childHandle = started
-                Assert.True(waitingReady.Task.Wait(TestLiveness.Watchdog), "Child did not report WAITING.")
-                Assert.True(preServer!!.WaitForClientConnected(TestLiveness.Watchdog))
+                diagnostics.Wait("child WAITING stdout readiness", waitingReady.Task, TestLiveness.Watchdog)
+                let connected = preServer!!.WaitForClientConnectedAsync()
+                diagnostics.Wait("clock hook client handshake", connected, TestLiveness.Watchdog)
+                Assert.True(connected.Result, diagnostics.Describe("clock hook client handshake (server closed)", TimeSpan.Zero))
             }
         })
 
@@ -145,13 +147,14 @@ public class ClockHookTests {
 
         try {
             // Triggers activeEarlierSub (+10s -> re-entrant +5s -> child connects at +15s -> server receives +10s callback).
-            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10))).WaitAsync(TestLiveness.Watchdog)
+            await diagnostics.AdvanceAsync(clock, TimeSpan.FromSeconds(10), TestLiveness.Watchdog)
 
             Assert.True(childHandle != nil)
             // Advance 60s more; child must NOT have crashed from a backward SET and must complete cleanly!
-            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(60))).WaitAsync(TestLiveness.Watchdog)
+            await diagnostics.AdvanceAsync(clock, TimeSpan.FromSeconds(60), TestLiveness.Watchdog)
 
-            let result = await childHandle!!.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
+            let result = await diagnostics.WaitAsync("child exit and pipe drain after clock advance",
+                childHandle!!.WaitForExitAsync(), TestLiveness.Watchdog)
             Assert.Equal(0, result.ExitCode)
             Assert.False(result.TimedOut)
             Assert.Contains("DONE ${clock.GetUtcNow().UtcTicks}", result.StdoutUtf8, StringComparison.Ordinal)

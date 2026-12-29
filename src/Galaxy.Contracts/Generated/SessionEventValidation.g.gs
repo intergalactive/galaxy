@@ -4045,30 +4045,30 @@ public shared class SessionEventRecordValidator {
             }
             if !(req_0.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "content" + "'." }
             if value.TryGetProperty("toolReferences", out let opt_1) {
-                if let err = ValidateNode_304(opt_1, path + "." + "toolReferences") { return err }
+                if let err = ValidateNode_306(opt_1, path + "." + "toolReferences") { return err }
             }
         }
         return nil
     }
 
-    private func ValidateNode_304(value JsonElement, path string) string? {
+    private func ValidateNode_306(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
             for item in value.EnumerateArray() {
-                if let err = ValidateNode_305(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                if let err = ValidateNode_307(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
                 index++
             }
         }
         return nil
     }
 
-    private func ValidateNode_305(value JsonElement, path string) string? {
-        if let err = ValidateNode_306(value, path) { return err }
+    private func ValidateNode_307(value JsonElement, path string) string? {
+        if let err = ValidateNode_308(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_306(value JsonElement, path string) string? {
+    private func ValidateNode_308(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if value.ValueKind == JsonValueKind.String &&
            !System.Text.RegularExpressions.Regex.IsMatch(ContractValidation.ReadString(value) ?? "", "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])") {

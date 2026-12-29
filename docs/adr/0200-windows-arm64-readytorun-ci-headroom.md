@@ -8,9 +8,11 @@
 In [intergalactive/galaxy#679](https://github.com/intergalactive/galaxy/issues/679),
 the [main Windows ARM64 job](https://github.com/intergalactive/galaxy/actions/runs/52549611661/job/162588279574)
 reached its 45-minute ceiling. The build took 14:23 and the ten test suites
-passed in 24:54. NativeAOT completed; ReadyToRun started at 15:56:04 UTC
-and was cancelled at 15:57:56 UTC. The log shows where time ran out, not a
-ReadyToRun or crossgen2 regression.
+passed in 24:54. Only the `galaxy-runtime` NativeAOT publish completed.
+Its ReadyToRun publish began at 15:56:04 UTC and was cancelled at
+15:57:56 UTC, before either publish form for `galaxy` or `IdentityProbe`
+and before subsequent verification. The log shows where time ran out, not
+a ReadyToRun or crossgen2 regression.
 
 The same ceiling was reached in [intergalactive/galaxy#677](https://github.com/intergalactive/galaxy/issues/677)
 and [intergalactive/galaxy#670](https://github.com/intergalactive/galaxy/issues/670).

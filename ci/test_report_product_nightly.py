@@ -657,6 +657,22 @@ class ProductNightlyTests(unittest.TestCase):
         self.logs[1] = '2026-12-23T06:35:12Z   Failed Galaxy.Tests.Suite.Case(row: "a b") [120 ms]'
         self.assertEqual(["issues/12/comments"], [path for path, _ in self.plan()])
 
+    def test_console_first_failure_matches_later_trx_evidence(self):
+        self.logs[1] = '2026-12-23T06:35:12Z   Failed Galaxy.Tests.Suite.Case(row: "a b") [120 ms]'
+        self.open_issue(state="closed")
+        self.trx = trx_archive("""<TestRun xmlns="urn:trx"><Results>
+            <UnitTestResult testId="test-1" testName="Case(row: &quot;a b&quot;)" outcome="Failed" />
+            <UnitTestResult testId="test-2" testName="Other" outcome="Failed" />
+            </Results><TestDefinitions>
+            <UnitTest id="test-1"><TestMethod className="Galaxy.Tests.Suite" name="Case" /></UnitTest>
+            <UnitTest id="test-2"><TestMethod className="Galaxy.Tests.Suite" name="Other" /></UnitTest>
+            </TestDefinitions></TestRun>""")
+        self.move(50, [job("linux-x64 (native)", "failure", job_id=2, steps=[trx_upload("success")])], attempt=2)
+        writes = self.plan()
+        self.assertEqual(["issues/12", "issues/12/comments", "issues"], [path for path, _ in writes])
+        self.assertIn('Failed test:\n\n    Galaxy.Tests.Suite.Case(row: "a b")', writes[1][1]["body"])
+        self.assertIn("Galaxy.Tests.Suite.Other", writes[2][1]["body"])
+
     def test_custom_display_collisions_across_trx_files_do_not_merge_methods(self):
         def artifact(display):
             return artifact_zip({f"{suite}.trx": f"""<TestRun><Results>

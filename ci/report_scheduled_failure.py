@@ -760,6 +760,9 @@ def nightly_plan(repo, run, ref, product_result=None, product_attempt=None):
             matches = ([key for key in aliases.get((leg_key, alias_key), ())
                         if matches_spike_identity(workflow, key, False)] if kind == "console" else ())
             key = (leg_key, nightly_key(workflow, leg, kind, identifier))
+            # A test first filed from console output alone keeps its console fingerprint.
+            if kind == "test" and alias_key and key not in issues and (leg_key, alias_key) in issues:
+                key = (leg_key, alias_key)
             if len(matches) == 1:
                 key = next(iter(matches))
             elif len(matches) > 1:

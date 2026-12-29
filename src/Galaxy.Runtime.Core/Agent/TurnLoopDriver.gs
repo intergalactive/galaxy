@@ -24,7 +24,8 @@ internal data class TurnRunWork(Config TurnLoopConfig, Model IModelClient, Conti
                                 InteractionId string? = nil, AgentMode string? = nil, Effort string? = nil,
                                 AgentId string? = nil, ParentToolCallId string? = nil, ContinuationRun bool = false,
                                 OriginatingMessageId string? = nil, Input FifoWork? = nil,
-                                Kind RunKind? = nil, ClaimAutopilot Func[bool]? = nil)
+                                Kind RunKind? = nil, ClaimAutopilot Func[bool]? = nil,
+                                ShellStartHints Func[TurnAttemptContext, JsonElement, ToolExecutionShellInfo?]? = nil)
 
 internal enum RunKind { Message, Messages, Notification, Continuation, ResumePending, Recovery }
 
@@ -762,7 +763,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                               work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
         var index = 0
         for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
-            let pending = writer.EmitCompletionAsync(AttributeAssistant(assistant, work), token)
+            let pending = writer.EmitAssistantWithStartsAsync(AttributeAssistant(assistant, work),
+                data -> ToolStarts(data, response.Completion.Model, context, work), token)
             await pending.ConfigureAwait(false)
             if let reasoning = EventEmissionFields.Text(assistant.Data, "reasoningText") {
                 if reasoning != "" {
@@ -773,6 +775,47 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             index++
         }
         await PersistToolFailuresAsync(response, 0, context, work, writer, token).ConfigureAwait(false)
+    }
+
+    private func ToolStarts(assistant JsonElement, model string?, context TurnAttemptContext,
+                            work TurnRunWork) IReadOnlyList[EventEmission] {
+        let events = List[EventEmission]()
+        for request in ProjectionField.Items(assistant, "toolRequests") {
+            let id = ProjectionField.Text(request, "toolCallId")
+            if string.IsNullOrEmpty(id) { continue }
+            let name = ProjectionField.Text(request, "name") ?? ""
+            var descriptor SessionTool? = nil
+            if let offered = context.PreparedPrompt?.Surface {
+                for tool in offered.Tools {
+                    if tool.Name == name {
+                        descriptor = tool
+                        break
+                    }
+                }
+            }
+            let metadata = descriptor?.Definition ?? default(JsonElement)
+            let start = ToolExecutionStartEventBuilder(id, name)
+                .WithTurnId(context.TurnId).WithModel(model)
+                .WithToolTitle(ProjectionField.Text(request, "toolTitle") ?? ProjectionField.Text(metadata, "title"))
+                .WithReadOnly(ProjectionField.Flag(metadata, "readOnly") ??
+                    ProjectionField.Flag(ProjectionField.Member(metadata, "annotations"), "readOnlyHint"))
+                .WithMcpServerName(ProjectionField.Text(request, "mcpServerName") ?? descriptor?.Server)
+                .WithMcpServerDisplayName(ProjectionField.Text(request, "mcpServerDisplayName") ?? descriptor?.ServerDisplayName)
+                .WithMcpToolName(ProjectionField.Text(request, "mcpToolName") ?? descriptor?.ServerTool)
+                .WithMcpTransport(ProjectionField.Text(metadata, "mcpTransport"))
+                .WithMcpConfigSource(ProjectionField.Text(metadata, "mcpConfigSource"))
+                .WithDisplayVerbatim(ProjectionField.Flag(ProjectionField.Member(metadata, "_meta"), "com.github/displayVerbatim"))
+                .WithProgramToolCallId(ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId"))
+            let arguments = ProjectionField.Member(request, "arguments")
+            if arguments.ValueKind != JsonValueKind.Undefined { start.WithArguments(arguments) }
+            if name is ("bash" or "powershell" or "write_bash" or "write_powershell") {
+                if let hints = work.ShellStartHints?.Invoke(context, request) { start.WithShellToolInfo(hints) }
+            }
+            let description = ProjectionField.Member(metadata, "toolDescription")
+            if description.ValueKind == JsonValueKind.Object { start.WithToolDescription(description) }
+            events.Add(EventEmission(start.EventType, start.BuildRawData(), AgentId: work.AgentId))
+        }
+        return events
     }
 
     private func AttributeAssistant(assistant EventEmission, work TurnRunWork) EventEmission {
@@ -790,7 +833,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var occurrences Dictionary[ToolCall, string]? = nil
         for index in first ... response.ToolFailures.Count {
             let failure = response.ToolFailures[index]
-            let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value)
+            let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value).WithCode("failure")
             let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
                 .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
             if let paired = failure.PairedCall {

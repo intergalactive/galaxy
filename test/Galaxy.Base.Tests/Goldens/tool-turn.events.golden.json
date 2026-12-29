@@ -1,0 +1,128 @@
+[
+  {
+    "data": {
+      "apiCallId": "__id__",
+      "content": "",
+      "finishReason": "tool_calls",
+      "messageId": "__id_1__",
+      "model": "fixture",
+      "originatingMessageId": "__id__",
+      "toolRequests": [
+        {
+          "toolCallId": "__id_2__",
+          "type": "function",
+          "name": "read",
+          "arguments": {
+            "path": "a"
+          }
+        },
+        {
+          "toolCallId": "__id_3__",
+          "type": "function",
+          "name": "read",
+          "arguments": {
+            "path": "b"
+          }
+        },
+        {
+          "toolCallId": "__id_4__",
+          "type": "function",
+          "name": "read",
+          "arguments": {}
+        }
+      ],
+      "turnId": "__id_5__"
+    },
+    "id": "__id_6__",
+    "parentId": "__id_7__",
+    "type": "assistant.message"
+  },
+  {
+    "data": {
+      "arguments": {
+        "path": "a"
+      },
+      "model": "fixture",
+      "toolCallId": "__id_2__",
+      "toolName": "read",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_8__",
+    "parentId": "__id_6__",
+    "type": "tool.execution_start"
+  },
+  {
+    "data": {
+      "arguments": {
+        "path": "b"
+      },
+      "model": "fixture",
+      "toolCallId": "__id_3__",
+      "toolName": "read",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_9__",
+    "parentId": "__id_8__",
+    "type": "tool.execution_start"
+  },
+  {
+    "data": {
+      "arguments": {},
+      "model": "fixture",
+      "toolCallId": "__id_4__",
+      "toolName": "read",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_10__",
+    "parentId": "__id_9__",
+    "type": "tool.execution_start"
+  },
+  {
+    "data": {
+      "error": {
+        "message": "invalid argument",
+        "code": "failure"
+      },
+      "interactionId": "__id_11__",
+      "model": "fixture",
+      "success": false,
+      "toolCallId": "__id_4__",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_12__",
+    "parentId": "__id_10__",
+    "type": "tool.execution_complete"
+  },
+  {
+    "data": {
+      "interactionId": "__id_11__",
+      "model": "fixture",
+      "result": {
+        "content": "first",
+        "detailedContent": "first"
+      },
+      "success": true,
+      "toolCallId": "__id_2__",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_13__",
+    "parentId": "__id_12__",
+    "type": "tool.execution_complete"
+  },
+  {
+    "data": {
+      "interactionId": "__id_11__",
+      "model": "fixture",
+      "result": {
+        "content": "second",
+        "detailedContent": "second"
+      },
+      "success": true,
+      "toolCallId": "__id_3__",
+      "turnId": "__id_5__"
+    },
+    "id": "__id_14__",
+    "parentId": "__id_13__",
+    "type": "tool.execution_complete"
+  }
+]

@@ -9,7 +9,7 @@ public data class ToolResult(TextResultForLlm string, ResultType ToolResultType,
                              Error string? = nil, BinaryResultsForLlm JsonElement? = nil, Contents JsonElement? = nil,
                              StructuredContent JsonElement? = nil, ToolReferences IReadOnlyList[string]? = nil,
                              NewMessages JsonElement? = nil, SkipLargeOutputProcessing bool = false,
-                             McpMeta JsonElement? = nil, Remediation JsonElement? = nil) {
+                             McpMeta JsonElement? = nil, Remediation JsonElement? = nil, McpResultMeta JsonElement? = nil) {
     public func DetailedContent() string -> SessionLog ?? TextResultForLlm
 }
 
@@ -50,7 +50,8 @@ public shared class ToolResultNormalization {
             FindMember(value, "structuredContent")?.Clone(),
             ReadReferences(value), Payload(value, "newMessages", JsonValueKind.Array),
             FindMember(value, "skipLargeOutputProcessing")?.ValueKind == JsonValueKind.True,
-            Payload(value, "mcpMeta", JsonValueKind.Object), Payload(value, "remediation", JsonValueKind.Object))
+            Payload(value, "mcpMeta", JsonValueKind.Object), Payload(value, "remediation", JsonValueKind.Object),
+            Payload(value, "mcpResultMeta", JsonValueKind.Object))
     }
 
     private func ReadKind(value JsonElement) ToolResultType {
@@ -88,10 +89,10 @@ public shared class ToolResultNormalization {
         if field?.ValueKind != JsonValueKind.Array { return nil }
         let names = List[string]()
         for item in field!!.EnumerateArray() {
-            if item.ValueKind != JsonValueKind.String { return nil }
-            if let name = JsonStringCodeUnits.Read(item) { names.Add(name) } else { return nil }
+            if item.ValueKind == JsonValueKind.String && JsonStringCodeUnits.Read(item) is string name &&
+                ToolNames.Validate(name) == ToolNameValidation.Valid { names.Add(name) }
         }
-        return names.AsReadOnly()
+        return if names.Count != 0 { names.AsReadOnly() } else { nil }
     }
 
     private func FindMember(value JsonElement, name string) JsonElement? {

@@ -76,13 +76,20 @@ public class ToolPlanningTests {
         if owner == "Galaxy.Base.Strings.InterfaceStrings" { return target.MethodName == "Format" }
         if owner == "Galaxy.Base.Strings.StringSlot" { return target.MethodName == ".ctor" }
         if owner == "System.Type" { return target.MethodName == "GetTypeFromHandle" }
+        let toolType = caller.Split('+')[0]
+        if toolType is "Galaxy.Runtime.Tools.ToolResultPostProcessing" or "Galaxy.Runtime.Tools.ToolPhaseProjection" {
+            if AllowedResultProjection(target) { return true }
+        }
         if owner == "System.Convert" {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
         }
-        let toolType = caller.Split('+')[0]
         if toolType is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.PhaseState" or
             "Galaxy.Runtime.Tools.ToolPhaseLocks" or "Galaxy.Runtime.Tools.SessionToolInvoker" {
             if AllowedSequencing(target) { return true }
+        }
+        if owner == "System.Func`1" {
+            return (toolType == "Galaxy.Runtime.Tools.ToolPhaseSequencer" && target.MethodName == ".ctor") ||
+                (toolType == "Galaxy.Runtime.Tools.PhaseState" && target.MethodName == "Invoke")
         }
         if caller is "Galaxy.Runtime.Tools.ToolDispatch" or "Galaxy.Runtime.Tools.ToolInvocationInput" or
             "Galaxy.Runtime.Tools.ToolBatchPreparation" {
@@ -140,6 +147,27 @@ public class ToolPlanningTests {
                       "System.Text.Json.JsonDocument" or "System.Text.Json.JsonElement" or "System.Text.Json.JsonProperty" or
                       "System.Text.Json.JsonElement+ObjectEnumerator" or "System.Text.Json.JsonElement+ArrayEnumerator" or
                       "System.Text.Json.Utf8JsonWriter" or "System.Text.Json.JsonException")
+    }
+
+    private func AllowedResultProjection(target CallTarget) bool {
+        if AllowedSequencing(target) { return true }
+        let method = target.MethodName
+        return switch target.DeclaringType {
+            case "System.Action`1" or "System.Action`2": method is ".ctor" or "Invoke"
+            case "System.Func`2" or "System.Func`3": method == "Invoke"
+            case "System.Buffers.Text.Base64": method == "IsValid"
+            case "System.Convert": method == "TryFromBase64Chars"
+            case "System.Globalization.CultureInfo": method == "get_InvariantCulture"
+            case "System.Int32": method == "ToString"
+            case "System.Math": method == "Min"
+            case "System.MemoryExtensions": method == "AsSpan"
+            case "System.ReadOnlySpan`1": method == "get_Length"
+            case "System.Span`1": method == "op_Implicit"
+            case "System.Text.Json.JsonDocumentOptions" or "System.Text.Json.JsonWriterOptions": method == "set_MaxDepth"
+            case "System.Threading.Tasks.Task": method == "FromResult"
+            case "System.Uri": method is "TryCreate" or "get_Scheme" or "get_Host" or "get_UserInfo"
+            default: false
+        }
     }
 
     private func AllowedSequencing(target CallTarget) bool {

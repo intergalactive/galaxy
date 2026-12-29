@@ -155,9 +155,13 @@ internal sealed class ProviderConfiguration : IDisposable {
             case JsonValueKind.False: false
             default: CatalogSupportsVision(model.BehaviorId)
         }
+        let maxImages = row?.Limits.Vision?.MaxPromptImages ??
+            ModelCatalogEntryReader.ReadCapabilities(row?.Capabilities ?? modelCapabilities,
+                AdaptiveThinking.Unsupported)?.Limits?.Vision?.MaxPromptImages ??
+            (if Type is (ProviderType.Google or ProviderType.GoogleVertex) { 3600L } else { 50L })
         return HistoryPreparationOptions(wire, Type, model.WireModel, vision,
             policy.Capabilities.CustomTools && wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses),
-            policy.Capabilities.ToolCallIds, sourceProviderType)
+            policy.Capabilities.ToolCallIds, sourceProviderType, MaxPromptImages: maxImages)
     }
 
     private func CatalogSupportsVision(behaviorId string) bool {

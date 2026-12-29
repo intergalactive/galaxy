@@ -166,6 +166,14 @@ on the measuring thread, and `image_stage.cold_start` includes fresh
 process launch, fixture construction, the first staging and exit. This
 does not measure image validation or resizing.
 
+The `--tool-result-ownership true` flag measures delivery of an accepted tool
+result to the internal message sink and durable completion-event sink. It
+records steady-state time, managed allocations, and the first delivery in a
+fresh process. The nightly pinned workflow records all three in its baseline
+artifact. The workload runs only on the pinned nightly job, not on PRs.
+That job enforces its tolerances once a matching reproducible pinned
+baseline is reviewed and committed; before then it reports measurements only.
+
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 
 ```text

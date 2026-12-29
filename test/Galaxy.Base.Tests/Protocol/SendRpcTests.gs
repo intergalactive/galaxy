@@ -66,7 +66,8 @@ public class SendRpcTests {
             await suspendedRead.Task.WaitAsync(TestWatchdog.Timeout)
             let kind = ExternalToolPendingRequest.Kind.Name
             let store = route.PendingRequests.Store
-            let pending = store.Open(kind, "external", JsonElement.Parse("{}"))
+            let pending = store.Open(kind, "external",
+                JsonElement.Parse("{\"sessionId\":\"${route.Key.Id}\",\"toolName\":\"read\"}"))
             let _ = await route.PublishPendingRequestAsync(kind, pending.Plan!!, CancellationToken.None)
             let queue = route.QueueAndTurn.Queue
             let earlier = queue.ReserveFifoPosition(route.Key.Generation)

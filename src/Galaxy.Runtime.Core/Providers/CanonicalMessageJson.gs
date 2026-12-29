@@ -207,7 +207,7 @@ internal class CanonicalMessageJson {
         }
 
         private func ReadImage(value JsonElement, marker JsonElement?) ImagePart ->
-            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"), marker)
+            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"), marker, ReadString(value, "description"))
 
         private func ReadFile(value JsonElement, marker JsonElement?) FilePart ->
             FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ProjectionField.Text(value, "title"),
@@ -245,6 +245,7 @@ internal class CanonicalMessageJson {
                     writer.WriteStartObject("image_url")
                     writer.WriteString("url", image.Url)
                     WriteString(writer, "detail", image.Detail)
+                    if !modelVisible { WriteString(writer, "description", image.Description) }
                     writer.WriteEndObject()
                 }
                 case file is FilePart: {

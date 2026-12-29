@@ -521,6 +521,12 @@
     "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
     "testMethod": "FinalizedMissingToolIdFailsBeforeAppendOrDispatch"
   },
+  "S06-001": {
+    "sliceId": "P03.86",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.HistoryPreparationTests",
+    "testMethod": "AnthropicToolImageRequestGolden"
+  },
   "S06-003": {
     "sliceId": "P08.51",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -1030,6 +1036,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
     "testMethod": "ImagesFollowTextAndOmissionNotes"
+  },
+  "S18-015": {
+    "sliceId": "P03.86",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.HistoryPreparationTests",
+    "testMethod": "AnthropicToolImageRequestGolden"
+  },
+  "S18-016": {
+    "sliceId": "P03.86",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.HistoryPreparationTests",
+    "testMethod": "AnthropicToolImageRequestGolden"
   },
   "S18-017": {
     "sliceId": "P03.12",

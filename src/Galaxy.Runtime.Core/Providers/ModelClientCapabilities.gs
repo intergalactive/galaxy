@@ -14,7 +14,8 @@ internal data class ModelClientCapabilities(
     AnthropicCacheControl bool, WebSocketResponsesDisabled bool, ProgrammaticToolCalling bool,
     ExplicitPromptCaching bool, CustomTools bool, ToolCallIds ToolCallIdStyle,
     HostedWebSearch bool, GenericToolSearch bool, ResponsesTextOptions JsonElement?,
-    MidConversationSystemMessages bool = false) {
+    MidConversationSystemMessages bool = false, ChatMultipleSystemMessages bool = false,
+    ChatMultimodalToolResults bool = false, ChatNativeToolReferences bool = false) {
 
     internal func AllowsHostedWebSearch(client string?) bool ->
         HostedWebSearch && client is (ClientKind.Responses or ClientKind.WebSocketResponses)
@@ -42,7 +43,17 @@ internal data class ModelClientCapabilities(
                 options.ValueKind == JsonValueKind.Object { options } else { nil }
             return ModelClientCapabilities(cache, key == "gpt-5-mini", programmatic, explicitCaching, custom,
                 style, hosted, HasSupport(policy, "genericToolSearch"), text,
-                AllowsMidConversationSystemMessages(declaredCapabilities, policy))
+                AllowsMidConversationSystemMessages(declaredCapabilities, policy),
+                ResolveSupport(declaredCapabilities, policy, "multiple_system_messages"),
+                ResolveSupport(declaredCapabilities, policy, "multimodal_tool_results"),
+                cache && ResolveSupport(declaredCapabilities, policy, "native_tool_search"))
+        }
+
+        private func ResolveSupport(declared JsonElement, policy ModelPolicy, name string) bool {
+            let requested = ReasoningPolicy.Capability(declared, name)
+            return if requested.ValueKind is (JsonValueKind.True or JsonValueKind.False) {
+                requested.ValueKind == JsonValueKind.True
+            } else { HasSupport(policy, name) }
         }
 
         private func AllowsMidConversationSystemMessages(declared JsonElement, policy ModelPolicy) bool {

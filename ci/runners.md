@@ -30,6 +30,17 @@ before extraction. It never downloads or executes a bootstrap installer.
 Update both RID checksums when updating the SDK version. The installed SDK
 and native musl RID must match exactly before any build runs.
 
+## Pinned benchmark runners
+
+The nightly enforcing benchmark matrix is off by default. After both Linux
+and Windows x64 runners are online and accessible to this repository with
+the `self-hosted`, `galaxy-bench-pinned`, `X64`, and respective `Linux` or
+`Windows` labels, set the repository Actions variable
+`GALAXY_BENCH_PINNED_RUNNERS` to `true`. If either runner is deprovisioned,
+unset the variable or set it to `false` to skip the matrix before it queues.
+See [ADR-0201](../docs/adr/0201-opt-in-pinned-benchmark-runners.md) and
+[intergalactive/galaxy#214](https://github.com/intergalactive/galaxy/issues/214).
+
 Native Unix product runners with at least four effective logical CPUs use
 two MSBuild workers for `dotnet test --no-build`; other runners or an
 unavailable CPU count use one. The Unix helper uses `nproc`, caps it by

@@ -521,7 +521,8 @@ internal class RequestPipeline {
             if method == FeatureFlagRpc.ReadMethod { admitted.Dispose() }
             else { dispatch.SessionLease = admitted }
             lifetime.EnterHandler(token)
-            return InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method)
+            return InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token,
+                session.WrappedResponseSchema), method)
         }, hooks)
     }
 

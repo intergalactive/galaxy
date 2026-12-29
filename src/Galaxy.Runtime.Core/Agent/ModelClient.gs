@@ -121,6 +121,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if bound != nil && bound != turn.Model {
                 throw ProviderHttpConfigurationException("The provider turn does not match the run's bound model.")
             }
+            if reader == nil && turn.Converter is ChatCompletionsConverter {
+                throw ProviderHttpConfigurationException("No stream reader is available for the provider route.")
+            }
             let effort = turn.ResolveEffort(context.Reasoning)
             CheckBeforeDispatch(context, httpToken)
             let refresh = pipeline.RefreshAsync(turn, httpToken)

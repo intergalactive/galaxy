@@ -1,0 +1,13 @@
+{
+  "type": "json_schema",
+  "jsonSchema": {
+    "name": "response",
+    "strict": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "answer": { "type": "string" }
+      }
+    }
+  }
+}

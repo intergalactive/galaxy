@@ -10,10 +10,10 @@ separate PR benchmark matrix. Probes run after required uploads, have a
 Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
 reports and validated `startup-baseline/<rid>.json` snapshots for all seven
 native [targets](../ci/runners.md).
-The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
-pinned Linux and Windows x64 hosts and enforces startup, diff, request-build,
-image-stage and size-recovery tolerances
-when a matching baseline exists. Hosted Apple Silicon results are advisory.
+When enabled, the [nightly workflow](../.github/workflows/bench.yml) runs the
+full suite on pinned Linux and Windows x64 hosts and enforces startup, diff,
+request-build, image-stage and size-recovery tolerances when a matching
+baseline exists. Hosted Apple Silicon results are advisory.
 
 ## Run and compare
 
@@ -124,10 +124,10 @@ candidate. Advisory probes compare both percentiles even when sample counts
 differ, but mark p95 as low confidence when the candidate has fewer samples:
 with three trials, nearest-rank p95 is just the slowest trial. Different
 build forms or warmup counts still prevent comparison.
-The pinned runners are pending [#214](https://github.com/intergalactive/galaxy/issues/214);
-nightly jobs cannot run until they are registered. Each runner needs Bash
-(Git Bash on Windows) and access to the pinned .NET SDK and build dependencies. See
-[ADR-0063](../docs/adr/0063-pinned-startup-benchmarks.md).
+The pinned runners are pending [intergalactive/galaxy#214](https://github.com/intergalactive/galaxy/issues/214).
+Follow the [runner setup and opt-in instructions](../ci/runners.md#pinned-benchmark-runners)
+after provisioning both hosts. Each runner needs Bash (Git Bash on Windows)
+and access to the pinned .NET SDK and build dependencies.
 
 ## Hot paths
 

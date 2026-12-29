@@ -266,7 +266,8 @@ internal class EventBuilderEmitter {
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + missing)")
         source.Line("        }")
         source.Line("        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.${ev.PayloadName})")
-        source.Line("        let validation = SessionEventRecordValidator.ValidatePayload(${Quote(ev.Tag)}, raw)")
+        let validate = if ev.Tag == "tool.execution_complete" { "ValidateWriterPayload" } else { "ValidatePayload" }
+        source.Line("        let validation = SessionEventRecordValidator.$validate(${Quote(ev.Tag)}, raw)")
         source.Line("        if validation.Status == SessionEventPayloadStatus.Invalid {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + (validation.Reason ?? \"schema validation failed\"))")
         source.Line("        }")

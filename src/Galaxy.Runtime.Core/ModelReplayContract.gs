@@ -61,6 +61,8 @@ public sealed class ModelReplaySession {
 
 public sealed class ModelReplayRequest {
     public let CanonicalBody JsonElement
+    public let ComparisonBody JsonElement
+    public let RelocatedImages IReadOnlyDictionary[int32, (int32, int32)]?
     public let WireRequest ModelReplayWireRequest
     public let Wire string
     public let WireModel string
@@ -77,6 +79,14 @@ public sealed class ModelReplayRequest {
 
     internal init(attempt ProviderAttempt, turn ProviderTurn, context TurnAttemptContext) {
         CanonicalBody = attempt.CanonicalBody
+        ComparisonBody = attempt.ChatProjection?.Body ?? CanonicalBody
+        if let projected = attempt.ChatProjection {
+            let origins = Dictionary[int32, (int32, int32)]()
+            for entry in projected.Relocations {
+                origins.Add(entry.Key, (entry.Value.ResultIndex, entry.Value.ImageIndex))
+            }
+            RelocatedImages = origins
+        } else { RelocatedImages = nil }
         WireRequest = ModelReplayWireRequest(attempt)
         Wire = turn.Route.ClientKind ?? ""
         WireModel = turn.Model.WireModel

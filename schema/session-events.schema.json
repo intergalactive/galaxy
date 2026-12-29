@@ -747,6 +747,26 @@
         "citableSources": {"type": "array", "items": {"x-raw-json": true}}
       }
     },
+    "ToolExecutionCompleteWriterResult": {
+      "visibility": "internal",
+      "description": "Writer-only result for tool.execution_complete. Readers use ToolExecutionResult.",
+      "type": "object",
+      "required": ["content"],
+      "properties": {
+        "content": {"type": "string"},
+        "toolReferences": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ToolExecutionCompleteWriterName"},
+          "x-stability": "experimental",
+          "description": "Tool names in emission order, including repeats."
+        }
+      }
+    },
+    "ToolExecutionCompleteWriterName": {
+      "visibility": "internal",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+    },
     "MessageAttachment": {
       "type": "object",
       "x-discriminator": "type",

@@ -25,6 +25,9 @@ public shared class StringKeys {
     public let S05_033 string = "S05-033"
     public let S05_034 string = "S05-034"
     public let S06_001 string = "S06-001"
+    public let S06_002 string = "S06-002"
+    public let S06_008 string = "S06-008"
+    public let S06_009 string = "S06-009"
     public let S06_021 string = "S06-021"
     public let S06_022 string = "S06-022"
     public let S06_024 string = "S06-024"
@@ -246,6 +249,10 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S06_021, "You've reached the usage limit of your ChatGPT plan. Try again later, or switch to another provider."),
         StringEntry.Literal(StringKeys.S06_022, "This ChatGPT account cannot use its plan in other apps. Sign in with another account, or use an OpenAI API key."),
         StringEntry(StringKeys.S06_001, "Here is an image:"),
+        StringEntry(StringKeys.S06_002, "Here is a screenshot:"),
+        StringEntry(StringKeys.S06_008, "Found <n> matching tool(s): <names>", "",
+            []SlotBinding{SlotBinding("n", "n"), SlotBinding("names", "names")}),
+        StringEntry(StringKeys.S06_009, "Tool search results are no longer available."),
         StringEntry(StringKeys.S06_024, "Skipped provider \"<name>\": the github-copilot provider type is off (feature flag GITHUB_COPILOT_PROVIDER).",
             "", []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_062, "Skipped provider \"<name>\": the claude-agent provider type is off (feature flag CLAUDE_AGENT_PROVIDER).",

@@ -4769,6 +4769,73 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func SendResponseSchemaReachesProviderBeforeAndAfterToolCall(structured bool) Task {
+        let schema = if structured {
+            "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"],\"additionalProperties\":false}"
+        } else { "{\"name\":\"annotation\",\"strict\":false,\"schema\":false}" }
+        let rpcSchema = if structured { "{\"name\":\"response\",\"strict\":true,\"schema\":$schema}" } else { schema }
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"Inspect test\"," +
+            "\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":$rpcSchema}}"), "schema-turn", false,
+            structured: structured)
+        let input = Path.Combine(AppContext.BaseDirectory, "AnthropicStreams")
+        let tool = File.ReadAllText(Path.Combine(input, "thinking-tool.sse"))
+        let answer = File.ReadAllText(Path.Combine(input, "text.sse"))
+        let handler = CaptureHandler(script: (index int32) -> {
+            let reply = HttpResponseMessage(HttpStatusCode.OK)
+            reply.Content = StringContent(if index == 1 { tool } else { answer }, Encoding.UTF8, "text/event-stream")
+            return reply
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        let model = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/claude-opus-5-5",
+            "claude-opus-5-5", "claude-opus-5-5", nil, _ -> AnthropicConverter(_ -> throw NotSupportedException())),
+            _ -> JsonElement.Parse("{}"))
+        let clock = ManualTimeProvider()
+        using let events = SessionEventCore(RegistryKey.Issue("schema-turn"),
+            RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        let queue = SessionQueue(events, RecursiveReadWriteLock.CreateSessionLock(clock))
+        let _ = await queue.EnqueueMessageAsync(request)
+        let queued = Assert.Single((await queue.SnapshotAsync()).Items)
+        let driver = TurnLoopDriver(events, cancellation, clock, (_, _, _) ->
+            PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"/work\",\"osType\":\"linux\"},\"variables\":{}}")),
+            prepareDispatch: async (_, attempt, writer, _, token) -> {
+                if attempt.Outcome is AttemptOutcome.ToolCallsReady {
+                    let call = Assert.Single(attempt.Response!!.RunnableTools)
+                    let invocation = Assert.IsType[FunctionInput](call.Input)
+                    Assert.Equal("read", invocation.Name)
+                    Assert.Equal("test", JsonElement.Parse(invocation.Arguments).GetProperty("path").GetString())
+                    let read = ToolExecutionCompleteEventBuilder(call.Id, true)
+                        .WithResult(ToolExecutionResultBuilder("fixture read result"))
+                    await writer.EmitCompletionAsync(EventEmission(read.EventType, read.BuildRawData()), token)
+                }
+                return attempt
+            })
+        Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), Input: queued)))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(drained.Runs))
+
+        Assert.Equal(2, handler.Requests.Count)
+        let expected = JsonElement.Parse("{\"type\":\"json_schema\",\"schema\":$schema}")
+        let first = JsonElement.Parse(handler.Requests[0].Body)
+        let followUp = JsonElement.Parse(handler.Requests[1].Body)
+        Assert.DoesNotContain("tool_result", first.GetProperty("messages").GetRawText())
+        let results = followUp.GetProperty("messages").EnumerateArray()
+            .SelectMany(message -> message.GetProperty("content").EnumerateArray())
+            .Where(block -> block.GetProperty("type").ValueEquals("tool_result"))
+        let result = Assert.Single(results)
+        Assert.Equal("call_read", result.GetProperty("tool_use_id").GetString())
+        Assert.Contains("fixture read result", result.GetProperty("content").GetRawText())
+        for captured in handler.Requests {
+            let actual = JsonElement.Parse(captured.Body).GetProperty("output_config").GetProperty("format")
+            Assert.True(JsonElement.DeepEquals(expected, actual), actual.GetRawText())
+        }
+    }
+
+    @Theory
     @InlineData("reported")
     @InlineData("unreported")
     @InlineData("empty-500")

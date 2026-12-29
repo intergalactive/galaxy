@@ -229,7 +229,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row, runFlags)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
-        let converter = route.RequireConverter(createConverter)
+        let converter = route.RequireConverter(kind -> createConverter(kind) ??
+            (if kind == ClientKind.Chat { ChatCompletionsConverter.ForModel(policy.Capabilities) } else { nil }))
         let requestedLimit = ProviderPlanning.OutputTokenLimit(maxOutputTokens)
         let policyLimit = if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil }
         let entry = providers.CatalogEntry(provider, model, row)

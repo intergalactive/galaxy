@@ -6,6 +6,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Update="Goldens/send-response-format.golden.json" Link="send-response-format.golden.json"
+          TargetPath="send-response-format.golden.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/Galaxy.Sdk/Galaxy.Sdk.gsproj" />
     <ProjectReference Include="../../src/galaxy-runtime/galaxy-runtime.gsproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

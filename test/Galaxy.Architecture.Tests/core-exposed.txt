@@ -27,9 +27,11 @@ field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::PathStyle:Galaxy
 field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::StatePath:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::AgentId:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::CanonicalBody:[System.Text.Json]System.Text.Json.JsonElement
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::ComparisonBody:[System.Text.Json]System.Text.Json.JsonElement
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::EffortPhase:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::InteractionId:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::InteractionType:String
+field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::RelocatedImages:[System.Runtime]System.Collections.Generic.IReadOnlyDictionary`2<Int32, [System.Runtime]System.ValueTuple`2<Int32, Int32>>
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::Session:Galaxy.Runtime.Core.ModelReplaySession
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::SessionDirectory:String
 field Public, InitOnly Galaxy.Runtime.Core.ModelReplayRequest::SessionId:String

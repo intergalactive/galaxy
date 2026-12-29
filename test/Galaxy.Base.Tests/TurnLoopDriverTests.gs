@@ -1455,6 +1455,60 @@ public class TurnLoopDriverTests {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC")
 
     @Fact
+    public async func OmissionPathsCannotExhaustTheSupportedImageAllowance() Task {
+        let png = TinyPng()
+        let entries = Enumerable.Range(0, 17).Select(i -> "{\"type\":\"file\",\"path\":\"diagram${i}.svg\"}")
+        let attachments = JsonElement.Parse("[" + string.Join(",", entries) + ",{\"type\":\"file\",\"path\":\"photo.png\"}]")
+        let stats = List[string]()
+        let files = RecordingExecutionTarget(stat: (path string, _ CancellationToken) -> {
+            stats.Add(path)
+            return ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, png.LongLength, DateTimeOffset.UnixEpoch))
+        }, read: (path string) -> {
+            Assert.Equal("photo.png", path)
+            return MemoryStream(png, false)
+        })
+        let staged = await AttachmentImageStage.PrepareAsync(attachments, (_ string) -> files, asset -> {
+            Assert.Equal(Convert.ToBase64String(png), asset.Payload.GetProperty("data").GetString())
+            return Task.CompletedTask
+        }, CancellationToken.None)
+
+        Assert.True(staged.HasImage)
+        Assert.Equal("unsupported_format", staged.Attachments[15].GetProperty("omittedReason").GetString())
+        Assert.False(staged.Attachments[16].TryGetProperty("omittedReason", out _))
+        Assert.DoesNotContain("diagram16.svg", stats)
+        Assert.True(staged.Attachments[17].TryGetProperty("assetId", out _))
+    }
+
+    @Fact
+    public async func UnsupportedLocalImageKeepsItsPathAndRendersAnOmissionWithoutReadingBytes() Task {
+        let path = "/work/diagram.svg"
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 42, DateTimeOffset.UnixEpoch)),
+            read: (_ string) -> throw InvalidOperationException("Unsupported image bytes must not be read."))
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"),
+            authorizedImageFiles: (selected string) -> if selected == path { files } else { nil })
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"$path\"}]}"), "turns", false)
+        let queued = await queue.EnqueueMessageAsync(request)
+        let chunks = StreamingChunkBuilder("test-stream")
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil),
+            []ModelStep{ModelStep.Chunk(chunks.Build(true, content: "answer"))})})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(queued) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        let run = Assert.Single(drained.Runs)
+        if run is RunResult.Failed { Assert.Fail(Assert.IsType[RunResult.Failed](run).Message) }
+        Assert.IsType[RunResult.Completed](run)
+        let rows = rig.Events.Read(nil, 100)
+        Assert.DoesNotContain(rows, row -> row.Type == "session.binary_asset")
+        let replayed = ConversationReducer.Replay(rows.Select(row -> row.Snapshot()))
+        let parts = Assert.IsType[PartsContent](Assert.Single(replayed.ChatMessages).Content).Value
+        Assert.Contains("<tagged_files>\n* $path\n</tagged_files>", Assert.IsType[TextPart](parts[0]).Text)
+        Assert.Equal("Image file at path $path\n[image/svg+xml omitted: the model reads PNG, JPEG, WebP and GIF images only]",
+            Assert.IsType[TextPart](parts[1]).Text)
+    }
+
+    @Fact
     public async func BatchControlsAreResolvedBeforeCaptureAndDoNotLeakToNextItem() Task {
         let capturedModes = List[string?]()
         using let rig = Rig(promptInputs: (work, _, _) -> {

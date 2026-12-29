@@ -177,6 +177,8 @@ public class HistoryPreparationTests {
     @InlineData("responses", "blocks", "first|tail")
     @InlineData("websocket_responses", "blocks", "first|tail")
     @InlineData("interactions", "blocks", "first\n\ntail")
+    @InlineData("chat", "blocks", "first\n\ntail")
+    @InlineData("chat", "empty-blocks", "")
     @InlineData("anthropic", "string", "plain text")
     @InlineData("interactions", "string", "plain text")
     @InlineData("anthropic", "empty-blocks", "")
@@ -187,13 +189,18 @@ public class HistoryPreparationTests {
         let binding = switch wire {
             case "anthropic": ProviderBinding("anthropic", ProviderKind.Anthropic, "messages", "http")
             case "interactions": ProviderBinding("google", ProviderKind.Google, "completions", "http")
+            case "chat": ProviderBinding("openai", ProviderKind.OpenAi, "completions", "http")
             default: ProviderBinding("openai", ProviderKind.OpenAi, "responses",
                 if wire == ClientKind.WebSocketResponses { "websockets" } else { "http" })
         }
         let route = ProviderPlanning.Route(binding)
         Assert.Equal(wire, route.ClientKind)
         let converter = AnthropicConverter(_ -> throw System.NotSupportedException())
-        let kind = if wire == "anthropic" { converter.SystemMessages } else { route.SystemMessages }
+        let kind = switch wire {
+            case "anthropic": converter.SystemMessages
+            case "chat": ChatCompletionsConverter().SystemMessages
+            default: route.SystemMessages
+        }
         let prompt MessageContent? = switch input {
             case "blocks": SegmentedSystemContent([]SystemBlock{
                 SystemBlock.Create("", true), SystemBlock.Create("first", true), SystemBlock.Create("", false),

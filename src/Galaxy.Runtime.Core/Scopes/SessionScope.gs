@@ -515,6 +515,15 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             failure?.Throw()
             return
         }
+        let failure = await CaptureCloseFailureAsync(FinishRouteCloseAsync(route, kind, shutdownType, notifyWaiters))
+            .ConfigureAwait(false)
+        // Provider credentials stay registered for redaction until tasks and event delivery drain.
+        Providers.Dispose()
+        failure?.Throw()
+    }
+
+    private async func FinishRouteCloseAsync(route LiveSession, kind SessionShutdownKind?, shutdownType string,
+                                             notifyWaiters Func[Task]) Task {
         if !IsDisposalCurrent(route) { return }
         let failure = await CaptureCloseFailureAsync(CloseRouteAsync(route, kind, shutdownType, notifyWaiters)).ConfigureAwait(false)
         if IsDisposalCurrent(route) { await FinishRoutingAsync(route.Key).ConfigureAwait(false) }
@@ -571,7 +580,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                 execution?.Throw()
             }
             case SessionDisposalStage.Notifications { HostEvents.Dispose() }
-            case SessionDisposalStage.TaskState { Providers.Dispose() }
             case SessionDisposalStage.Policy { flagRegistration.Dispose() }
             default {}
         }

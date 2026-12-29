@@ -9,6 +9,24 @@ import System.Text.Json
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 
 public shared class ToolMetadata {
+    public func FromRuntimeSurface(name string, source ToolSource, definition JsonElement, terminal bool,
+                                  overridesBuiltin bool, inputSchema JsonElement?) ToolMetadataEntry {
+        let buffer = ArrayBufferWriter[byte]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in definition.EnumerateObject() {
+            if !field.NameEquals("isTerminal") && !field.NameEquals("overridesBuiltInTool") &&
+                !field.NameEquals("input_schema") { field.WriteTo(writer) }
+        }
+        writer.WriteBoolean("isTerminal", terminal)
+        writer.WriteBoolean("overridesBuiltInTool", overridesBuiltin)
+        if let schema = inputSchema {
+            writer.WritePropertyName("input_schema")
+            schema.WriteTo(writer)
+        }
+        return Complete(writer, buffer, name, source)
+    }
+
     // Only the runtime leaf may rehydrate entries it previously produced.
     internal func RehydrateTrustedRuntime(value JsonElement) ToolMetadataEntry {
         let name = value.GetProperty("name").GetString() ?? throw JsonException("Tool name must be a string.")

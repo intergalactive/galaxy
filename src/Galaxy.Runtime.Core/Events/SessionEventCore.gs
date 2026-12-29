@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Events
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
@@ -80,6 +81,11 @@ internal class SessionEventCore : IDisposable {
     private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let lastRequestTools Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    private let toolInvalidations HashSet[string] = HashSet[string](StringComparer.Ordinal)
+
+    internal func MarkToolsInvalidated(model string) bool {
+        lock stateLock { return toolInvalidations.Add(model) }
+    }
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -221,6 +227,57 @@ internal class SessionEventCore : IDisposable {
                     core.workingConversation = state with {
                         ChatMessages = state.ChatMessages.Add(state.Attribute(message with { Durability = MessageDurability.RunRetained }))
                     }
+                }
+            }
+        }
+
+        internal func RewriteToolCalls(start int32, originals IReadOnlyList[TurnToolCall],
+                                       effective IReadOnlyList[TurnToolCall]) {
+            if originals.Count != effective.Count || originals.SequenceEqual(effective) { return }
+            lock core.publicationLock {
+                ObjectDisposedException.ThrowIf(closed, this)
+                lock core.stateLock {
+                    let state = core.workingConversation!!
+                    let history = state.ChatMessages.ToBuilder()
+                    let replacements = Dictionary[ToolCall, ToolCall](ReferenceEqualityComparer.Instance)
+                    var occurrence = 0
+                    for index in start ... history.Count {
+                        let assistant = history[index]
+                        guard let calls = assistant.ToolCalls else { continue }
+                        var updated ImmutableList[ToolCall].Builder? = nil
+                        for position in 0 ... calls.Count {
+                            let call = calls[position]
+                            if call.ExecutionSuppressed { continue }
+                            if occurrence >= originals.Count { break }
+                            let old = originals[occurrence]
+                            let next = effective[occurrence]
+                            occurrence++
+                            if old == next || call.Id != old.Id || call.Caller?.CallerId != old.Caller ||
+                                old.Id != next.Id || old.Caller != next.Caller || old.Name != next.Name || next.Custom != old.Custom {
+                                continue
+                            }
+                            let raw = next.Input
+                            let input ToolInput = if next.Custom { CustomInput(call.Input.Name, core.redaction?.Redact(raw) ?? raw) }
+                                else {
+                                    let args = JsonElement.Parse(raw)
+                                    let safe = core.redaction?.RedactJsonValues(args) ?? args
+                                    FunctionInput(call.Input.Name, safe.GetRawText())
+                                }
+                            let replacement = call with { Input = input }
+                            updated ??= calls.ToImmutableList().ToBuilder()
+                            updated[position] = replacement
+                            replacements.Add(call, replacement)
+                        }
+                        if updated != nil { history[index] = assistant with { ToolCalls = updated.ToImmutable() } }
+                    }
+                    if replacements.Count == 0 { return }
+                    for index in start ... history.Count {
+                        let message = history[index]
+                        if message.PairedCall is ToolCall paired && replacements.TryGetValue(paired, out let replacement) {
+                            history[index] = message with { PairedCall = replacement }
+                        }
+                    }
+                    core.workingConversation = state with { ChatMessages = history.ToImmutable() }
                 }
             }
         }
@@ -410,15 +467,24 @@ internal class SessionEventCore : IDisposable {
 
         internal func ToolsChanged(model string, tools JsonElement) bool {
             lock core.stateLock {
+                let alreadyAnnounced = core.toolInvalidations.Remove(model)
                 if tools.ValueKind != JsonValueKind.Array || tools.GetArrayLength() == 0 {
-                    return core.lastRequestTools.Remove(model)
+                    return core.lastRequestTools.Remove(model) && !alreadyAnnounced
                 }
                 if core.lastRequestTools.TryGetValue(model, out let previous) && JsonElement.DeepEquals(previous, tools) {
                     return false
                 }
                 core.lastRequestTools[model] = tools.Clone()
-                return true
+                return !alreadyAnnounced
             }
+        }
+
+        internal async func AnnounceToolRefreshAsync(model string, agentId string?, token CancellationToken) Task {
+            token.ThrowIfCancellationRequested()
+            if !core.MarkToolsInvalidated(model) { return }
+            let builder = SessionToolsUpdatedEventBuilder(model)
+            let _ = await EmitCompletionAsync(EventEmission(builder.EventType, builder.BuildRawData(), true, agentId),
+                token).ConfigureAwait(false)
         }
 
         internal async func PublishUsageAsync(build Func[EventEmission?]) Task {

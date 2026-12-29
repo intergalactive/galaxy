@@ -10,7 +10,8 @@ import System.Text.Json
 
 internal sealed class AnthropicStreamReducer(streamingId string, thinking AnthropicThinkingPolicy? = nil,
                                             redaction RedactionFilter? = nil, offeredTools JsonElement = default(JsonElement),
-                                            builtinToolNames IReadOnlySet[string]? = nil) {
+                                            builtinToolNames IReadOnlySet[string]? = nil,
+                                            deferSchemaValidation bool = false) {
     private let chunks StreamingChunkBuilder = StreamingChunkBuilder(streamingId)
     private let blocks List[AnthropicStreamBlock] = List[AnthropicStreamBlock]()
     private let indexed Dictionary[int32, AnthropicStreamBlock] = Dictionary[int32, AnthropicStreamBlock]()
@@ -231,7 +232,8 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
     private func ValidateOffered(block AnthropicStreamBlock, parsed CheckedToolCall) CheckedToolCall {
         if parsed.Failure != nil { return parsed }
-        return RedactToolFailure(block, ToolArguments.CheckOffered(parsed, offeredTools, builtinToolNames))
+        return RedactToolFailure(block, if deferSchemaValidation { parsed }
+            else { ToolArguments.CheckOffered(parsed, offeredTools, builtinToolNames) })
     }
 
     private func RedactToolFailure(block AnthropicStreamBlock, checked CheckedToolCall) CheckedToolCall {

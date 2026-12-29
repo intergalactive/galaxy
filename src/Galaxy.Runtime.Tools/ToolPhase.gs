@@ -34,7 +34,8 @@ public shared class SessionToolPlanning {
 // HistoryOrder is a permutation of occurrence indices in Precomputed followed by Executable.
 public data class ToolPhaseBatch(Precomputed IReadOnlyList[ToolExecutionEnvelope], Executable IReadOnlyList[ToolCall],
                                  Inventory ToolDispatchInventory, HistoryOrder IReadOnlyList[int]? = nil,
-                                 IsClaude bool = false, ResolvedSessionFlags IReadOnlyDictionary[string, bool]? = nil)
+                                 IsClaude bool = false, ResolvedSessionFlags IReadOnlyDictionary[string, bool]? = nil,
+                                 Validate Func[ToolCall, ToolDispatchRequest, string?]? = nil)
 
 public data class ToolPhaseOutcome(UserHalted bool, ResponseEmitted bool, AppendedMessages IReadOnlyList[JsonElement],
                                     RefreshedToolDefinitions IReadOnlyList[ToolMetadataEntry]?,
@@ -103,7 +104,8 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         let prepared = List[PreparedToolCall](batch.Executable.Count)
         for planned in SessionToolPlanning.PrepareCalls(batch.Executable) {
             token.ThrowIfCancellationRequested()
-            prepared.Add(ToolBatchPreparation.Prepare(planned, dispatch, repair))
+            let call = ToolBatchPreparation.Prepare(planned, dispatch, repair)
+            prepared.Add(call with { Validate = batch.Validate })
         }
         token.ThrowIfCancellationRequested()
         return prepared
@@ -206,6 +208,9 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         let (prepared, failure) = dispatch.Prepare(call.Dispatch, backend as IToolFixtureRoute, call.Arguments)
         if let invalid = failure { return ToolExecutionEnvelope(0, call.Original, invalid) }
         let request = prepared ?? throw InvalidOperationException("Dispatch preparation did not produce a request.")
+        if let invalid = call.Validate?.Invoke(call.Original, request) {
+            return ToolExecutionEnvelope(0, call.Original, ToolResult(invalid, ToolResultType.Failure))
+        }
         let name = request.Call.Input.Name ?? throw InvalidOperationException("Expected a dispatch tool name.")
         if request.Route == ToolDispatchRoute.Shell {
             if name is ("bash" or "powershell") && ShellId(request) is string launchId {
@@ -326,7 +331,10 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
                 if turnToken.IsCancellationRequested { return failure }
                 if !process || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
                 let prepared = publication.Project(effective)
-                if admitPublication() { messages[index] = publication.Publish(prepared) }
+                if admitPublication() {
+                    await publication.PublishAsync(prepared, turnToken).ConfigureAwait(false)
+                    messages[index] = prepared.Message.Message
+                }
             } else {
                 messages[index] = callbacks?.Deliver(effective)
                 Settle(effective)

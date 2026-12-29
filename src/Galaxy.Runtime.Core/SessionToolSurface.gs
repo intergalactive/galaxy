@@ -52,6 +52,7 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
     discoverMcp Func[JsonElement, ImmutableArray[SessionTool]]? = nil) {
     internal let Fingerprint string = SessionToolComposition.InputFingerprint(requested, external, agent, mcp, builtinInstructions)
     internal let Requested ImmutableArray[string] = requested
+    internal let ExternalTools ImmutableArray[SessionTool] = external
     internal let Agent SessionToolSelection = agent
     internal let BuiltinInstructions ImmutableDictionary[string, string]? = builtinInstructions
     internal prop HasMcpDiscovery bool -> discoverMcp != nil

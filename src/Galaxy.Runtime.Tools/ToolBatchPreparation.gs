@@ -6,9 +6,11 @@ import System.Buffers
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
+import System
 
 internal data class PreparedToolCall(Original ToolCall, Dispatch ToolCall, Arguments JsonElement?,
-                                     AliasNote string?, RepairNote string?, InvalidInput ToolResult?)
+                                     AliasNote string?, RepairNote string?, InvalidInput ToolResult?,
+                                     Validate Func[ToolCall, ToolDispatchRequest, string?]? = nil)
 
 internal shared class ToolBatchPreparation {
     internal func Prepare(planned PlannedToolCall, dispatch ToolDispatch, repair bool) PreparedToolCall {

@@ -8,6 +8,7 @@ import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
 import Galaxy.Base.Time
+import Galaxy.Base.Tools
 import Galaxy.Conformance.Patterns
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -45,6 +46,135 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func ProductionToolPhasePairsByCallOrderAndInjectsByCompletionOrder(rejected bool, abort bool) Task {
+        let started = Channel.CreateUnbounded[string]()
+        let first = TaskCompletionSource[TurnToolEffect](TaskCreationOptions.RunContinuationsAsynchronously)
+        let second = TaskCompletionSource[TurnToolEffect](TaskCreationOptions.RunContinuationsAsynchronously)
+        var captures = 0
+        using let rig = Rig(promptInputs: (_, _, _) -> {
+            captures++
+            return PhaseCapture("claude-fixture")
+        },
+            invokeTool: (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, token CancellationToken) -> {
+                let _ = started.Writer.TryWrite(call.Id)
+                return (if call.Id == "first" { first.Task } else { second.Task }).WaitAsync(token)
+            })
+        using let seen = rig.Events.SubscribeBroadcast()
+        using let run = rig.Cancellation.BeginRun()
+        let invalid = ToolCall("invalid", FunctionInput("fixture", "{}"))
+        let response = Response("tool_calls", calls: []ToolCall{
+            ToolCall("first", FunctionInput("fixture", "{}")), invalid,
+            ToolCall("second", FunctionInput("fixture", "{}"))}, useToolNames: true)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            response with { Response = response.Response!! with {
+                RunnableTools = response.Response!!.RunnableTools.Where(call -> call.Id != invalid.Id).ToArray(),
+                ToolFailures = []CanonicalMessage{CanonicalMessage(MessageRole.Tool, TextContent("precomputed"),
+                    ToolCallId: invalid.Id)}
+            } },
+            Response("stop", "done")
+        })
+        let pending = rig.Driver.RunAsync(Work(model), run)
+        Assert.Equal("first", await started.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal("second", await started.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout))
+        second.SetResult(TurnToolEffect("second result", TurnToolResult.Success,
+            JsonElement.Parse("[{\"content\":\"second context\",\"source\":\"fixture-second\"}]")))
+        for {
+            let record = await seen.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)
+            if record.Type == "tool.execution_complete" &&
+                ProjectionField.Text(record.Snapshot().Data, "toolCallId") == "second" { break }
+        }
+        let during = rig.Events.ReadConversation().ChatMessages
+        Assert.Equal[string]([]string{"invalid", "second"}, during.Where(message -> message.Role == MessageRole.Tool)
+            .Select(message -> message.ToolCallId!!))
+        Assert.DoesNotContain(during, message -> message.Source?.Kind == "fixture-second")
+        if abort {
+            let beforeAbort = captures
+            await rig.Cancellation.AbortAsync().WaitAsync(TestWatchdog.Timeout)
+            let interrupted = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestWatchdog.Timeout))
+            Assert.IsType[FailedRun.AbortedRun](interrupted.Failure)
+            Assert.Single(model.Calls)
+            Assert.Equal(beforeAbort, captures)
+            let retained = rig.Events.ReadPersistedConversation().ChatMessages
+            Assert.Equal[string]([]string{"invalid", "second"}, retained.Where(message -> message.Role == MessageRole.Tool)
+                .Select(message -> message.ToolCallId!!))
+            Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type == "session.context_message")
+            return
+        }
+        first.SetResult(TurnToolEffect("first result", if rejected { TurnToolResult.Rejected } else { TurnToolResult.Success },
+            JsonElement.Parse("[{\"content\":\"first context\",\"source\":\"fixture-first\"}]")))
+        let completed = Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal(rejected, completed.Flags.UserHalted)
+        Assert.Equal(if rejected { 1 } else { 2 }, model.Calls.Length)
+        let records = rig.Events.Read(nil, 100)
+        Assert.Equal[string]([]string{"invalid", "second", "first"},
+            records.Where(row -> row.Type == "tool.execution_complete").Select(row ->
+                ProjectionField.Text(row.Snapshot().Data, "toolCallId")!!))
+        Assert.Equal[string]([]string{"fixture-second", "fixture-first"},
+            records.Where(row -> row.Type == "session.context_message").Select(row ->
+                ProjectionField.Text(row.Snapshot().Data, "source")!!))
+        let history = rig.Events.ReadPersistedConversation().ChatMessages
+        Assert.Equal[string]([]string{"first", "invalid", "second"}, history.Where(message -> message.Role == MessageRole.Tool)
+            .Select(message -> message.ToolCallId!!))
+        Assert.Equal[string]([]string{"first result", "precomputed", "second result", "second context", "first context"},
+            history.SkipWhile(message -> message.Role != MessageRole.Tool).Take(5)
+                .Select(message -> (message.Content as TextContent)!!.Value))
+    }
+
+    @Theory
+    @InlineData("claude-fixture", true, true, false)
+    @InlineData("claude-fixture", false, false, false)
+    @InlineData("other-fixture", true, false, false)
+    @InlineData(nil, true, false, false)
+    @InlineData("claude-fixture", true, false, true)
+    public async func ProductionToolPhaseWiresResolvedRepairFlagWithoutRewritingHistory(modelId string?, flag bool,
+                                                                                       repaired bool, invalid bool) Task {
+        let raw = if invalid { "{\"items\":\"{}\"}" } else { "{\"items\":\"[1,2]\"}" }
+        var dispatches = 0
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(modelId),
+            flagOverrides: Dictionary[string, bool]{["TOOL_CALL_REPAIR"] = flag},
+            invokeTool: (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) -> {
+                dispatches++
+                Assert.Equal(if repaired { JsonValueKind.Array } else { JsonValueKind.String },
+                    JsonElement.Parse(call.Input).GetProperty("items").ValueKind)
+                return Task.FromResult(TurnToolEffect("fixture result", TurnToolResult.Success))
+            })
+        using let run = rig.Cancellation.BeginRun()
+        let tools = JsonElement.Parse("[{\"name\":\"fixture\",\"input_schema\":{\"type\":\"object\"," +
+            "\"properties\":{\"items\":{\"type\":\"array\"}}}}]")
+        let first = Response("tool_calls", calls: []ToolCall{ToolCall("repair", FunctionInput("fixture", raw))}, useToolNames: true)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            first with { Response = first.Response!! with { AdvertisedTools = tools,
+                Completion = first.Response!!.Completion with { Model = "claude-fixture" } } },
+            Response("stop", "done")
+        })
+        let done = await rig.Driver.RunAsync(Work(model), run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[RunResult.Completed](done)
+        let result = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "tool.execution_complete")).Snapshot().Data
+        Assert.Equal(!invalid, result.GetProperty("success").GetBoolean())
+        Assert.Equal(if invalid { 0 } else { 1 }, dispatches)
+        if !invalid {
+            let content = result.GetProperty("result").GetProperty("content").GetString()!!
+            Assert.Equal(repaired, content != "fixture result")
+        } else {
+            Assert.Contains("schema", result.GetProperty("error").GetProperty("message").GetString()!!)
+        }
+        let assistant = Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages.Where(message -> message.ToolCalls?.Count > 0))
+        let call = Assert.Single(assistant.ToolCalls!!)
+        Assert.Equal(JsonValueKind.String,
+            JsonElement.Parse(Assert.IsType[FunctionInput](call.Input).Arguments).GetProperty("items").ValueKind)
+    }
+
+    private func PhaseCapture(model string?) PromptCapture ->
+        PreparationCapture("/work") with { Model = if model != nil { ModelIdentity(model, model, model) } else { nil }, BuildTools = () ->
+            SessionToolSurface(ImmutableArray.Create(SessionTool("fixture", SessionToolSource.Custom,
+                JsonElement.Parse("{\"type\":\"function\",\"function\":{\"name\":\"fixture\",\"parameters\":" +
+                    "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\"}}}}}"))),
+                ImmutableArray[string].Empty) }
+
     @Fact
     public async func ToolStartsFollowAssistantInRequestOrderBeforeHandoff() Task {
         using let rig = Rig()
@@ -2374,14 +2504,17 @@ public class TurnLoopDriverTests {
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                       stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
                       documentStage NativeDocumentStage? = nil, userHooks UserMessagePreparationHooks? = nil,
-                      redaction RedactionFilter? = nil, flagOverrides IReadOnlyDictionary[string, bool]? = nil) {
+                      redaction RedactionFilter? = nil, flagOverrides IReadOnlyDictionary[string, bool]? = nil,
+                      invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
+                        CancellationToken, Task[TurnToolEffect]]? = nil) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp,
                 redaction: redaction)
             Flags = if flagOverrides == nil { nil } else { SessionFeatureFlags(ImmutableDictionary[string, bool].Empty, flagOverrides) }
             Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs, flags: Flags,
                 userMessages: UserMessagePreparation(Clock, hooks: userHooks, authorizedImageFiles: authorizedImageFiles,
-                    documentStage: documentStage))
+                    documentStage: documentStage), invokeTool: invokeTool,
+                toolPhase: if invokeTool != nil { Galaxy.Runtime.RuntimeTurnToolPhase(Clock) } else { nil })
         }
 
         public func Dispose() {

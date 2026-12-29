@@ -39,8 +39,9 @@ public class SessionKernelTests {
     private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil,
                                 dataDirectory string? = nil, requestHooks RequestPipelineHooks? = nil,
                                 configSources IReadOnlyList[string]? = nil,
-                                repositoryFiles IRepositorySettingsReader? = nil) EngineScope {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry(host, repositoryFiles: repositoryFiles))
+                                repositoryFiles IRepositorySettingsReader? = nil,
+                                toolPhase ITurnToolPhaseFactory? = nil) EngineScope {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host, repositoryFiles: repositoryFiles, toolPhase: toolPhase))
         // Fetch startup reads proxy and trust settings even in tests that never use the network.
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory, configSources: configSources), clock: clock, knobs: knobs,
@@ -1271,6 +1272,42 @@ public class SessionKernelTests {
         let data = record.Snapshot().Data
         Assert.False(data.GetProperty("success").GetBoolean())
         Assert.Equal(message, data.GetProperty("error").GetProperty("message").GetString())
+    }
+
+    @Fact
+    public async func ProductionToolPhaseRefreshesAnExplicitMidTurnExternalReplacementOnce() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let provider = providerOptions.GetProperty("provider").GetRawText()
+        let definition = "{\"name\":\"view\",\"description\":\"client override\",\"overridesBuiltInTool\":true}"
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"phase-refresh\",\"availableTools\":[\"builtin:view\",\"custom:*\"]," +
+            "\"model\":\"gpt-4o\",\"provider\":$provider,\"tools\":[$definition]}")
+        let session = engine.FindSession("phase-refresh")!!
+        let route = session.Route!!
+        let first = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        route.TurnDriver.BeforeFinishAttemptForTest = outcome -> {
+            if outcome is AttemptOutcome.ToolCallsReady {
+                first.SetResult()
+                Assert.True(release.Wait(watchdog))
+            }
+        }
+        let model = ExternalOverrideModel(connection.ExternalToolOwnerId, registeredAfterRequest: true)
+        let finish Func[TurnAttemptContext, ModelAttemptResult, Task[ModelAttemptResult]] = (_, result) -> Task.FromResult(result)
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(), FinishAttempt: finish)
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let pending = Task.Run(() -> route.TurnDriver.RunAsync(work, run))
+        try {
+            await first.Task.WaitAsync(watchdog)
+            let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod,
+                "{\"tools\":[$definition,{\"name\":\"lookup\",\"description\":\"added during call\"}]}")
+        } finally { release.Set() }
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(watchdog))
+        let invalidation = Assert.Single(route.Events.TailEphemeral().Where(item -> item.Type == "session.tools_updated"))
+        Assert.Equal("gpt-4o", invalidation.Snapshot().Data.GetProperty("model").GetString())
+        let result = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete"))
+        Assert.Contains("does not exist", result.Snapshot().Data.GetProperty("error").GetProperty("message").GetString()!!)
     }
 
     @Theory

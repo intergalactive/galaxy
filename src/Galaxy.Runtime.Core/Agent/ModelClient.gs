@@ -30,7 +30,9 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        SizeRecovery SizeRecoveryState? = nil, ReportSizeBinaryRemoval int32 = 0,
                                        ReplayEnvironment ModelReplayEnvironment? = nil, ConnectionPolicy ModelConnectionPolicy? = nil,
                                        UploadStage int32 = 0, RepeatUpload ProviderAttempt? = nil,
-                                       FreshConnection bool = false, AllowCredentialRefresh bool = false) {
+                                       FreshConnection bool = false, AllowCredentialRefresh bool = false,
+                                       ToolVision bool = false, ToolsExecuteInPhase bool = false,
+                                       FinalizeTools Func[TurnAttemptContext, CancellationToken, Task]? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -39,7 +41,8 @@ internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation Cont
 
 internal data class ModelCompletionResult(Completion CanonicalCompletion, AssistantEvents IReadOnlyList[EventEmission],
                                           RunnableTools IReadOnlyList[ToolCall], ToolFailures IReadOnlyList[CanonicalMessage],
-                                          HasSplitReasoning bool = false, HasSplitServerOutput bool = false) {
+                                          HasSplitReasoning bool = false, HasSplitServerOutput bool = false,
+                                          AdvertisedTools JsonElement? = nil) {
     internal prop HasReasoning bool -> HasSplitReasoning || CompletionPostProcessing.HasReasoning(Completion.Choices[0].Message)
     internal prop HasServerOutput bool -> HasSplitServerOutput || CompletionPostProcessing.HasServerOutput(Completion.Choices[0].Message)
 
@@ -410,7 +413,9 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                                          context TurnAttemptContext, observation ModelUsageObservation,
                                          token CancellationToken) Task[ModelAttemptResult] {
         let reducer = AnthropicStreamReducer(attempt.Metadata.CallId, turn.Policy.Reasoning.Anthropic, turn.Redaction,
-            attempt.ProjectedTools, context.PreparedPrompt?.BuiltinToolNames)
+            attempt.ProjectedTools, context.PreparedPrompt?.BuiltinToolNames,
+            deferSchemaValidation: context.ToolsExecuteInPhase && context.PreparedPrompt?.Tools != nil &&
+                TurnToolFeedback.IsClaude(turn.Model.BehaviorId) && context.FlagSnapshot?.IsEnabled("TOOL_CALL_REPAIR") == true)
         observation.Anthropic = reducer
         let chunks = AnthropicChunks(response, reducer)
         try {
@@ -428,7 +433,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             }
             let completion = FinishResponse(reducer)
             hooks?.Observe?.Invoke(ModelRequestStep.PostProcess)
-            return CompleteResponse(completion, context, attempt.Metadata.CallId)
+            let completed = CompleteResponse(completion, context, attempt.Metadata.CallId)
+            return completed with { Response = completed.Response!! with { AdvertisedTools = attempt.ProjectedTools } }
         } catch (error InvalidProviderStreamException) when (chunks.DoneReceived) {
             return ModelAttemptResult(AttemptOutcome.NonApiRetry("incomplete_stream", 1.0, "streaming_error",
                 error.Message, doneUnfinalizable: true), context.Continuation)

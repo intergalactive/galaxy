@@ -22,6 +22,7 @@ public class SeamRegistry {
     public let NotificationPayloads SingleOptional[INotificationPayloads]
     public let Lsp SingleOptional[ILsp]
     public let ToolHandlers SingleOptional[IToolHandlers]
+    public let TurnToolPhase SingleOptional[ITurnToolPhaseFactory]
     public let Vcs SingleOptional[IVcs]
     public let Prompts SingleOptional[IPrompts]
     public let Media SingleOptional[IMedia]
@@ -56,6 +57,7 @@ public class SeamRegistry {
         NotificationPayloads = SingleOptional[INotificationPayloads](state, "NotificationPayloads")
         Lsp = SingleOptional[ILsp](state, "Lsp")
         ToolHandlers = SingleOptional[IToolHandlers](state, "ToolHandlers")
+        TurnToolPhase = SingleOptional[ITurnToolPhaseFactory](state, "TurnToolPhase")
         Vcs = SingleOptional[IVcs](state, "Vcs")
         Prompts = SingleOptional[IPrompts](state, "Prompts")
         Media = SingleOptional[IMedia](state, "Media")

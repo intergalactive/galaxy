@@ -74,6 +74,7 @@ field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::StandaloneLogging:Galax
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::SubagentOrchestration:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ISubagentOrchestration>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Telemetry:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ITelemetry>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::ToolHandlers:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IToolHandlers>
+field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::TurnToolPhase:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.ITurnToolPhaseFactory>
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Vcs:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IVcs>
 field Public, InitOnly Galaxy.Runtime.Core.WorkspaceStat::Kind:Galaxy.Runtime.Core.WorkspaceEntryKind
 field Public, InitOnly Galaxy.Runtime.Core.WorkspaceStat::LastWriteUtc:[System.Runtime]System.DateTimeOffset
@@ -144,6 +145,7 @@ method Public Galaxy.Runtime.Core.INativeHandlerRegistrar::RegisterNativeHandler
 method Public Galaxy.Runtime.Core.IRepositorySettingsReader::ReadSettings(String, Int32):[System.Runtime]System.Nullable`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>
 method Public Galaxy.Runtime.Core.IToolHandlers::BuildSessionToolSurface(String, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Text.Json]System.Text.Json.JsonElement):[System.Text.Json]System.Text.Json.JsonElement
 method Public Galaxy.Runtime.Core.IToolHandlers::ValidateSessionTools([System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Text.Json]System.Text.Json.JsonElement):Void
+method Public Galaxy.Runtime.Core.ITurnToolPhaseFactory::Create([System.Runtime]System.TimeProvider):[Galaxy.Base]Galaxy.Base.Tools.ITurnToolPhase
 method Public Galaxy.Runtime.Core.IWorkspaceFiles::DeleteAsync(String, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask
 method Public Galaxy.Runtime.Core.IWorkspaceFiles::ListAsync(String, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask`1<[System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>>
 method Public Galaxy.Runtime.Core.IWorkspaceFiles::OpenReadAsync(String, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.ValueTask`1<[System.Runtime]System.IO.Stream>
@@ -264,6 +266,7 @@ type Public Galaxy.Runtime.Core.IStandaloneLogging : Galaxy.Runtime.Core.IFeatur
 type Public Galaxy.Runtime.Core.ISubagentOrchestration : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ITelemetry : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.ITurnToolPhaseFactory : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IWorkspaceFiles
 type Public Galaxy.Runtime.Core.IWorkspaceLocalPaths

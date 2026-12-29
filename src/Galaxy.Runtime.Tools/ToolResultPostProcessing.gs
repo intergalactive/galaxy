@@ -25,7 +25,8 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
     rewrite Func[ToolExecutionEnvelope, CancellationToken, Task[ToolResult]]? = nil,
     occurrence Func[ToolCall, string?]? = nil, reset Action? = nil,
     finalize Func[CancellationToken, Task[ToolPhaseFinalization]]? = nil,
-    settleAccepted Action[ToolCall, IReadOnlyList[ToolFileEdit]]? = nil) : IToolPhaseCallbacks {
+    settleAccepted Action[ToolCall, IReadOnlyList[ToolFileEdit]]? = nil,
+    publishAsync Func[ToolPhasePublication, CancellationToken, Task]? = nil) : IToolPhaseCallbacks {
     private const ImageIntakeLimit int32 = 20 * 1024 * 1024
 
     public func ResetResponseThrottle() { reset?.Invoke() }
@@ -67,6 +68,11 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
     internal func Publish(batch ToolPhasePublication) JsonElement {
         publishResult(batch)
         return batch.Message.Message
+    }
+
+    internal async func PublishAsync(batch ToolPhasePublication, token CancellationToken) Task {
+        if let publish = publishAsync { await publish(batch, token).ConfigureAwait(false) }
+        else { publishResult(batch) }
     }
 
     public func FinalizeAsync(token CancellationToken) Task[ToolPhaseFinalization] ->

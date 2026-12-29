@@ -11,7 +11,9 @@ the tool, even after a registration changes. No external round trip or new
 built-in effect is enabled by this composition.
 
 Starts come from assistant chunks. Precomputed failures for committed starts
-settle in insertion order, even if abort wins before the phase starts. An
+settle in insertion order, even if abort wins before the phase starts or
+while a receipt is committing; this supersedes the earlier expectation that
+main cancellation drops such a receipt. An
 executable result is accepted when enqueued under the completion queue's
 admission lock before cancellation. Abort seals
 the queue and cancels outstanding work, but the consumer still records

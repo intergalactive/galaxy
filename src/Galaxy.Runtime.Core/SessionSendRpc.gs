@@ -10,7 +10,10 @@ import System.Threading.Tasks
 
 internal shared class SessionSendRpc {
     internal func Register(registry NativeHandlerRegistry) {
-        registry.RegisterSessionWithConnection("session.send", SendAsync)
+        registry.RegisterSessionWithConnection("session.send", (connection, session, args, token) ->
+            SendAsync(connection, session, args, token, false))
+        registry.RegisterSessionWithConnection("session.sendStructured", (connection, session, args, token) ->
+            SendAsync(connection, session, args, token, true))
         registry.RegisterSessionWithConnection("session.sendAndWait", SendAndWaitAsync)
         registry.RegisterSessionWithConnection("session.sendMessages", SendBatchAsync)
     }
@@ -26,10 +29,10 @@ internal shared class SessionSendRpc {
     }
 
     private async func SendAsync(connection ConnectionScope, session SessionScope, args JsonElement,
-                                 token CancellationToken) Task[JsonElement] {
+                                 token CancellationToken, structured bool) Task[JsonElement] {
         try {
             let id = await ReadyRoute(session).QueueAndTurn.Admission.SendAsync(args, token,
-                SendAdmissionOptions(Experimental: Experimental(connection))).ConfigureAwait(false)
+                SendAdmissionOptions(Experimental: Experimental(connection), Structured: structured)).ConfigureAwait(false)
             if EventEmissionFields.BooleanOption(args, "wait", false) {
                 await session.EventDelivery.DrainDispatchedAsync().WaitAsync(token).ConfigureAwait(false)
             }

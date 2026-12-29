@@ -4771,12 +4771,14 @@ public class ProviderDispatchTests {
     @Theory
     @InlineData(true)
     @InlineData(false)
-    public async func SendResponseSchemaReachesProviderBeforeAndAfterToolCall(wrapped bool) Task {
-        let schema = "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}," +
-            "\"required\":[\"answer\"],\"additionalProperties\":false,\"name\":\"annotation\",\"strict\":false,\"schema\":{}}"
-        let rpcSchema = if wrapped { "{\"name\":\"response\",\"strict\":true,\"schema\":$schema}" } else { schema }
+    public async func SendResponseSchemaReachesProviderBeforeAndAfterToolCall(structured bool) Task {
+        let schema = if structured {
+            "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"],\"additionalProperties\":false}"
+        } else { "{\"name\":\"annotation\",\"strict\":false,\"schema\":false}" }
+        let rpcSchema = if structured { "{\"name\":\"response\",\"strict\":true,\"schema\":$schema}" } else { schema }
         let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"Inspect test\"," +
-            "\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":$rpcSchema}}"), "schema-turn", false)
+            "\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":$rpcSchema}}"), "schema-turn", false,
+            structured: structured)
         let input = Path.Combine(AppContext.BaseDirectory, "AnthropicStreams")
         let tool = File.ReadAllText(Path.Combine(input, "thinking-tool.sse"))
             .Replace("\\\"test\\\"}", "}", StringComparison.Ordinal)

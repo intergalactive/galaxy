@@ -56,10 +56,13 @@ internal shared class SendRequests {
     internal func ReadSingle(args JsonElement, owningHost bool = false) ValidatedSend ->
         ReadSingleCore(args, owningHost, nil)
 
-    internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool, experimental bool = false) ValidatedSend {
-        if !experimental { RejectExperimentalAttachments(args, "session.send", batch: false) }
+    internal func ReadBoundSingle(args JsonElement, sessionId string, owningHost bool, experimental bool = false,
+                                  structured bool = false) ValidatedSend {
+        if !experimental {
+            RejectExperimentalAttachments(args, if structured { "session.sendStructured" } else { "session.send" }, batch: false)
+        }
         CheckAdmissionMode(args)
-        return ReadSingleCore(WithoutClientMessageIds(args), owningHost, sessionId)
+        return ReadSingleCore(WithoutClientMessageIds(args), owningHost, sessionId, structured)
     }
 
     private func CheckAdmissionMode(args JsonElement) {
@@ -70,7 +73,7 @@ internal shared class SendRequests {
         }
     }
 
-    private func ReadSingleCore(args JsonElement, owningHost bool, boundSessionId string?) ValidatedSend {
+    private func ReadSingleCore(args JsonElement, owningHost bool, boundSessionId string?, structured bool = false) ValidatedSend {
         let message = ReadMessage(args, out let stripped)
         CheckFields(args, messageFields, turnFields, if owningHost { "actor" } else { nil })
         let actor = Field(args, "actor")
@@ -80,7 +83,7 @@ internal shared class SendRequests {
                 throw Invalid("Invalid actor.")
             }
         }
-        let options = ReadTurn(args, boundSessionId)
+        let options = ReadTurn(args, boundSessionId, structured)
         let parameters = if stripped {
             Rewrite(args, skip: name -> name == "attachments", add: message.WriteAttachmentData)
         } else { args.Clone() }
@@ -385,7 +388,7 @@ internal shared class SendRequests {
         return JsonElement.Parse(buffer.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
-    private func ReadTurn(args JsonElement, boundSessionId string? = nil) SendTurnOptions {
+    private func ReadTurn(args JsonElement, boundSessionId string? = nil, structured bool = false) SendTurnOptions {
         let supplied = Text(args, "sessionId")
         if supplied != nil && boundSessionId != nil && supplied != boundSessionId {
             throw Invalid("Send target does not match the session.")
@@ -413,13 +416,16 @@ internal shared class SendRequests {
             throw Unsupported("reasoningEffort", effortText, "none, minimal, low, medium, high, xhigh, max")
         }
         return SendTurnOptions(sessionId, mode, Flag(args, "prepend"), agentMode, Headers(args),
-            ResponseFormat(args, mode), effort, Text(args, "traceparent"), Text(args, "tracestate"),
+            ResponseFormat(args, mode, structured), effort, Text(args, "traceparent"), Text(args, "tracestate"),
             Text(args, "clientTurnId"), Flag(args, "wait"))
     }
 
-    private func ResponseFormat(args JsonElement, mode SendMode) JsonElement? {
+    private func ResponseFormat(args JsonElement, mode SendMode, structured bool) JsonElement? {
         let format = Field(args, "responseFormat")
-        if format.ValueKind == JsonValueKind.Undefined { return nil }
+        if format.ValueKind == JsonValueKind.Undefined {
+            if structured { throw Invalid("session.sendStructured requires responseFormat.") }
+            return nil
+        }
         if mode != SendMode.Enqueue { throw Invalid("responseFormat requires enqueue mode.") }
         CheckFields(format, []string{"type", "jsonSchema"})
         let schema = Field(format, "jsonSchema")
@@ -427,11 +433,24 @@ internal shared class SendRequests {
             schema.ValueKind is not (JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False) {
             throw Invalid("responseFormat requires type 'json_schema' and a JSON schema.")
         }
+        if structured {
+            CheckFields(schema, []string{"name", "strict", "schema"})
+            if Field(schema, "name").ValueKind != JsonValueKind.String ||
+                Field(schema, "strict").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                Field(schema, "schema").ValueKind is not (JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False) {
+                throw Invalid("A wrapped JSON schema requires name, strict, and schema.")
+            }
+        }
         using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions { Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
         schema.WriteTo(writer)
         writer.Flush()
         if writer.BytesCommitted > MaxSchemaBytes { throw Invalid("responseFormat JSON schema exceeds 32 MiB.") }
-        return format.Clone()
+        return if structured {
+            Rewrite(format, skip: name -> name == "jsonSchema", add: output -> {
+                output.WritePropertyName("json_schema")
+                schema.WriteTo(output)
+            })
+        } else { format.Clone() }
     }
 
     private func Headers(args JsonElement) ImmutableDictionary[string, string]? {

@@ -89,7 +89,7 @@ public class SdkSessionEventTests {
     public async func SendOptionsReachTheWireWithStructuredOutputAndTraceContext() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
-        let client = await ConnectAsync(data, peer)
+        let client = await ConnectAsync(data, peer, experimental: true)
         let timeout = TimeSpan.FromSeconds(10)
         try {
             let session = client.RegisterSession("known")
@@ -113,7 +113,7 @@ public class SdkSessionEventTests {
             options.ResponseSchema = JsonElement.Parse("{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}")
             let send = session.SendAsync(options)
             let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
-            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            Assert.Equal("session.sendStructured", request.GetProperty("method").GetString())
             let args = request.GetProperty("params")
             let golden = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "send-response-format.golden.json"))
             Assert.True(JsonElement.DeepEquals(JsonElement.Parse(golden), args.GetProperty("responseFormat")))
@@ -626,11 +626,12 @@ public class SdkSessionEventTests {
     }
 
     private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer,
-                                   clock TimeProvider? = nil, logger ILogger? = nil) Task[GalaxyClient] {
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System,
+                                   clock TimeProvider? = nil, logger ILogger? = nil, experimental bool = false) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path, Experimental: experimental}, clock ?? TimeProvider.System,
             logger: logger, spawn: () -> peer)
         let startup = client.StartAsync()
-        let _ = await peer.ReadAsync()
+        let connect = await peer.ReadAsync()
+        if experimental { Assert.True(connect!!.GetProperty("params").GetProperty("experimental").GetBoolean()) }
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
         await startup
         return client

@@ -636,6 +636,23 @@ public class SendRpcTests {
         Assert.Equal("opaque", data.GetProperty("clientTurnId").GetString())
     }
 
+    @Fact
+    public async func StructuredSendRequiresAnEnvelopeAndUsesNormalAdmission() Task {
+        await using let fixture = Fixture(oneTurn)
+        let session = await fixture.ConnectAsync(experimental: true)
+        let parameters = "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\""
+        let rejected = await fixture.SendAsync("session.sendStructured", "$parameters}")
+        Assert.Equal(-32602, rejected.GetProperty("error").GetProperty("code").GetInt32())
+        let invalid = await fixture.SendAsync("session.sendStructured",
+            "$parameters,\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}}")
+        Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.DoesNotContain(session.Route!!.Events.Read(nil, 100), row -> row.Type == "user.message")
+        let admitted = await fixture.SendAsync("session.sendStructured", "$parameters,\"responseFormat\":" +
+            "{\"type\":\"json_schema\",\"jsonSchema\":{\"name\":\"response\",\"strict\":true,\"schema\":{\"type\":\"object\"}}}}")
+        Assert.True(admitted.TryGetProperty("result", out let result), admitted.GetRawText())
+        Assert.False(string.IsNullOrEmpty(result.GetProperty("messageId").GetString()))
+    }
+
     private func WaitingSendArgs(method string, fields string) string ->
         "{\"sessionId\":\"fixture\",\"wait\":true," +
             (if method == "session.sendMessages" { "\"messages\":[{" + fields + "}]" } else { fields }) + "}"

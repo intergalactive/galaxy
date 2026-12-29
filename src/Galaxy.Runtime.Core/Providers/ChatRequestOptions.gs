@@ -43,16 +43,11 @@ internal class ChatRequestOptions {
                 if format.ValueKind == JsonValueKind.Object && format.TryGetProperty("jsonSchema", out let schema) {
                     writer.WriteStartObject()
                     writer.WriteString("type", "json_schema")
-                    writer.WritePropertyName("json_schema")
-                    if IsWrappedSchema(schema) {
-                        schema.WriteTo(writer)
-                    } else {
-                        writer.WriteStartObject()
-                        writer.WriteString("name", "response")
-                        writer.WritePropertyName("schema")
-                        schema.WriteTo(writer)
-                        writer.WriteEndObject()
-                    }
+                    writer.WriteStartObject("json_schema")
+                    writer.WriteString("name", "response")
+                    writer.WritePropertyName("schema")
+                    schema.WriteTo(writer)
+                    writer.WriteEndObject()
                     writer.WriteEndObject()
                 } else { writer.WriteRawValue(format.GetRawText(), skipInputValidation: true) }
             }
@@ -65,13 +60,6 @@ internal class ChatRequestOptions {
             writer.Flush()
             return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
-
-        private func IsWrappedSchema(value JsonElement) bool ->
-            value.ValueKind == JsonValueKind.Object && value.GetPropertyCount() == 3 &&
-            value.TryGetProperty("name", out let name) && name.ValueKind == JsonValueKind.String &&
-            value.TryGetProperty("strict", out let strict) && strict.ValueKind is (JsonValueKind.True or JsonValueKind.False) &&
-            value.TryGetProperty("schema", out let schema) &&
-            schema.ValueKind is (JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False)
 
         private func IsOSeries(model string) bool {
             if model.Length < 2 || model[0] != 'o' { return false }

@@ -12,8 +12,8 @@ SDK surface in spec 16 §9.1 to that RPC.
 
 ## Decision
 
-- Both `GalaxySession.SendAsync` overloads send exactly one `session.send` on
-  the session's connection and return its `messageId`. By default this is
+- Both `GalaxySession.SendAsync` overloads send exactly one request on the
+  session's connection and return its `messageId`. By default this is
   admission, not consumption. The SDK neither waits for an event nor retries
   when the conversation is silent. `Wait: true` delegates processing completion
   to the runtime's existing `wait` control. Spec 16 §9.1 sets no processing
@@ -28,11 +28,15 @@ SDK surface in spec 16 §9.1 to that RPC.
   Leave file attachments as path references at admission rather than reading
   the SDK host's filesystem.
 - Wrap `ResponseSchema` as the strict JSON Schema response format named
-  `response`. The runtime uses the wrapper's name and strictness and passes
-  the caller's schema into provider conversion without nesting the wrapper.
-  Bare RPC schemas retain their existing handling. The format applies across
-  the request's model calls, including tool iterations. Reject `immediate`
-  and `interrupt` locally when a response schema is supplied.
+  `response`. Use `session.sendStructured` when sending this envelope in
+  `responseFormat.jsonSchema`. The method distinguishes envelopes without
+  adding a field to a closed, stable request. The new method is experimental
+  in protocol v1 and requires connection opt-in. For `session.send` and the other
+  existing send methods, `jsonSchema` is always the bare schema. Structured
+  sends use the same admission and wait semantics as `session.send` and apply
+  the format through tool iterations. Older runtimes do not know the new
+  method; the SDK does not retry or fall back to a bare-schema send.
+  Reject `immediate` and `interrupt` locally when a response schema is supplied.
 - Fill each unset trace field from the current W3C `Activity`. Preserve explicit
   values and do not send a hierarchical activity ID as a W3C trace header.
 - Supported local file images (PNG, JPEG, WebP and GIF) use the existing

@@ -5166,6 +5166,146 @@ public partial class SessionSendMessagesResult {
     }
 }
 
+@JsonConverter(typeof(OptionalSessionSendStructuredParamsModeConverter))
+public struct OptionalSessionSendStructuredParamsMode {
+    public let Present bool
+    public let Value SendDeliveryMode?
+    public init(value SendDeliveryMode?) {
+        Present = true
+        Value = value
+    }
+}
+
+public class OptionalSessionSendStructuredParamsModeConverter : JsonConverter[OptionalSessionSendStructuredParamsMode] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSessionSendStructuredParamsMode {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSessionSendStructuredParamsMode(nil) }
+        return OptionalSessionSendStructuredParamsMode(JsonSerializer.Deserialize(ref reader, ContractWire.Info[SendDeliveryMode](options)))
+    }
+    public override func Write(writer Utf8JsonWriter, value OptionalSessionSendStructuredParamsMode, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[SendDeliveryMode](options))
+        } else {
+            writer.WriteNullValue()
+        }
+    }
+}
+
+public partial class SessionSendStructuredParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("prompt")
+    @JsonPropertyOrder(1)
+    public prop Prompt string
+
+    @JsonPropertyName("displayPrompt")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayPrompt string?
+
+    @JsonPropertyName("attachments")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Attachments List[SendAttachment]?
+
+    @JsonPropertyName("mode")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Mode OptionalSessionSendStructuredParamsMode
+
+    @JsonPropertyName("prepend")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Prepend bool?
+
+    @JsonPropertyName("requiredTool")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequiredTool string?
+
+    @JsonPropertyName("source")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Source string?
+
+    @JsonPropertyName("agentMode")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentMode SendRpcRequestAgentMode?
+
+    @JsonPropertyName("requestHeaders")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequestHeaders Dictionary[string, string]?
+
+    @JsonPropertyName("responseFormat")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponseFormat SendResponseFormat?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningEffort SendReasoningEffort?
+
+    @JsonPropertyName("traceparent")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Traceparent string?
+
+    @JsonPropertyName("tracestate")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tracestate string?
+
+    @JsonPropertyName("clientTurnId")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientTurnId string?
+
+    @JsonPropertyName("wait")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Wait bool?
+
+    @JsonPropertyName("actor")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Actor SendRpcRequestActor?
+
+    public init() {
+        SessionId = ""
+        Prompt = ""
+        DisplayPrompt = nil
+        Attachments = nil
+        Mode = default(OptionalSessionSendStructuredParamsMode)
+        Prepend = nil
+        RequiredTool = nil
+        Source = nil
+        AgentMode = nil
+        RequestHeaders = nil
+        ResponseFormat = nil
+        ReasoningEffort = nil
+        Traceparent = nil
+        Tracestate = nil
+        ClientTurnId = nil
+        Wait = nil
+        Actor = nil
+    }
+}
+
+public partial class SessionSendStructuredResult {
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(0)
+    public prop MessageId string
+
+    public init() {
+        MessageId = ""
+    }
+}
+
 public partial class SessionSetForegroundParams {
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(0)
@@ -5327,6 +5467,7 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(OptionalSessionSendAndWaitParamsMode))
 @JsonSerializable(typeof(OptionalSessionSendMessagesParamsMode))
 @JsonSerializable(typeof(OptionalSessionSendParamsMode))
+@JsonSerializable(typeof(OptionalSessionSendStructuredParamsMode))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(ProviderAwsConfig))
@@ -5466,6 +5607,8 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionSendMessagesResult))
 @JsonSerializable(typeof(SessionSendParams))
 @JsonSerializable(typeof(SessionSendResult))
+@JsonSerializable(typeof(SessionSendStructuredParams))
+@JsonSerializable(typeof(SessionSendStructuredResult))
 @JsonSerializable(typeof(SessionSetForegroundParams))
 @JsonSerializable(typeof(SessionSetForegroundResult))
 @JsonSerializable(typeof(SessionToolsGetCurrentMetadataParams))

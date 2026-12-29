@@ -570,6 +570,14 @@
       "params": { "$ref": "#/$defs/SendRpcRequest" },
       "result": { "$ref": "#/$defs/SendResult" }
     },
+    "sendStructured": {
+      "rpcMethod": "session.sendStructured",
+      "description": "Submit an enqueue message with a required responseFormat. Its jsonSchema is a name, strict, and schema envelope, not a bare schema.",
+      "stability": "experimental",
+      "feature": "session",
+      "params": { "$ref": "#/$defs/SendRpcRequest" },
+      "result": { "$ref": "#/$defs/SendResult" }
+    },
     "sendMessages": {
       "rpcMethod": "session.sendMessages",
       "description": "Submit a batch of messages for one turn.",

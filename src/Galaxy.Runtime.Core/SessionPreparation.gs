@@ -30,7 +30,7 @@ internal shared class SessionPreparation {
                           ownedSession SessionScope?, onPrepare Action?) SessionPreparationResult {
         onPrepare?.Invoke()
         let parameters = request.Message.Parameters ?? default(JsonElement)
-        if (request.Method is "session.send" or "session.sendAndWait" or "session.sendMessages") &&
+        if (request.Method is "session.send" or "session.sendStructured" or "session.sendAndWait" or "session.sendMessages") &&
            parameters.TryGetProperty("mode", out let mode) && mode.ValueKind != JsonValueKind.Null {
             if mode.ValueKind != JsonValueKind.String || Array.IndexOf(sendModes, mode.GetString()!!) < 0 {
                 return SessionPreparationResult(nil, RequestErrorFinalization.InvalidEnumValue("send mode", mode, sendModes))

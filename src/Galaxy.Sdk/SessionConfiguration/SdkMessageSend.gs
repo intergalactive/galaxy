@@ -53,7 +53,8 @@ internal shared class SdkMessageSend {
         let timeout = if parameters.TryGetProperty("wait", out let wait) && wait.ValueKind == JsonValueKind.True {
             Timeout.Infinite
         } else { SdkTimeouts.SendAndWaitMilliseconds }
-        let result = await rpc.CallAsync("session.send", parameters, token, timeout).ConfigureAwait(false)
+        let method = if parameters.TryGetProperty("responseFormat", out _) { "session.sendStructured" } else { "session.send" }
+        let result = await rpc.CallAsync(method, parameters, token, timeout).ConfigureAwait(false)
         guard let id = SdkJsonMembers.FindLast(result, "messageId") else {
             throw GalaxyProtocolException("The session.send response did not contain a message ID.")
         }

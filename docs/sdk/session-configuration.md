@@ -53,7 +53,9 @@ request cancellation of a waiting call.
 
 Omit `Mode` to enqueue, or choose `immediate` or `interrupt` for steering.
 `ResponseSchema` applies to the whole turn, including model calls after tools;
-it cannot be combined with either steering mode. `ClientTurnId` is echoed on
+it cannot be combined with either steering mode. To use it, set
+`GalaxyClientOptions.Experimental = true` and connect to a runtime that supports
+`session.sendStructured`. `ClientTurnId` is echoed on
 `user.message` and forwarded to MCP servers during the turn, so use an opaque
 value that contains no identifying data. Unset trace fields come from the
 current W3C `Activity`.

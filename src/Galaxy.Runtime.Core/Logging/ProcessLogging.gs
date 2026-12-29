@@ -7,6 +7,7 @@ import Galaxy.Contracts
 import System
 import System.Globalization
 import System.IO
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -16,6 +17,9 @@ internal data class HostLoggingSettings(Level RuntimeLogLevel, Directory string,
 internal data class LiveProcessLogging(Ceiling int32, File ProcessFileLogSink?, FileDebug bool)
 
 internal class ProcessLogging {
+    private const HostEnvelopeBytes int32 = 512
+    // A JSON escape can represent one UTF-16 code unit in six input bytes.
+    private const HostScalarBytes int32 = 6 * HostLogMailbox.RecordBytes
     private let gate object = Object()
     private let startGate object = Object()
     private let retentionGate object = Object()
@@ -185,10 +189,12 @@ internal class ProcessLogging {
             }
 
             let eventFields = if fields.ValueKind == JsonValueKind.Object { fields } else { emptyFields }
-            let sessionId = TextField(eventFields, "session_id")
             let sameEngine = engine != nil && Object.ReferenceEquals(engine.Process.Logging, this)
-            let bridge = rank <= global && sessionId != nil && sameEngine && BoolField(eventFields, "session_event") == true
+            let bridgeCandidate = rank <= global && sameEngine && BoolField(eventFields, "session_event") == true
             let processSink = if rank <= global { Volatile.Read(in stderr) } else { nil }
+            let hostOnly = processSink == nil && !fileEnabled && !bridgeCandidate
+            let sessionId = TextField(eventFields, "session_id", if hostOnly { HostScalarBytes } else { Int32.MaxValue })
+            let bridge = bridgeCandidate && sessionId != nil
             let host = if rank <= global && sessionId != nil && Volatile.Read(in captureHost) != 0 &&
                 sameEngine { engine!!.HostEvents } else { nil }
             if host == nil && processSink == nil && !fileEnabled && !bridge {
@@ -198,7 +204,16 @@ internal class ProcessLogging {
             let time = (clock ?? engine?.Clock ?? TimeProvider.System).GetUtcNow()
             let name = levelNames[rank]
             let safeMessage = redaction.RedactLogText(message)
-            let safeFields = if eventFields.GetPropertyCount() == 0 { emptyFields } else { redaction.RedactLogFields(eventFields) }
+            var safeFields = emptyFields
+            if eventFields.GetPropertyCount() != 0 {
+                if !hostOnly {
+                    safeFields = redaction.RedactLogFields(eventFields)
+                } else if !redaction.TryRedactLogFields(eventFields, HostLogMailbox.RecordBytes - HostEnvelopeBytes,
+                    HostScalarBytes, out safeFields) {
+                    Drop()
+                    return
+                }
+            }
             let sessionEvent = BoolField(safeFields, "session_event")
             let sessionMessage = SafeText(TextField(eventFields, "session_message"))
             let sessionPersist = BoolField(safeFields, "session_persist")
@@ -241,7 +256,7 @@ internal class ProcessLogging {
         // (including the timestamp) fits in 512 bytes.
         let chars = int64(record.Target.Length) + record.Message.Length + (record.SessionId?.Length ?? 0) +
             (record.AgentId?.Length ?? 0) + (record.SessionMessage?.Length ?? 0)
-        let envelope = 512 + 6 * chars + 2 * (record.SessionId?.Length ?? 0)
+        let envelope = HostEnvelopeBytes + 6 * chars + 2 * (record.SessionId?.Length ?? 0)
         return envelope <= HostLogMailbox.RecordBytes &&
             Encoding.UTF8.GetByteCount(record.Fields.GetRawText()) <= HostLogMailbox.RecordBytes - envelope
     }
@@ -251,8 +266,13 @@ internal class ProcessLogging {
         private let levelNames []string = []string{"none", "error", "warn", "info", "debug", "trace"}
         private let categories []string = []string{"LOG", "ERROR", "WARNING", "INFO", "DEBUG", "DEBUG"}
 
-        private func TextField(fields JsonElement, name string) string? ->
-            if fields.TryGetProperty(name, out let field) && field.ValueKind == JsonValueKind.String { field.GetString() } else { nil }
+        private func TextField(fields JsonElement, name string, maxRawBytes int32 = Int32.MaxValue) string? {
+            if fields.TryGetProperty(name, out let field) && field.ValueKind == JsonValueKind.String &&
+                (maxRawBytes == Int32.MaxValue || JsonMarshal.GetRawUtf8Value(field).Length <= maxRawBytes) {
+                return field.GetString()
+            }
+            return nil
+        }
 
         private func BoolField(fields JsonElement, name string) bool? {
             if fields.TryGetProperty(name, out let field) {

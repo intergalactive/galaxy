@@ -13,6 +13,7 @@ import System.Text
 import System.Text.Json
 
 internal class RedactionLimitException : Exception {}
+internal class LogFieldSizeException : Exception {}
 
 internal class MatchBudget {
     private let limit int32
@@ -55,6 +56,21 @@ internal class JsonRedactor {
 
     internal func Redact(element JsonElement) string -> Encode(element, 0, nil)
 
+    internal func TryRedactLogFields(element JsonElement, maxBytes int32, maxScalarBytes int32,
+                                     out fields JsonElement) bool {
+        fields = default(JsonElement)
+        let output = ArrayBufferWriter[byte]()
+        using let writer = Utf8JsonWriter(output)
+        try {
+            Write(writer, element, 0, nil, nil, maxBytes: maxBytes, maxScalarBytes: maxScalarBytes)
+        } catch (LogFieldSizeException) {
+            return false
+        }
+        writer.Flush()
+        fields = JsonElement.Parse(output.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        return true
+    }
+
     internal func RedactStructure(element JsonElement, trustedRootValue string?) ReadOnlyMemory[byte] {
         let output = ArrayBufferWriter[byte]()
         WriteStructure(output, element, trustedRootValue: trustedRootValue)
@@ -83,35 +99,46 @@ internal class JsonRedactor {
     }
 
     private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?,
-                       proxyValue bool = false) {
+                       proxyValue bool = false, maxBytes int32? = nil, maxScalarBytes int32 = 0) {
+        if maxBytes != nil && element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+            JsonMarshal.GetRawUtf8Value(element).Length > maxScalarBytes {
+            throw LogFieldSizeException()
+        }
         switch element.ValueKind {
             case JsonValueKind.Object {
                 writer.WriteStartObject()
+                CheckLogBytes(writer, maxBytes)
                 for field in element.EnumerateObject() {
+                    if maxBytes != nil && JsonMarshal.GetRawUtf8PropertyName(field).Length > maxScalarBytes {
+                        throw LogFieldSizeException()
+                    }
+                    let original = field.Name
                     if logFields && !preserveStructure {
-                        let name = SafeName(field.Name, budget ?? MatchBudget())
+                        let name = SafeName(original, budget ?? MatchBudget())
                         writer.WritePropertyName(name)
                     } else {
-                        writer.WritePropertyName(field.Name)
+                        writer.WritePropertyName(original)
                     }
+                    CheckLogBytes(writer, maxBytes)
                     var child string? = nil
                     if let parent = path {
-                        child = parent + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
+                        child = parent + "/" + original.Replace("~", "~0").Replace("/", "~1")
                     }
-                    let proxy = logFields && ProxyLogRedaction.IsProxyField(field.Name)
-                    Write(writer, field.Value, depth, budget, child, proxy)
+                    let proxy = logFields && ProxyLogRedaction.IsProxyField(original)
+                    Write(writer, field.Value, depth, budget, child, proxy, maxBytes, maxScalarBytes)
                 }
                 writer.WriteEndObject()
             }
             case JsonValueKind.Array {
                 writer.WriteStartArray()
+                CheckLogBytes(writer, maxBytes)
                 var i = 0
                 for item in element.EnumerateArray() {
                     var child string? = nil
                     if let parent = path {
                         child = parent + "/" + i.ToString(CultureInfo.InvariantCulture)
                     }
-                    Write(writer, item, depth, budget, child, proxyValue)
+                    Write(writer, item, depth, budget, child, proxyValue, maxBytes, maxScalarBytes)
                     i++
                 }
                 writer.WriteEndArray()
@@ -133,6 +160,13 @@ internal class JsonRedactor {
                 }
             }
             default { element.WriteTo(writer) }
+        }
+        CheckLogBytes(writer, maxBytes)
+    }
+
+    private func CheckLogBytes(writer Utf8JsonWriter, maxBytes int32?) {
+        if let limit = maxBytes {
+            if writer.BytesCommitted + writer.BytesPending > limit { throw LogFieldSizeException() }
         }
     }
 

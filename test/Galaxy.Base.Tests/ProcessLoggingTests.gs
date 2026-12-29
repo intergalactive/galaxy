@@ -678,6 +678,80 @@ public class ProcessLoggingTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func HostLoggingBoundsAllocationsForOversizedStructuredFields(manyItems bool) Task {
+        let process = NewProcess()
+        let logger = process.Logging
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        let prefix = "{\"session_id\":\"$id\",\"nested\":{\"items\":["
+        let suffix = "]}}"
+        let small = JsonElement.Parse(prefix + "\"ok\"" + suffix)
+        let body = StringBuilder()
+        if manyItems {
+            let item = "\"" + String('x', 1024) + "\","
+            for i in 0 ... 8192 { let _ = body.Append(item) }
+            let _ = body.Append("0")
+        } else {
+            let _ = body.Append('"').Append('x', 8 * 1024 * 1024).Append('"')
+        }
+        let large = JsonElement.Parse(prefix + body.ToString() + suffix)
+        let logs = engine.HostEvents.LogRecords!!
+        logger.Write(RuntimeLogLevel.Info, "test", "warmup", small, engine)
+        Assert.True(logs.TryRead(out _))
+
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        logger.Write(RuntimeLogLevel.Info, "test", "oversized fields", large, engine)
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+
+        Assert.InRange(allocated, 0L, 2L * 1024 * 1024)
+        Assert.Equal(1, logger.DroppedCount)
+        Assert.False(logs.TryRead(out _))
+    }
+
+    @Fact
+    public async func HostLoggingKeepsTheRedactedFieldSizeBoundary() Task {
+        let process = NewProcess()
+        let logger = process.Logging
+        using let lease = process.Redaction.Register("field-canary")
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        let logs = engine.HostEvents.LogRecords!!
+        let target = "test"
+        let message = "structured fields"
+        let prefix = "{\"session_id\":\"$id\",\"nested\":{\"items\":[{\"field-canary\":\"field-canary\"},\""
+        let suffix = "\"]}}"
+        let empty = process.Redaction.RedactLogFields(JsonElement.Parse(prefix + suffix))
+        let envelope = 512 + 6 * (target.Length + message.Length + session.PublicId.Length) + 2 * session.PublicId.Length
+        let remaining = HostLogMailbox.RecordBytes - envelope - Encoding.UTF8.GetByteCount(empty.GetRawText())
+        for delta in []int32{-1, 0, 1} {
+            let filler = if delta != 0 { String('x', remaining + delta) } else {
+                let escaped = StringBuilder(6 * remaining)
+                for i in 0 ... remaining { let _ = escaped.Append("\\u0078") }
+                escaped.ToString()
+            }
+            let fields = JsonElement.Parse(prefix + filler + suffix)
+            logger.Write(RuntimeLogLevel.Info, target, message, fields, engine)
+            if delta <= 0 {
+                Assert.True(logs.TryRead(out let record))
+                let expected = process.Redaction.RedactLogFields(fields)
+                let delivered = record.Payload.GetProperty("fields")
+                Assert.Equal(expected.GetRawText(), delivered.GetRawText())
+                Assert.Equal("******", delivered.GetProperty("nested").GetProperty("items")[0].GetProperty("******").GetString())
+                Assert.Equal(0, logger.DroppedCount)
+            } else {
+                Assert.False(logs.TryRead(out _))
+                Assert.Equal(1, logger.DroppedCount)
+            }
+        }
+    }
+
     @Fact
     public async func HostLoggingCountsOversizedAndOverBudgetRecordsAndFreesSpaceOnRead() Task {
         let process = NewProcess()

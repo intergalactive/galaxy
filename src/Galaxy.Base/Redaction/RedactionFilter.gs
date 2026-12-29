@@ -168,6 +168,9 @@ public class RedactionFilter {
         JsonElement.Parse(JsonRedactor(Snapshot(), nil, true).Redact(value),
             JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
 
+    internal func TryRedactLogFields(value JsonElement, maxBytes int32, maxScalarBytes int32, out fields JsonElement) bool ->
+        JsonRedactor(Snapshot(), nil, true).TryRedactLogFields(value, maxBytes, maxScalarBytes, out fields)
+
     public func RedactJsonValues(value JsonElement) JsonElement ->
         RedactJsonValues(value, Snapshot(), nil)
 

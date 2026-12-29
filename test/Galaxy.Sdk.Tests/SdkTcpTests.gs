@@ -419,6 +419,89 @@ public class SdkTcpTests {
         } finally { await client.ForceStopAsync() }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ForceStopEscalatesDuringSocketCloseWait(owned bool) Task {
+        using let data = SdkPrivateDirectory()
+        using let listener = Listen()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let port = (listener.LocalEndpoint as IPEndPoint)!!.Port
+        let peer = LifecyclePeer(survivesKill: true)
+        let clock = TcpTestClock()
+        var spawns = 0
+        var clientSocket Socket? = nil
+        let options = owned ? Options(data) : GalaxyClientOptions{Connection: RuntimeConnection.ForUri("$port")}
+        let client = GalaxyClient(options, clock,
+            spawnTcp: _ -> {
+                spawns += 1
+                return peer
+            },
+            connectTcp: (socket, host, target) -> {
+                clientSocket = socket
+                return SdkTcpSocket.Connect(socket, host, target)
+            })
+        try {
+            let started = client.StartAsync()
+            if owned {
+                await clock.ExpectTimer(SdkTimeouts.ReadinessLineMilliseconds).WaitAsync(deadline.Token)
+                await peer.WriteStdoutAsync("Runtime listening on port $port\n")
+            }
+            using let accepted = await listener.AcceptSocketAsync(deadline.Token)
+            using let wire = TcpTestWire(accepted)
+            let _ = await wire.ReadAsync().AsTask().WaitAsync(deadline.Token)
+            await wire.ReplyAsync(1, "{\"ok\":true,\"protocolVersion\":1}")
+            await started.WaitAsync(deadline.Token)
+            clock.ClearTimers()
+            let stopped = client.StopAsync()
+            if owned {
+                let shutdown = (await wire.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+                Assert.Equal("runtime.shutdown", shutdown.GetProperty("method").GetString())
+                await wire.ReplyAsync(2, "{\"ok\":true}")
+            }
+            Assert.Null(await wire.ReadAsync().AsTask().WaitAsync(deadline.Token))
+            if owned { await clock.ExpectTimer(SdkTimeouts.RuntimeShutdownMilliseconds).WaitAsync(deadline.Token) }
+            await clock.ExpectTimer(SdkTimeouts.SocketCloseMilliseconds).WaitAsync(deadline.Token)
+            let connected = clientSocket!!
+            Assert.False(connected.SafeHandle.IsClosed)
+
+            let joined = client.StopAsync()
+            Assert.False(joined.IsCompleted)
+            // The clock never advances before the escalated teardown reaches its hard-termination wait.
+            let force = client.ForceStopAsync()
+            if owned {
+                await clock.ExpectTimer(SdkTimeouts.KilledProcessExitMilliseconds).WaitAsync(deadline.Token)
+                let late = client.StopAsync()
+                Assert.True(connected.SafeHandle.IsClosed)
+                Assert.Equal(1, peer.Kills)
+                Assert.True(peer.Forced)
+                Assert.False(stopped.IsCompleted)
+                Assert.False(joined.IsCompleted)
+                Assert.False(late.IsCompleted)
+                Assert.False(force.IsCompleted)
+                clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+                let errors = await stopped.WaitAsync(deadline.Token)
+                let error = Assert.IsType[TimeoutException](Assert.Single(errors))
+                Assert.Same(errors, await joined.WaitAsync(deadline.Token))
+                Assert.Same(errors, await late.WaitAsync(deadline.Token))
+                Assert.Same(error, await Assert.ThrowsAsync[TimeoutException](() -> force.WaitAsync(deadline.Token)))
+                Assert.Equal(1, peer.Kills)
+            } else {
+                await force.WaitAsync(deadline.Token)
+                let errors = await stopped.WaitAsync(deadline.Token)
+                Assert.Empty(errors)
+                Assert.Same(errors, await joined.WaitAsync(deadline.Token))
+                Assert.True(connected.SafeHandle.IsClosed)
+                Assert.Equal(0, spawns)
+                Assert.Equal(0, peer.Kills)
+            }
+        } finally {
+            // Bound cleanup so a regression that leaves the wait pending fails instead of hanging.
+            using let cleanup = CancellationTokenSource(TimeSpan.FromSeconds(10))
+            await client.ForceStopAsync(cleanup.Token)
+        }
+    }
+
     private func OwnedClient(data SdkPrivateDirectory, peer LifecyclePeer, clock TimeProvider) GalaxyClient ->
         GalaxyClient(Options(data), clock, spawnTcp: token -> {
             Assert.Equal("caller token", token)

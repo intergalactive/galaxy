@@ -5,8 +5,10 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
 import Galaxy.Base.Processes
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
+import Galaxy.Base.Time
 import Galaxy.ProcessSupport
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -1027,6 +1029,96 @@ public class EmbeddedHostStartTests {
     }
 
     @Fact
+    public async func LaterStderrOwnerShutdownStopsWaitingBehindItsBlockedWarning() Task {
+        using let temp = TestTempDirectory("embedded-owned-stderr-blocked")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let process = NewProcess()
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let recorded = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let lines = ConcurrentQueue[string]()
+        using let writer = ActionWriter((line string) -> {
+            if line.Contains("ignoring differences", StringComparison.Ordinal) {
+                entered.SetResult()
+                release.Task.Wait()
+            }
+            lines.Enqueue(line)
+            if line.Contains("record behind the warning", StringComparison.Ordinal) { recorded.SetResult() }
+        })
+        let first = await Start(process, []string{"--data-dir=$data"}, writer)
+        Assert.NotEqual(0U, first)
+        await process.FindServer(first)!!.DisposeAsync().AsTask().WaitAsync(limit)
+        var engine EngineScope? = nil
+        let clock = DrainDeadlineClock(() -> engine?.OwnedStderr?.Closed == true)
+        try {
+            let later = await Start(process, []string{"--data-dir=$data", "--log-level=debug"}, writer, clock: clock)
+            Assert.NotEqual(0U, later)
+            engine = process.FindServer(later)
+            Assert.NotNull(engine!!.OwnedStderr)
+            await entered.Task.WaitAsync(limit)
+            process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "record behind the warning")
+            let shutdown = process.HostShutdownAsync(later)
+            await clock.DrainArmed.WaitAsync(limit)
+            Assert.False(shutdown.IsCompleted)
+            clock.Advance(Limits.ServerShutdownTimeout)
+            Assert.False(await shutdown.WaitAsync(limit))
+            Assert.Null(process.FindServer(later))
+            let closed = engine!!
+            engine = nil
+            let disposing = closed.DisposeAsync().AsTask()
+            let _ = await Task.WhenAny(disposing).WaitAsync(limit)
+            let _ = Assert.IsType[TimeoutException](disposing.Exception?.InnerException)
+            Assert.True(process.Logging.TryRegisterStderr(TextWriter.Null))
+            await process.Logging.StopStderrAsync().WaitAsync(limit)
+        } finally {
+            let _ = release.TrySetResult()
+            if let started = engine { await started.DisposeAsync().AsTask().WaitAsync(limit) }
+        }
+        await recorded.Task.WaitAsync(limit)
+        let output = lines.ToArray()
+        Assert.Equal(2, output.Length)
+        Assert.Contains("ignoring differences in --log-level.", output[0], StringComparison.Ordinal)
+        Assert.Contains("record behind the warning", output[1], StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func InvalidStartReturnsWhileAWarningBlocksTheSharedStderr() Task {
+        using let temp = TestTempDirectory("embedded-diagnostic-blocked-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let process = NewProcess()
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let reported = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let output = ConcurrentQueue[string]()
+        using let writer = ActionWriter((text string) -> {
+            if text.Contains("ignoring differences", StringComparison.Ordinal) {
+                entered.SetResult()
+                release.Task.Wait()
+            }
+            output.Enqueue(text)
+            if text.Contains("--data-dir requires an absolute path", StringComparison.Ordinal) { reported.SetResult() }
+        })
+        let first = await Start(process, []string{"--data-dir=$data"}, writer)
+        Assert.NotEqual(0U, first)
+        var later = 0U
+        try {
+            later = await Start(process, []string{"--data-dir=$data", "--log-level=debug"}, writer)
+            Assert.NotEqual(0U, later)
+            await entered.Task.WaitAsync(limit)
+            Assert.Equal(0U, await Start(process, []string{"--data-dir=relative"}, writer))
+            Assert.False(reported.Task.IsCompleted)
+        } finally {
+            let _ = release.TrySetResult()
+            if let engine = process.FindServer(later) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
+            await process.FindServer(first)!!.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        await reported.Task.WaitAsync(limit)
+        Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-level." + Environment.NewLine +
+            "Failed to configure standalone runtime: --data-dir requires an absolute path" + Environment.NewLine,
+            string.Concat(output))
+    }
+
+    @Fact
     public async func InterruptedCallerWaitsForPublicationAndRetainsPendingInterrupt() Task {
         using let temp = TestTempDirectory("embedded-interrupted-start")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
@@ -1365,15 +1457,15 @@ public class EmbeddedHostStartTests {
 
     private func Start(process ProcessScope, args []string, errors TextWriter, env ReadOnlyMemory[uint8]? = nil,
                        options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil, runtimeModulePath string? = nil,
-                       deadline TimeSpan? = nil) Task[uint32] ->
-        StartBytes(process, Encode(args), env, options, errors, knobs, runtimeModulePath, deadline)
+                       deadline TimeSpan? = nil, clock TimeProvider? = nil) Task[uint32] ->
+        StartBytes(process, Encode(args), env, options, errors, knobs, runtimeModulePath, deadline, clock)
 
     private func StartBytes(process ProcessScope, argv ReadOnlyMemory[uint8]?, env ReadOnlyMemory[uint8]?, options uint32,
                             errors TextWriter, knobs EnvironmentKnobRegistry? = nil, runtimeModulePath string? = nil,
-                            deadline TimeSpan? = nil) Task[uint32] {
+                            deadline TimeSpan? = nil, clock TimeProvider? = nil) Task[uint32] {
         let registry = knobs ?? EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process, argv, env, options, errors,
-            registry, TimeProvider.System, runtimeModulePath: runtimeModulePath)).WaitAsync(deadline ?? limit)
+            registry, clock ?? TimeProvider.System, runtimeModulePath: runtimeModulePath)).WaitAsync(deadline ?? limit)
     }
 
     private func ExeName(name string) string -> if OperatingSystem.IsWindows() { name + ".exe" } else { name }
@@ -1478,6 +1570,24 @@ public class EmbeddedHostStartTests {
             if value != nil && value.StartsWith("Warning: Using the process logging settings;", StringComparison.Ordinal) {
                 let _ = delivered.TrySetResult(value)
             }
+        }
+    }
+
+    // Signals once the shutdown-length timer that bounds an owned stderr drain is registered.
+    private class DrainDeadlineClock(draining Func[bool]) : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        private let armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal prop DrainArmed Task -> armed.Task
+
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            if dueTime == Limits.ServerShutdownTimeout && draining() { let _ = armed.TrySetResult() }
+            return timer
         }
     }
 

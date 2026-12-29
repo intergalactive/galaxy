@@ -314,6 +314,37 @@ public class ProcessLoggingTests {
     }
 
     @Fact
+    public async func OrdinaryStderrRecordsLeaveRoomForADiagnostic() Task {
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let warned = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let writer = ActionWriter((line string) -> {
+            if line == "blocked\n" {
+                entered.SetResult()
+                release.Task.Wait()
+            }
+            if line == "warning\n" { warned.SetResult() }
+        })
+        let dispatcher = StderrDispatcher(writer)
+        var drops = 0
+        let sink = StderrLogSink(dispatcher, () -> { let _ = Interlocked.Increment(ref drops) })
+        Assert.True(sink.TryOffer("blocked\n"))
+        try {
+            await entered.Task.WaitAsync(watchdog)
+            let large = String('x', 2 * ProcessLogFiles.SegmentBytes / 32 - 1) + "\n"
+            var accepted = 0
+            while accepted < 32 && sink.TryOffer(large) { accepted++ }
+            Assert.InRange(accepted, 1, 31)
+            Assert.True(dispatcher.TryOffer("warning\n", () -> { let _ = Interlocked.Increment(ref drops) }))
+        } finally {
+            let _ = release.TrySetResult()
+            await sink.StopAsync().WaitAsync(watchdog)
+        }
+        await warned.Task.WaitAsync(watchdog)
+        Assert.Equal(0, drops)
+    }
+
+    @Fact
     public func WrapperDiagnosticsRedactSlotsBeforeEscaping() {
         RedactionCanary.AssertSink(RuntimeHost.Process.Redaction, secret -> {
             using let stderr = StringWriter()

@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
+import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import System
@@ -141,13 +142,14 @@ internal class ProcessLogging {
         return Task.CompletedTask
     }
 
-    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?) Task {
+    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?, clock TimeProvider) Task {
         let currentFile = Volatile.Read(in live).File
         if ownedStderr == nil {
             if currentFile == nil { return Task.CompletedTask }
             return currentFile.FlushAsync()
         }
-        let stopping = ownedStderr.StopAsync()
+        // A blocked caller-owned writer must not hold host shutdown indefinitely.
+        let stopping = ownedStderr.StopAsync().WaitAsync(Limits.ServerShutdownTimeout, clock)
         let stderrCompletion = ReleaseStderrAsync(stopping, ownedStderr)
         if currentFile == nil { return stderrCompletion }
         let fileCompletion = currentFile.FlushAsync()

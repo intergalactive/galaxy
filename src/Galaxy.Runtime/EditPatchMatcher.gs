@@ -44,9 +44,10 @@ internal shared class EditPatchMatcher {
             var end = source.Count
             if i + 1 < groups.Count {
                 let following = groups[i + 1].Group
-                if following.Context != nil {
-                    let next = ContextStart(source, following.Context, start)
-                    if next >= 0 { end = next - 1 }
+                if let context = following.Context {
+                    // Bound candidates by the last possible anchor; resolve the actual anchor from the chosen block's end.
+                    let last = LastContextAnchor(source, context, start)
+                    if last >= 0 { end = last }
                 } else if following.AtEnd {
                     let (anchored, _) = Find(source.Count, search, following, start, end, true)
                     if anchored.Count == 1 { end = anchored[0].Start }
@@ -94,6 +95,14 @@ internal shared class EditPatchMatcher {
         }
         for i in start ... source.Count {
             if source[i].Text.Trim() == context.Trim() { return i + 1 }
+        }
+        return -1
+    }
+
+    private func LastContextAnchor(source List[EditSourceLine], context string, start int32) int32 {
+        let trimmed = context.Trim()
+        for var i = source.Count - 1; i >= start; i-- {
+            if source[i].Text.Trim() == trimmed { return i }
         }
         return -1
     }

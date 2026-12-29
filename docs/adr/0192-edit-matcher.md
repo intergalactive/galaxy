@@ -16,7 +16,8 @@ run against the locked preimage; it must not read the file independently.
   inclusive ranges. The exact pass reports all occurrences, including
   overlapping ones, and accepts a range if the caller has disambiguated
   them. A range must still select exactly one occurrence. Whole-line exact
-  deletions include their terminating newline.
+  deletions include their terminating newline, treating the first line
+  after a UTF-8 BOM as a whole line without deleting the BOM.
 - Fuzzy search stops at the first qualifying level and fails on a tie.
   Consistent indentation means replacing one common leading prefix while
   keeping each nonblank line's relative indentation. A pattern terminator
@@ -35,12 +36,14 @@ run against the locked preimage; it must not read the file independently.
   invalid UTF-8. Both the matcher and unified diff use the pure line diff
   under `Galaxy.Base.Text`; the execution boundary does not change.
 - The patch API accepts parsed groups and returns a single hunk plan.
-  A context anchor starts its group's window and, when found, the next
-  anchor bounds it. Exact context text wins over trimmed equality.
+  A context anchor starts its group's window. A candidate must end before
+  an available next anchor; the next group resolves its actual anchor only
+  after that candidate. Exact context text wins over trimmed equality.
   EOF anchors are strict relative to the active blank-line tolerance.
   Groups consuming only an insertion use the
-  window start (EOF for an EOF group). The matcher retries without a final
-  empty pattern line, then, if necessary, retries the hunk once in first
+  window start (EOF for an EOF group). EOF insertion separates lines only
+  when the already-planned output needs a separator. The matcher retries
+  without a final empty pattern line, then, if necessary, retries the hunk once in first
   match order. First match is used for sorting only; an ambiguous group
   cannot authorize a change. Identical patch lines do not count as a
   fuzzy fallback; the result exposes the highest fallback level.

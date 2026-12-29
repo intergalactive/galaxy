@@ -43,7 +43,9 @@ internal shared class EditMatcher {
                     return EditMatch(EditMatchKind.Ambiguous, nil, Array.Empty[FileTextChange](), ranges)
                 }
                 var end = chosen + oldText.Length
-                if replacement.Length == 0 && chosen == source[LineAt(source, chosen)].Start {
+                let lineStart = source[LineAt(source, chosen)].Start
+                if replacement.Length == 0 &&
+                    (chosen == lineStart || (lineStart == 0 && chosen == 1 && text[0] == '\ufeff')) {
                     let line = source[LineAt(source, end - 1)]
                     if end >= line.Start + line.Text.Length { end = line.End }
                 }
@@ -174,7 +176,7 @@ internal shared class EditMatcher {
         let end = if last < source.Count { source[last].Start } else { text.Length }
         let result = StringBuilder()
         if newFirst != newLast {
-            if start == text.Length && start > 0 && (text[start - 1] is not ('\r' or '\n')) {
+            if start == text.Length && NeedsEofSeparator(text, changes) {
                 let _ = result.Append('\n')
             }
             for i in newFirst ... newLast {
@@ -187,5 +189,20 @@ internal shared class EditMatcher {
             }
         }
         changes.Add(FileTextChange(start, end - start, result.ToString()))
+    }
+
+    private func NeedsEofSeparator(text string, changes List[FileTextChange]) bool {
+        let bom = if text.StartsWith('\ufeff') { 1 } else { 0 }
+        var end = text.Length
+        for var i = changes.Count - 1; i >= 0; i-- {
+            let change = changes[i]
+            if change.Start + change.Length != end { break }
+            let replacement = change.Replacement
+            if replacement.Length != 0 && !(bom != 0 && change.Start == 0 && replacement == "\ufeff") {
+                return replacement[replacement.Length - 1] is not ('\r' or '\n')
+            }
+            end = change.Start
+        }
+        return end > bom && (text[end - 1] is not ('\r' or '\n'))
     }
 }

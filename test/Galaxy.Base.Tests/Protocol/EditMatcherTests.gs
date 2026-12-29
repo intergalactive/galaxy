@@ -117,4 +117,39 @@ public class EditMatcherTests {
             []EditPatchGroup{EditPatchGroup(nil, []string{"same"}, Array.Empty[string](), true)})
         Assert.Equal("header\r\nsame\r\nnext\r\nsame\r\ntail", Encoding.UTF8.GetString(file.Apply(empty.Changes, "\r\n")))
     }
+
+    @Fact
+    public func PatchEofInsertionUsesThePlannedTailAfterDeletion() {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("keep\r\nold"))
+        let groups = []EditPatchGroup{
+            EditPatchGroup(nil, []string{"old"}, Array.Empty[string]()),
+            EditPatchGroup(nil, Array.Empty[string](), []string{"new"}, true)
+        }
+        let result = EditPatchMatcher.Match(file.Text, groups, 0)
+        Assert.Equal(EditPatchMatchKind.Matched, result.Kind)
+        Assert.Equal("keep\r\nnew", Encoding.UTF8.GetString(file.Apply(result.Changes, "\r\n")))
+    }
+
+    @Fact
+    public func PatchResolvesTheNextAnchorAfterTheCurrentBlockAndRejectsAmbiguity() {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("start\na\nnext\nb\nnext\nc\n"))
+        let groups = []EditPatchGroup{
+            EditPatchGroup("start", []string{"a", "next", "b"}, []string{"first"}),
+            EditPatchGroup("next", []string{"c"}, []string{"last"})
+        }
+        let result = EditPatchMatcher.Match(file.Text, groups, 0)
+        Assert.Equal(EditPatchMatchKind.Matched, result.Kind)
+        Assert.Equal("start\nfirst\nnext\nlast\n", Encoding.UTF8.GetString(file.Apply(result.Changes, "\n")))
+        let ambiguous = EditPatchMatcher.Match("start\na\nnext\nb\nnext\na\nnext\nb\nnext\nc\n", groups, 0)
+        Assert.Equal(EditPatchMatchKind.Ambiguous, ambiguous.Kind)
+        Assert.Empty(ambiguous.Changes)
+    }
+
+    @Fact
+    public func ExactWholeLineDeletionAfterBomPreservesBomAndConsumesNewline() {
+        let file = FileEffectText(Encoding.UTF8.GetBytes("\ufeffremove\r\nkeep\r\n"))
+        let result = EditMatcher.Match(file.Text, "remove", "")
+        Assert.Equal(EditMatchKind.Exact, result.Kind)
+        Assert.Equal(Encoding.UTF8.GetBytes("\ufeffkeep\r\n"), file.Apply(result.Changes, "\r\n"))
+    }
 }

@@ -129,3 +129,9 @@ A manual retry uses a group scoped to its run ID and attempt, so it cannot
 cancel a sibling run or the first run for a newer revision. Retry only one
 run for the current head, after its active checks have finished. The
 required `gate` and non-PR concurrency are unchanged.
+
+## Concurrency update (2026-12-29)
+
+[ADR-0204](0204-admit-every-main-ci-push.md) isolates each main push in its
+own concurrency group so later pushes cannot replace pending verification.
+PR supersession and PR retry isolation are unchanged.

@@ -2,6 +2,12 @@
 
 ## Verification
 
+- [ ] Batched local review fixes, necessary base syncs and generated-file
+  fixes into one reviewed candidate; ran `python3 ci/preflight.py` on that
+  integration tree (record any subset or hosted-only diagnostic).
+- Reviewed base SHA / head SHA / integration tree SHA:
+- Local checks and results:
+
 ## Architecture review
 
 - [ ] **R3:** If Core needs leaf behavior, state which option you chose and why, in preference order (or mark not applicable):

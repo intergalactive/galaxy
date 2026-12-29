@@ -3,6 +3,30 @@
 See the [build and test instructions](README.md#building-and-testing) and
 [CI checkpoint guide](docs/checkpoints/README.md).
 
+## Before pushing a PR candidate
+
+Batch local review fixes, necessary base syncs, and generated-file fixes into
+one independently reviewed candidate. On that exact integration tree, run
+`python3 ci/preflight.py` with the .NET SDK in `global.json` on `PATH`.
+It builds `Galaxy.slnx` in Release, verifies the string catalog, and runs its
+normal Release test projects with `--no-build`. Each selected suite must
+produce a fresh, nonempty TRX in `artifacts/preflight/`.
+
+For affected local checks, repeat `--suite` with the test project names
+listed by `--help`. For example:
+
+```sh
+python3 ci/preflight.py --suite Galaxy.Base.Tests --filter 'FullyQualifiedName~NoticeAndLayoutTests'
+```
+
+After a base update, prioritize `NoticeAndLayoutTests`, `RequestPipelineTests`
+and `WireTierIntegrationTests`. Record the reviewed base SHA, head SHA,
+integration tree SHA and local checks (including any filter) in the PR.
+If base, head or tree changes before submission, refresh the review and
+local results. Recheck labels and any live waiver before landing.
+Keep unrelated PRs independent; diagnostic pushes are fine when a problem
+needs hosted hardware. Local results do not replace CI or `gate`.
+
 ## PR CI coverage
 
 Low-risk PRs run `linux-x64`, `linux-musl-arm64`, and `win-x64`. Platform,

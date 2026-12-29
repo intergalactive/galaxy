@@ -55,12 +55,13 @@ and its caller-selected wait, keep those budgets instead of the generic one.
 This phase does not change external request
 ownership or pending request IDs, and does not interpret glob patterns.
 
+The [decision in #648](https://github.com/intergalactive/galaxy/issues/648)
+assigns S08-177 to the generic deadline: `Tool execution timed out after 30000 ms.`
+On expiry the phase cancels and joins the operation, then settles once with
+`timeout` and a duration of 30,000 ms. Caller cancellation takes precedence.
+
 ## Open specification questions
 
-- [intergalactive/galaxy#648](https://github.com/intergalactive/galaxy/issues/648):
-  08 §8.3 specifies the generic deadline but gives no corresponding
-  interface-string ID or timeout-result wording. The phase returns `timeout`,
-  a duration of 30,000 ms, and a short message stating the elapsed budget.
 - [intergalactive/galaxy#649](https://github.com/intergalactive/galaxy/issues/649):
   08 §7.2 does not define “plain string” for the array fallback. Here a string
   that starts with `[` or `{` after leading whitespace is treated as a

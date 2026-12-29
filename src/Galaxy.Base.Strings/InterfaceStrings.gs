@@ -49,6 +49,7 @@ public shared class StringKeys {
     public let S08_174 string = "S08-174"
     public let S08_175 string = "S08-175"
     public let S08_176 string = "S08-176"
+    public let S08_177 string = "S08-177"
     public let S11_006 string = "S11-006"
     public let S11_027 string = "S11-027"
     public let S11_028 string = "S11-028"
@@ -323,6 +324,7 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S08_174, "Could not access the file."),
         StringEntry.Literal(StringKeys.S08_175, "The file bytes would change without a visible permission diff."),
         StringEntry.Literal(StringKeys.S08_176, "File write timed out after 30 seconds. The file's state is unknown; the write may still complete."),
+        StringEntry.Literal(StringKeys.S08_177, "Tool execution timed out after 30000 ms."),
         StringEntry.Literal("S09-003", "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."),
         StringEntry(StringKeys.S11_006, []string{
             "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",

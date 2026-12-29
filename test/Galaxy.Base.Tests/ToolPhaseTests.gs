@@ -356,13 +356,18 @@ public class ToolPhaseTests {
         let backend = PhaseFixture()
         let callbacks = PhaseCallbacks()
         let shell = "{\"command\":\"fixture\",\"shellId\":\"same\"}"
+        let external = ToolMetadata.FromExternal(Json("{\"name\":\"external_wait\",\"description\":\"External\",\"input_schema\":{\"type\":\"object\"}}"))
         let batch = ToolPhaseBatch([]ToolExecutionEnvelope{},
-            []ToolCall{Call("shell", "bash", shell), Call("busy", "bash", shell), Call("slow", "sleep"), Call("failure", "fail")},
-            Offered([]string{"bash", "sleep", "fail"}))
+            []ToolCall{Call("shell", "bash", shell), Call("busy", "bash", shell), Call("slow", "sleep"),
+                Call("failure", "fail"), Call("external", "external_wait")},
+            Offered([]string{"bash", "sleep", "fail"}) with { Live = []ToolMetadataEntry{external} })
         let pending = Run(batch, backend, callbacks, clock)
         Assert.Equal("shell", (await backend.NextAsync()).Call.Id)
         Assert.Equal("slow", (await backend.NextAsync()).Call.Id)
         Assert.Equal("failure", (await backend.NextAsync()).Call.Id)
+        let externalRequest = await backend.NextAsync()
+        Assert.Equal("external", externalRequest.Call.Id)
+        Assert.Equal(ToolDispatchRoute.External, externalRequest.Route)
         Assert.Equal("busy", await callbacks.NextAsync())
         backend.Finish("failure", ToolResultType.Failure)
         Assert.Equal("failure", await callbacks.NextAsync())
@@ -373,10 +378,42 @@ public class ToolPhaseTests {
         Assert.True(backend.OperationToken("slow").IsCancellationRequested)
         Assert.False(backend.OperationToken("shell").IsCancellationRequested)
         backend.Finish("shell")
+        Assert.Equal("shell", await callbacks.NextAsync())
+        clock.Advance(TimeSpan.FromSeconds(30))
+        Assert.False(backend.OperationToken("external").IsCancellationRequested)
+        Assert.False(pending.IsCompleted)
+        backend.Finish("external")
+        Assert.Equal("external", await callbacks.NextAsync())
         let outcome = await pending.WaitAsync(TestLiveness.Watchdog)
         Assert.Contains("already running", outcome.Executions[0].ToolResult.TextResultForLlm)
-        Assert.Equal(ToolResultType.Timeout, outcome.Executions[2].ToolResult.ResultType)
-        Assert.Equal(30000L, outcome.Executions[2].DurationMs)
+        let timeout = Assert.Single(outcome.Executions.Where(execution -> execution.OriginalCall.Id == "slow"))
+        Assert.Equal(ToolResultType.Timeout, timeout.ToolResult.ResultType)
+        Assert.Equal(30000L, timeout.DurationMs)
+        Assert.Equal("Tool execution timed out after 30000 ms.", timeout.ToolResult.TextResultForLlm)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_177), timeout.ToolResult.TextResultForLlm)
+        Assert.Equal(ToolResultType.Success, outcome.Executions[4].ToolResult.ResultType)
+        Assert.False(callbacks.HasConsumed())
+    }
+
+    @Fact
+    public async func AbortWinsWhileExpiredGenericOperationIsStillSettling() Task {
+        let clock = ManualTimeProvider()
+        using let stop = CancellationTokenSource()
+        let backend = PhaseFixture(inlineCompletions: true)
+        let callbacks = PhaseCallbacks()
+        let batch = ToolPhaseBatch([]ToolExecutionEnvelope{}, []ToolCall{Call("slow", "sleep")},
+            Offered([]string{"sleep"}))
+        let pending = ToolPhaseSequencer(clock).InvokeAsync(batch,
+            SessionToolInvoker(AllowAllFixtureGate()), backend, stop.Token, callbacks)
+        Assert.Equal("slow", (await backend.NextAsync()).Call.Id)
+        clock.Advance(TimeSpan.FromSeconds(30))
+        Assert.True(backend.OperationToken("slow").IsCancellationRequested)
+        Assert.False(pending.IsCompleted)
+        stop.Cancel()
+        backend.Finish("slow")
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        Assert.False(callbacks.HasConsumed())
+        Assert.False(callbacks.Finalized)
     }
 
     private func Run(batch ToolPhaseBatch, backend PhaseFixture, callbacks IToolPhaseCallbacks? = nil,

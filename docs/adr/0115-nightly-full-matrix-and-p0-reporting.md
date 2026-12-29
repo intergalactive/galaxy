@@ -108,3 +108,15 @@ reported failure leaves a recovery comment unless a newer failed attempt
 is visible, including a confirmed timeout or a failure followed by a
 cancelled retry. It does not close the issue; a human or the fix PR does
 that. This does not change required checks.
+
+## Update (2026-12-29): Partial reruns and unrecorded history
+
+For a non-`flaky` issue, recovery uses each leg's latest execution in a
+newer nightly, even when a partial rerun did not repeat that leg. The clean
+marker records the attempt in which the leg passed. A red execution in any
+attempt of a newer run still rules out recovery. `flaky` issues still
+require two consecutive clean runs, judged by each run's latest attempt.
+
+A failure report skips only attempts already recorded on the issue. An
+unrecorded failure older than the issue's latest recorded event is
+appended as history without reopening a recovered issue.

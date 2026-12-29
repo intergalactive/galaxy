@@ -120,6 +120,14 @@ class ProductNightlyTests(unittest.TestCase):
                         "labels": [{"name": "flaky"}] if flaky else []}]
         return payload
 
+    def assert_recorded_without_reopening(self, attempt):
+        [(path, comment)] = self.plan()
+        self.assertEqual("issues/12/comments", path)
+        self.assertIn(f"<!-- galaxy-nightly-bad:{attempt} -->", comment["body"])
+        self.assertIn("Recorded historical failure at", comment["body"])
+        self.comments.append({**comment, "user": BOT})
+        self.assertEqual([], self.plan())
+
     def move(self, number, jobs, attempt=1):
         self.current = run(number, attempt, status="in_progress", conclusion=None)
         self.jobs[(number, attempt)] = jobs
@@ -542,7 +550,7 @@ class ProductNightlyTests(unittest.TestCase):
         self.assertEqual("closed", close.kwargs["payload"]["state"])
         self.issues = [{"number": 12, "state": "closed", "body": body, "user": BOT, "labels": []}]
         self.move(51, [job("linux-x64 (native)", "failure")], attempt=3)
-        self.assertEqual([], self.plan())
+        self.assert_recorded_without_reopening("51:3")
 
     def test_stale_product_failure_is_recorded_without_leaving_a_p0_open(self):
         self.history = [run(51), run(50)]
@@ -558,6 +566,35 @@ class ProductNightlyTests(unittest.TestCase):
                 self.assertIn("Recovered in [run 51]", payload["body"])
         self.issues = [{"number": 12, "state": "open", "body": payload["body"], "user": BOT, "labels": []}]
         self.assertEqual([("issues/12", {"state": "closed", "state_reason": "completed"})], self.plan())
+
+    def test_non_flaky_recovery_uses_latest_leg_execution_across_partial_rerun_attempts(self):
+        self.open_issue()
+        self.history = [run(51, attempt=2), run(50)]
+        self.jobs[(51, 2)] = [job("win-x64 (native)", "success", job_id=512)]
+        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success", job_id=511),
+                              job("win-x64 (native)", "failure", job_id=513)]
+        self.move(50, [job("linux-x64 (native)", "failure")], attempt=2)
+        [(_, recorded), (_, clean), close] = self.plan()
+        self.assertIn("<!-- galaxy-nightly-bad:50:2 -->", recorded["body"])
+        self.assertIn("<!-- galaxy-nightly-clean:51:1 -->", clean["body"])
+        self.assertIn("/job/511", clean["body"])
+        self.assertEqual(("issues/12", {"state": "closed", "state_reason": "completed"}), close)
+        self.issues = []
+        [(path, payload)] = self.plan()
+        self.assertEqual("issues", path)
+        self.assertTrue(payload["_close_on_create"])
+        self.assertIn("<!-- galaxy-nightly-clean:51:1 -->", payload["body"])
+        self.assertIn("Recovered in [run 51]", payload["body"])
+        self.jobs[(51, 2)].append(job("linux-x64 (native)", "cancelled", job_id=514))
+        [(path, payload)] = self.plan()
+        self.assertNotIn("_close_on_create", payload)
+
+    def test_unrecorded_historical_failure_is_appended_without_reopening(self):
+        self.open_issue(state="closed")
+        self.comments = [{"body": "<!-- galaxy-nightly-bad:51:1 -->\nStill failing.", "user": BOT},
+                         {"body": "<!-- galaxy-nightly-clean:52:1 -->\nClosing.", "user": BOT}]
+        self.move(50, [job("linux-x64 (native)", "failure")], attempt=2)
+        self.assert_recorded_without_reopening("50:2")
 
     def test_stale_replay_requires_two_consecutive_greens_to_close_an_existing_flaky_issue(self):
         self.open_issue(flaky=True)
@@ -577,7 +614,7 @@ class ProductNightlyTests(unittest.TestCase):
         self.comments = [{**clean, "user": BOT}]
         self.issues[0]["state"] = "closed"
         self.move(51, [job("linux-x64 (native)", "failure")], attempt=3)
-        self.assertEqual([], self.plan())
+        self.assert_recorded_without_reopening("51:3")
 
     def test_replay_does_not_close_on_greens_before_an_unreported_red(self):
         self.open_issue(flaky=True)

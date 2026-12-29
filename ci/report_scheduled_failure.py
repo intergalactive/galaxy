@@ -474,17 +474,21 @@ def nightly_history(repo, run, newer=False):
             return
 
 
-def last_executions(repo, run, jobs, legs, conclusions=None):
+def last_executions(repo, run, jobs, legs, conclusions=None, attempts=None):
     def eligible(job):
         return job["status"] == "completed" and (conclusions is None or job["conclusion"] in conclusions)
 
     executions = {leg: job for leg, job in jobs.items() if leg in legs and eligible(job)}
+    if attempts is not None:
+        attempts.update(dict.fromkeys(executions, run["run_attempt"]))
     for attempt in range(run["run_attempt"] - 1, 0, -1):
         missing = legs - executions.keys()
         if not missing:
             break
-        executions.update({leg: job for leg, job in attempt_jobs(repo, run, attempt, legs=missing).items()
-                           if eligible(job)})
+        found = {leg: job for leg, job in attempt_jobs(repo, run, attempt, legs=missing).items() if eligible(job)}
+        executions.update(found)
+        if attempts is not None:
+            attempts.update(dict.fromkeys(found, attempt))
     return executions
 
 
@@ -529,10 +533,19 @@ def newer_evidence(repo, run, source_jobs, legs, flaky_legs, closing):
             observed_red = last_executions(repo, candidate, jobs, pending | eligible, conclusions=RED)
             pending -= observed_red.keys()
             eligible -= observed_red.keys()
+            clean = candidate["status"] == "completed" and candidate["conclusion"] != "cancelled"
+            # Flaky closure keeps the consecutive-run rule on each run's actual latest attempt.
             greens = ({leg: (candidate, jobs[leg]) for leg in pending if completed_green(jobs.get(leg))}
-                      if candidate["status"] == "completed" and candidate["conclusion"] != "cancelled" else {})
+                      if clean else {})
+            if clean:
+                # A partial rerun leaves a leg's latest execution in an earlier attempt.
+                attempts = {}
+                latest = last_executions(repo, candidate, jobs, pending, attempts=attempts)
+                for leg, job in latest.items():
+                    if completed_green(job):
+                        single.setdefault(leg, (candidate["run_number"], {**candidate, "run_attempt": attempts[leg]},
+                                                job))
             for leg, evidence in greens.items():
-                single.setdefault(leg, (candidate["run_number"], *evidence))
                 if leg in next_greens:
                     double.setdefault(leg, (candidate["run_number"], *next_greens[leg]))
             pending -= (single.keys() - flaky_legs) | double.keys()
@@ -858,7 +871,8 @@ def nightly_plan(repo, run, ref, product_result=None, product_attempt=None):
             clean_run, clean_job = proved[1:]
             details += f"\n\nRecovered in [run {clean_run['run_number']}]({clean_job['html_url']})."
         if issue:
-            if not replay and (recorded or later) and not (recovered and issue["state"] == "open"):
+            # Only an already-recorded attempt is skipped; an older unrecorded one is appended as history.
+            if not replay and recorded and not (recovered and issue["state"] == "open"):
                 continue
             number = issue["number"]
             if not (recorded or later or recovered) and issue["state"] == "closed":

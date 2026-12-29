@@ -490,6 +490,35 @@ public class ProcessLoggingTests {
         Assert.Single(Directory.GetFileSystemEntries(target))
     }
 
+    @Fact
+    public func RetentionStaysInTheVerifiedDirectoryWhenThePathIsSwappedBeforeTheScan() {
+        using let dir = TestTempDirectory("logging-retention-swapped-directory")
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddDays(20))
+        let logDir = dir.ChildPath("logs")
+        let original = dir.ChildPath("original")
+        let target = dir.ChildPath("target")
+        let _ = Directory.CreateDirectory(logDir)
+        let _ = Directory.CreateDirectory(target)
+        let _ = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
+        let old = Seed(target, "process-1001-4321.log", clock.GetUtcNow().AddDays(-9))
+        var swapped = false
+
+        ProcessLogFiles.PruneDirectory(logDir, clock, _ -> false, () -> {
+            try {
+                Directory.Move(logDir, original)
+            } catch (Exception) when OperatingSystem.IsWindows() {
+                return // The pinned directory handle denies renaming it on Windows.
+            }
+            LinkDirectory(logDir, target)
+            swapped = true
+        })
+
+        Assert.Equal("old", File.ReadAllText(old))
+        Assert.Single(Directory.GetFileSystemEntries(target))
+        Assert.Empty(Directory.GetFiles(if swapped { original } else { logDir }, "process-*.log"))
+        Assert.True(swapped || OperatingSystem.IsWindows())
+    }
+
     @OsFact(TestOs.Unix, "Uses an unprivileged Unix file symlink.")
     public func AppendRefusesAnActiveLogReplacedByASymlink() {
         using let dir = TestTempDirectory("logging-replaced-active-log")
@@ -708,6 +737,21 @@ public class ProcessLoggingTests {
         JsonElement.Parse("{\"session_id\":\"" + JsonEncodedText.Encode(id).ToString() + "\"}")
 
     private func Finish(task Task) { task.WaitAsync(watchdog).GetAwaiter().GetResult() }
+
+    private func LinkDirectory(link string, target string) {
+        if !OperatingSystem.IsWindows() {
+            let _ = Directory.CreateSymbolicLink(link, target)
+            return
+        }
+        // A junction needs no symbolic-link privilege.
+        let start = ProcessStartInfo("cmd.exe")
+        start.UseShellExecute = false
+        start.CreateNoWindow = true
+        for argument in []string{"/d", "/c", "mklink", "/J", link, target} { start.ArgumentList.Add(argument) }
+        using let process = Process.Start(start)!!
+        Assert.True(process.WaitForExit(watchdog))
+        Assert.Equal(0, process.ExitCode)
+    }
 
     private func Seed(dir string, name string, modified DateTimeOffset) string {
         let path = Path.Combine(dir, name)

@@ -162,34 +162,33 @@ internal class ProcessLogFiles {
             return true
         }
 
-        internal func PruneDirectory(directory string, clock TimeProvider, pidAlive Func[int32, bool]) {
+        internal func PruneDirectory(directory string, clock TimeProvider, pidAlive Func[int32, bool], beforeScan Action? = nil) {
             try {
                 if !ValidateDirectory(directory) { return }
+                // The no-follow pin is the verified directory; a replaced path fails here and skips retention.
                 using let opened = ProcessLogDirectory(directory)
                 using let held = opened.OpenLock()
-                PruneLocked(directory, clock.GetUtcNow().UtcDateTime, pidAlive)
+                beforeScan?.Invoke()
+                PruneLocked(opened, clock.GetUtcNow().UtcDateTime, pidAlive)
             } catch (Exception) {
                 // Retention must never prevent logging or startup.
             }
         }
 
-        private func PruneLocked(directory string, now DateTime, pidAlive Func[int32, bool]) {
+        private func PruneLocked(opened ProcessLogDirectory, now DateTime, pidAlive Func[int32, bool]) {
             let files = List[LogEntry]()
             let owners = HashSet[string](StringComparer.Ordinal)
             let protectedOwners = HashSet[string](StringComparer.Ordinal)
             let liveness = Dictionary[int32, bool]()
-            // Recheck before enumeration; #146 tracks directory-relative, no-follow pruning.
-            if !ValidateDirectory(directory) { return }
-            for path in Directory.EnumerateFiles(directory, "process-*.log") {
-                let match = names.Match(Path.GetFileName(path))
+            for name in opened.Names() {
+                let match = names.Match(name)
                 if !IsCanonical(match) { continue }
                 try {
-                    let attributes = File.GetAttributes(path)
-                    EnsureRegular(path, attributes)
+                    guard let modified = opened.Modified(name) else { continue }
                     let owner = match.Groups["owner"].Value
                     let sidecar = match.Groups["sidecar"]
-                    let entry = LogEntry(path, owner, sidecar.Value.StartsWith("-ext-", StringComparison.Ordinal),
-                        match.Groups["archive"].Success, File.GetLastWriteTimeUtc(path), match.Groups["pid"].Value)
+                    let entry = LogEntry(name, owner, sidecar.Value.StartsWith("-ext-", StringComparison.Ordinal),
+                        match.Groups["archive"].Success, modified, match.Groups["pid"].Value)
                     files.Add(entry)
                     if !entry.Archive && !sidecar.Success {
                         let _ = owners.Add(owner)
@@ -199,7 +198,7 @@ internal class ProcessLogFiles {
             }
             files.Sort((a, b) -> {
                 let order = b.Modified.CompareTo(a.Modified)
-                return if order != 0 { order } else { StringComparer.Ordinal.Compare(a.Path, b.Path) }
+                return if order != 0 { order } else { StringComparer.Ordinal.Compare(a.Name, b.Name) }
             })
             var kept = 0
             for entry in files {
@@ -207,7 +206,7 @@ internal class ProcessLogFiles {
                     (entry.ExtensionSidecar && !owners.Contains(entry.Owner) && IsLive(entry, now, liveness, pidAlive))) {
                     kept++
                 } else if now - entry.Modified > TimeSpan.FromDays(7) || kept >= 50 {
-                    try { File.Delete(entry.Path) } catch (Exception) {}
+                    try { opened.Delete(entry.Name) } catch (Exception) {}
                 } else {
                     kept++
                 }
@@ -246,15 +245,6 @@ internal class ProcessLogFiles {
             try { return File.GetAttributes(path) } catch (FileNotFoundException) { return nil }
         }
 
-        private func EnsureRegular(path string, attributes FileAttributes) {
-            if (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 {
-                throw IOException("A log file must be a regular file.")
-            }
-            if !OperatingSystem.IsWindows() && (UnixFilePermissions.Read(path).Mode & 0xF000) != 0x8000 {
-                throw IOException("A log file must be a regular file.")
-            }
-        }
-
         private func ProcessIdText() string {
             try {
                 let pid = Environment.ProcessId
@@ -278,4 +268,4 @@ internal class ProcessLogFiles {
     }
 }
 
-internal data class LogEntry(Path string, Owner string, ExtensionSidecar bool, Archive bool, Modified DateTime, Pid string)
+internal data class LogEntry(Name string, Owner string, ExtensionSidecar bool, Archive bool, Modified DateTime, Pid string)

@@ -133,6 +133,42 @@ class ScheduledFailureTests(unittest.TestCase):
         self.assertIn("cancelled", summary)
         self.assertEqual([], writes)
 
+    def test_scheduled_report_ignores_skipped_pinned_jobs_but_reports_a_real_failure(self):
+        run = {**self.run_data, "event": "schedule"}
+        linux = {**self.jobs[0], "name": "Pinned startup and hot paths (linux-x64)", "conclusion": "skipped"}
+        windows = {**self.jobs[1], "name": "Pinned startup and hot paths (win-x64)", "conclusion": "skipped"}
+        jobs = [{"name": "Run benchmarks", "conclusion": "skipped"}, linux, windows]
+
+        with patch("report_scheduled_failure.gh") as gh:
+            summary, writes = plan(*collect(REPO, 400, MAIN, run, jobs), MAIN)
+        gh.assert_not_called()
+        self.assertIn("No red jobs.", summary)
+        self.assertEqual([], writes)
+
+        linux["conclusion"] = "failure"
+        summary, [(path, payload)] = plan(run, jobs, self.logs, [], [], MAIN)
+        self.assertEqual("issues", path)
+        self.assertEqual(f"Benchmarks: {linux['name']} failed", payload["title"])
+        self.assertNotIn(windows["name"], summary)
+
+    def test_watchdog_does_not_file_when_pinned_jobs_are_skipped(self):
+        run = {**self.run_data, "id": 400, "status": "completed", "event": "schedule",
+               "run_attempt": 1, "workflow_id": 88, "path": ".github/workflows/bench.yml",
+               "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
+        jobs = [{"name": name, "conclusion": "skipped"} for name in
+                ("Run benchmarks", "Pinned startup and hot paths", "Report scheduled failures")]
+        for conclusion in ("success", "skipped", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                run["conclusion"] = conclusion
+                responses = [json.dumps(run)]
+                if conclusion == "cancelled":
+                    responses.append(json.dumps([{"jobs": jobs}]))
+                with patch("report_scheduled_failure.gh", side_effect=responses) as gh:
+                    _, writes, failed = reconcile(REPO, 400, 1, MAIN)
+                self.assertEqual(len(responses), gh.call_count)
+                self.assertEqual([], writes)
+                self.assertFalse(failed)
+
     def test_generic_runner_exit_falls_back_to_failed_step(self):
         self.logs["15"] = "##[error]Process completed with exit code 1."
         self.jobs.append({"id": 15, "name": "Run benchmarks / macOS", "conclusion": "failure",

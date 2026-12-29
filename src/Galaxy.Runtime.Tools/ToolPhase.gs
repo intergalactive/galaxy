@@ -268,7 +268,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
             if !timeout.IsCancellationRequested { rethrow }
             token.ThrowIfCancellationRequested()
             return ToolExecutionEnvelope(GenericTimeoutMs, original,
-                ToolResult("Tool execution timed out after $GenericTimeoutMs ms.", ToolResultType.Timeout))
+                ToolResult(InterfaceStrings.Format(StringKeys.S08_177), ToolResultType.Timeout))
         }
     }
 

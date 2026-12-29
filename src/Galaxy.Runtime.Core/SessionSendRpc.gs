@@ -45,7 +45,7 @@ internal shared class SessionSendRpc {
         let route = ReadyRoute(session)
         let request = SendRequests.ReadBatch(args, Experimental(connection), route.Key.Id)
         let waiter = if request.Options.Wait { SendDrainWait() } else { nil }
-        let batch = await route.QueueAndTurn.Queue.EnqueueMessagesAsync(request, token, waiter).ConfigureAwait(false)
+        let batch = await route.QueueAndTurn.Admission.SendBatchAsync(request, token, waiter).ConfigureAwait(false)
         if waiter != nil {
             try { await route.QueueAndTurn.Drainer.WaitForSendAsync(waiter, token).ConfigureAwait(false) }
             catch (error MessageCompletionException) {

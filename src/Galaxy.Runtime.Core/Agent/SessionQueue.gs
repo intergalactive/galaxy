@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
@@ -125,18 +126,55 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal prop HasIdleBlockingWork bool -> fifo.Count != 0 || runningOrder != nil ||
         immediate.Any(entry -> entry.Class != ImmediateClass.Memory && !entry.WaitForNextTurn)
 
+    // Abort sees parked immediate items too; the idle claim intentionally does not.
+    internal prop HasAbortableWork bool -> runningOrder != nil || HasAbortablePending
+    internal prop HasReservedItem bool -> runningOrder != nil
+    private prop HasAbortablePending bool -> fifo.Count != 0 || immediate.Any(entry -> entry.Class != ImmediateClass.Memory)
+
+    internal func ClearForAbortLocked() bool {
+        InvalidateAdmissions()
+        let _ = pauses.Remove(QueuePause.RateLimit)
+        rateLimitOwner = nil
+        Volatile.Write(ref paused, pauses.Count)
+        if !HasAbortablePending { return false }
+        RemoveAbortablePendingLocked()
+        return true
+    }
+
+    internal func ClearPendingForAbortAsync(token CancellationToken) Task[bool] ->
+        events.ChangePendingMessagesAsync[bool](() -> if HasAbortablePending {
+            PendingMessageChange[bool](true, RemoveAbortablePendingLocked)
+        } else { PendingMessageChange[bool](false) }, token)
+
+    private func RemoveAbortablePendingLocked() {
+        for work in fifo { work.Waiter?.Clear() }
+        fifo.Clear()
+        restoreAfter = nil
+        var node = immediate.First
+        while node != nil {
+            let next = node.Next
+            if node.Value.Class != ImmediateClass.Memory {
+                node.Value.Waiter?.Clear()
+                immediate.Remove(node)
+            }
+            node = next
+        }
+    }
+
     internal func CaptureAdmissionFence(registryGeneration uint64) SendAdmissionFence ->
         SendAdmissionFence(registryGeneration, LastFullClear.Generation)
 
-    internal func ReserveFifoPosition(registryGeneration uint64 = 0UL) LinkedListNode[FifoPosition] {
+    internal func ReserveFifoPosition(registryGeneration uint64 = 0UL, fence SendAdmissionFence? = nil)
+                                     LinkedListNode[FifoPosition] {
         lock admissionGate {
-            return preparing.AddLast(FifoPosition(CaptureAdmissionFence(registryGeneration),
+            return preparing.AddLast(FifoPosition(fence ?? CaptureAdmissionFence(registryGeneration),
                 TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)))
         }
     }
 
     private func EarlierPreparation(current LinkedListNode[FifoPosition]) TaskCompletionSource? {
         lock admissionGate {
+            CheckAdmissionFence(current.Value.Fence)
             var node = preparing.First
             while node != nil && node != current {
                 if node.Value.Fence.MessageAdmissionGeneration == current.Value.Fence.MessageAdmissionGeneration {
@@ -150,17 +188,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     internal func FinishPreparation(position LinkedListNode[FifoPosition]) {
         lock admissionGate { preparing.Remove(position) }
-        position.Value.Ready.SetResult()
+        let _ = position.Value.Ready.TrySetResult()
     }
 
     private func CheckAdmissionFence(fence SendAdmissionFence) {
-        if fence.MessageAdmissionGeneration != fullClear.Generation { throw SessionSendAdmission.QueueCleared() }
+        if fence.MessageAdmissionGeneration != LastFullClear.Generation { throw SessionSendAdmission.QueueCleared() }
     }
 
     internal func PrepareSendAsync(request ValidatedSend, token CancellationToken) Task[ValidatedSend] ->
         SendRequests.PrepareAttachmentsAsync(request, sessionName, filesForPath, token)
 
     internal var BeforeSteeringCommitForTest Action? = nil
+    internal var WaitingForEarlierPreparationForTest Action? = nil
 
     internal func AdmitSendAsync(position LinkedListNode[FifoPosition], isCurrent Func[uint64, bool],
                                  plan Func[SendQueueStatus, SendPlan], publishSteering Func[Task, Action, bool],
@@ -177,6 +216,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let consumer = planned.SteeringConsumer
             if consumer == nil {
                 if let earlier = EarlierPreparation(position) {
+                    WaitingForEarlierPreparationForTest?.Invoke()
                     return PendingMessageChange[SendDecision](SendDecision(route, 0L, earlier))
                 }
             }
@@ -221,9 +261,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     }
 
     internal async func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken),
-                                             waiter SendDrainWait? = nil)
+                                             waiter SendDrainWait? = nil, fence SendAdmissionFence? = nil,
+                                             isCurrent Func[uint64, bool]? = nil)
                                       Task[FifoItem.Messages] {
-        let position = ReserveFifoPosition()
+        let position = ReserveFifoPosition(fence: fence)
         try {
             let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
             for item in request.Messages {
@@ -233,7 +274,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             let messages = items.MoveToImmutable()
             let options = request.Options
             return await AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
-                options.Prepend, token, position: position, waiter: waiter).ConfigureAwait(false)
+                options.Prepend, token, position: position, waiter: waiter, isCurrent: isCurrent).ConfigureAwait(false)
         } finally { FinishPreparation(position) }
     }
 
@@ -244,12 +285,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     private async func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
                                                   options SendTurnOptions? = nil,
                                                   position LinkedListNode[FifoPosition]? = nil,
-                                                  waiter SendDrainWait? = nil) Task[T] {
+                                                  waiter SendDrainWait? = nil,
+                                                  isCurrent Func[uint64, bool]? = nil) Task[T] {
         if position != nil {
             while let earlier = EarlierPreparation(position) { await earlier.Task.WaitAsync(token).ConfigureAwait(false) }
         }
         let item = await events.ChangePendingMessagesAsync[T](() -> {
-            if position != nil { CheckAdmissionFence(position.Value.Fence) }
+            if position != nil {
+                if isCurrent?.Invoke(position.Value.Fence.RegistryGeneration) == false {
+                    throw SessionSendAdmission.QueueCleared()
+                }
+                CheckAdmissionFence(position.Value.Fence)
+            }
             let item = create(NextOrder())
             let work = FifoWork(item, options, Waiter: waiter)
             return PendingMessageChange[T](item, () -> AppendFifo(work, prepend))
@@ -330,6 +377,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                                     token CancellationToken = default(CancellationToken)) Task[bool] {
         let changed = await events.ChangePendingMessagesAsync[bool](() -> {
             let changed = if paused { pauses.Add(reason) } else { pauses.Remove(reason) }
+            if reason == QueuePause.RateLimit && !paused { rateLimitOwner = nil }
             Volatile.Write(ref this.paused, pauses.Count)
             return PendingMessageChange[bool](changed)
         }, token).ConfigureAwait(false)
@@ -339,12 +387,37 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         return changed
     }
 
-    internal func PauseForRateLimitAsync(token CancellationToken) Task[bool] ->
-        events.ChangePendingMessagesAsync[bool](() -> {
-            let changed = fifo.Count != 0 && pauses.Add(QueuePause.RateLimit)
+    private var rateLimitOwner object?
+
+    internal func PauseForRateLimitAsync(abortPause CancellationToken, token CancellationToken) Task[object?] ->
+        events.ChangePendingMessagesAsync[object?](() -> {
+            if abortPause.IsCancellationRequested || fifo.Count == 0 || !pauses.Add(QueuePause.RateLimit) {
+                return PendingMessageChange[object?](nil)
+            }
+            let owner = Object()
+            rateLimitOwner = owner
+            Volatile.Write(ref paused, pauses.Count)
+            return PendingMessageChange[object?](owner)
+        }, token)
+
+    internal func PublishRateLimitPauseAsync(owner object, token CancellationToken) Task[RecordedSessionEvent?] {
+        let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.RateLimitPause),
+            "Queued work is paused because the model provider is rate limiting requests.")
+        return events.TryEmitClaimedAsync(EventEmission(notice.EventType, notice.BuildRawData(),
+            if notice.IsAlwaysEphemeral { true } else { nil }),
+            () -> object.ReferenceEquals(rateLimitOwner, owner), token)
+    }
+
+    internal async func ReleaseRateLimitPauseAsync(owner object, token CancellationToken) Task {
+        let released = await events.ChangePendingMessagesAsync[bool](() -> {
+            if !object.ReferenceEquals(rateLimitOwner, owner) { return PendingMessageChange[bool](false) }
+            rateLimitOwner = nil
+            let changed = pauses.Remove(QueuePause.RateLimit)
             Volatile.Write(ref paused, pauses.Count)
             return PendingMessageChange[bool](changed)
-        }, token)
+        }, token).ConfigureAwait(false)
+        if released && !IsPaused && WakeDrainer.TryGet(out let wake) { wake(QueueWake.ResumeFifo, 0L) }
+    }
 
     internal func ClearThroughAsync(order int64, token CancellationToken = default(CancellationToken)) Task[int32] ->
         RemoveAndWakeAsync(candidate -> candidate <= order, token)
@@ -394,8 +467,12 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             })
         }, token)
 
-    private func InvalidateAdmissions() ->
-        Volatile.Write(ref fullClear, FullQueueClear(fullClear.Generation + 1L, lastOrder))
+    private func InvalidateAdmissions() {
+        lock admissionGate {
+            Volatile.Write(ref fullClear, FullQueueClear(fullClear.Generation + 1L, lastOrder))
+            for position in preparing { let _ = position.Ready.TrySetResult() }
+        }
+    }
 
     internal func TakeReadyImmediateAsync(token CancellationToken = default(CancellationToken)) Task[[]ImmediateEntry] ->
         events.ChangePendingMessagesAsync[[]ImmediateEntry](() -> {

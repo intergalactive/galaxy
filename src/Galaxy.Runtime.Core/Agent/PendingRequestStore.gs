@@ -14,8 +14,8 @@ internal data class PendingRequestKind(Name string, RequestedEvent string, Compl
 internal data class PendingRequestResponder(ConnectionId uint32, ResponderId string? = nil)
 internal data class PendingRequestEvent(Type string, Data JsonElement)
 internal data class PendingRequestPlan(RequestId Guid, Event PendingRequestEvent)
-internal data class PendingRequestOpening(Plan PendingRequestPlan, Response Task[PendingRequestCompletion])
-internal data class PendingRequestCompletion(Answer JsonElement?, CancellationReason string?, Event PendingRequestEvent)
+internal data class PendingRequestOpening(Plan PendingRequestPlan?, Response Task[PendingRequestCompletion])
+internal data class PendingRequestCompletion(Answer JsonElement?, CancellationReason string?, Event PendingRequestEvent?)
 internal data class PendingRequestInfo(RequestId Guid, ToolCallId string?, Payload JsonElement, HasDirectResponder bool)
 
 internal enum PendingRequestAnswer { Accepted, NotPending, Invalid }
@@ -30,6 +30,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
                         CompletedEvent PendingRequestEvent, ActivityLease IDisposable?) {
         internal let Response TaskCompletionSource[PendingRequestCompletion] =
             TaskCompletionSource[PendingRequestCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal var Published bool
     }
 
     private let gate object = Object()
@@ -37,6 +38,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
     private let answerMethods Dictionary[string, KindState] = Dictionary[string, KindState](StringComparer.Ordinal)
     private var disposed bool
     internal var Activity SessionActivity? = nil
+    internal var AbortInProgress Func[bool]? = nil
 
     internal init() {
         RegisterKind(ExternalToolPendingRequest.Kind)
@@ -48,9 +50,27 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
             if kinds.ContainsKey(kind.Name) || answerMethods.ContainsKey(kind.AnswerMethod) {
                 throw ArgumentException("A pending request kind or its answer method is already registered.", nameof(kind))
             }
+
             let state = KindState(kind)
             kinds.Add(kind.Name, state)
             answerMethods.Add(kind.AnswerMethod, state)
+        }
+    }
+
+    internal prop HasPending bool {
+        get {
+            lock gate {
+                for state in kinds.Values { if state.Entries.Count != 0 { return true } }
+                return false
+            }
+        }
+    }
+
+    internal func TryClaimPublication(kind string, requestId Guid) bool {
+        lock gate {
+            if !kinds[kind].Entries.TryGetValue(requestId, out let entry) || entry.Value.Published { return false }
+            entry.Value.Published = true
+            return true
         }
     }
 
@@ -61,18 +81,22 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
         }
         let id = Guid.NewGuid()
         let fields = BuildRequestData(payload, id, toolCallId)
-        let completed = JsonElement.Parse("{\"requestId\":\"$id\"}")
         lock gate {
             ObjectDisposedException.ThrowIf(disposed, this)
             let state = kinds[kind]
+            if AbortInProgress?.Invoke() == true {
+                return PendingRequestOpening(nil, Task.FromResult(
+                    PendingRequestCompletion(nil, InterfaceStrings.Format(StringKeys.S05_033), nil)))
+            }
+            let plan = PendingRequestPlan(id, PendingRequestEvent(state.Kind.RequestedEvent, fields))
+            let completion = PendingRequestEvent(state.Kind.CompletedEvent, JsonElement.Parse("{\"requestId\":\"$id\"}"))
             let entry = Entry(PendingRequestInfo(id, toolCallId, fields, hasDirectResponder), responder, ownerSessionId,
-                PendingRequestEvent(state.Kind.CompletedEvent, completed),
+                completion,
                 if ownerSessionId == nil { Activity?.Enter(Galaxy.Contracts.SessionMetadataActivityResultState.Client) } else { nil })
             let node = LinkedListNode[Entry](entry)
             state.Entries.Add(id, node)
             state.Order.AddLast(node)
-            return PendingRequestOpening(PendingRequestPlan(id, PendingRequestEvent(state.Kind.RequestedEvent, fields)),
-                entry.Response.Task)
+            return PendingRequestOpening(plan, entry.Response.Task)
         }
     }
 
@@ -169,7 +193,27 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
     internal func CancelDescendantAsync(ownerSessionId string, reason string) Task[int32] ->
         CancelMatching(entry -> entry.OwnerSessionId == ownerSessionId, reason)
 
-    internal func DrainForAbortAsync(kind string) Task[int32] -> DrainAsync(kind, InterfaceStrings.Format("S05-033"))
+    internal func DrainForAbortAsync(kind string) Task[int32] -> DrainAsync(kind, InterfaceStrings.Format(StringKeys.S05_033))
+
+    // Remove every registered kind before cancellation callbacks can race to answer them.
+    internal func ClaimAbort() Func[Func[PendingRequestEvent, Task], Task] {
+        let removed = List[Entry]()
+        lock gate {
+            for state in kinds.Values { RemoveMatchingLocked(state, _ -> true, removed) }
+        }
+        return publish -> CompleteAbortAsync(removed, publish)
+    }
+
+    private async func CompleteAbortAsync(removed List[Entry], publish Func[PendingRequestEvent, Task]) Task {
+        let reason = InterfaceStrings.Format(StringKeys.S05_033)
+        try {
+            for entry in removed {
+                if entry.Published { await publish(entry.CompletedEvent).ConfigureAwait(false) }
+            }
+        } finally {
+            let _ = await CompleteCancelled(removed, reason).ConfigureAwait(false)
+        }
+    }
 
     internal func DrainAsync(kind string, reason string) Task[int32] {
         let removed = List[Entry]()

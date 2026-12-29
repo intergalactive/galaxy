@@ -12,6 +12,8 @@ internal sealed class SessionTurnCancellation : IDisposable {
     private var lifecycle TurnCancellationSignal = TurnCancellationSignal()
     private var active RunCancellation? = nil
     private var runStarted TaskCompletionSource? = nil
+    private var deferredSetupAbort CancellationToken?
+    private var pendingAbortReason string?
     private var disposed bool
 
     internal prop HasActiveRun bool {
@@ -50,6 +52,10 @@ internal sealed class SessionTurnCancellation : IDisposable {
             if active != nil { throw InvalidOperationException("A turn run is already active.") }
             let run = RunCancellation(ReleaseRun)
             active = run
+            if let deferred = deferredSetupAbort {
+                deferredSetupAbort = nil
+                if pendingAbortReason != nil && deferred.IsCancellationRequested { run.RequestCancellation() }
+            }
             let _ = runStarted?.TrySetResult()
             runStarted = nil
             return run
@@ -77,8 +83,29 @@ internal sealed class SessionTurnCancellation : IDisposable {
         }
     }
 
+    internal func AbortUserWorkAsync(reason string, itemInFlight bool) Task {
+        lock gate {
+            if disposed { return Task.CompletedTask }
+            pendingAbortReason = reason
+            let foreground = if let run = active { run.CancelAsync() } else { setup.CancelAsync() }
+            deferredSetupAbort = if active == nil && itemInFlight { setup.Token } else { nil }
+            if active == nil && !itemInFlight { pendingAbortReason = nil }
+            return Task.WhenAll(foreground, lifecycle.CancelAsync())
+        }
+    }
+
+    internal func ClearFinishedSetupAbort() {
+        lock gate {
+            deferredSetupAbort = nil
+            if active == nil { pendingAbortReason = nil }
+        }
+    }
+
     internal func InterruptAttemptAsync() Task {
         lock gate {
+            if active?.MainToken.IsCancellationRequested != true && deferredSetupAbort == nil {
+                pendingAbortReason = nil
+            }
             if let run = active { return run.InterruptAttemptAsync() }
             return Task.CompletedTask
         }
@@ -88,6 +115,7 @@ internal sealed class SessionTurnCancellation : IDisposable {
         // The end receipt calls this at its commit boundary. Later aborts target setup, not this run.
         lock gate {
             if object.ReferenceEquals(active, run) { active = nil }
+            pendingAbortReason = nil
             return run.MainToken.IsCancellationRequested || setupToken.IsCancellationRequested
         }
     }

@@ -22,6 +22,7 @@ internal sealed class SessionRunDriver(session LiveSession) : IRunDriver {
     public async func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] {
         token.ThrowIfCancellationRequested()
         let cancellation = session.Scope.TurnCancellation
+        if let before = session.QueueAndTurn.BeforeRunTokenForTest { await before().ConfigureAwait(false) }
         using let run = cancellation.TryBeginRun()
         if run == nil { return DrainStep.NotProcessed() }
         let kind = switch work.Item {

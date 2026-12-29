@@ -1,0 +1,28 @@
+[
+  {
+    "type": "abort",
+    "ephemeral": false
+  },
+  {
+    "type": "session.info",
+    "ephemeral": true
+  },
+  {
+    "type": "assistant.turn_end"
+  },
+  {
+    "type": "assistant.idle",
+    "ephemeral": true,
+    "aborted": true
+  },
+  {
+    "type": "session.idle",
+    "ephemeral": true,
+    "aborted": true
+  },
+  {
+    "type": "session.run_settled",
+    "ephemeral": false,
+    "aborted": true
+  }
+]

@@ -138,6 +138,12 @@ public class SessionRpcProxy {
         this.sessionId = sessionId
     }
 
+    public func AbortAsync(parameters SessionAbortParams, token CancellationToken) Task[SessionAbortResult] {
+        let bound = SessionAbortParams{SessionId: sessionId, Reason: parameters.Reason}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionAbortParams)
+        return ContractWire.RequestAsync(transport, "session.abort", payload, RpcJsonContext.Default.SessionAbortResult, token)
+    }
+
     @Experimental("GALAXY0001")
     public func FeatureFlagsConfigureAsync(parameters SessionFeatureFlagsConfigureParams, token CancellationToken) Task[SessionFeatureFlagsConfigureResult] {
         let bound = SessionFeatureFlagsConfigureParams{SessionId: sessionId, Overrides: parameters.Overrides}

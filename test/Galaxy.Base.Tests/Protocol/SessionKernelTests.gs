@@ -3167,7 +3167,7 @@ public class SessionKernelTests {
                 toolStarted.SetResult()
                 await allowClient.Task.WaitAsync(session.Tasks.Token)
                 let opening = session.PendingRequests.Open(kind.Name, "call-1", JsonElement.Parse("{}"))
-                requestOpened.SetResult(opening.Plan.RequestId)
+                requestOpened.SetResult(opening.Plan!!.RequestId)
                 let _ = await opening.Response.WaitAsync(session.Tasks.Token)
                 await advanceToRetry.Task.WaitAsync(session.Tasks.Token)
                 let _ = await route.Events.EmitAsync("activity", EventEmission("tool.execution_complete",

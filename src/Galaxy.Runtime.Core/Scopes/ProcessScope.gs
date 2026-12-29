@@ -76,8 +76,8 @@ public class ProcessScope {
     @ProcessGlobalMutator
     internal func OpenEngineForReplayTest(launch LaunchConfiguration, replay IModelReplayFactory?,
         dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]],
-        resolve Func[string, CancellationToken, Task[[]IPAddress]]) EngineScope ->
-        OpenEngine(launch, startupProxy: FetchProxyEnvironment(nil, nil, nil),
+        resolve Func[string, CancellationToken, Task[[]IPAddress]], clock TimeProvider? = nil) EngineScope ->
+        OpenEngine(launch, clock: clock, startupProxy: FetchProxyEnvironment(nil, nil, nil),
             replayOverride: replay, dialOverride: dial, resolveOverride: resolve)
 
     @ProcessGlobalMutator
@@ -114,6 +114,7 @@ public class ProcessScope {
             SessionClose.Register(registry)
             SessionQueries.Register(registry)
             SessionSendRpc.Register(registry)
+            SessionAbortRpc.Register(registry)
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
             ExternalToolRpc.Register(registry)

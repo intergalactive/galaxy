@@ -23,7 +23,7 @@ public class QueueDrainerTests {
         public func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] -> run(work, token)
     }
 
-    private sealed class ObservedClock : TimeProvider {
+    private sealed class ObservedClock(onArmed Action[TimeSpan]? = nil) : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
         internal let Armed TaskCompletionSource[TimeSpan] =
             TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -36,6 +36,7 @@ public class QueueDrainerTests {
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
             let _ = Armed.TrySetResult(dueTime)
+            onArmed?.Invoke(dueTime)
             return timer
         }
     }
@@ -706,6 +707,100 @@ public class QueueDrainerTests {
         let firstIdle = records.First(item -> item.Type == "assistant.idle")
         Assert.True(error.Ordinal < pause.Ordinal && pause.Ordinal < firstIdle.Ordinal)
         Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
+    public async func AbortBetweenRateLimitPauseAndNoticeDoesNotPublishStaleNotice() Task {
+        let clock = ObservedClock()
+        await using let fixture = Fixture(pauseClock: clock)
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let installed = Gate()
+        let publish = Gate()
+        fixture.Drainer.BeforeRateLimitNoticeForTest = () -> {
+            installed.SetResult()
+            return publish.Task
+        }
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, _ CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.TurnCompleted(outcome:
+                RunOutcome(ErrorCode: RunOutcome.RateLimitedCode, RetryAfterSeconds: 7)))))
+        let drain = fixture.Drainer.TryDrainAsync()
+        try {
+            await installed.Task.WaitAsync(timeout)
+            Assert.True(fixture.Queue.IsPaused)
+            await fixture.Events.CommitAbortAsync("user_initiated", () -> {
+                let _ = fixture.Queue.ClearForAbortLocked()
+                return true
+            }, _ -> {}, CancellationToken.None)
+            Assert.False(fixture.Queue.IsPaused)
+        } finally { let _ = publish.TrySetResult() }
+        Assert.True(await drain.WaitAsync(timeout))
+        await fixture.Events.DrainAsync().WaitAsync(timeout)
+        let records = TakeEvents(feed)
+        Assert.Single(records, item -> item.Type == "abort")
+        Assert.DoesNotContain(records, item -> item.Type == "session.info" &&
+            item.Snapshot().Data.GetProperty("infoType").ValueEquals("rate_limit_pause"))
+        Assert.False(clock.Armed.Task.IsCompleted)
+    }
+
+    @Fact
+    public async func CancelledRateLimitTimerCannotReleaseANewerPause() Task {
+        let newTimer = Gate()
+        let clock = ObservedClock((due TimeSpan) -> {
+            if due == TimeSpan.FromSeconds(23) { let _ = newTimer.TrySetResult() }
+        })
+        using let cancellation = SessionTurnCancellation()
+        await using let fixture = Fixture(setup: cancellation.BeginSetup, pauseClock: clock)
+        let oldReleasing = Gate()
+        let resumeOld = Gate()
+        let oldReleased = Gate()
+        let newReleased = Gate()
+        let lastRun = Gate()
+        var releases = 0
+        fixture.Drainer.RateLimitReleaseForTest = (finished bool) -> {
+            if finished {
+                if Interlocked.Increment(ref releases) == 1 { oldReleased.SetResult() }
+                else { newReleased.SetResult() }
+            } else if oldReleasing.TrySetResult() {
+                return resumeOld.Task
+            }
+            return Task.CompletedTask
+        }
+        let first = await fixture.Queue.EnqueueResumePendingAsync()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        var lastOrder int64? = nil
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((item FifoWork, _ CancellationToken) -> {
+            if item.Item.Order == lastOrder {
+                lastRun.SetResult()
+                return Task.FromResult[DrainStep](DrainStep.Continue())
+            }
+            let seconds = if item.Item.Order == first.Order { 7.0 } else { 23.0 }
+            return Task.FromResult[DrainStep](DrainStep.TurnCompleted(outcome:
+                RunOutcome(ErrorCode: RunOutcome.RateLimitedCode, RetryAfterSeconds: seconds)))
+        }))
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        Assert.Equal(TimeSpan.FromSeconds(7), await clock.Armed.Task.WaitAsync(timeout))
+        let _ = await fixture.Events.ChangePendingMessagesAsync[bool](
+            () -> PendingMessageChange[bool](fixture.Queue.ClearForAbortLocked()), CancellationToken.None)
+        await cancellation.AbortAsync()
+        try {
+            await oldReleasing.Task.WaitAsync(timeout)
+            let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, true)
+            let _ = await fixture.Queue.EnqueueResumePendingAsync()
+            lastOrder = (await fixture.Queue.EnqueueResumePendingAsync()).Order
+            let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, false)
+            await newTimer.Task.WaitAsync(timeout)
+            Assert.True(fixture.Queue.IsPaused)
+            resumeOld.SetResult()
+            await oldReleased.Task.WaitAsync(timeout)
+            Assert.True(fixture.Queue.IsPaused)
+            Assert.False(lastRun.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(23))
+            await newReleased.Task.WaitAsync(timeout)
+            await lastRun.Task.WaitAsync(timeout)
+            Assert.False(fixture.Queue.IsPaused)
+        } finally { let _ = resumeOld.TrySetResult() }
     }
 
     @Fact

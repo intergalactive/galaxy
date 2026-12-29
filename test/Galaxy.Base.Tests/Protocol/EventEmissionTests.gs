@@ -16,6 +16,24 @@ public class EventEmissionTests {
     private let timeout TimeSpan = TimeSpan.FromSeconds(10)
 
     @Theory
+    @InlineData("tool.execution_progress", "{\"toolCallId\":\"tool\",\"progressMessage\":\"running\"}", true)
+    @InlineData("tool.shell_output", "{\"toolCallId\":\"tool\",\"text\":\"output\",\"sequence\":0}", true)
+    @InlineData("external_tool.completed", "{\"requestId\":\"req\"}", true)
+    @InlineData("external_tool.requested", "{\"requestId\":\"req\",\"sessionId\":\"emission\",\"toolCallId\":\"tool\",\"toolName\":\"read\"}", false)
+    @InlineData("session.tools_updated", "{\"model\":\"fixture\"}", true)
+    public async func ToolEventPersistenceMatchesTheCatalog(type string, json string, ephemeral bool) Task {
+        using let core = CreateCore()
+        let record = await EmitAsync(core, type, json)
+        if ephemeral {
+            Assert.Same(record, Assert.Single(core.TailEphemeral()))
+            Assert.Empty(core.Tail(10))
+        } else {
+            Assert.Same(record, Assert.Single(core.Tail(10)))
+            Assert.Empty(core.TailEphemeral())
+        }
+    }
+
+    @Theory
     @InlineData("[]", false, false)
     @InlineData("{\"sessionId\":\"emission\",\"eventType\":42,\"data\":{}}", false, false)
     @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"test\",\"data\":{},\"id\":\"bc623624-f568-4f2f-8011-b186c8c5201e\"}", false, false)

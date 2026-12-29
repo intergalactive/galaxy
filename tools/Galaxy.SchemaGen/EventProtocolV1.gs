@@ -72,7 +72,7 @@ internal shared class EventProtocolV1 {
         "model.call_final_result", "model.call_start", "program.execution", "skill.invoked_ref", "skill.context_delivered",
         "skill.context_delivered_ref", "sandbox.decision", "instruction.update_delivery", "session.context_message",
         "session.request_shape", "session.decision_record", "session.binary_asset", "session.queue_item",
-        "session.queue_state", "session.run_started", "session.run_ended", "session.remote_send"
+        "session.queue_state", "session.run_started", "session.run_ended", "session.remote_send", "model.log"
     }
 
     // Schema pins, not emission-site overrides such as assistant.reasoning.
@@ -82,7 +82,7 @@ internal shared class EventProtocolV1 {
         "session.custom_notification", "ui.ephemeral_query", "session.indexed_search", "pending_messages.modified",
         "assistant.turn_retry", "assistant.intent", "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",
         "assistant.tool_call_delta", "assistant.streaming_delta", "assistant.server_tool_progress", "agent.interrupted",
-        "tool.shell_output", "tool.execution_progress", "external_tool.completed", "mcp_app.tool_call_complete",
+        "tool.shell_output", "tool.execution_progress", "external_tool.completed", "mcp_app.tool_call_complete", "model.log",
         "assistant.usage", "session.usage_info", "session.budget_warning", "session.resume_drift", "model.call_start",
         "model.call_failure", "model.call_finished", "model.call_final_result", "prompt_cache_break", "session.compaction_summarized",
         "user_input.requested", "user_input.completed", "elicitation.requested", "elicitation.completed",

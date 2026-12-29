@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
@@ -17,6 +18,40 @@ import Xunit
 public class HistoryPreparationTests {
     private const Interrupted string = "The execution of this tool, or a previous tool was interrupted."
     private const ImageOmitted string = "<an image attachment was omitted from this request because image input is unavailable for the current model>"
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func AnthropicToolImageRequestGolden(vision bool) {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC"
+        let inaccessible = "http://images.invalid/private.png"
+        let body = JsonElement.Parse("{\"model\":\"claude-sonnet-4-5\",\"max_tokens\":2048,\"messages\":[" +
+            "{\"role\":\"user\",\"content\":\"start\"},{\"role\":\"assistant\",\"content\":null," +
+            "\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_image\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"call_image\",\"content\":[{\"type\":\"text\",\"text\":\"output\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$png\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$png\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"$inaccessible\"}}]}]}")
+        let prepared = HistoryPreparation.PrepareRequest(body, nil,
+            HistoryPreparationOptions(ClientKind.Anthropic, ProviderType.Anthropic, "claude-sonnet-4-5", vision, MaxPromptImages: 1L))
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("claude-sonnet-4-5", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let wire = AnthropicConverter(_ -> throw System.NotSupportedException()).ToWireRequest(prepared, ProviderWireOptions(2048.0, nil, caps))
+        let actual = wire.GetProperty("messages")[2].GetProperty("content")[0]
+
+        let encodeText = (text string) -> "{\"type\":\"text\",\"text\":" + JsonSerializer.Serialize(text) + "}"
+        let parts = if vision {
+            let cap = "You've reached the maximum number of images you can view (1) so I can't provide the image for you to see."
+            let external = "Here is the image url: $inaccessible\n\nI can't provide this external image for you to see directly."
+            Assert.Equal(cap, InterfaceStrings.Format(StringKeys.S18_015, []StringSlot{StringSlot("max images", "1")}))
+            Assert.Equal(external, InterfaceStrings.Format(StringKeys.S18_016, []StringSlot{StringSlot("url", inaccessible)}))
+            let capped = InterfaceStrings.Format(StringKeys.S06_001) + "\n\n" + cap
+            encodeText("output") + ",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"$png\"}}," +
+                encodeText(capped) + "," + encodeText(external)
+        } else { encodeText("output\n" + InterfaceStrings.Format(StringKeys.S18_013)) }
+        let expected = JsonElement.Parse("{\"type\":\"tool_result\",\"tool_use_id\":\"call_image\",\"content\":[$parts]," +
+            "\"cache_control\":{\"type\":\"ephemeral\"}}")
+        Assert.True(JsonElement.DeepEquals(expected, actual), actual.GetRawText())
+    }
 
     @Fact
     public func RequestShapePreservesSignedReplayCurrentInputsAndDurableHistory() {

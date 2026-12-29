@@ -8,9 +8,24 @@ import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
 import Galaxy.Base.Time
+import Galaxy.Conformance.Patterns
+import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
+import BuiltinToolDescriptor = Galaxy.Runtime.Tools.BuiltinToolDescriptor
+import ToolDispatchInventory = Galaxy.Runtime.Tools.ToolDispatchInventory
+import ToolExecutionEnvelope = Galaxy.Runtime.Tools.ToolExecutionEnvelope
+import ToolMetadata = Galaxy.Runtime.Tools.ToolMetadata
+import ToolMetadataEntry = Galaxy.Runtime.Tools.ToolMetadataEntry
+import ToolPhaseBatch = Galaxy.Runtime.Tools.ToolPhaseBatch
+import ToolPhaseCall = Galaxy.Runtime.Tools.ToolCall
+import ToolPhaseEvent = Galaxy.Runtime.Tools.ToolPhaseEvent
+import ToolPhaseFunctionInput = Galaxy.Runtime.Tools.FunctionInput
+import ToolPhaseSequencer = Galaxy.Runtime.Tools.ToolPhaseSequencer
+import ToolResultImagePolicy = Galaxy.Runtime.Tools.ToolResultImagePolicy
+import ToolResultPostProcessing = Galaxy.Runtime.Tools.ToolResultPostProcessing
+import SessionToolInvoker = Galaxy.Runtime.Tools.SessionToolInvoker
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
@@ -30,6 +45,147 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Fact
+    public async func ToolStartsFollowAssistantInRequestOrderBeforeHandoff() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let invalid = ToolCall("invalid", FunctionInput("echo", "{}"))
+        let first = Response("tool_calls", calls: []ToolCall{ToolCall("first", FunctionInput("echo", "{\"path\":\"a\"}")),
+            ToolCall("second", FunctionInput("echo", "{\"path\":\"b\"}")), invalid})
+        let response = first.Response!!
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            first with { Response = response with { RunnableTools = response.RunnableTools.Take(2).ToArray(),
+                ToolFailures = []CanonicalMessage{CanonicalMessage(MessageRole.Tool, TextContent("invalid argument"),
+                    ToolCallId: invalid.Id)} } },
+            Response("stop", "done")
+        })
+        var dispatched = false
+        let result = await rig.Driver.RunAsync(Work(model) with { OriginatingMessageId = "origin",
+            FinishAttempt = async (context, attempt) -> {
+            if attempt.Outcome is AttemptOutcome.ToolCallsReady {
+                let recorded = rig.Events.Read(nil, 100).Where(row ->
+                    row.Type is ("assistant.message" or "tool.execution_start" or "tool.execution_complete")).ToArray()
+                let ids = recorded.Select(row -> row.Type + ":" +
+                    (ProjectionField.Text(row.Snapshot().Data, "toolCallId") ?? ""))
+                Assert.Equal[string]([]string{"assistant.message:", "tool.execution_start:first", "tool.execution_start:second",
+                    "tool.execution_start:invalid", "tool.execution_complete:invalid"}, ids)
+                Assert.Equal("origin", recorded[0].Snapshot().Data.GetProperty("originatingMessageId").GetString())
+                Assert.Equal("b", recorded[2].Snapshot().Data.GetProperty("arguments").GetProperty("path").GetString())
+                Assert.Equal("failure", recorded[4].Snapshot().Data.GetProperty("error").GetProperty("code").GetString())
+                Assert.False(recorded[4].Snapshot().Data.TryGetProperty("result", out _))
+                let backend = PhaseFixture(inlineCompletions: true)
+                let batches = List[ToolPhaseEvent]()
+                let callbacks = ToolResultPostProcessing(context.TurnId, nil, attempt.Response!!.Completion.Model,
+                    rig.Events.CurrentRunInteractionId, ToolResultImagePolicy(false), batch -> batches.Add(batch.Receipt), _ -> {})
+                let inventory = ToolDispatchInventory(
+                    []ToolMetadataEntry{ToolMetadata.FromBuiltin(BuiltinToolDescriptor("echo", "", false, false))}, nil, nil)
+                let runnable = attempt.Response!!.RunnableTools.Select(call -> {
+                    let function = (call.Input as FunctionInput)!!
+                    return ToolPhaseCall(call.Id, ToolPhaseFunctionInput(function.Name, function.Arguments))
+                }).ToArray()
+                let pending = ToolPhaseSequencer(rig.Clock).InvokeAsync(
+                    ToolPhaseBatch([]ToolExecutionEnvelope{}, runnable, inventory),
+                    SessionToolInvoker(AllowAllFixtureGate()), backend, CancellationToken.None, callbacks)
+                Assert.Equal("first", (await backend.NextAsync()).Call.Id)
+                Assert.Equal("second", (await backend.NextAsync()).Call.Id)
+                await Task.Run(() -> {
+                    backend.Finish("first")
+                    backend.Finish("second")
+                }).WaitAsync(TestWatchdog.Timeout)
+                let _ = await pending.WaitAsync(TestWatchdog.Timeout)
+                Assert.Equal(2, batches.Count)
+                for completion in batches {
+                    let _ = await rig.Events.EmitAsync("turns", EventEmission(completion.Type, completion.Data), CancellationToken.None)
+                }
+                dispatched = true
+                let golden = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens", "tool-turn.events.golden.json")
+                let envelopes = rig.Events.Read(nil, 100).Where(row ->
+                    row.Type is ("assistant.message" or "tool.execution_start" or "tool.execution_complete")).Select(row ->
+                    JsonSerializer.SerializeToElement(row.Snapshot(),
+                    SessionEventsJsonContext.Default.SessionEventEnvelope)).ToArray()
+                if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(golden, envelopes) }
+                EventOrderGolden.MatchesFile(golden, envelopes)
+            }
+            return attempt
+        } }, run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[RunResult.Completed](result)
+        Assert.True(dispatched)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ShellStartHintsAreSuppliedPerInvocationOrOmitted(supplyHints bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{
+                ToolCall("first", FunctionInput("bash", "{\"command\":\"echo > first\"}")),
+                ToolCall("second", FunctionInput("bash", "{\"command\":\"cat second\"}")),
+                ToolCall("other", FunctionInput("view", "{\"path\":\"third\"}"))
+            }, useToolNames: true),
+            Response("stop", "done")
+        })
+        let hints Func[TurnAttemptContext, JsonElement, ToolExecutionShellInfo?] = (_, request) -> {
+            let command = request.GetProperty("arguments").GetProperty("command").GetString()
+            return switch command {
+                case "echo > first": ToolExecutionShellInfoBuilder(List[string]{"first"}, true).WithDisplayCommand(command).Build()
+                case "cat second": ToolExecutionShellInfoBuilder(List[string]{"second"}, false).Build()
+                default: throw InvalidOperationException("Unexpected shell invocation.")
+            }
+        }
+        let work = Work(model) with {
+            ShellStartHints = if supplyHints { hints } else { nil },
+            FinishAttempt = (_, attempt) -> Task.FromResult(attempt)
+        }
+        let completed = await rig.Driver.RunAsync(work, run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[RunResult.Completed](completed)
+        let starts = rig.Events.Read(nil, 100).Where(row -> row.Type == "tool.execution_start").ToArray()
+        Assert.Equal(3, starts.Length)
+        for i in 0 ... starts.Length {
+            let data = starts[i].Snapshot().Data
+            Assert.Equal(supplyHints && i < 2, data.TryGetProperty("shellToolInfo", out let info))
+            if supplyHints && i < 2 {
+                let path = if i == 0 { "first" } else { "second" }
+                Assert.Equal(path, data.GetProperty("toolCallId").GetString())
+                Assert.Equal(path, info.GetProperty("possiblePaths")[0].GetString())
+                Assert.Equal(i == 0, info.GetProperty("hasWriteFileRedirection").GetBoolean())
+            }
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AssistantAndStartsCommitAllOrNoneWhenAbortedAtTheBoundary(afterCommit bool) Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{ToolCall("a", FunctionInput("read", "{}")),
+                ToolCall("b", FunctionInput("read", "{}"))})
+        })
+        if afterCommit {
+            rig.Driver.BeforeFinishAttemptForTest = _ -> rig.Cancellation.AbortAsync().GetAwaiter().GetResult()
+        } else {
+            rig.Events.BeforeEventCommitForTest = type -> {
+                if type == "assistant.message" { rig.Cancellation.AbortAsync().GetAwaiter().GetResult() }
+            }
+        }
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { FinishAttempt = (_, attempt) -> Task.FromResult(attempt) }))
+        let result = await rig.Driver.DrainQueueAsync().WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[QueueDrainResult.Aborted](result)
+        let rows = rig.Events.Read(nil, 100)
+        let starts = rows.Where(row -> row.Type == "tool.execution_start").ToArray()
+        if afterCommit {
+            let assistant = Assert.Single(rows, row -> row.Type == "assistant.message")
+            Assert.Equal(2, starts.Length)
+            Assert.Equal(assistant.Ordinal + 1L, starts[0].Ordinal)
+            Assert.Equal(assistant.Ordinal + 2L, starts[1].Ordinal)
+        } else {
+            Assert.DoesNotContain(rows, row -> row.Type == "assistant.message")
+            Assert.Empty(starts)
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -251,7 +407,7 @@ public class TurnLoopDriverTests {
     }
 
     private func Response(finish string, text string? = nil, reasoning string? = nil, refusal string? = nil,
-                          calls ([]ToolCall)? = nil) ModelScript {
+                          calls ([]ToolCall)? = nil, useToolNames bool = false) ModelScript {
         let message = CanonicalMessage(MessageRole.Assistant, if text != nil { TextContent(text) } else { nil },
             ToolCalls: calls, ReasoningText: reasoning, Refusal: refusal)
         let completion = CanonicalCompletion("id", "fixture", 0L, []CompletionChoice{CompletionChoice(0, message, finish)},
@@ -259,7 +415,8 @@ public class TurnLoopDriverTests {
         let tools = calls ?? []ToolCall{}
         let buffered = AnthropicStreamResult(default(JsonElement), completion,
             tools.Select(call -> CheckedToolCall(ToolArgumentStatus.Ready, call)).ToArray(), tools, []CanonicalMessage{},
-            tools.Select(_ -> AnthropicToolMetadata("read", nil, false)).ToArray())
+            tools.Select(call -> AnthropicToolMetadata(
+                if useToolNames { (call.Input as FunctionInput)!!.Name } else { "read" }, nil, false)).ToArray())
         let context = TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(), "turnStart")
         let result = ProviderModelClient.CompleteResponse(buffered, context, Guid.NewGuid().ToString("N"))
         return ModelScript(result.Outcome, Response: result.Response)
@@ -337,13 +494,17 @@ public class TurnLoopDriverTests {
         using let run = rig.Cancellation.BeginRun()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{})
         using let feed = rig.Events.SubscribeBroadcast()
-        let result = await rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() with { SetupToken = setup } }, run)
+        let input = FifoWork(FifoItem.ResumePending(1L), SetupToken: setup)
+        let result = await rig.Driver.RunAsync(Work(model) with { Input = input }, run)
         Assert.Equal("user_abort", result.Outcome.TerminalReason)
         Assert.Empty(model.Calls)
         Assert.True(feed.TryRead(out let start))
         Assert.Equal("session.run_started", start.Type)
         Assert.True(feed.TryRead(out let end))
         Assert.Equal("session.run_ended", end.Type)
+        let origin = start.Snapshot().Data.GetProperty("originatingMessageId").GetString()
+        Assert.True(Guid.TryParseExact(origin, "D", out _))
+        Assert.Equal(origin, end.Snapshot().Data.GetProperty("originatingMessageId").GetString())
         Assert.Equal("aborted", end.Snapshot().Data.GetProperty("outcome").GetString())
         Assert.False(feed.TryRead(out _))
     }
@@ -447,6 +608,26 @@ public class TurnLoopDriverTests {
     }
 
     @Fact
+    public async func InputlessContinuationMintsThenInheritsTheRunOrigin() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let work = Work(model) with { ContinuationRun = true }
+        Assert.True(rig.Driver.TryEnqueue(work))
+        Assert.True(rig.Driver.TryEnqueue(work))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        Assert.Equal(2, drained.Runs.Length)
+        Assert.All(drained.Runs, result -> Assert.IsType[RunResult.Completed](result))
+        let starts = RunReceiptOrigins(rig, "session.run_started")
+        Assert.Equal(2, starts.Length)
+        let origin = starts[0]
+        Assert.True(Guid.TryParseExact(origin, "D", out _))
+        Assert.Equal(origin, starts[1])
+        Assert.Equal([]string?{origin, origin}, RunReceiptOrigins(rig, "session.run_ended"))
+    }
+
+    @Fact
     public async func RuntimeContinuationInheritsTheEffectiveModeOfAnOlderOrigin() Task {
         using let rig = Rig()
         var sessionMode = "interactive"
@@ -464,7 +645,14 @@ public class TurnLoopDriverTests {
         let modes = rig.Events.Read(nil, 100).Where(record -> record.Type == "assistant.turn_start")
             .Select(record -> record.Snapshot().Data.GetProperty("agentMode").GetString()).ToArray()
         Assert.Equal([]string?{"plan", "autopilot", "plan"}, modes)
+        let origins = []string?{"origin", "other-origin", "origin"}
+        Assert.Equal(origins, RunReceiptOrigins(rig, "session.run_started"))
+        Assert.Equal(origins, RunReceiptOrigins(rig, "session.run_ended"))
     }
+
+    private func RunReceiptOrigins(rig Rig, type string) []string? ->
+        rig.Events.Read(nil, 100).Where(record -> record.Type == type)
+            .Select(record -> record.Snapshot().Data.GetProperty("originatingMessageId").GetString()).ToArray()
 
     @Fact
     public async func AbortDuringRetiredAutopilotClaimLeavesTheNextRunQueued() Task {

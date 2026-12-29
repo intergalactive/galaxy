@@ -376,6 +376,12 @@ internal class SessionEventCore : IDisposable {
             return core.EmitAdmittedAsync(emission, token, nil)
         }
 
+        internal func EmitAssistantWithStartsAsync(assistant EventEmission,
+            starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            return core.EmitAssistantWithStartsAsync(assistant, starts, token)
+        }
+
         internal func EmitTurnStartAsync(start EventEmission, previous EventEmission?, token CancellationToken)
                                          Task[RecordedSessionEvent?] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -591,6 +597,62 @@ internal class SessionEventCore : IDisposable {
             return record
         } finally {
             reservation?.Dispose()
+        }
+    }
+
+    private async func EmitAssistantWithStartsAsync(assistant EventEmission,
+        starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task {
+        RejectListenerReentry()
+        using let owner = LockOwnerScope.Enter()
+        let write = await writeLock.AcquireWriteAsync("record assistant and tool starts", token).ConfigureAwait(false)
+        var reservation PublicationTicket? = nil
+        try {
+            let records = CommitAssistantWithStarts(write, assistant, starts, token, ref reservation)
+            reservation?.Release(records)
+        } finally { reservation?.Dispose() }
+    }
+
+    private func CommitAssistantWithStarts(write WriteLockGuard, assistant EventEmission,
+        starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken,
+        ref reservation PublicationTicket?) []RecordedSessionEvent {
+        using let held = write
+        lock publicationLock {
+            token.ThrowIfCancellationRequested()
+            if closed || sealedForShutdown { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            let trigger = Prepare(assistant)
+            if FindRecorded(trigger.Envelope.Id) != nil { return Array.Empty[RecordedSessionEvent]() }
+            let events = starts(trigger.Envelope.Data)
+            let prepared = List[Prepared](events.Count + 1){trigger}
+            for emission in events { prepared.Add(Prepare(emission)) }
+            let ids = HashSet[string](StringComparer.Ordinal)
+            let projected = List[ConversationProjection](prepared.Count)
+            var state = ReadConversation()
+            var parent = envelopes.LiveParent()
+            for item in prepared {
+                if !ids.Add(item.Envelope.Id) || FindRecorded(item.Envelope.Id) != nil {
+                    throw EventEmissionException("Duplicate event ID in assistant completion.")
+                }
+                envelopes.RequireLiveParent(item.Input, parent)
+                if envelopes.CanParent(item.Envelope) { parent = item.Envelope.Id }
+                state = Project(state, item)
+                projected.Add(state)
+            }
+            if ordinal > int64.MaxValue - int64(prepared.Count) { throw OverflowException("Session event sequence exhausted.") }
+            let ticket = sequencer.Reserve()
+            reservation = ticket
+            let timestamp = clock.GetUtcNow()
+            let records = [prepared.Count]RecordedSessionEvent
+            BeforeEventCommitForTest?.Invoke(assistant.Type)
+            token.ThrowIfCancellationRequested()
+            lock stateLock {
+                modifiedAt = timestamp
+                for i in 0 ... prepared.Count {
+                    records[i] = StoreRecordLocked(prepared[i], ticket, projected[i], ordinal + int64(i) + 1L)
+                }
+                Volatile.Write(ref ordinal, ordinal + int64(prepared.Count))
+            }
+            for i in 0 ... prepared.Count { NotifyRecorded(prepared[i], records[i]) }
+            return records
         }
     }
 

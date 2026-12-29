@@ -12,6 +12,11 @@ import ToolDispatch = Galaxy.Runtime.Tools.ToolDispatch
 import ToolDispatchInventory = Galaxy.Runtime.Tools.ToolDispatchInventory
 import DispatchCall = Galaxy.Runtime.Tools.ToolCall
 import DispatchInput = Galaxy.Runtime.Tools.FunctionInput
+import ToolExecutionEnvelope = Galaxy.Runtime.Tools.ToolExecutionEnvelope
+import ToolResultNormalization = Galaxy.Runtime.Tools.ToolResultNormalization
+import ToolPhasePublication = Galaxy.Runtime.Tools.ToolPhasePublication
+import ToolResultImagePolicy = Galaxy.Runtime.Tools.ToolResultImagePolicy
+import ToolResultPostProcessing = Galaxy.Runtime.Tools.ToolResultPostProcessing
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -400,8 +405,8 @@ public class ConversationProjectionTests {
     @InlineData(",\"toolReferences\":[\"view\",\"grep\"]",
         "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
     @InlineData(",\"toolReferences\":[]", "\"model text\"")
-    @InlineData(",\"toolReferences\":[\"view\",false,\"\",null,\"bad name\",\"grep\"]",
-        "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"}]")
+    @InlineData(",\"toolReferences\":[\"view\",false,\"\",null,\"bad name\",\"grep\",\"view\"]",
+        "[{\"type\":\"tool_reference\",\"tool_name\":\"view\"},{\"type\":\"tool_reference\",\"tool_name\":\"grep\"},{\"type\":\"tool_reference\",\"tool_name\":\"view\"}]")
     @InlineData(",\"toolReferences\":[false,null,\"\",\"bad name\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]",
         "\"model text\"")
     @InlineData(",\"toolReferences\":\"view\"", "\"model text\"")
@@ -413,6 +418,48 @@ public class ConversationProjectionTests {
         let completion = Assert.Single(replay.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
         Assert.Equal("c", completion.ToolCallId)
         Assert.Equal(expected, JsonElement.Parse(CanonicalText(completion)).GetProperty("content").GetRawText())
+    }
+
+    @Fact
+    public func FailedToolResultWithReferencesRoundTripsInOrderWithItsStringFallback() {
+        let accepted = ToolResultNormalization.Read(JsonElement.Parse(
+            "{\"textResultForLlm\":\"fallback\",\"error\":\"fallback\",\"toolReferences\":[\"view\",false,\"bad name\",\"rg\",\"view\"]}"))
+        var published ToolPhasePublication? = nil
+        let publisher = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false),
+            publication -> { published = publication }, _ -> {})
+        let envelope = ToolExecutionEnvelope(0, DispatchCall("c", DispatchInput("search", "{}")), accepted)
+        let delivered = publisher.Deliver(envelope).Value.GetProperty("content")
+        let receipt = DurableRecord("tool.execution_complete", published!!.Receipt.Data.GetRawText())
+        let result = receipt.Data.GetProperty("result")
+        Assert.Equal("fallback", result.GetProperty("content").GetString())
+        Assert.Equal("[\"view\",\"rg\",\"view\"]", result.GetProperty("toolReferences").GetRawText())
+        let history = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), receipt})
+        let replayed = Assert.Single(history.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.True(JsonElement.DeepEquals(delivered, JsonElement.Parse(CanonicalText(replayed)).GetProperty("content")))
+    }
+
+    @Theory
+    @InlineData("")
+    @InlineData(",\"toolReferences\":[]")
+    @InlineData(",\"toolReferences\":true")
+    @InlineData(",\"toolReferences\":[false,\"bad name\"]")
+    public func UnusableReferencesKeepTextAndBinaryProjection(references string) {
+        let fields = "\"binaryResultsForLlm\":[{\"mimeType\":\"image/png\",\"data\":\"eA==\"}]$references"
+        let accepted = ToolResultNormalization.Read(JsonElement.Parse("{\"textResultForLlm\":\"fallback\",$fields}"))
+        var published ToolPhasePublication? = nil
+        let publisher = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false),
+            publication -> { published = publication }, _ -> {})
+        let message = publisher.Deliver(ToolExecutionEnvelope(0, DispatchCall("c", DispatchInput("view", "{}")), accepted)).Value
+        let receipt = DurableRecord("tool.execution_complete", published!!.Receipt.Data.GetRawText())
+        Assert.False(receipt.Data.GetProperty("result").TryGetProperty("toolReferences", out _))
+        let legacy = DurableRecord("tool.execution_complete",
+            "{\"toolCallId\":\"c\",\"success\":true,\"result\":{\"content\":\"fallback\",$fields}}")
+        let history = ConversationReducer.Replay([]SessionEventEnvelope{PipelineCall(), legacy})
+        let replayed = Assert.Single(history.ChatMessages.Where(entry -> entry.Role == MessageRole.Tool))
+        let content = JsonElement.Parse(CanonicalText(replayed)).GetProperty("content")
+        Assert.True(JsonElement.DeepEquals(message.GetProperty("content"), content))
+        Assert.Equal("fallback", content[0].GetProperty("text").GetString())
+        Assert.Equal("data:image/png;base64,eA==", content[1].GetProperty("image_url").GetProperty("url").GetString())
     }
 
     @Fact

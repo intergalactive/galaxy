@@ -48,12 +48,12 @@ internal sealed class AttemptOutcome {
                             rejectedInlineIndices ([]int32)? = nil, providerFailure ProviderFailure? = nil,
                             responseStatus int32? = nil, recognizedUploadTimeout bool = false,
                             sizeRecovery SizeRecoveryDecision? = nil, uploadRecovery Func[UploadRetry?]? = nil,
-                            rejectedThinkingBinding bool = false) : AttemptOutcome(resultClass) {
+                            rejectedThinkingBinding bool = false, promptReducedForContextLimit bool = false) : AttemptOutcome(resultClass) {
         internal let Payload JsonElement = payload
         internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
         internal let ProcessorRetryReason string? = processorRetryReason
         internal let CredentialRefreshed bool = credentialRefreshed
-        internal let RequestChangedByProcessor bool = requestChangedByProcessor
+        internal let RequestChangedByProcessor bool = requestChangedByProcessor || promptReducedForContextLimit
         internal let BinariesRemoved bool = binariesRemoved
         internal let LastRequestId string? = lastRequestId
         internal let Message string = message
@@ -64,6 +64,7 @@ internal sealed class AttemptOutcome {
         internal let SizeRecovery SizeRecoveryDecision? = sizeRecovery
         internal let PlanUploadRecovery Func[UploadRetry?]? = uploadRecovery
         internal let RejectedThinkingBinding bool = rejectedThinkingBinding
+        internal let PromptReducedForContextLimit bool = promptReducedForContextLimit
         internal prop IsMessagesShapeRecovery bool -> RejectedInlineIndices != nil || RejectedThinkingBinding
         internal func ExemptsFinalRetryShrink(status int32?) bool ->
             status == 429 || recognizedUploadTimeout || BinariesRemoved || IsMessagesShapeRecovery

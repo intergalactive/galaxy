@@ -21,9 +21,14 @@ internal shared class ApiRetryPolicy {
         let retryAfterMs = headers?.Get("retry-after-ms")
         let directive = RetryDirective(headers)
         if directive == false { return nil }
+        let policy = config.RateLimitRetryPolicy
+        if api.ProviderFailure?.ContextLimit == true || api.ResultClass == "context_limit" {
+            return if api.PromptReducedForContextLimit && policy.MaxRetryAfterSeconds >= 1.0 {
+                TurnRetryPlan(TimeSpan.FromSeconds(1), api.ProcessorRetryReason ?? "context_overflow")
+            } else { nil }
+        }
         let reason = api.ProcessorRetryReason ?? (if status == 429 { "rate_limit" }
                      else if status == 401 { "transient_auth_error" } else { "api_error" })
-        let policy = config.RateLimitRetryPolicy
         if let seconds = api.ProcessorRetryAfterSeconds {
             return if seconds >= 0.0 && seconds <= policy.MaxRetryAfterSeconds {
                 TurnRetryPlan(TimeSpan.FromSeconds(seconds), reason)
@@ -54,7 +59,8 @@ internal shared class ApiRetryPolicy {
 
     internal func AllowsCredentialRefresh(config TurnLoopConfig, failure ProviderFailure,
                                           headers ResponseMetadata, clock TimeProvider) bool ->
-        !IsPermanent(401, failure.Code, failure) && RetryDirective(headers) != false && WithinDelayCap(config, headers, clock)
+        !failure.ContextLimit && !IsPermanent(401, failure.Code, failure) &&
+            RetryDirective(headers) != false && WithinDelayCap(config, headers, clock)
 
     private func IsPermanent(status int32?, code string?, failure ProviderFailure?) bool ->
         status == 402 || code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") ||

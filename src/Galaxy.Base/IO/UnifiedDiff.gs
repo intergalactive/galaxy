@@ -1,5 +1,6 @@
 package Galaxy.Base.IO
 
+import Galaxy.Base.Text
 import System
 import System.Collections.Generic
 import System.Globalization

@@ -117,3 +117,13 @@ catalog must not pass the registry or a slot to an untraced call.
 Stale exceptions and duplicate registrations for a single-provider seam fail
 the guard. The existing native handler-completeness check still covers wire
 methods.
+
+## Amendment — 2026-12-29 ([ADR-0194](0194-turn-tool-phase.md))
+
+The `Galaxy.Runtime` composition root may reference the `Galaxy.Runtime.Tools`
+leaf to connect the tool-phase sequencer to the turn driver. This does not
+change the Core rule: `Galaxy.Runtime.Core` still references neither leaf, and
+`Galaxy.Runtime.Tools` still references only `Galaxy.Base.Strings`
+([ADR-0092](0092-tool-vocabulary-and-component-boundaries.md)). The
+[project layering test](../../test/Galaxy.Base.Tests/NoticeAndLayoutTests.gs)
+pins both reference lists.

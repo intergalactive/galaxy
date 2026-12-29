@@ -209,9 +209,10 @@ Included run IDs:
 The [CI usage review](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8195524008)
 found a 54:59 Ubuntu apt stall before any build; 85 successful PR steps
 had a median of 12 seconds and a maximum of 24 seconds. The product Ubuntu
-step now has a three-minute ceiling, one acquire retry, 15-second HTTP/HTTPS
-connection and data timeouts, strict index refresh, and a package status
-check for `clang` and `zlib1g-dev`. Feed handling, package selection,
+step now has a three-minute ceiling, 15-second HTTP/HTTPS connection and
+data timeouts, and a package status check for `clang` and `zlib1g-dev`.
+Apt keeps its default fetch retries and can still use existing indexes
+after a transient refresh warning. Feed handling, package selection,
 Alpine provisioning and product job budgets are unchanged. Expect about
 52 runner-minutes saved if the stall recurs, zero if it does not. Track
 provisioning failures over the next 30 full attempts before claiming a

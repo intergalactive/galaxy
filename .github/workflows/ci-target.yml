@@ -125,8 +125,8 @@ jobs:
               sudo rm -f -- "$source"
             fi
           done
-          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          apt_options=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install -y clang zlib1g-dev
           for package in clang zlib1g-dev; do
             if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package")" != installed ]]; then

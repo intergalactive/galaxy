@@ -64,7 +64,8 @@ internal sealed class ContentPart(CacheControl JsonElement? = nil) {}
 internal class TextPart(Text string, cacheControl JsonElement? = nil) : ContentPart(cacheControl) {}
 
 internal class ImagePart(Url string, Detail string?, cacheControl JsonElement? = nil,
-                         Description string? = nil, Screenshot bool = false) : ContentPart(cacheControl) {}
+                         Description string? = nil, Screenshot bool = false,
+                         SourceImageIndex int32? = nil) : ContentPart(cacheControl) {}
 
 internal class FilePart(Filename string, FileData string, Title string? = nil, CitationsEnabled bool? = nil,
                         cacheControl JsonElement? = nil) : ContentPart(cacheControl) {}

@@ -120,7 +120,8 @@ public class ChatCompletionsRequestTests {
 
     @Fact
     public func PreparedAttemptMatchesParallelImagesAtTheirExactOrigins() {
-        let config = ProviderConfig{Type: ProviderConfigType("openai"), BaseUrl: "http://127.0.0.1:8000/v1"}
+        let config = ProviderConfig{Type: ProviderConfigType("openai"), BaseUrl: "http://127.0.0.1:8000/v1",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"vision\":true}}")}
         let redaction = RedactionFilter(TimeProvider.System)
         using let binding = ProviderConfiguration.Validate(config, redaction, _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
@@ -132,28 +133,60 @@ public class ChatCompletionsRequestTests {
             "{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}," +
             "{\"id\":\"b\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
             "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}," +
-            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AA==\",\"galaxyScreenshot\":true}}]}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AA==\",\"galaxyScreenshot\":true}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,Ag==\",\"description\":\"Surviving image\"}}]}," +
             "{\"role\":\"tool\",\"tool_call_id\":\"b\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}," +
-            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQ==\",\"description\":\"Second image\"}}]}]}")
-        let attempt = turn.PrepareAttempt(source)
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQ==\",\"description\":\"Second image\"}}]}," +
+            "{\"role\":\"user\",\"content\":\"continue\"}]}")
+        let attempt = turn.PrepareAttempt(turn.PrepareHistory(source, nil))
         let context = TurnAttemptContext("turn", ScriptedModelClient.Config(), ContinuationState(), "turnStart")
         let replay = ModelReplayRequest(attempt.Repeat(nil, nil), turn, context)
         let recording = "format: 1\nruntimeVersion: test\nconversations:\n  - messages:\n" +
             "      - {role: user, content: show both}\n" +
             "      - {role: assistant, toolCalls: [{id: toolcall_0, name: view, arguments: '{}'}, {id: toolcall_1, name: view, arguments: '{}'}]}\n" +
-            "      - {role: tool, toolCallId: toolcall_0, content: first, sourceImageCount: 1}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: first, sourceImageCount: 2}\n" +
             "      - {role: tool, toolCallId: toolcall_1, content: second, sourceImageCount: 1}\n" +
             "      - {role: user, content: \"Here is a screenshot:\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 0}}\n" +
+            "      - {role: user, content: \"Surviving image\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 1}}\n" +
             "      - {role: user, content: \"Second image\\n[image]\", relocatedImage: {resultIndex: 1, imageIndex: 0}}\n" +
+            "      - {role: user, content: continue}\n" +
             "      - {role: assistant, content: done}\n"
         let matcher = ReplayMatcher(RecordingIndex(RecordingReader.Parse(Encoding.UTF8.GetBytes(recording))), redaction)
         let wire = JsonElement.Parse(attempt.WireBody.Span)
         Assert.True(JsonElement.DeepEquals(wire.GetProperty("messages"), replay.ComparisonBody.GetProperty("messages")))
-        Assert.Equal(4, replay.CanonicalBody.GetProperty("messages").GetArrayLength())
+        Assert.Equal(5, replay.CanonicalBody.GetProperty("messages").GetArrayLength())
+        Assert.DoesNotContain("galaxySourceImageIndex", wire.GetRawText())
         Assert.IsType[ReplayMatchedReply](ReplayTransportFactory.Compare(matcher, replay))
-        let wrongOrigins = recording.Replace("resultIndex: 0", "resultIndex: 1")
-            .Replace("resultIndex: 1, imageIndex: 0}}\n      - {role: assistant", "resultIndex: 0, imageIndex: 0}}\n      - {role: assistant")
+        let wrongOrigins = recording.Replace("resultIndex: 0, imageIndex: 0}}\n", "resultIndex: 1, imageIndex: 0}}\n")
+            .Replace("Second image\\n[image]\", relocatedImage: {resultIndex: 1", "Second image\\n[image]\", relocatedImage: {resultIndex: 0")
         let wrong = ReplayMatcher(RecordingIndex(RecordingReader.Parse(Encoding.UTF8.GetBytes(wrongOrigins))), redaction)
         Assert.IsType[ReplayMatchMiss](ReplayTransportFactory.Compare(wrong, replay))
+
+        let retry = turn.PrepareAttempt(turn.PrepareHistory(source, nil, nil, sizeShape: RequestHistoryShape(OmitBinaryCount: 1)))
+        let resized = ModelReplayRequest(retry, turn, context)
+        let first = resized.ComparisonBody.GetProperty("messages")[4].GetProperty("content")[0]
+        Assert.Equal("Surviving image", first.GetProperty("text").GetString())
+        Assert.Equal((0, 1), resized.RelocatedImages!![4])
+        Assert.IsType[ReplayMatchedReply](ReplayTransportFactory.Compare(matcher, resized))
+    }
+
+    @Fact
+    public func ChatRelocatesHttpsImagesAndUsesScreenshotLeadInAtTheCap() {
+        let raw = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[" +
+            "{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"view\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":[" +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://images.invalid/photo.png\",\"description\":\"Photo\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://images.invalid/capture.png\",\"galaxyScreenshot\":true,\"description\":\"Ignored\"}}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"http://images.invalid/private.png\"}}]}]}")
+        let options = HistoryPreparationOptions(ClientKind.Chat, ProviderType.OpenAi, "fixture", true, MaxPromptImages: 1L)
+        let result = ChatCompletionsConverter().Project(HistoryPreparation.PrepareRequest(raw, nil, options))
+        let messages = result.Body.GetProperty("messages")
+        let content = messages[1].GetProperty("content").GetString()
+        Assert.StartsWith("Here is a screenshot:\n\nYou've reached the maximum number of images you can view (1)", content)
+        Assert.Contains("I can't provide this external image for you to see directly.", content)
+        let relocated = messages[2].GetProperty("content")
+        Assert.Equal("Photo", relocated[0].GetProperty("text").GetString())
+        Assert.Equal("https://images.invalid/photo.png", relocated[1].GetProperty("image_url").GetProperty("url").GetString())
+        Assert.DoesNotContain("capture.png", result.Body.GetRawText())
     }
 }

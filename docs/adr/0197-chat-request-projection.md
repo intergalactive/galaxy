@@ -25,13 +25,16 @@ parts for replay and for other providers.
 - On text-only tool-result wires, keep result text in place and put each
   image in its own user message after the complete tool-result run. Use the
   recorded screenshot marker, otherwise the description or the generic
-  lead-in. Fall back to the catalog strings for unreadable reference-only
-  results. Ordinary empty tool results retain empty text.
+  lead-in, including when replacing an image at the request cap. Vision
+  requests keep valid HTTPS images; unsupported external URLs become an
+  omission notice. Fall back to the catalog strings for unreadable
+  reference-only results. Ordinary empty tool results retain empty text.
 - Carry the projected comparison request and each relocated image's
-  `(resultIndex, imageIndex)` alongside the attempt, including on an upload
-  repeat. The replay matcher uses them for chat; neither the request JSON nor
-  durable history contains relocation coordinates. Other wires continue to
-  compare canonical history.
+  `(resultIndex, imageIndex)` alongside the attempt. Assign source image
+  ordinals before request shaping so dropping or resizing one image does not
+  renumber the others. The replay matcher uses these coordinates for chat,
+  including on upload repeats; neither the wire JSON nor durable history
+  contains them. Other wires continue to compare canonical history.
 
 ## Consequences
 

@@ -251,6 +251,9 @@ internal class CanonicalMessageJson {
                         WriteString(writer, "description", image.Description)
                         if image.Screenshot { writer.WriteBoolean("galaxyScreenshot", true) }
                     }
+                    if imageMetadata && image.SourceImageIndex is int32 source {
+                        writer.WriteNumber(ChatCompletionsConverter.SourceImageIndexField, source)
+                    }
                     writer.WriteEndObject()
                 }
                 case file is FilePart: {

@@ -16,9 +16,16 @@ internal sealed class ChatCompletionsConverter(multipleSystemMessages bool = fal
                                               multimodalToolResults bool = false,
                                               nativeToolReferences bool = false) : IProviderConverter {
     shared {
+        internal const SourceImageIndexField string = "galaxySourceImageIndex"
+
         internal func ForModel(capabilities ModelClientCapabilities) ChatCompletionsConverter ->
             ChatCompletionsConverter(capabilities.ChatMultipleSystemMessages,
                 capabilities.ChatMultimodalToolResults, capabilities.ChatNativeToolReferences)
+
+        internal func ImageLeadIn(description string?, screenshot bool) string ->
+            if screenshot { InterfaceStrings.Format(StringKeys.S06_002) }
+            else if !string.IsNullOrEmpty(description) { description }
+            else { InterfaceStrings.Format(StringKeys.S06_001) }
     }
 
     public prop SystemMessages SystemMessageKind ->
@@ -134,7 +141,13 @@ internal sealed class ChatCompletionsConverter(multipleSystemMessages bool = fal
             if kind == "text" {
                 if let text = ProjectionField.Text(part, "text") { texts.Add(text) }
             } else if kind == "image_url" {
-                if !multimodalToolResults { pending.Add((part, RelocatedImageOrigin(resultIndex, imageIndex))) }
+                if !multimodalToolResults {
+                    let metadata = ProjectionField.Member(part, "image_url")
+                    let ordinal = ProjectionField.Member(metadata, SourceImageIndexField)
+                    let source = if ordinal.ValueKind == JsonValueKind.Number &&
+                        ordinal.TryGetInt32(out let value) && value >= 0 { value } else { imageIndex }
+                    pending.Add((part, RelocatedImageOrigin(resultIndex, source)))
+                }
                 imageIndex++
             } else if kind == "tool_reference" {
                 if let name = ProjectionField.Text(part, "tool_name") {
@@ -171,11 +184,7 @@ internal sealed class ChatCompletionsConverter(multipleSystemMessages bool = fal
                              origins Dictionary[int32, RelocatedImageOrigin], ref index int32) {
         for (part, origin) in pending {
             let image = ProjectionField.Member(part, "image_url")
-            let description = ProjectionField.Text(image, "description")
-            let lead = if ProjectionField.Flag(image, "galaxyScreenshot") == true {
-                InterfaceStrings.Format(StringKeys.S06_002)
-            } else if !string.IsNullOrEmpty(description) { description }
-            else { InterfaceStrings.Format(StringKeys.S06_001) }
+            let lead = ImageLeadIn(ProjectionField.Text(image, "description"), ProjectionField.Flag(image, "galaxyScreenshot") == true)
             writer.WriteStartObject()
             writer.WriteString("role", MessageRole.User)
             writer.WriteStartArray("content")

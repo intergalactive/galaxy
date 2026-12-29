@@ -40,3 +40,23 @@ suppresses both defaults.
 Without `GalaxyClientOptions.Experimental`, the SDK rejects experimental
 fields before starting the runtime, including nested fields such as
 `providers.modelId` inherited from client defaults.
+
+## Send a message
+
+Call `session.SendAsync("Summarize the changes")` or pass a
+`MessageOptions` with a prompt, attachments, or turn settings. The returned
+message ID normally means the runtime accepted the message, not that it has
+processed it. Do not resend just because no reply has appeared. Use
+`Wait = true` to wait for processing, or subscribe to session events for
+the reply.
+
+Omit `Mode` to enqueue, or choose `immediate` or `interrupt` for steering.
+`ResponseSchema` applies to the whole turn, including model calls after tools;
+it cannot be combined with either steering mode. `ClientTurnId` is echoed on
+`user.message` and forwarded to MCP servers during the turn, so use an opaque
+value that contains no identifying data. Unset trace fields come from the
+current W3C `Activity`.
+
+Use the generated `SendAttachment` variants for attachments. File attachments
+identify paths for the runtime, not the SDK host. The runtime forwards eligible
+local PNG, JPEG, WebP, and GIF files without resizing.

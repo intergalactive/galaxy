@@ -48,6 +48,15 @@ internal shared class AttachmentImageStage {
             case ".jpg" or ".jpeg": "image/jpeg"
             case ".webp": "image/webp"
             case ".gif": "image/gif"
+            case ".avif": "image/avif"
+            case ".bmp": "image/bmp"
+            case ".heic": "image/heic"
+            case ".heif": "image/heif"
+            case ".ico": "image/vnd.microsoft.icon"
+            case ".jp2": "image/jp2"
+            case ".jxl": "image/jxl"
+            case ".svg" or ".svgz": "image/svg+xml"
+            case ".tif" or ".tiff": "image/tiff"
             default: nil
         }
     }
@@ -116,6 +125,9 @@ internal shared class AttachmentImageStage {
             guard let files = authorizedFiles(path) else { return nil }
             let stat = await files.StatAsync(path, token).ConfigureAwait(false)
             if stat == nil || stat.Kind != WorkspaceEntryKind.File { return nil }
+            if !(mime is "image/png" or "image/jpeg" or "image/webp" or "image/gif") {
+                return ImageReference(nil, mime, 0, "unsupported_format")
+            }
             guard let size = stat.Length else { return nil }
             if size <= 0 { return nil }
             if size > ImageLimit { return ImageReference(nil, mime, 0, "too_large") }

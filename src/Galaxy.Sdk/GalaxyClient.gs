@@ -548,9 +548,9 @@ public partial class GalaxyClient : IAsyncDisposable {
 
     internal func RegisterSession(id string, detach Func[CancellationToken, Task]? = nil) GalaxySession {
         lock gate {
-            let _ = ActiveRpc(nil)
+            let rpc = ActiveRpc(nil)
             if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
-            let session = GalaxySession(id, sessionEventLog, detach)
+            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc)
             sessions.Add(id, session)
             return session
         }

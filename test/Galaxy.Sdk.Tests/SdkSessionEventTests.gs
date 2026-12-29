@@ -7,6 +7,8 @@ import Microsoft.Extensions.Logging
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Diagnostics
+import System.IO
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -14,6 +16,114 @@ import System.Threading.Tasks
 import Xunit
 
 public class SdkSessionEventTests {
+    @Fact
+    public async func SendReturnsAtAdmissionWithoutAnyTurnEvents() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let create = client.CreateSessionAsync(SessionConfig{SessionId: "known", AvailableTools: []string{}})
+            let creation = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.create", creation.GetProperty("method").GetString())
+            await ReplyToSendTestAsync(peer, creation, "{\"sessionId\":\"known\"}")
+            let session = await create.WaitAsync(timeout)
+            let send = session.SendAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            let args = request.GetProperty("params")
+            Assert.Equal("known", args.GetProperty("sessionId").GetString())
+            Assert.Equal("hello", args.GetProperty("prompt").GetString())
+            Assert.False(args.TryGetProperty("mode", out _))
+            Assert.False(send.IsCompleted)
+            await ReplyToSendTestAsync(peer, request, "{\"messageId\":\"admitted\"}")
+            Assert.Equal("admitted", await send.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Theory
+    @InlineData("immediate")
+    @InlineData("interrupt")
+    public async func SendRejectsSchemaOnSteeringLanesWithoutSending(mode string) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            let invalid = MessageOptions("hello")
+            invalid.Mode = mode
+            invalid.ResponseSchema = JsonElement.Parse("{}")
+            let _ = Assert.Throws[ArgumentException](() -> { let _ = session.SendAsync(invalid) })
+            let ping = client.CallAsync("ping")
+            let next = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("ping", next.GetProperty("method").GetString())
+            await ReplyToSendTestAsync(peer, next, "true")
+            Assert.True((await ping.WaitAsync(timeout)).GetBoolean())
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func SendOptionsReachTheWireWithStructuredOutputAndTraceContext() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            using let activity = Activity("send").SetIdFormat(ActivityIdFormat.W3C).Start()
+            activity.TraceStateString = "galaxy=test"
+            let file = SendAttachmentFileData{Path: "/workspace/diagram.png", TaggedFilesEntry: "not trusted"}
+            let directory = SendAttachmentDirectoryData{Path: "/workspace", TaggedFilesEntry: "also not trusted"}
+            let headers = Dictionary[string, string]()
+            headers.Add("X-Turn", "one")
+            let options = MessageOptions("hello")
+            options.Attachments = []SendAttachment{SendAttachmentFile(file), SendAttachmentDirectory(directory)}
+            options.Mode = "enqueue"
+            options.AgentMode = "plan"
+            options.DisplayPrompt = "Hello"
+            options.ClientTurnId = "opaque"
+            options.ReasoningEffort = "high"
+            options.RequestHeaders = headers
+            options.Prepend = true
+            options.Wait = true
+            options.RequiredTool = "lookup"
+            options.ResponseSchema = JsonElement.Parse("{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}")
+            let send = session.SendAsync(options)
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            let args = request.GetProperty("params")
+            let golden = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "send-response-format.golden.json"))
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(golden), args.GetProperty("responseFormat")))
+            Assert.Equal(activity.Id, args.GetProperty("traceparent").GetString())
+            Assert.Equal("galaxy=test", args.GetProperty("tracestate").GetString())
+            Assert.True(args.GetProperty("prepend").GetBoolean())
+            Assert.True(args.GetProperty("wait").GetBoolean())
+            Assert.Equal("enqueue", args.GetProperty("mode").GetString())
+            Assert.Equal("lookup", args.GetProperty("requiredTool").GetString())
+            Assert.Equal("opaque", args.GetProperty("clientTurnId").GetString())
+            Assert.Equal("plan", args.GetProperty("agentMode").GetString())
+            Assert.Equal("Hello", args.GetProperty("displayPrompt").GetString())
+            Assert.Equal("high", args.GetProperty("reasoningEffort").GetString())
+            Assert.Equal("one", args.GetProperty("requestHeaders").GetProperty("X-Turn").GetString())
+            let attachments = args.GetProperty("attachments")
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
+                "[{\"type\":\"file\",\"path\":\"/workspace/diagram.png\"},{\"type\":\"directory\",\"path\":\"/workspace\"}]"), attachments))
+            Assert.Equal("not trusted", file.TaggedFilesEntry)
+            await ReplyToSendTestAsync(peer, request, "{\"messageId\":\"processed\"}")
+            Assert.Equal("processed", await send.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public func MessageOptionsDoesNotExposeSource() {
+        Assert.DoesNotContain(typeof(MessageOptions).GetMembers(),
+            member -> string.Equals(member.Name, "source", StringComparison.OrdinalIgnoreCase))
+    }
+
+    private func ReplyToSendTestAsync(peer LifecyclePeer, request JsonElement, result string) Task ->
+        peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + request.GetProperty("id").GetRawText() + ",\"result\":" + result + "}")
+
     @Fact
     public async func UnreadableNotificationMemberDoesNotHideTheLastSessionAndEvent() Task {
         using let data = SdkPrivateDirectory()

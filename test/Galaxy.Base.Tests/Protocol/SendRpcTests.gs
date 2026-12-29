@@ -623,6 +623,19 @@ public class SendRpcTests {
         Assert.Empty(fixture.Capture.Calls)
     }
 
+    @Fact
+    public async func SingleSendEchoesClientTurnIdOnTheAdmittedUserMessage() Task {
+        await using let fixture = Fixture(oneTurn)
+        let session = await fixture.ConnectAsync()
+        let reply = await fixture.SendAsync("session.send",
+            WaitingSendArgs("session.send", "\"prompt\":\"Where should I run the example?\",\"clientTurnId\":\"opaque\""))
+        Assert.True(reply.TryGetProperty("result", out let result), reply.GetRawText())
+        let user = Assert.Single(session.Route!!.Events.Read(nil, 100), item -> item.Type == "user.message")
+        let data = user.Snapshot().Data
+        Assert.Equal(result.GetProperty("messageId").GetString(), data.GetProperty("messageId").GetString())
+        Assert.Equal("opaque", data.GetProperty("clientTurnId").GetString())
+    }
+
     private func WaitingSendArgs(method string, fields string) string ->
         "{\"sessionId\":\"fixture\",\"wait\":true," +
             (if method == "session.sendMessages" { "\"messages\":[{" + fields + "}]" } else { fields }) + "}"

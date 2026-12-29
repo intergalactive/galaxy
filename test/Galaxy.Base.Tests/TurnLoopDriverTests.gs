@@ -948,6 +948,35 @@ public class TurnLoopDriverTests {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC")
 
     @Fact
+    public async func UnsupportedLocalImageKeepsItsPathAndRendersAnOmissionWithoutReadingBytes() Task {
+        let path = "/work/diagram.svg"
+        let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->
+            ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, 42, DateTimeOffset.UnixEpoch)),
+            read: (_ string) -> throw InvalidOperationException("Unsupported image bytes must not be read."))
+        using let rig = Rig(promptInputs: (_, _, _) -> PreparationCapture("/work"),
+            authorizedImageFiles: (selected string) -> if selected == path { files } else { nil })
+        let queue = SessionQueue(rig.Events, RecursiveReadWriteLock.CreateSessionLock(rig.Clock), filesForPath: _ -> files)
+        let request = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"inspect this\",\"attachments\":[" +
+            "{\"type\":\"file\",\"path\":\"$path\"}]}"), "turns", false)
+        let queued = await queue.EnqueueMessageAsync(request)
+        let chunks = StreamingChunkBuilder("test-stream")
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil),
+            []ModelStep{ModelStep.Chunk(chunks.Build(true, content: "answer"))})})
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(queued) }))
+        let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        let run = Assert.Single(drained.Runs)
+        if run is RunResult.Failed { Assert.Fail(Assert.IsType[RunResult.Failed](run).Message) }
+        Assert.IsType[RunResult.Completed](run)
+        let rows = rig.Events.Read(nil, 100)
+        Assert.DoesNotContain(rows, row -> row.Type == "session.binary_asset")
+        let replayed = ConversationReducer.Replay(rows.Select(row -> row.Snapshot()))
+        let parts = Assert.IsType[PartsContent](Assert.Single(replayed.ChatMessages).Content).Value
+        Assert.Contains("<tagged_files>\n* $path\n</tagged_files>", Assert.IsType[TextPart](parts[0]).Text)
+        Assert.Equal("Image file at path $path\n[image/svg+xml omitted: the model reads PNG, JPEG, WebP and GIF images only]",
+            Assert.IsType[TextPart](parts[1]).Text)
+    }
+
+    @Fact
     public async func BatchControlsAreResolvedBeforeCaptureAndDoNotLeakToNextItem() Task {
         let capturedModes = List[string?]()
         using let rig = Rig(promptInputs: (work, _, _) -> {

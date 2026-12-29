@@ -20,14 +20,20 @@ import System.Text.Json
 internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
                                           Variables JsonElement, Blocks SegmentedSystemContent? = nil,
                                           Surface SessionToolSurface? = nil,
-                                          BuiltinToolNames IReadOnlySet[string]? = nil, AgentMode string? = nil) {
+                                          BuiltinToolNames IReadOnlySet[string]? = nil, AgentMode string? = nil,
+                                          ExternalToolUpdate ExternalToolUpdate? = nil) {
     internal prop ModelContent MessageContent -> if let blocks = Blocks { blocks } else { TextContent(SystemMessage) }
 }
 
 internal data class PromptCapture(Document JsonElement, Model ModelIdentity? = nil,
                                   BuildTools Func[SessionToolSurface]? = nil, UserModel UserMessageModel? = nil,
                                   Replay ModelReplayEnvironment? = nil, ToolSnapshot RunToolSnapshot? = nil,
-                                  SessionMode string? = nil)
+                                  SessionMode string? = nil, ExternalToolUpdate ExternalToolUpdate? = nil)
+
+internal data class ExternalToolUpdate(Revision int64, Model string?) {
+    internal func Covers(model string, previousRevision int64) bool ->
+        (Model == nil || Model == model) && Revision > previousRevision
+}
 
 internal data class RunToolSnapshot(Inputs SessionToolInputs, Facts BuiltinToolFacts, Policy SessionToolPolicy,
                                    ExternalRevision int64)
@@ -69,7 +75,10 @@ internal sealed class PreparedPromptCache {
         let fingerprint = Fingerprint(inputs, redaction)
         lock gate {
             if let previous = prepared {
-                if previous.Fingerprint == fingerprint { return previous }
+                if previous.Fingerprint == fingerprint {
+                    return if previous.ExternalToolUpdate == capture.ExternalToolUpdate { previous }
+                        else { previous with { ExternalToolUpdate = capture.ExternalToolUpdate } }
+                }
             }
             let surface = capture.BuildTools?.Invoke()
             let assembler = SafeAssembler(inputs.GetProperty("assembler"), redaction, surface?.PromptBlocks())
@@ -93,7 +102,8 @@ internal sealed class PreparedPromptCache {
                     .ToImmutableHashSet(StringComparer.Ordinal)
             } else { nil }
             let next = PreparedPromptContext(fingerprint, content, tools,
-                inputs.GetProperty("variables").Clone(), blocks, surface, builtinNames, ProjectionField.Text(inputs, "mode"))
+                inputs.GetProperty("variables").Clone(), blocks, surface, builtinNames, ProjectionField.Text(inputs, "mode"),
+                capture.ExternalToolUpdate)
             prepared = next
             return next
         }

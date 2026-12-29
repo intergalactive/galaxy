@@ -111,6 +111,7 @@ internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs Se
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
     internal var ExternalRevision int64
+    internal var LastExternalUpdate ExternalToolUpdate?
     internal var ExternalReplacementTools ImmutableArray[SessionTool] = ImmutableArray[SessionTool].Empty
     private var configuration SessionToolConfiguration = SessionToolConfiguration(SessionToolPolicy.Empty)
     internal prop Configuration SessionToolConfiguration {

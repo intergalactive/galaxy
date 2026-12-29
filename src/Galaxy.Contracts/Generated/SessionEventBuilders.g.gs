@@ -1717,6 +1717,9 @@ public partial class ToolExecutionCompleteData {
         if ToolCallId == nil {
             return "Missing required field '" + path + "." + "toolCallId" + "'."
         }
+        if let nested0 = ResponsesCaller {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "responses_caller", visited) { return err }
+        }
         if !_hasSuccess {
             return "Missing required field '" + path + "." + "success" + "'."
         }
@@ -1733,6 +1736,26 @@ public partial class ToolExecutionCompleteData {
                 if let err = item0.ValidateRequiredAssigned(path + "." + "fileEdits" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]", visited) { return err }
                 index0++
             }
+        }
+        return nil
+    }
+}
+
+public partial class ToolExecutionCompleteDataResponsesCaller {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if !_hasCallerId {
+            return "Missing required field '" + path + "." + "callerId" + "'."
+        }
+        if CallerId == nil {
+            return "Missing required field '" + path + "." + "callerId" + "'."
         }
         return nil
     }
@@ -5072,6 +5095,47 @@ public partial class SystemMessageMetadataBuilder {
     }
 }
 
+public partial class ToolExecutionCompleteDataResponsesCallerBuilder {
+    private var hasType bool = false
+    private var hasCallerId bool = false
+    private let data ToolExecutionCompleteDataResponsesCaller = ToolExecutionCompleteDataResponsesCaller()
+
+    public init() { }
+
+    public init($type string, $callerId string) {
+        let _ = WithType($type)
+        let _ = WithCallerId($callerId)
+    }
+
+    public func WithType(value string) ToolExecutionCompleteDataResponsesCallerBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithCallerId(value string) ToolExecutionCompleteDataResponsesCallerBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.CallerId = value
+        hasCallerId = true
+        return this
+    }
+
+    public func Build() ToolExecutionCompleteDataResponsesCaller {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "ToolExecutionCompleteDataResponsesCaller" + "'.")
+        }
+        if !hasCallerId {
+            throw InvalidOperationException("Missing required field '" + "callerId" + "' on '" + "ToolExecutionCompleteDataResponsesCaller" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("ToolExecutionCompleteDataResponsesCaller", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionCompleteDataResponsesCaller)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.ToolExecutionCompleteDataResponsesCaller)
+    }
+}
+
 public partial class ToolExecutionErrorBuilder {
     private var hasMessage bool = false
     private let data ToolExecutionError = ToolExecutionError()
@@ -7791,6 +7855,15 @@ public partial class ToolExecutionCompleteEventBuilder : SessionEventBuilder {
     public func WithToolCallOccurrence(value string?) ToolExecutionCompleteEventBuilder {
         data.ToolCallOccurrence = value
         return this
+    }
+
+    public func WithResponsesCaller(value ToolExecutionCompleteDataResponsesCaller?) ToolExecutionCompleteEventBuilder {
+        data.ResponsesCaller = value
+        return this
+    }
+
+    public func WithResponsesCaller(builder ToolExecutionCompleteDataResponsesCallerBuilder?) ToolExecutionCompleteEventBuilder {
+        return WithResponsesCaller(if builder == nil { nil } else { builder.Build() })
     }
 
     public func WithSuccess(value bool) ToolExecutionCompleteEventBuilder {

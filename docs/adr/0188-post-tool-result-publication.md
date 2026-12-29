@@ -16,18 +16,17 @@ P03.86 takes an optional hint for the individual shell invocation, never
 from the tool definition (03 §5.4, 08 §7.10). P05.11 owns wiring the analyzer
 and its event-order golden. Until then, omit `shellToolInfo`, not the start.
 
-The tool-phase callback prepares the internal message and completion receipt
-before admitting them as one pair against turn abort. The owner receives the
-admitted pair in one synchronous callback and records or enqueues the message
-before the receipt. The sequencer still owns completion-order acceptance and
+For each accepted completion, the tool-phase callback prepares the internal
+message and receipt as one pair. The owner receives the pair in one callback
+and records or enqueues it. The sequencer owns completion-order acceptance and
 call-order message assembly. On post-processing failure, the callback's
 current envelope becomes a failure placeholder. It keeps the call identity
-so replay can pair it, but does not
-expose the unfinished result. The sequencer still drains other accepted work
+so replay can pair it, but does not expose the unfinished result.
+The sequencer still drains other accepted work
 and propagates the original error. Settle accepted edits with the owner
 independently of publication. Publish only withheld placeholders on the
-failure drain and no results after a turn abort. P03.87 connects this boundary
-to the turn's conversation and request-refresh logic.
+failure drain. [ADR-0194](0194-turn-tool-phase.md) connects this boundary to
+the turn and specifies how already accepted results are published on abort.
 
 Per [#628](https://github.com/intergalactive/galaxy/issues/628), durable
 completions with usable references retain the names-only array

@@ -124,48 +124,178 @@ public class TurnLoopDriverTests {
                 .Select(message -> (message.Content as TextContent)!!.Value))
     }
 
+    @Fact
+    public async func ProductionToolPhaseDrainsAcceptedReceiptsOnAbort() Task {
+        let started = Channel.CreateUnbounded[string]()
+        let first = TaskCompletionSource[TurnToolEffect]()
+        let queued = TaskCompletionSource[TurnToolEffect]()
+        let late = TaskCompletionSource[TurnToolEffect]()
+        var captures = 0
+        using let rig = Rig(promptInputs: (_, _, _) -> {
+            captures++
+            return PhaseCapture("claude-fixture")
+        }, invokeTool: (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) -> {
+            let _ = started.Writer.TryWrite(call.Id)
+            return switch call.Id {
+                case "first": first.Task
+                case "queued": queued.Task
+                default: late.Task
+            }
+        })
+        let publishing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        rig.Events.BeforeEventCommitForTest = kind -> {
+            if kind == "tool.execution_complete" && publishing.TrySetResult() {
+                Assert.True(release.Wait(TestWatchdog.Timeout))
+            }
+        }
+        using let run = rig.Cancellation.BeginRun()
+        let calls = []string{"first", "queued", "late"}.Select(id -> ToolCall(id, FunctionInput("fixture", "{}"))).ToArray()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{Response("tool_calls", calls: calls, useToolNames: true)})
+        let pending = rig.Driver.RunAsync(Work(model), run)
+        for id in []string{"first", "queued", "late"} {
+            Assert.Equal(id, await started.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout))
+        }
+        let beforeAbort = captures
+        let firstPublication = Task.Run(() -> first.SetResult(TurnToolEffect("first result", TurnToolResult.Success)))
+        try {
+            await publishing.Task.WaitAsync(TestWatchdog.Timeout)
+            // The inline completion joins the queue while the first receipt is still being recorded.
+            await Task.Run(() -> queued.SetResult(TurnToolEffect("queued result", TurnToolResult.Success,
+                JsonElement.Parse("[{\"content\":\"skip this context\",\"source\":\"fixture\"}]")))).WaitAsync(TestWatchdog.Timeout)
+            await rig.Cancellation.AbortAsync().WaitAsync(TestWatchdog.Timeout)
+        } finally {
+            late.SetResult(TurnToolEffect("late result", TurnToolResult.Success))
+            release.Set()
+        }
+        await firstPublication.WaitAsync(TestWatchdog.Timeout)
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestWatchdog.Timeout))
+        Assert.IsType[FailedRun.AbortedRun](failed.Failure)
+        Assert.Single(model.Calls)
+        Assert.Equal(beforeAbort, captures)
+        let recorded = rig.Events.Read(nil, 100)
+        Assert.Equal[string]([]string{"first", "queued"}, recorded.Where(row -> row.Type == "tool.execution_complete")
+            .Select(row -> row.Snapshot().Data.GetProperty("toolCallId").GetString()!!))
+        Assert.DoesNotContain(recorded, row -> row.Type == "session.context_message")
+        Assert.Equal[string]([]string{"first result", "queued result"},
+            rig.Events.ReadPersistedConversation().ChatMessages.Where(message -> message.Role == MessageRole.Tool)
+                .Select(message -> Assert.IsType[TextContent](message.Content).Value))
+    }
+
+    @Fact
+    public async func ProductionToolPhasePairsCallerBearingAndDirectResultsWithTheSameId() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"),
+            invokeTool: async (_ TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter, _ CancellationToken) -> {
+                if call.Caller != nil {
+                    let _ = await writer.EmitAsync(EventEmission("tool.execution_complete", JsonElement.Parse(
+                        "{\"toolCallId\":\"same\",\"programToolCallId\":\"p\",\"success\":true,\"result\":{\"content\":\"child output\"}}")))
+                }
+                return TurnToolEffect(if call.Caller == nil { "direct result" } else { "caller result" }, TurnToolResult.Success)
+            })
+        using let run = rig.Cancellation.BeginRun()
+        let calls = []ToolCall{ToolCall("same", FunctionInput("fixture", "{}"), ProgramCaller("p")),
+            ToolCall("same", FunctionInput("fixture", "{}"))}
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: calls, useToolNames: true), Response("stop", "done")
+        })
+        let done = await rig.Driver.RunAsync(Work(model) with { FinishAttempt = (context, result) -> {
+            if result.Outcome is AttemptOutcome.ToolCallsReady {
+                let buffer = System.Buffers.ArrayBufferWriter[uint8]()
+                using let writer = Utf8JsonWriter(buffer)
+                context.Conversation!!.WriteModelMessages(writer)
+                writer.Flush()
+                let tools = JsonElement.Parse(buffer.WrittenSpan).EnumerateArray()
+                    .Where(item -> ProjectionField.Text(item, "role") == "tool").ToArray()
+                Assert.Equal[string]([]string{"caller result", "direct result"},
+                    tools.Select(tool -> ProjectionField.Text(tool, "content")!!))
+                Assert.Equal("p", tools[0].GetProperty("responses_caller").GetProperty("callerId").GetString())
+                Assert.False(tools[1].TryGetProperty("responses_caller", out _))
+            }
+            return Task.FromResult(result)
+        } }, run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[RunResult.Completed](done)
+        Assert.Equal(2, model.Calls.Length)
+        let recorded = rig.Events.Read(nil, 100).Select(row -> row.Snapshot()).ToArray()
+        let receipts = recorded.Where(row -> row.Type == "tool.execution_complete").Select(row -> row.Data).ToArray()
+        let root = Assert.Single(receipts.Where(data -> data.TryGetProperty("responses_caller", out _)))
+        Assert.False(root.TryGetProperty("programToolCallId", out _))
+        Assert.Equal("p", Assert.Single(receipts.Where(data -> data.TryGetProperty("programToolCallId", out _)))
+            .GetProperty("programToolCallId").GetString())
+        let messages = ConversationReducer.Replay(recorded).ChatMessages
+        let paired = Assert.Single(messages.Where(message -> message.ToolCalls?.Count > 0)).ToolCalls!!
+        let results = messages.Where(message -> message.Role == MessageRole.Tool).ToArray()
+        Assert.Equal(2, results.Length)
+        Assert.Same(paired[0], results[0].PairedCall)
+        Assert.Equal("p", results[0].Caller?.CallerId)
+        Assert.Same(paired[1], results[1].PairedCall)
+        Assert.Null(results[1].Caller)
+    }
+
     @Theory
-    @InlineData("claude-fixture", true, true, false)
-    @InlineData("claude-fixture", false, false, false)
-    @InlineData("other-fixture", true, false, false)
-    @InlineData(nil, true, false, false)
-    @InlineData("claude-fixture", true, false, true)
-    public async func ProductionToolPhaseWiresResolvedRepairFlagWithoutRewritingHistory(modelId string?, flag bool,
-                                                                                       repaired bool, invalid bool) Task {
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func AnthropicToolPhaseValidatesAndRepairsStreamedArguments(flag bool, invalid bool) Task {
         let raw = if invalid { "{\"items\":\"{}\"}" } else { "{\"items\":\"[1,2]\"}" }
+        let modelId = "claude-sonnet-4-5"
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let clock = ManualTimeProvider()
+        using let engine = process.OpenEngine(LaunchConfiguration(offline: true, offlineAllowedHosts: []string{"api.anthropic.com"}),
+            clock: clock, knobs: EmptyKnobs(clock))
+        let options = JsonElement.Parse("{\"model\":\"x/$modelId\",\"providers\":[" +
+            "{\"name\":\"x\",\"type\":\"anthropic\",\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"fixture\"}]," +
+            "\"models\":[{\"provider\":\"x\",\"id\":\"$modelId\"}]}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true)
+        let bound = session.Providers.BindModel(session.ModelSelection.RequireIdentity())
+        let flags = Dictionary[string, bool]()
+        if flag { flags["TOOL_CALL_REPAIR"] = true }
         var dispatches = 0
-        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(modelId),
-            flagOverrides: Dictionary[string, bool]{["TOOL_CALL_REPAIR"] = flag},
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(modelId) with { Model = bound },
+            flagOverrides: flags,
             invokeTool: (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) -> {
                 dispatches++
-                Assert.Equal(if repaired { JsonValueKind.Array } else { JsonValueKind.String },
-                    JsonElement.Parse(call.Input).GetProperty("items").ValueKind)
+                Assert.Equal("[1,2]", JsonElement.Parse(call.Input).GetProperty("items").GetRawText())
                 return Task.FromResult(TurnToolEffect("fixture result", TurnToolResult.Success))
             })
         using let run = rig.Cancellation.BeginRun()
-        let tools = JsonElement.Parse("[{\"name\":\"fixture\",\"input_schema\":{\"type\":\"object\"," +
-            "\"properties\":{\"items\":{\"type\":\"array\"}}}}]")
-        let first = Response("tool_calls", calls: []ToolCall{ToolCall("repair", FunctionInput("fixture", raw))}, useToolNames: true)
-        let model = ScriptedModelClient(rig.Clock, []ModelScript{
-            first with { Response = first.Response!! with { AdvertisedTools = tools,
-                Completion = first.Response!!.Completion with { Model = "claude-fixture" } } },
-            Response("stop", "done")
-        })
-        let done = await rig.Driver.RunAsync(Work(model), run).WaitAsync(TestWatchdog.Timeout)
-        Assert.IsType[RunResult.Completed](done)
+        let _ = await rig.Events.EmitAsync("turns", EventEmission("user.message", JsonElement.Parse("{\"content\":\"Run the fixture\"}")),
+            CancellationToken.None)
+        let fixtures = Path.Combine(AppContext.BaseDirectory, "AnthropicStreams")
+        let recorded = File.ReadAllText(Path.Combine(fixtures, "array-as-string.sse"))
+        let stream = if invalid { recorded.Replace("[1,2]", "{}") } else { recorded }
+        var requests = 0
+        let model = ProviderModelClient(engine.Fetch, session.Providers, _ -> AnthropicConverter(_ -> throw NotSupportedException()),
+            _ -> JsonElement.Parse("{\"max_tokens\":2048}"), hooks: ModelRequestHooks(Dispatch:
+                (_ TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) -> {
+                    let body = if requests++ == 0 { MemoryStream(Encoding.UTF8.GetBytes(stream)) as Stream }
+                        else { File.OpenRead(Path.Combine(fixtures, "text.sse")) }
+                    return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode.OK,
+                        []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, body))
+                }))
+        let done = await rig.Driver.RunAsync(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState()), run)
+            .WaitAsync(TestWatchdog.Timeout)
+        Assert.True(done is RunResult.Completed, (done as RunResult.Failed)?.Message)
+        Assert.Equal(2, requests)
         let result = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "tool.execution_complete")).Snapshot().Data
-        Assert.Equal(!invalid, result.GetProperty("success").GetBoolean())
-        Assert.Equal(if invalid { 0 } else { 1 }, dispatches)
-        if !invalid {
-            let content = result.GetProperty("result").GetProperty("content").GetString()!!
-            Assert.Equal(repaired, content != "fixture result")
+        let repaired = flag && !invalid
+        Assert.Equal(repaired, result.GetProperty("success").GetBoolean())
+        Assert.Equal(if repaired { 1 } else { 0 }, dispatches)
+        if repaired {
+            Assert.Equal("fixture result\n\nNote: this tool call was repaired before it ran." +
+                " Argument 'items' was sent as a string and was parsed as a JSON array." +
+                " Use the exact tool names and argument types from the tool schemas.",
+                result.GetProperty("result").GetProperty("content").GetString())
+            let assistant = Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages.Where(message -> message.ToolCalls?.Count > 0))
+            Assert.Equal(raw, Assert.IsType[FunctionInput](Assert.Single(assistant.ToolCalls!!).Input).Arguments)
         } else {
             Assert.Contains("schema", result.GetProperty("error").GetProperty("message").GetString()!!)
+            Assert.False(result.TryGetProperty("result", out _))
+            if !flag {
+                let issued = Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "assistant.message" &&
+                    row.Snapshot().Data.TryGetProperty("toolRequests", out _))).Snapshot().Data
+                Assert.Equal(raw, issued.GetProperty("toolRequestMetadata")[0].GetProperty("rawArguments").GetString())
+            }
         }
-        let assistant = Assert.Single(rig.Events.ReadPersistedConversation().ChatMessages.Where(message -> message.ToolCalls?.Count > 0))
-        let call = Assert.Single(assistant.ToolCalls!!)
-        Assert.Equal(JsonValueKind.String,
-            JsonElement.Parse(Assert.IsType[FunctionInput](call.Input).Arguments).GetProperty("items").ValueKind)
     }
 
     private func PhaseCapture(model string?) PromptCapture ->

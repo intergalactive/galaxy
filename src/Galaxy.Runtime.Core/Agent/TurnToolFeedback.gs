@@ -16,7 +16,7 @@ internal shared class TurnToolFeedback {
 
     internal func Build(context TurnAttemptContext, response ModelCompletionResult,
                         invoke Func[TurnToolCall, CancellationToken, Task[TurnToolEffect]],
-                        publish Func[JsonElement, JsonElement, CancellationToken, Task]) TurnToolBatch {
+                        publish Func[JsonElement, JsonElement, Task]) TurnToolBatch {
         let occurrences = response.CallOccurrences()
         let failures = Dictionary[ToolCall, int32](ReferenceEqualityComparer.Instance)
         let unbound = Dictionary[(string?, string?), Queue[int32]]()

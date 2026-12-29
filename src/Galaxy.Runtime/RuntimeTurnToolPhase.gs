@@ -49,7 +49,8 @@ internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase 
         }, tool.Definition, tool.Terminal, tool.OverridesBuiltin, tool.InputSchema)).ToArray()
         let callbacks = ToolResultPostProcessing(batch.TurnId, batch.CallId, batch.Model, batch.InteractionId,
             ToolResultImagePolicy(batch.Vision), _ -> {}, _ -> {}, occurrence: call -> identities[call].Occurrence,
-            publishAsync: (publication, cancel) -> batch.Publish(publication.Message.Message, publication.Receipt.Data, cancel))
+            publishAsync: publication -> batch.Publish(publication.Message.Message, publication.Receipt.Data),
+            canonicalCalls: true)
         let phase = ToolPhaseBatch(precomputed, executable, ToolDispatchInventory(tools, nil, nil),
             order, batch.Claude, batch.Flags, Validate: (original ToolCall, request ToolDispatchRequest) -> {
                 guard let validate = batch.Validate else { return nil }
@@ -103,7 +104,7 @@ internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase 
                 default: ToolResultType.Failure
             }
             return ToolBackendResult(int64(clock.GetElapsedTime(started).TotalMilliseconds),
-                ToolResult(effect.Text, kind, NewMessages: effect.NewMessages))
+                ToolResult(effect.Text, kind, NewMessages: effect.NewMessages), Dispatched: effect.Dispatched)
         }
     }
 

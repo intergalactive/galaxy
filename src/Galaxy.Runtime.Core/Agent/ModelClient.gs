@@ -291,7 +291,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         hooks?.Guard?.Invoke(attempt.CanonicalBody, attempt.BodyLength)
         CheckBeforeDispatch(context, httpToken)
         let model = turn.Model.SelectionId
-        if context.UsageWriter is SessionEventCore.RunWriter writer && writer.ToolsChanged(model, attempt.ProjectedTools) {
+        if context.UsageWriter is SessionEventCore.RunWriter writer &&
+            writer.ToolsChanged(model, attempt.ProjectedTools, context.PreparedPrompt?.ExternalToolUpdate) {
             let builder = SessionToolsUpdatedEventBuilder(model)
             let pending = writer.EmitAsync(EventEmission(builder.EventType, builder.BuildRawData(), true, context.Origin?.AgentId))
             await pending.ConfigureAwait(false)

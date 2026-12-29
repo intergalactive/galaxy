@@ -21,6 +21,7 @@ import System.Collections.Immutable
 import System.IO
 import System.IO.Pipelines
 import System.Linq
+import System.Net
 import System.Reflection
 import System.Runtime.CompilerServices
 import System.Text
@@ -1308,6 +1309,67 @@ public class SessionKernelTests {
         Assert.Equal("gpt-4o", invalidation.Snapshot().Data.GetProperty("model").GetString())
         let result = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete"))
         Assert.Contains("does not exist", result.Snapshot().Data.GetProperty("error").GetProperty("message").GetString()!!)
+    }
+
+    @Fact
+    public async func StaleModelRequestCannotAcknowledgeReplacementOrReportRepairOfRemovedTool() Task {
+        let host = IntentDispatchHost()
+        var dispatches = 0
+        host.Dispatch = (_, _) -> {
+            dispatches++
+            return "unexpected dispatch"
+        }
+        await using let engine = OpenTestEngine(host, toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let modelId = "claude-sonnet-4-5"
+        let provider = "{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}"
+        let definition = "{\"name\":\"fixture\",\"description\":\"client fixture\",\"parameters\":" +
+            "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\"}}}}"
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"stale-tools\",\"availableTools\":[\"custom:*\"]," +
+            "\"model\":\"$modelId\",\"provider\":$provider,\"tools\":[$definition],\"featureFlags\":{\"TOOL_CALL_REPAIR\":true}}")
+        let session = engine.FindSession("stale-tools")!!
+        let route = session.Route!!
+        Assert.True(session.FeatureFlags.IsEnabled("TOOL_CALL_REPAIR"))
+        let _ = await route.Events.EmitAsync("stale-tools", EventEmission("user.message",
+            JsonElement.Parse("{\"content\":\"Run the fixture\"}")), CancellationToken.None)
+        let stale = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim(false)
+        let offered = List[string]()
+        let hooks = ModelRequestHooks(Guard: (_ JsonElement, _ int32) -> {
+            if offered.Count == 1 && stale.TrySetResult() { Assert.True(release.Wait(watchdog)) }
+        }, Dispatch: (_ TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) -> {
+            offered.Add(Assert.Single(attempt.ProjectedTools.EnumerateArray()).GetProperty("name").GetString()!!)
+            let fixture = if offered.Count == 2 { "array-as-string.sse" } else { "text.sse" }
+            let stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", fixture))
+            return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode.OK,
+                []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, stream))
+        })
+        let model = ProviderModelClient((context TurnAttemptContext) -> engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), context.FlagSnapshot),
+            _ -> JsonElement.Parse("{\"max_tokens\":2048}"), hooks: hooks)
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        {
+            using let warm = route.QueueAndTurn.Cancellation.BeginRun()
+            Assert.IsType[RunResult.Completed](await route.TurnDriver.RunAsync(work, warm).WaitAsync(watchdog))
+        }
+        let prior = Assert.Single(route.Events.TailEphemeral().Where(item -> item.Type == "session.tools_updated")).Ordinal
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let pending = Task.Run(() -> route.TurnDriver.RunAsync(work, run))
+        try {
+            await stale.Task.WaitAsync(watchdog)
+            let _ = await ExternalToolCall(connection, session, ExternalToolRpc.SetMethod,
+                "{\"tools\":[{\"name\":\"lookup\",\"description\":\"replacement\"}]}")
+        } finally { release.Set() }
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(watchdog))
+        Assert.Equal[string]([]string{"fixture", "fixture", "lookup"}, offered)
+        let update = Assert.Single(route.Events.TailEphemeral().Where(item -> item.Type == "session.tools_updated" && item.Ordinal > prior))
+        Assert.Equal(modelId, update.Snapshot().Data.GetProperty("model").GetString())
+        Assert.Equal(0, dispatches)
+        let result = Assert.Single(route.Events.Read(nil, 100).Where(item -> item.Type == "tool.execution_complete")).Snapshot().Data
+        Assert.False(result.GetProperty("success").GetBoolean())
+        Assert.Equal("failure", result.GetProperty("error").GetProperty("code").GetString())
+        Assert.Equal("External tool 'fixture' is no longer available", result.GetProperty("error").GetProperty("message").GetString())
+        Assert.False(result.TryGetProperty("result", out _))
     }
 
     @Theory

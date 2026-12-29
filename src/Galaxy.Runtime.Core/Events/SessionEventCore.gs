@@ -80,12 +80,9 @@ internal class SessionEventCore : IDisposable {
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
-    private let lastRequestTools Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    private let toolInvalidations HashSet[string] = HashSet[string](StringComparer.Ordinal)
-
-    internal func MarkToolsInvalidated(model string) bool {
-        lock stateLock { return toolInvalidations.Add(model) }
-    }
+    private let lastRequestTools Dictionary[string, (JsonElement, int64)] =
+        Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
+    private let toolRefreshAnnouncements Dictionary[string, int64] = Dictionary[string, int64](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -465,23 +462,35 @@ internal class SessionEventCore : IDisposable {
         internal func PrepareAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] ->
             core.RedactAssistantChunks(chunks)
 
-        internal func ToolsChanged(model string, tools JsonElement) bool {
+        internal func ToolsChanged(model string, tools JsonElement, update ExternalToolUpdate?) bool {
             lock core.stateLock {
-                let alreadyAnnounced = core.toolInvalidations.Remove(model)
-                if tools.ValueKind != JsonValueKind.Array || tools.GetArrayLength() == 0 {
-                    return core.lastRequestTools.Remove(model) && !alreadyAnnounced
+                let revision = update?.Revision ?? 0L
+                let (previous, previousRevision) = core.lastRequestTools.GetValueOrDefault(model)
+                if revision < previousRevision { return false }
+                var announced = update?.Covers(model, previousRevision) == true
+                if core.toolRefreshAnnouncements.TryGetValue(model, out let refreshed) && refreshed <= revision {
+                    let _ = core.toolRefreshAnnouncements.Remove(model)
+                    announced = announced || refreshed == revision
                 }
-                if core.lastRequestTools.TryGetValue(model, out let previous) && JsonElement.DeepEquals(previous, tools) {
-                    return false
-                }
-                core.lastRequestTools[model] = tools.Clone()
-                return !alreadyAnnounced
+                let projected = if tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() != 0 { tools } else { default(JsonElement) }
+                let changed = previous.ValueKind != projected.ValueKind ||
+                    (projected.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, projected))
+                let snapshot = if !changed { previous } else if projected.ValueKind == JsonValueKind.Array { projected.Clone() }
+                    else { projected }
+                core.lastRequestTools[model] = (snapshot, revision)
+                return changed && !announced
             }
         }
 
-        internal async func AnnounceToolRefreshAsync(model string, agentId string?, token CancellationToken) Task {
+        internal async func AnnounceToolRefreshAsync(model string, agentId string?, previous ExternalToolUpdate?,
+                                                     refreshed ExternalToolUpdate?, token CancellationToken) Task {
             token.ThrowIfCancellationRequested()
-            if !core.MarkToolsInvalidated(model) { return }
+            if refreshed?.Covers(model, previous?.Revision ?? 0L) == true { return }
+            lock core.stateLock {
+                let revision = refreshed?.Revision ?? 0L
+                if core.toolRefreshAnnouncements.TryGetValue(model, out let announced) && revision <= announced { return }
+                core.toolRefreshAnnouncements[model] = revision
+            }
             let builder = SessionToolsUpdatedEventBuilder(model)
             let _ = await EmitCompletionAsync(EventEmission(builder.EventType, builder.BuildRawData(), true, agentId),
                 token).ConfigureAwait(false)

@@ -19,10 +19,12 @@ internal shared class ExternalToolDispatch {
         Task[TurnToolEffect] {
         token.ThrowIfCancellationRequested()
         let name = input.Name ?? ""
-        if surface == nil { return TurnToolEffect(OfferedToolRoutes.Unavailable(name, []string{}), TurnToolResult.Failure) }
+        if surface == nil {
+            return TurnToolEffect(OfferedToolRoutes.Unavailable(name, []string{}), TurnToolResult.Failure, Dispatched: false)
+        }
         let (claim, failure) = ClaimAtCallStart(route, surface, name)
         if claim == nil {
-            return TurnToolEffect(failure ?? "Tool '$name' has no available handler.", TurnToolResult.Failure)
+            return TurnToolEffect(failure ?? "Tool '$name' has no available handler.", TurnToolResult.Failure, Dispatched: false)
         }
         let arguments ToolInput = if input.Custom { CustomInput(name, input.Input) } else { FunctionInput(name, input.Input) }
         let call = ToolCall(input.Id, arguments, if let caller = input.Caller { ProgramCaller(caller) } else { nil })

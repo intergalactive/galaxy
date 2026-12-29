@@ -312,7 +312,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 let nextTools = refreshed.Tools ?? default(JsonElement)
                 if priorTools.ValueKind != nextTools.ValueKind ||
                     (priorTools.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(priorTools, nextTools)) {
-                    await writer.AnnounceToolRefreshAsync(context.BoundModel?.SelectionId ?? "", work.AgentId, token)
+                    await writer.AnnounceToolRefreshAsync(context.BoundModel?.SelectionId ?? "", work.AgentId,
+                        context.PreparedPrompt?.ExternalToolUpdate, refreshed.ExternalToolUpdate, token)
                         .ConfigureAwait(false)
                 }
                 prompt = refreshed
@@ -349,7 +350,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 (!(toolPhase != nil && invokeTool != nil) || succeeded.Outcome is not AttemptOutcome.ToolCallsReady) {
                 try {
                     let refreshed = await refresh(cancellation.MainToken).ConfigureAwait(false)
-                    if refreshed.Fingerprint != prompt?.Fingerprint { prompt = refreshed }
+                    prompt = refreshed
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return CancelledRun(state)
                 } catch (error McpDiscoveryChurnException) {
@@ -536,9 +537,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             if current.RepeatUpload == nil && refreshPrompt != nil {
                 try {
                     let refreshed = await refreshPrompt(cancellation.MainToken).ConfigureAwait(false)
-                    if refreshed.Fingerprint != current.PreparedPrompt?.Fingerprint {
-                        current = current with { PreparedPrompt = refreshed }
-                    }
+                    current = current with { PreparedPrompt = refreshed }
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return FinishRetry(Abort(current).Outcome, current.Continuation, budget, waited)
                 } catch (error McpDiscoveryChurnException) {
@@ -784,9 +783,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         using let stage = if context.Origin?.AgentId == nil { activity?.Enter(SessionMetadataActivityResultState.Tool) } else { nil }
         let batch = TurnToolFeedback.Build(context, response,
             (call, cancel) -> invokeTool!!(context, call, writer, cancel),
-            async (_, receipt, cancel) -> {
+            async (_, receipt) -> {
                 let emission = EventEmission("tool.execution_complete", receipt, AgentId: context.Origin?.AgentId)
-                let _ = await writer.EmitCompletionAsync(emission, cancel).ConfigureAwait(false)
+                let _ = await writer.EmitAsync(emission).ConfigureAwait(false)
             })
         let execution = toolPhase!!.RunAsync(batch, token)
         let outcome = await execution.ConfigureAwait(false)
@@ -870,7 +869,6 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 .WithMcpTransport(ProjectionField.Text(metadata, "mcpTransport"))
                 .WithMcpConfigSource(ProjectionField.Text(metadata, "mcpConfigSource"))
                 .WithDisplayVerbatim(ProjectionField.Flag(ProjectionField.Member(metadata, "_meta"), "com.github/displayVerbatim"))
-                .WithProgramToolCallId(ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId"))
             let arguments = ProjectionField.Member(request, "arguments")
             if arguments.ValueKind != JsonValueKind.Undefined { start.WithArguments(arguments) }
             if name is ("bash" or "powershell" or "write_bash" or "write_powershell") {
@@ -901,6 +899,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value).WithCode("failure")
             let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
                 .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
+            if let caller = failure.PairedCall?.Caller ?? failure.Caller {
+                result.WithResponsesCaller(ToolExecutionCompleteDataResponsesCallerBuilder("program", caller.CallerId))
+            }
             if let paired = failure.PairedCall {
                 let ids = occurrences ?? response.CallOccurrences()
                 occurrences = ids

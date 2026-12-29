@@ -26,7 +26,7 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
     occurrence Func[ToolCall, string?]? = nil, reset Action? = nil,
     finalize Func[CancellationToken, Task[ToolPhaseFinalization]]? = nil,
     settleAccepted Action[ToolCall, IReadOnlyList[ToolFileEdit]]? = nil,
-    publishAsync Func[ToolPhasePublication, CancellationToken, Task]? = nil) : IToolPhaseCallbacks {
+    publishAsync Func[ToolPhasePublication, Task]? = nil, canonicalCalls bool = false) : IToolPhaseCallbacks {
     private const ImageIntakeLimit int32 = 20 * 1024 * 1024
 
     public func ResetResponseThrottle() { reset?.Invoke() }
@@ -34,6 +34,10 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
     internal func Settle(execution ToolExecutionEnvelope) {
         settleAccepted?.Invoke(execution.OriginalCall, execution.CommittedFileEdits ?? Array.Empty[ToolFileEdit]())
     }
+
+    // Built-in shaping is bounded; optional rewriting stops on abort and must not expose unfinished output.
+    internal func AcceptedProcessingToken(token CancellationToken) CancellationToken ->
+        if rewrite == nil { CancellationToken.None } else { token }
 
     public async func PostProcessAsync(execution ToolExecutionEnvelope, token CancellationToken) Task[ToolExecutionEnvelope] {
         let native = execution.ToolResult
@@ -52,7 +56,7 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         let references = UsableReferences(execution.ToolResult.ToolReferences)
         let message = ToolPhaseMessage(turnId, callId, ToolPhaseProjection.Message(execution, references))
         let match = occurrence?.Invoke(execution.OriginalCall)
-        let complete = ToolPhaseProjection.Complete(execution, model, interactionId, turnId, match, references)
+        let complete = ToolPhaseProjection.Complete(execution, model, interactionId, turnId, match, references, canonicalCalls)
         return ToolPhasePublication(message, ToolPhaseEvent("tool.execution_complete", complete))
     }
 
@@ -70,8 +74,8 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
         return batch.Message.Message
     }
 
-    internal async func PublishAsync(batch ToolPhasePublication, token CancellationToken) Task {
-        if let publish = publishAsync { await publish(batch, token).ConfigureAwait(false) }
+    internal async func PublishAsync(batch ToolPhasePublication) Task {
+        if let publish = publishAsync { await publish(batch).ConfigureAwait(false) }
         else { publishResult(batch) }
     }
 
@@ -302,7 +306,8 @@ internal shared class ToolPhaseProjection {
     private const InlineBinaryLimit int32 = 10 * 1024 * 1024
 
     internal func Complete(execution ToolExecutionEnvelope, model string?, interactionId string?,
-                           turnId string, occurrence string?, references IReadOnlyList[string]?) JsonElement -> Build(writer -> {
+                           turnId string, occurrence string?, references IReadOnlyList[string]?,
+                           canonicalCall bool) JsonElement -> Build(writer -> {
         let result = execution.ToolResult
         let success = result.ResultType == ToolResultType.Success
         let error = result.Error ?? result.TextResultForLlm
@@ -313,7 +318,8 @@ internal shared class ToolPhaseProjection {
         WriteString(writer, "toolCallOccurrence", occurrence)
         WriteString(writer, "model", model)
         WriteString(writer, "interactionId", interactionId)
-        WriteString(writer, "programToolCallId", call.Caller?.CallerId)
+        if canonicalCall { WriteCaller(writer, call.Caller) }
+        else { WriteString(writer, "programToolCallId", call.Caller?.CallerId) }
         writer.WriteBoolean("success", success)
         if !success {
             writer.WriteStartObject("error")
@@ -353,12 +359,7 @@ internal shared class ToolPhaseProjection {
         writer.WriteStartObject()
         writer.WriteString("role", "tool")
         writer.WriteString("tool_call_id", call.Id)
-        if let caller = call.Caller {
-            writer.WriteStartObject("responses_caller")
-            writer.WriteString("type", "program")
-            writer.WriteString("callerId", caller.CallerId)
-            writer.WriteEndObject()
-        }
+        WriteCaller(writer, call.Caller)
         if references != nil {
             writer.WriteStartArray("content")
             for name in references {
@@ -383,6 +384,15 @@ internal shared class ToolPhaseProjection {
         }
         writer.WriteEndObject()
     })
+
+    private func WriteCaller(writer Utf8JsonWriter, caller ProgramCaller?) {
+        if caller != nil {
+            writer.WriteStartObject("responses_caller")
+            writer.WriteString("type", "program")
+            writer.WriteString("callerId", caller.CallerId)
+            writer.WriteEndObject()
+        }
+    }
 
     private func WriteBackendText(writer Utf8JsonWriter, name string?, value string) {
         if name != nil { writer.WritePropertyName(name) }

@@ -4,6 +4,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import System
 import System.Buffers
 import System.Collections.Immutable
@@ -40,9 +41,7 @@ internal shared class ExternalToolRpc {
             }
             changed = route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools)
             connection.TrackDirectExternalToolsLocked(session, !definitions.Tools.IsEmpty)
-            if changed && model != nil {
-                let _ = route.Events.MarkToolsInvalidated(model)
-            }
+            if changed { route.Tools.LastExternalUpdate = ExternalToolUpdate(route.Tools.ExternalRevision, model) }
         }
         if changed {
             let builder = SessionToolsUpdatedEventBuilder(model ?? "")

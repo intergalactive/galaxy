@@ -5726,6 +5726,39 @@ public partial class SystemMessageData {
     }
 }
 
+public partial class ToolExecutionCompleteDataResponsesCaller {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_CallerId string
+    internal var _hasCallerId bool
+    @JsonPropertyName("callerId")
+    @JsonPropertyOrder(1)
+    public prop CallerId string {
+        get -> _v_CallerId
+        set {
+            _v_CallerId = value
+            _hasCallerId = true
+        }
+    }
+
+    public init() {
+        _v_Type = "program"
+        _hasType = true
+        _v_CallerId = ""
+        _hasCallerId = false
+    }
+}
+
 public partial class ToolExecutionCompleteData {
     private var _v_ToolCallId string
     internal var _hasToolCallId bool
@@ -5744,10 +5777,15 @@ public partial class ToolExecutionCompleteData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ToolCallOccurrence string?
 
+    @JsonPropertyName("responses_caller")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponsesCaller ToolExecutionCompleteDataResponsesCaller?
+
     private var _v_Success bool
     internal var _hasSuccess bool
     @JsonPropertyName("success")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(3)
     public prop Success bool {
         get -> _v_Success
         set {
@@ -5757,87 +5795,87 @@ public partial class ToolExecutionCompleteData {
     }
 
     @JsonPropertyName("result")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Result ToolExecutionResult?
 
     @JsonPropertyName("error")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Error ToolExecutionError?
 
     @JsonPropertyName("isUserRequested")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IsUserRequested bool?
 
     @JsonPropertyName("model")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(7)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Model string?
 
     @JsonPropertyName("interactionId")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(8)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop InteractionId string?
 
     @JsonPropertyName("turnId")
-    @JsonPropertyOrder(8)
+    @JsonPropertyOrder(9)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TurnId string?
 
     @JsonPropertyName("toolUsage")
-    @JsonPropertyOrder(9)
+    @JsonPropertyOrder(10)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ToolUsage JsonElement
 
     @JsonPropertyName("mcpMeta")
-    @JsonPropertyOrder(10)
+    @JsonPropertyOrder(11)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop McpMeta JsonElement
 
     @JsonPropertyName("toolDescription")
-    @JsonPropertyOrder(11)
+    @JsonPropertyOrder(12)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ToolDescription JsonElement
 
     @JsonPropertyName("sandboxed")
-    @JsonPropertyOrder(12)
+    @JsonPropertyOrder(13)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Sandboxed bool?
 
     @JsonPropertyName("shellExecution")
-    @JsonPropertyOrder(13)
+    @JsonPropertyOrder(14)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop ShellExecution JsonElement
 
     @JsonPropertyName("fileEdits")
-    @JsonPropertyOrder(14)
+    @JsonPropertyOrder(15)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop FileEdits List[ToolExecutionFileEdit]?
 
     @JsonPropertyName("causalDependencies")
-    @JsonPropertyOrder(15)
+    @JsonPropertyOrder(16)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CausalDependencies List[string]?
 
     @JsonPropertyName("programToolCallId")
-    @JsonPropertyOrder(16)
+    @JsonPropertyOrder(17)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ProgramToolCallId string?
 
     @JsonPropertyName("parentToolCallId")
-    @JsonPropertyOrder(17)
+    @JsonPropertyOrder(18)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ParentToolCallId string?
 
     @JsonPropertyName("verifier")
-    @JsonPropertyOrder(18)
+    @JsonPropertyOrder(19)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Verifier JsonElement
 
     @JsonPropertyName("codeIndex")
-    @JsonPropertyOrder(19)
+    @JsonPropertyOrder(20)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop CodeIndex JsonElement
 
@@ -5845,6 +5883,7 @@ public partial class ToolExecutionCompleteData {
         _v_ToolCallId = ""
         _hasToolCallId = false
         ToolCallOccurrence = nil
+        ResponsesCaller = nil
         _v_Success = default(bool)
         _hasSuccess = false
         Result = nil
@@ -6839,6 +6878,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SystemMessageData))
 @JsonSerializable(typeof(SystemMessageMetadata))
 @JsonSerializable(typeof(ToolExecutionCompleteData))
+@JsonSerializable(typeof(ToolExecutionCompleteDataResponsesCaller))
 @JsonSerializable(typeof(ToolExecutionError))
 @JsonSerializable(typeof(ToolExecutionFileEdit))
 @JsonSerializable(typeof(ToolExecutionProgressData))

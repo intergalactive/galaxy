@@ -62,7 +62,7 @@ public class ToolPhaseTests {
     }
 
     @Fact
-    public async func CancelledProcessingDoesNotPublishAnUnfinishedResult() Task {
+    public async func CancelledProcessingPublishesAPlaceholderInsteadOfUnfinishedOutput() Task {
         using let cancellation = CancellationTokenSource()
         let publications = List[ToolPhasePublication]()
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil,
@@ -75,20 +75,19 @@ public class ToolPhaseTests {
         await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
             let _ = await Run(batch, PhaseFixture(), callbacks, token: cancellation.Token).WaitAsync(TestLiveness.Watchdog)
         })
-        Assert.Empty(publications)
+        let publication = Assert.Single(publications)
+        Assert.False(publication.Receipt.Data.GetProperty("success").GetBoolean())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_004), publication.Message.Message.GetProperty("content").GetString())
     }
 
-    @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func AbortAtResultAdmissionPublishesNeitherOrBoth(afterAdmission bool) Task {
+    @Fact
+    public async func AbortDuringProjectionPublishesTheAlreadyAcceptedPair() Task {
         using let cancellation = CancellationTokenSource()
         let publications = List[ToolPhasePublication]()
         let callbacks = ToolResultPostProcessing("turn", nil, nil, nil, ToolResultImagePolicy(false), publication -> {
-            cancellation.Cancel()
             publications.Add(publication)
         }, _ -> {}, occurrence: _ -> {
-            if !afterAdmission { cancellation.Cancel() }
+            cancellation.Cancel()
             return nil
         })
         let result = ToolExecutionEnvelope(0, Call("one", "echo"), ToolResult("output", ToolResultType.Success))
@@ -96,11 +95,9 @@ public class ToolPhaseTests {
         await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
             let _ = await Run(batch, PhaseFixture(), callbacks, token: cancellation.Token).WaitAsync(TestLiveness.Watchdog)
         })
-        if afterAdmission {
-            let publication = Assert.Single(publications)
-            Assert.Equal("output", publication.Message.Message.GetProperty("content").GetString())
-            Assert.Equal("one", publication.Receipt.Data.GetProperty("toolCallId").GetString())
-        } else { Assert.Empty(publications) }
+        let publication = Assert.Single(publications)
+        Assert.Equal("output", publication.Message.Message.GetProperty("content").GetString())
+        Assert.Equal("one", publication.Receipt.Data.GetProperty("toolCallId").GetString())
     }
 
     @Theory
@@ -486,7 +483,9 @@ public class ToolPhaseTests {
         Assert.False(calls.Finalized)
         if concrete {
             Assert.Equal[string]([]string{"anchor", "second", "first"}, edits)
-            Assert.Empty(events)
+            Assert.Equal[string](edits, events.Select(event -> event.Data.GetProperty("toolCallId").GetString()!!))
+            Assert.All(events, event -> Assert.Equal(InterfaceStrings.Format(StringKeys.S08_004),
+                event.Data.GetProperty("error").GetProperty("message").GetString()))
         }
     }
 

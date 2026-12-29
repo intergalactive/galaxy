@@ -17,11 +17,12 @@ public data class TurnToolBatch(Calls IReadOnlyList[TurnToolCall], Tools IReadOn
                                Claude bool, Flags IReadOnlyDictionary[string, bool]?, Vision bool,
                                Validate Func[TurnToolCall, JsonElement, string?]?,
                                Invoke Func[TurnToolCall, CancellationToken, Task[TurnToolEffect]],
-                               Publish Func[JsonElement, JsonElement, CancellationToken, Task])
+                               Publish Func[JsonElement, JsonElement, Task])
 
 public enum TurnToolResult { Success, Failure, Timeout, Rejected, Denied }
 
-public data class TurnToolEffect(Text string, ResultType TurnToolResult, NewMessages JsonElement? = nil)
+public data class TurnToolEffect(Text string, ResultType TurnToolResult, NewMessages JsonElement? = nil,
+                                Dispatched bool = true)
 public data class TurnToolInjection(CallId string, Message JsonElement)
 public data class TurnToolOutcome(UserHalted bool, ResponseEmitted bool,
                                  EffectiveToolCalls IReadOnlyList[TurnToolCall], NewMessages IReadOnlyList[TurnToolInjection])

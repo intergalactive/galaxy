@@ -219,7 +219,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel,
             ModelReplayEnvironment(session.WorkingDirectory.Cwd ?? "", session.LocalContext?.StatePath ?? "",
                 ShellToolName: BuiltinToolPlan.ShellName(windows), WindowsPathFlavor: windows,
-                Session: session.Model.Replay), toolSnapshot, sessionMode)
+                Session: session.Model.Replay), toolSnapshot, sessionMode, session.Tools.LastExternalUpdate)
     }
 
     shared {

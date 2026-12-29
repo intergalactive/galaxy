@@ -83,6 +83,64 @@ class ProductTimingTests(unittest.TestCase):
         self.assertEqual({"identity": 5, "build": None, "test": 30, "test_evidence": 2},
                          {p["name"]: p["seconds"] for p in report["phases"]})
 
+    def test_build_detail_clips_activity_and_counts_overlapping_work_once(self):
+        path = self.directory / "phases.jsonl"
+        path.write_text('{"sdk":"11.0.101","image":"ubuntu24-20261229"}\n'
+                        '{"phase":"identity","at":95}\n{"phase":"build","at":100}\n'
+                        '{"restore":"start","at":101}\n{"restore":"end","at":102}\n'
+                        '{"restore":"end","at":104}\n{"phase":"catalog","at":112}\n'
+                        '{"phase":"test","at":120}\n{"phase":"failed:test","at":130}\n')
+        (self.directory / "activity.txt").write_text(
+            "105\n107 clock_fixture generator\n109 clock_fixture\n111\n113\n"
+            "120 jit_fixture\n122 aot_fixture ilc\n124 aot_fixture\n"
+            "125 unexpected command line ignored\n129 crossgen\n131\n")
+        report = read_phases(path, phase_sequence("linux-x64", True, (), False))
+        detail = report["build_detail"]
+        self.assertEqual(("11.0.101", "ubuntu24-20261229", 3),
+                         (detail["sdk"], detail["image"], detail["initial_restore_seconds"]))
+        self.assertEqual({"sampled_seconds": 7, "classified_seconds": 4, "overlap_seconds": 2,
+                          "activity_seconds": {"clock_fixture": 4, "generator": 2}}, detail["scopes"]["build"])
+        self.assertEqual({"sampled_seconds": 5, "classified_seconds": 5, "overlap_seconds": 2,
+                          "activity_seconds": {"jit_fixture": 1, "aot_fixture": 3, "ilc": 2, "crossgen": 1}},
+                         detail["scopes"]["test"])
+        self.assertEqual("test", report["failed_phase"])
+        self.assertNotIn("command line", json.dumps(report))
+
+    def test_interrupted_build_has_no_invented_restore_or_activity_duration(self):
+        path = self.directory / "phases.jsonl"
+        path.write_text('{"phase":"identity","at":95}\n{"phase":"build","at":100}\n'
+                        '{"restore":"start","at":101}\n{"restore":"end","at":104}\n')
+        (self.directory / "activity.txt").write_text("105 clock_fixture\n107 clock_fixture\n")
+        report = read_phases(path, phase_sequence("linux-x64", True, (), False))
+        self.assertIsNone(report["build_detail"]["initial_restore_seconds"])
+        self.assertEqual({}, report["build_detail"]["scopes"])
+        self.assertEqual("build", report["unfinished_phase"])
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_unix_sampler_only_exports_allowlisted_descendant_activity(self):
+        source = (ROOT / "ci/publish-and-verify.sh").read_text()
+        sampler = source.split("sample_build_activity() {", 1)[1].split("\n}\n", 1)[0]
+        program = "sample_build_activity() {" + sampler + "\n}\n" + """
+ps() {
+    cat <<ROWS
+900001 $$ /usr/local/bin/dotnet build Galaxy.slnx -c Release
+900002 900001 dotnet build ../TestChildFixture.gsproj -c Debug
+900003 $$ dotnet msbuild ReflectionFixture.gsproj -t:IlcCompile
+900004 900003 /opt/compiler/ilc @secret.rsp
+900005 $$ dotnet /foo/crossgen2.dll
+900006 900001 dotnet /bin/Galaxy.SchemaGen.dll bundle --schema-dir private
+900007 $$ dotnet build Fixture.gsproj -c Release
+900008 1 dotnet publish Unrelated.gsproj -p:PublishAot=true
+ROWS
+}
+date() { echo 123; }
+sleep() { return 1; }
+sample_build_activity "$$"
+"""
+        output = subprocess.check_output(["bash", "-euo", "pipefail", "-c", program], text=True)
+        self.assertEqual({"123", "clock_fixture", "aot_fixture", "ilc", "crossgen", "generator", "jit_fixture"},
+                         set(output.split()))
+
     def test_load_reports_keeps_valid_data_when_neighbors_are_truncated_or_invalid(self):
         valid = self.directory / "valid"
         valid.mkdir()
@@ -117,6 +175,8 @@ class ProductTimingTests(unittest.TestCase):
                          ("cases", "passed", "failed", "skipped", "other", "untimed", "malformed")))
         self.assertEqual([{"method": "Suite.Theory", "timed_cases": 2, "seconds": 65.7, "max_seconds": 63.2}],
                          report["slowest_methods"])
+        self.assertEqual(4, report["assemblies"][0]["cases"])
+        self.assertEqual(3, report["assemblies"][0]["test_ids"])
         self.assertNotIn("secret", json.dumps(report))
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
@@ -199,7 +259,12 @@ class ProductTimingTests(unittest.TestCase):
                 dotnet = work / "dotnet"
                 dotnet.write_text("""#!/usr/bin/env bash
 case "$1" in
+  --version) echo 11.0.101 ;;
   msbuild) echo 1.0.0 ;;
+  build)
+    printf '%s\\n' 'Determining projects to restore...' 'Restored Galaxy.slnx (in 1 s).' \\
+      'Output -> example.dll' 'Determining projects to restore...' 'Restored nested (in 1 s).'
+    ;;
   test)
     printf '%s\\n' "$@" > test-args
     for project in First Second; do
@@ -240,6 +305,11 @@ esac
                 self.assertEqual(not return_code, report["complete"])
                 self.assertEqual("test" if return_code else None, report["failed_phase"])
                 self.assertIsNotNone(next(p["seconds"] for p in report["phases"] if p["name"] == "test"))
+                self.assertEqual("11.0.101", report["build_detail"]["sdk"])
+                self.assertIsNotNone(report["build_detail"]["initial_restore_seconds"])
+                journal = (work / "artifacts/ci-metrics/phases.jsonl").read_text()
+                self.assertEqual(1, journal.count('"restore":"end"'))
+                self.assertIn("Restored nested", result.stdout)
                 evidence = work / f"artifacts/trx/{rid}"
                 self.assertEqual({f"{name}-results-{rid}.trx" for name in ("First", "Second")},
                                  {p.name for p in evidence.glob("*.trx")})
@@ -327,6 +397,31 @@ class HistoryTests(unittest.TestCase):
         stale = observe(self.run_info, 1, jobs, reports, set())
         self.assertTrue(stale["comparable"])
         self.assertEqual({}, stale["native"]["linux-x64"]["phases"])
+
+    def test_activity_cohorts_and_job_accounting_do_not_add_child_intervals(self):
+        rid = "linux-x64"
+        jobs = [self.product_job(rid, "pr-verified-full"), self.job("gate")]
+        report = {**timing_report(), "phases": [{"name": "build", "seconds": 200}, {"name": "test", "seconds": 700}],
+                  "tests": {"cases": 120, "skipped": 10, "assemblies":
+                            [{"report": "Example-results-linux-x64", "test_ids": 90}]},
+                  "build_detail": {"sdk": "11.0.101", "image": "ubuntu24-20261229", "test_tier": "full",
+                                   "connection_probe": True, "initial_restore_seconds": 20,
+                                   "scopes": {"build": {"sampled_seconds": 100, "classified_seconds": 40,
+                                                        "overlap_seconds": 30, "activity_seconds":
+                                                        {"clock_fixture": 40, "generator": 30}},
+                                              "test": {"sampled_seconds": 701, "classified_seconds": 5,
+                                                       "overlap_seconds": 0, "activity_seconds": {"ilc": 5}}}}}
+        row = observe(self.run_info, 1, jobs, {(42, 1, rid): report}, set())
+        leg = row["native"][rid]
+        self.assertEqual(240, leg["unassigned_runner_seconds"])
+        self.assertNotIn("test:ilc", leg["build_detail"]["seconds"])
+        legacy = observe(self.run_info, 1, jobs, {(42, 1, rid): timing_report()}, set())
+        metrics = aggregate([row, legacy], BUDGETS)["per_rid"][0]
+        self.assertEqual(90, metrics["suite_test_ids"]["Example-results-linux-x64"]["p50"])
+        cohort = metrics["build_activity_by_environment"]
+        self.assertEqual(1, len(cohort))
+        self.assertEqual("ubuntu24-20261229", cohort[0]["image"])
+        self.assertEqual({"n": 1, "p50": 40, "p90": 40, "p95": 40}, cohort[0]["seconds"]["build:classified"])
 
     def test_slow_rid_without_timing_artifact_is_included_in_full_budget(self):
         jobs = [self.product_job(rid, "pr-verified-full") for rid in RIDS] + [self.job("gate")]

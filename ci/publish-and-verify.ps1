@@ -12,6 +12,31 @@ function Write-CiPhase([string]$Name) {
     }
 }
 
+function Read-InitialRestore {
+    begin { $restoreState = 'waiting' }
+    process {
+        $_
+        $marker = $null
+        if ($_ -cmatch 'Determining projects to restore\.\.\.') {
+            if ($restoreState -eq 'waiting') { $marker = 'start'; $restoreState = 'active' }
+            else { $restoreState = 'done' }
+        } elseif ($restoreState -eq 'active' -and $_ -cmatch 'Restored |projects are up-to-date for restore\.') {
+            $marker = 'end'
+        } elseif ($_ -cmatch ' -> ') {
+            $restoreState = 'done'
+        }
+        if ($marker) {
+            try {
+                $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                Add-Content -LiteralPath $metricsPath -Encoding utf8 -Value "{`"restore`":`"$marker`",`"at`":$timestamp}"
+            } catch {
+                Write-Warning "Unable to record CI restore telemetry."
+            }
+        }
+    }
+}
+
+$sampler = $null
 $metricsPath = $null
 if ($env:CI_METRICS -eq '1') {
     try {
@@ -24,8 +49,69 @@ if ($env:CI_METRICS -eq '1') {
         $metricsPath = $null
         Write-Warning "Unable to initialize CI phase telemetry."
     }
+    if ($metricsPath) {
+        try {
+            $sdk = (dotnet --version 2>$null | Out-String).Trim()
+            $image = "$env:ImageOS-$env:ImageVersion"
+            if ($sdk -cnotmatch '^[0-9][A-Za-z0-9.+-]{0,47}$') { $sdk = '' }
+            if ($image -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') { $image = '' }
+            Add-Content -LiteralPath $metricsPath -Encoding utf8 -Value "{`"sdk`":`"$sdk`",`"image`":`"$image`"}"
+            if ($IsWindows) {
+                $activityPath = Join-Path (Get-Location).Path 'artifacts/ci-metrics/activity.txt'
+                Set-Content -LiteralPath $activityPath -Value '' -NoNewline
+                $sampler = Start-Job -ArgumentList $PID, $activityPath -ScriptBlock {
+                    param($root, $activityPath)
+                    while (Get-Process -Id $root -ErrorAction SilentlyContinue) {
+                        $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                        try {
+                            $processes = @{}
+                            foreach ($row in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine -OperationTimeoutSec 3 -ErrorAction Stop) {
+                                $processes[[int]$row.ProcessId] = $row
+                            }
+                            $active = @{}
+                            foreach ($row in $processes.Values) {
+                                $label = switch ($row.Name) {
+                                    'ilc.exe' { 'ilc' }
+                                    'crossgen2.exe' { 'crossgen' }
+                                    'dotnet.exe' {
+                                        # Inspect only activity classes; never write command lines.
+                                        $command = $row.CommandLine -replace '^(?:"[^"]+"|\S+)\s+', ''
+                                        switch -Regex ($command) {
+                                            '^(exec )?"?[^"]*[/\\]ilc\.dll(?:"|\s|$)' { 'ilc'; break }
+                                            '^(exec )?"?[^"]*[/\\]crossgen2\.dll(?:"|\s|$)' { 'crossgen'; break }
+                                            '^"?[^"]*[/\\]Galaxy\.(SchemaGen|SettingsGen)\.dll(?:"|\s|$)' { 'generator'; break }
+                                            '^msbuild\s.* -t:IlcCompile(\s|$)' { 'aot_fixture'; break }
+                                            '^build\s+"?Galaxy\.slnx(?:"|\s|$)' { break }
+                                            '^(build|publish)\s' {
+                                                if ($command -match '(testchildfixture|galaxy-runtime)\.gsproj' -and $command -match ' -c debug(\s|$)') { 'clock_fixture' }
+                                                elseif ($command -match 'PublishAot=true') { 'aot_fixture' }
+                                                else { 'jit_fixture' }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (-not $label) { continue }
+                                $child = [int]$row.ProcessId
+                                for ($i = 0; $i -lt 64 -and $child -ne $root -and $processes.ContainsKey($child); $i++) {
+                                    $child = [int]$processes[$child].ParentProcessId
+                                }
+                                if ($child -eq $root) { $active[$label] = $true }
+                            }
+                            Add-Content -LiteralPath $activityPath -Encoding utf8 -Value "$timestamp $($active.Keys -join ' ')" -ErrorAction Stop
+                        } catch {
+                            # Leave a gap rather than writing an empty sample on collection failure.
+                        }
+                        Start-Sleep -Seconds 2
+                    }
+                }
+            }
+        } catch {
+            Write-Warning "Unable to initialize CI build activity telemetry."
+        }
+    }
 }
 
+try {
 Write-CiPhase identity
 $TargetRid = $env:TARGET_RID
 if ([string]::IsNullOrWhiteSpace($TargetRid)) {
@@ -97,11 +183,10 @@ Write-Host "==> Target RID: $TargetRid | Mode: $RunnerMode | VersionPrefix: $Ver
 if ($RunnerMode -eq "native") {
     Write-CiPhase build
     Write-Host "==> Building Galaxy.slnx (Release)"
-    dotnet build Galaxy.slnx -c Release `
-        @MsbuildVersionArgs `
-        "-p:GalaxyGitCommit=$CommitSha" `
-        "-p:GalaxyCiRunId=$CiRunId" `
-        --nologo
+    $buildArgs = @('Galaxy.slnx', '-c', 'Release') + $MsbuildVersionArgs +
+        @("-p:GalaxyGitCommit=$CommitSha", "-p:GalaxyCiRunId=$CiRunId", '--nologo')
+    if ($metricsPath) { dotnet build @buildArgs | Read-InitialRestore }
+    else { dotnet build @buildArgs }
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
     Write-CiPhase catalog
@@ -359,3 +444,9 @@ if ($RunnerMode -eq "native") {
 
 Write-Host "==> Completed $TargetRid ($RunnerMode) successfully."
 Write-CiPhase done
+} finally {
+    if ($sampler) {
+        try { Remove-Job -Job $sampler -Force -ErrorAction Stop }
+        catch { Write-Warning "Unable to stop CI build activity telemetry." }
+    }
+}

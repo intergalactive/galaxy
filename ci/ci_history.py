@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from checkpoint_p02 import RIDS
+from ci_metrics import BUILD_ACTIVITY, BUILD_SCOPES, IMAGE, QUALIFIED, SDK
 
 
 ROOT = Path(__file__).resolve().parent
@@ -64,6 +65,67 @@ def cohort_metadata(job, legacy_plan, legacy_ceiling):
     return plan, ceiling, forms
 
 
+def build_detail(report, phases):
+    """Keep legacy timing usable even when optional build detail is absent or invalid."""
+    data = report.get("build_detail") if report else None
+    if not isinstance(data, dict):
+        return {}
+    sdk, image = data.get("sdk"), data.get("image")
+    tier, probe = data.get("test_tier"), data.get("connection_probe")
+    seconds = {}
+    restore = data.get("initial_restore_seconds")
+    if type(restore) is int and phases.get("build") is not None and 0 <= restore <= phases["build"]:
+        seconds["build:initial_restore"] = restore
+    scopes = data.get("scopes")
+    if isinstance(scopes, dict):
+        for scope in BUILD_SCOPES & scopes.keys():
+            row, wall = scopes[scope], phases.get(scope)
+            if not isinstance(row, dict) or wall is None:
+                continue
+            sampled, classified, overlap = (row.get(f"{field}_seconds")
+                                            for field in ("sampled", "classified", "overlap"))
+            activity = row.get("activity_seconds")
+            if (not all(type(value) in (int, float) for value in (sampled, classified, overlap))
+                    or not 0 <= overlap <= classified <= sampled <= wall or not isinstance(activity, dict)
+                    or any(key not in BUILD_ACTIVITY or type(value) not in (int, float)
+                           or not 0 < value <= classified for key, value in activity.items())):
+                continue
+            seconds.update({f"{scope}:{field}": value for field, value in
+                            (("sampled", sampled), ("classified", classified), ("overlap", overlap), *activity.items())})
+    return {
+        "sdk": sdk if isinstance(sdk, str) and SDK.fullmatch(sdk) else None,
+        "image": image if isinstance(image, str) and IMAGE.fullmatch(image) else None,
+        "test_tier": tier if tier in ("full", "linux-proof", "secondary") else None,
+        "connection_probe": probe if type(probe) is bool else None,
+        "seconds": seconds,
+    }
+
+
+def build_distributions(legs):
+    groups = defaultdict(list)
+    for leg in legs:
+        detail = leg["build_detail"]
+        if detail.get("seconds"):
+            groups[(leg["cache"], detail["sdk"], detail["image"], detail["test_tier"],
+                    detail["connection_probe"])].append(detail["seconds"])
+    return [
+        {"cache": cache, "sdk": sdk, "image": image, "test_tier": tier, "connection_probe": probe,
+         "seconds": {field: distributions(row.get(field) for row in rows)
+                     for field in sorted({field for row in rows for field in row})}}
+        for (cache, sdk, image, tier, probe), rows in sorted(groups.items(), key=lambda item: repr(item[0]))
+    ]
+
+
+def suite_ids(report):
+    assemblies = report["tests"].get("assemblies") if report else None
+    if not isinstance(assemblies, list):
+        return {}
+    return {entry["report"]: entry["test_ids"] for entry in assemblies
+            if isinstance(entry, dict) and isinstance(entry.get("report"), str)
+            and QUALIFIED.fullmatch(entry["report"])
+            and type(entry.get("test_ids")) is int and entry["test_ids"] >= 0}
+
+
 def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
     native, failures = {}, []
     executed_rids = set()
@@ -106,17 +168,24 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
         inherited = key in seen
         if started and start is not None and end is not None:
             seen.add(key)
+        runner_seconds = elapsed(start, end) if started and not inherited else None
+        phases = {phase["name"]: phase["seconds"] for phase in report["phases"]} if report else {}
+        closed_seconds = sum(value for value in phases.values() if value is not None)
+        unassigned = (runner_seconds - closed_seconds
+                      if phases and runner_seconds is not None and closed_seconds <= runner_seconds else None)
         native[rid] = {
             "outcome": conclusion, "queue_seconds": elapsed(ready, start) if started and not inherited else None,
-            "runner_seconds": elapsed(start, end) if started and not inherited else None,
+            "runner_seconds": runner_seconds,
             "plan": plan,
             "cache": report["cache"] if report else "unknown",
             "publish": bool(forms) if forms is not None else None,
             "publish_forms": forms,
             "ceiling_seconds": ceiling,
-            "phases": {phase["name"]: phase["seconds"] for phase in report["phases"]}
-            if report else {},
+            "phases": phases,
+            "unassigned_runner_seconds": unassigned,
+            "build_detail": build_detail(report, phases),
             "tests": {key: report["tests"][key] for key in ("cases", "skipped")} if report else {},
+            "suite_test_ids": suite_ids(report),
             "unfinished_phase": report["unfinished_phase"] if report else None,
         }
     native_seconds = sum(leg["runner_seconds"] or 0 for leg in native.values())
@@ -191,6 +260,7 @@ def aggregate(attempts, budgets):
              "publish_forms": dict(key[3]) if key[3] is not None else None, "rid": rid,
              "queue_seconds": distributions(leg["queue_seconds"] for leg in legs),
              "runner_seconds": distributions(leg["runner_seconds"] for leg in legs),
+             "unassigned_runner_seconds": distributions(leg["unassigned_runner_seconds"] for leg in legs),
              "phase_seconds": {
                  phase: distributions(leg["phases"].get(phase) for leg in legs)
                  for phase in sorted({phase for leg in legs for phase in leg["phases"]})
@@ -198,11 +268,16 @@ def aggregate(attempts, budgets):
              "test_counts": {
                  key: distributions(leg["tests"].get(key) for leg in legs) for key in ("cases", "skipped")
              },
+             "suite_test_ids": {
+                 name: distributions(leg["suite_test_ids"].get(name) for leg in legs)
+                 for name in sorted({name for leg in legs for name in leg["suite_test_ids"]})
+             },
              "phase_seconds_by_cache": {
                  cache: {phase: distributions(leg["phases"].get(phase) for leg in legs if leg["cache"] == cache)
                          for phase in sorted({phase for leg in legs if leg["cache"] == cache for phase in leg["phases"]})}
                  for cache in sorted({leg["cache"] for leg in legs if leg["phases"]})
              },
+             "build_activity_by_environment": build_distributions(legs),
              "advisory_p90": (
                  assess(rid_budget_samples[key, rid, ceiling], "p90",
                         round(ceiling * budgets["full_native_p90_ceiling_fraction"]), budgets)

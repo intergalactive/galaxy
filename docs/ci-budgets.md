@@ -49,6 +49,51 @@ owner and expiry. Do not interpret hosted queue variance as a code regression.
   Reused job intervals are not counted as new retry work. Never count an
   unstarted cancellation as elapsed runner time.
 
+### Build detail (2026-12-29)
+
+The existing advisory `ci-timing` report records the resolved SDK, runner
+image (or Alpine release when containerized), RID, commit and attempt, initial
+NuGet state, publish forms, connection probe selection and clean-build tier.
+Missing metadata is unknown. Each suite records distinct TRX test IDs, result
+rows and skips, not discovery inventory or case arguments.
+
+The initial solution restore proxy starts at the first restore banner and
+ends at the last restore result in that initial output block. Nested
+restores stay in their parent phase; there is no separate restore invocation.
+The same build/test/publish runs sample their descendant processes about
+every two seconds and write only the timestamp and matching activity classes:
+
+| Class | Observation |
+| --- | --- |
+| `clock_fixture` | Nested Debug builds of `TestChildFixture` or `galaxy-runtime` |
+| `jit_fixture`, `aot_fixture` | Other nested `dotnet build`/`publish` in build or test; `PublishAot=true` or `IlcCompile` identifies AOT |
+| `generator` | SchemaGen or SettingsGen command host |
+| `ilc`, `crossgen` | ILC or crossgen2 process, in fixture tests, the connection probe or a product publish |
+
+These are sampled wall intervals, not CPU time or MSBuild target totals.
+Short processes can be missed; identical simultaneous workers do not add
+another runner-second. Each sample represents the neighboring half gaps,
+clipped to a closed outer phase. Gaps longer than four seconds and unfinished
+phases are not estimated. The report gives sample coverage, a union of
+classified time, overlapping time, and individual classes. Do not sum
+classes or add any of them (including restore) to their outer phase. History
+subtracts only closed outer phases from job time; the remainder includes
+setup, uploads and unclosed time. It groups build detail by cache, SDK, image,
+test tier and probe selection within the existing per-RID publish cohorts.
+Absent samples and unobserved classes are not evidence of zero cost. Use the
+attempt conclusion and last available phase for aborts.
+
+Calibrate against matched local MSBuild binlogs before proposing a build
+optimization. Use the same SHA, host/RID, SDK, properties and starting
+output/cache state; append `-bl:artifacts/<name>.binlog;ProjectImports=None`
+as one argument to the exact measured build, fixture or publish command in
+the local trace. Compare restore and the corresponding generator, ILC and
+crossgen target/task intervals against the sampled wall spans, retaining
+overlap. A parent binlog does not include work inside separate MSBuild child
+processes; trace those invocations explicitly on a local reproduction.
+Keep raw binlogs local. Neither the telemetry nor calibration changes `gate`
+or credits a runner-minute saving.
+
 ## Collect and retain history
 
 From the repository root with an authenticated `gh`, download `ci-timing`

@@ -527,6 +527,12 @@
     "testType": "Galaxy.Base.Tests.HistoryPreparationTests",
     "testMethod": "AnthropicToolImageRequestGolden"
   },
+  "S06-002": {
+    "sliceId": "P03.128",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ChatCompletionsRequestTests",
+    "testMethod": "RelocatesImagesAfterParallelToolResults"
+  },
   "S06-003": {
     "sliceId": "P08.51",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -538,6 +544,18 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
+  },
+  "S06-008": {
+    "sliceId": "P03.128",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ChatCompletionsRequestTests",
+    "testMethod": "ReferenceFallbackPreservesNativeHistory"
+  },
+  "S06-009": {
+    "sliceId": "P03.128",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ChatCompletionsRequestTests",
+    "testMethod": "ReferenceFallbackPreservesNativeHistory"
   },
   "S06-021": {
     "sliceId": "P03.59",

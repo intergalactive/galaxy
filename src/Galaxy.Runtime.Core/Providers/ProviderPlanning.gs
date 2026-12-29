@@ -37,7 +37,7 @@ internal class ProviderPlanning {
 
         internal func SystemMessagesFor(wire string?) SystemMessageKind -> switch wire {
             case ClientKind.Anthropic or ClientKind.Responses or ClientKind.WebSocketResponses: SystemMessageKind.Multiple
-            case ClientKind.Interactions: SystemMessageKind.Single
+            case ClientKind.Chat or ClientKind.Interactions: SystemMessageKind.Single
             default: SystemMessageKind.Unspecified
         }
 

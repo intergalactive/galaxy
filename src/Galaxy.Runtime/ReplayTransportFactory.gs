@@ -2,9 +2,11 @@ package Galaxy.Runtime
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Redaction
+import Galaxy.Base.Replay
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Replay
 import System
+import System.Collections.Generic
 import System.Text.Json.Nodes
 
 internal sealed class ReplayTransportFactory : IModelReplayFactory {
@@ -15,13 +17,26 @@ internal sealed class ReplayTransportFactory : IModelReplayFactory {
         return ReplayTransport(ReplayMatcher(index, redaction)).Dispatch
     }
 
+    shared {
+        internal func Compare(matcher ReplayMatcher, request ModelReplayRequest) ReplayMatch {
+            let options = ReplayNormalizationOptions(request.WorkingDirectory, request.SessionDirectory,
+                windowsPathFlavor: request.WindowsPathFlavor)
+            let origins = if let projected = request.RelocatedImages {
+                let result = Dictionary[int32, RelocatedImageOrigin]()
+                for entry in projected {
+                    let (resultIndex, imageIndex) = entry.Value
+                    result.Add(entry.Key, RelocatedImageOrigin(resultIndex, imageIndex))
+                }
+                result
+            } else { nil }
+            return matcher.Match(JsonObject.Create(request.ComparisonBody)!!, options, request.ShellToolName, origins)
+        }
+    }
+
     private sealed class ReplayTransport(matcher ReplayMatcher) {
         internal func Dispatch(request ModelReplayRequest) ModelReplayReply? {
             guard let renderer = ReplayReplyRenderers.Find(request.Wire) else { return nil }
-            let options = ReplayNormalizationOptions(request.WorkingDirectory, request.SessionDirectory,
-                windowsPathFlavor: request.WindowsPathFlavor)
-            // Canonical history does not yet carry relocated-image provenance.
-            let match = matcher.Match(JsonObject.Create(request.CanonicalBody)!!, options, request.ShellToolName)
+            let match = Compare(matcher, request)
             if match is ReplayMatchedHold { return ModelReplayReply.Hold }
             let reply = switch match {
                 case answer is ReplayMatchedReply: RenderReply(renderer, request, answer)

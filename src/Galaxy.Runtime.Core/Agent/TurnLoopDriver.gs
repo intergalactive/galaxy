@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Network
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
@@ -11,6 +12,7 @@ import System
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Globalization
+import System.Linq
 import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
@@ -69,7 +71,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     readMode Func[string]? = nil, clearPending Func[Task]? = nil,
                                     readModel Func[ModelIdentity?]? = nil,
                                     finalHistory Func[ModelIdentity?, RunHistoryShape?]? = nil,
-                                    capturePromptAsync Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, CancellationToken, Task[PromptCapture]]? = nil) {
+                                    capturePromptAsync Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, CancellationToken, Task[PromptCapture]]? = nil,
+                                    toolPhase ITurnToolPhase? = nil,
+                                    invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
+                                        CancellationToken, Task[TurnToolEffect]]? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -301,15 +306,30 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         let refresh Func[CancellationToken, Task[PreparedPromptContext]]? = if captured == nil { nil } else {
             token -> RefreshPromptAsync(work, flagSnapshot, captured, writer, token)
         }
+        let finalizeTools Func[TurnAttemptContext, CancellationToken, Task]? = if refresh == nil { nil } else {
+            async (context, token) -> {
+                let refreshed = await refresh(token).ConfigureAwait(false)
+                let priorTools = context.PreparedPrompt?.Tools ?? default(JsonElement)
+                let nextTools = refreshed.Tools ?? default(JsonElement)
+                if priorTools.ValueKind != nextTools.ValueKind ||
+                    (priorTools.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(priorTools, nextTools)) {
+                    await writer.AnnounceToolRefreshAsync(context.BoundModel?.SelectionId ?? "", work.AgentId,
+                        context.PreparedPrompt?.ExternalToolUpdate, refreshed.ExternalToolUpdate, token)
+                        .ConfigureAwait(false)
+                }
+                prompt = refreshed
+            }
+        }
         let refreshOnAttempt = captured?.BuildTools != nil
         let connectionPolicy = ModelConnectionPolicy()
         for {
             if setupToken.IsCancellationRequested { return CancelledRun(state) }
             let context = AttemptContext(work, number, state, phase, conversation, origin, flagSnapshot, captured, prompt, progress)
-                with { ConnectionPolicy = connectionPolicy }
+                with { ConnectionPolicy = connectionPolicy, FinalizeTools = finalizeTools }
             var result RetryResult
             try {
-                let pending = DriveTurnAsync(work, context, cancellation, writer, if refreshOnAttempt { refresh } else { nil })
+                let pending = DriveTurnAsync(work, context, cancellation, writer,
+                    if refreshOnAttempt { refresh } else { nil })
                 result = await pending.ConfigureAwait(false)
             } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                 return CancelledRun(state)
@@ -327,10 +347,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 "turnStart"
             } else { "toolFollowUp" }
             state = succeeded.Continuation.ForNextTurn(retryBudgetRemaining: true)
-            if !refreshOnAttempt && refresh != nil {
+            if !refreshOnAttempt && refresh != nil &&
+                (!(toolPhase != nil && invokeTool != nil) || succeeded.Outcome is not AttemptOutcome.ToolCallsReady) {
                 try {
                     let refreshed = await refresh(cancellation.MainToken).ConfigureAwait(false)
-                    if refreshed.Fingerprint != prompt?.Fingerprint { prompt = refreshed }
+                    prompt = refreshed
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return CancelledRun(state)
                 } catch (error McpDiscoveryChurnException) {
@@ -349,7 +370,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         TurnAttemptContext(number.ToString(CultureInfo.InvariantCulture), work.Config, state, phase, conversation,
             CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
             Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
-            Origin: origin, FlagSnapshot: flagSnapshot, StreamProgress: progress, ReplayEnvironment: captured?.Replay)
+            Origin: origin, FlagSnapshot: flagSnapshot, StreamProgress: progress, ReplayEnvironment: captured?.Replay,
+            ToolVision: captured?.UserModel?.Vision == true, ToolsExecuteInPhase: toolPhase != nil && invokeTool != nil)
 
     private func ConfigureRun(work TurnRunWork) TurnRunWork {
         let batch = work.Input?.Item as FifoItem.Messages
@@ -486,7 +508,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         using let modelTurn = ModelTurnScope()
         let frame = activeRun.Value!!
         let start = AssistantTurnStartEventBuilder(context.TurnId).WithModel(work.Config.Model).WithInteractionId(work.InteractionId)
-            .WithAgentMode(work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
+            .WithAgentMode(context.PreparedPrompt?.AgentMode ?? work.AgentMode).WithPhase(context.Phase).WithEffort(work.Effort)
         let _ = await writer.EmitTurnStartAsync(EventEmission(start.EventType, start.BuildRawData(), AgentId: work.AgentId),
             frame.TurnEnd, cancellation.MainToken).ConfigureAwait(false)
         frame.TurnEnd = nil
@@ -516,9 +538,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             if current.RepeatUpload == nil && refreshPrompt != nil {
                 try {
                     let refreshed = await refreshPrompt(cancellation.MainToken).ConfigureAwait(false)
-                    if refreshed.Fingerprint != current.PreparedPrompt?.Fingerprint {
-                        current = current with { PreparedPrompt = refreshed }
-                    }
+                    current = current with { PreparedPrompt = refreshed }
                 } catch (OperationCanceledException) when (cancellation.MainToken.IsCancellationRequested) {
                     return FinishRetry(Abort(current).Outcome, current.Continuation, budget, waited)
                 } catch (error McpDiscoveryChurnException) {
@@ -712,9 +732,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         // Publication can race with cancellation after decoding either success or failure.
         let failure = FailureEvent(work, attempt.CompletedApiFailure ?? completion.Outcome, attempt)
         if failure != nil { await writer.EmitAsync(failure).ConfigureAwait(false) }
+        let committed = HashSet[string](StringComparer.Ordinal)
         if classified.Persist && !mainToken.IsCancellationRequested && completion.Response is ModelCompletionResult response {
             try {
-                let pending = PersistCompletionAsync(response, current, work, writer, mainToken)
+                let pending = PersistCompletionAsync(response, current, work, writer, committed, mainToken)
                 await pending.ConfigureAwait(false)
                 if let nudge = classified.Nudge {
                     await writer.EmitCompletionAsync(nudge with { AgentId = work.AgentId }, mainToken).ConfigureAwait(false)
@@ -724,7 +745,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             }
         }
         if work.FinishAttempt != nil { BeforeFinishAttemptForTest?.Invoke(completion.Outcome) }
-        let started = await StartExternalCallsAsync(completion, current, work, writer, mainToken).ConfigureAwait(false)
+        let started = await CompleteToolsAsync(completion, current, work, writer, committed, mainToken).ConfigureAwait(false)
         let interrupted = completion.Outcome is AttemptOutcome.SteeringInterrupted
         let cancelled = cancellation.MainToken.IsCancellationRequested
         let handoff = if cancelled &&
@@ -738,6 +759,68 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         } else { handoff }
         return attempt with { Result = result, FailureReported = failure != nil,
             ProviderSucceeded = completion.Outcome is (AttemptOutcome.ResponseEmitted or AttemptOutcome.ToolCallsReady or AttemptOutcome.ContinuationAdded) }
+    }
+
+    private async func CompleteToolsAsync(result ModelAttemptResult, context TurnAttemptContext, work TurnRunWork,
+                                          writer SessionEventCore.RunWriter, committed IReadOnlySet[string],
+                                          token CancellationToken) Task[ModelAttemptResult] {
+        if context.ToolsExecuteInPhase {
+            if committed.Count == 0 { return result }
+            // The phase drains already answered calls before observing cancellation.
+            return await RunToolPhaseAsync(result, context, writer, committed, token).ConfigureAwait(false)
+        }
+        if committed.Count != 0 && result.Response is ModelCompletionResult response {
+            let calls = TurnToolFeedback.Calls(response, committed)
+            for call in calls.Where(call -> call.PrecomputedFailure != nil)
+                .OrderBy(call -> call.PrecomputedOrder ?? int32.MaxValue) {
+                // Keep the legacy wire shape for unbound failures on non-aborted runs.
+                let unbound = call.PrecomputedOrder is int32 order && response.ToolFailures[order].PairedCall == nil
+                let occurrence = if unbound && !token.IsCancellationRequested { nil } else { call.Occurrence }
+                let receipt = ToolFailureReceipt(response, context, work, call.Id, call.PrecomputedFailure!!,
+                    call.Caller, occurrence)
+                let _ = await writer.EmitAsync(receipt).ConfigureAwait(false)
+            }
+        }
+        return await StartExternalCallsAsync(result, context, work, writer, token).ConfigureAwait(false)
+    }
+
+    private async func RunToolPhaseAsync(result ModelAttemptResult, context TurnAttemptContext,
+                                        writer SessionEventCore.RunWriter, committed IReadOnlySet[string],
+                                        token CancellationToken) Task[ModelAttemptResult] {
+        try {
+            return await ExecuteToolPhaseAsync(result, context, writer, committed, token).ConfigureAwait(false)
+        } catch (error Exception) {
+            if error is OperationCanceledException && token.IsCancellationRequested { return result }
+            return result with { Outcome = AttemptOutcome.NonRetryableError("internal",
+                (error as McpDiscoveryChurnException)?.Message ?? "Tool phase failed.") }
+        }
+    }
+
+    private async func ExecuteToolPhaseAsync(result ModelAttemptResult, context TurnAttemptContext,
+                                            writer SessionEventCore.RunWriter, committed IReadOnlySet[string],
+                                            token CancellationToken) Task[ModelAttemptResult] {
+        guard let ready = result.Outcome as AttemptOutcome.ToolCallsReady else { return result }
+        guard let response = result.Response else { return result }
+        using let stage = if context.Origin?.AgentId == nil { activity?.Enter(SessionMetadataActivityResultState.Tool) } else { nil }
+        let batch = TurnToolFeedback.Build(context, response, committed,
+            (call, cancel) -> invokeTool!!(context, call, writer, cancel),
+            async (_, receipt) -> {
+                let emission = EventEmission("tool.execution_complete", receipt, AgentId: context.Origin?.AgentId)
+                let _ = await writer.EmitAsync(emission).ConfigureAwait(false)
+            })
+        let execution = toolPhase!!.RunAsync(batch, token)
+        let outcome = await execution.ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
+        context.Conversation?.RewriteToolCalls(ready.AssistantMessageStart, batch.Calls, outcome.EffectiveToolCalls)
+        if let refresh = context.FinalizeTools {
+            let pending = refresh(context, token)
+            await pending.ConfigureAwait(false)
+        }
+        let injections = TurnToolFeedback.RecordInjectionsAsync(outcome, context, writer, token)
+        await injections.ConfigureAwait(false)
+        if outcome.UserHalted { return result with { Outcome = AttemptOutcome.RequestBlocked(ready.ResultClass) } }
+        if outcome.ResponseEmitted { return result with { Outcome = AttemptOutcome.ResponseEmitted(ready.ResultClass, true) } }
+        return result
     }
 
     private async func StartExternalCallsAsync(result ModelAttemptResult, context TurnAttemptContext, work TurnRunWork,
@@ -760,12 +843,22 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     }
 
     private async func PersistCompletionAsync(response ModelCompletionResult, context TurnAttemptContext,
-                                              work TurnRunWork, writer SessionEventCore.RunWriter, token CancellationToken) Task {
+                                              work TurnRunWork, writer SessionEventCore.RunWriter, committed HashSet[string],
+                                              token CancellationToken) Task {
         var index = 0
         for assistant in writer.PrepareAssistantChunks(response.AssistantEvents) {
             let pending = writer.EmitAssistantWithStartsAsync(AttributeAssistant(assistant, work),
                 data -> ToolStarts(data, response.Completion.Model, context, work), token)
-            await pending.ConfigureAwait(false)
+            let recorded = await pending.ConfigureAwait(false)
+            // The starts commit with the assistant, before cancellable reasoning publication.
+            if recorded && EventEmissionFields.Text(assistant.Data, "messageId") is string messageId {
+                let requests = ProjectionField.Items(assistant.Data, "toolRequests")
+                for position in 0 ... requests.Count {
+                    if !string.IsNullOrEmpty(ProjectionField.Text(requests[position], "toolCallId")) {
+                        let _ = committed.Add(ToolCompletionMatching.Occurrence(messageId, position))
+                    }
+                }
+            }
             if let reasoning = EventEmissionFields.Text(assistant.Data, "reasoningText") {
                 if reasoning != "" {
                     let emission = AttemptStreaming.ReasoningEvent(assistant.Data, reasoning, context.Streaming?.ReasoningId(index))
@@ -774,7 +867,6 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             }
             index++
         }
-        await PersistToolFailuresAsync(response, 0, context, work, writer, token).ConfigureAwait(false)
     }
 
     private func ToolStarts(assistant JsonElement, model string?, context TurnAttemptContext,
@@ -805,7 +897,6 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 .WithMcpTransport(ProjectionField.Text(metadata, "mcpTransport"))
                 .WithMcpConfigSource(ProjectionField.Text(metadata, "mcpConfigSource"))
                 .WithDisplayVerbatim(ProjectionField.Flag(ProjectionField.Member(metadata, "_meta"), "com.github/displayVerbatim"))
-                .WithProgramToolCallId(ProjectionField.Text(ProjectionField.Member(request, "caller"), "callerId"))
             let arguments = ProjectionField.Member(request, "arguments")
             if arguments.ValueKind != JsonValueKind.Undefined { start.WithArguments(arguments) }
             if name is ("bash" or "powershell" or "write_bash" or "write_powershell") {
@@ -833,16 +924,26 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         var occurrences Dictionary[ToolCall, string]? = nil
         for index in first ... response.ToolFailures.Count {
             let failure = response.ToolFailures[index]
-            let error = ToolExecutionErrorBuilder((failure.Content as TextContent)!!.Value).WithCode("failure")
-            let result = ToolExecutionCompleteEventBuilder(failure.ToolCallId!!, false)
-                .WithError(error).WithModel(response.Completion.Model).WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
+            var occurrence string? = nil
             if let paired = failure.PairedCall {
                 let ids = occurrences ?? response.CallOccurrences()
                 occurrences = ids
-                if ids.TryGetValue(paired, out let occurrence) { result.WithToolCallOccurrence(occurrence) }
+                occurrence = ids.GetValueOrDefault(paired)
             }
-            await writer.EmitCompletionAsync(EventEmission(result.EventType, result.BuildRawData(), AgentId: work.AgentId), token).ConfigureAwait(false)
+            let receipt = ToolFailureReceipt(response, context, work, failure.ToolCallId!!,
+                (failure.Content as TextContent)!!.Value, (failure.PairedCall?.Caller ?? failure.Caller)?.CallerId, occurrence)
+            await writer.EmitCompletionAsync(receipt, token).ConfigureAwait(false)
         }
+    }
+
+    private func ToolFailureReceipt(response ModelCompletionResult, context TurnAttemptContext, work TurnRunWork,
+                                    id string, message string, caller string?, occurrence string?) EventEmission {
+        let error = ToolExecutionErrorBuilder(message).WithCode("failure")
+        let result = ToolExecutionCompleteEventBuilder(id, false).WithError(error).WithModel(response.Completion.Model)
+            .WithInteractionId(work.InteractionId).WithTurnId(context.TurnId)
+        if caller != nil { result.WithResponsesCaller(ToolExecutionCompleteDataResponsesCallerBuilder("program", caller)) }
+        if occurrence != nil { result.WithToolCallOccurrence(occurrence) }
+        return EventEmission(result.EventType, result.BuildRawData(), AgentId: work.AgentId)
     }
 
     private async func DispatchAsync(work TurnRunWork, context TurnAttemptContext,

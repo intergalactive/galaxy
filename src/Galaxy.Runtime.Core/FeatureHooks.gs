@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Contracts
+import Galaxy.Base.Tools
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -35,6 +36,9 @@ public interface IExecutionTarget : IFeatureHook {
 
 public interface IHostProtocolEngine : IFeatureHook {
     func CreateSessionHost() SessionHost;
+}
+public interface ITurnToolPhaseFactory : IFeatureHook {
+    func Create(clock TimeProvider) ITurnToolPhase;
 }
 public interface ICompaction : IFeatureHook { }
 public interface ICommandEngine : IFeatureHook { }

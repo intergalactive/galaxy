@@ -21,7 +21,8 @@ internal sealed class McpDiscoveryChurnException : InvalidOperationException {
 }
 
 internal sealed class SessionPromptInputs(session LiveSession, options JsonElement,
-                                        readKnob Func[string, string?], windowsFlavor bool? = nil) {
+                                        readKnob Func[string, string?], windowsFlavor bool? = nil,
+                                        freezePhaseTools bool = false) {
     private const MaxMcpDiscoveryAttempts int32 = 3
 
     internal class Configuration(options JsonElement) {
@@ -88,7 +89,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
                     return CaptureLocked(work, flagSnapshot, runStart, latest, inputs)
                 }
                 if inputs.MatchesMcpDiscovery(snapshot) {
-                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs.WithDiscoveredMcp(discovered))
+                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs, discovered)
                 }
                 if attempts == MaxMcpDiscoveryAttempts { throw McpDiscoveryChurnException() }
             }
@@ -97,7 +98,8 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
 
     private func CaptureLocked(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
                                runStart PromptCapture?, toolConfiguration SessionToolConfiguration,
-                               toolInputs SessionToolInputs?) PromptCapture {
+                               toolInputs SessionToolInputs?, discoveredMcp ImmutableArray[SessionTool] =
+                                   default(ImmutableArray[SessionTool])) PromptCapture {
         let currentOptions = Volatile.Read(in current)
         let config = currentOptions.SystemMessage
         let requestedTools = currentOptions.RequestedTools
@@ -107,7 +109,16 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let effective = if runStart != nil { runStart.Model } else { owner.Providers.BindRunModel(selected, work.Config.Model) }
         session.Tools.EffectiveModel = effective
         let model = if effective != nil { owner.Providers.BoundCatalogModel(effective) } else { nil }
-        let mode = work.AgentMode ?? session.Mode.Current.ToString().ToLowerInvariant()
+        let sessionMode = session.Mode.Current.ToString().ToLowerInvariant()
+        let mode = if runStart?.SessionMode != nil && runStart.SessionMode != sessionMode { sessionMode }
+            else { work.AgentMode ?? sessionMode }
+        let revision = session.Tools.ExternalRevision
+        let frozen = runStart?.ToolSnapshot
+        let toolSnapshotInputs = if frozen == nil { toolInputs } else if frozen.ExternalRevision != revision {
+            frozen.Inputs.WithExternal(session.Tools.ExternalReplacementTools)
+        } else { frozen.Inputs }
+        let capturedTools = if discoveredMcp.IsDefault { toolSnapshotInputs }
+            else { toolSnapshotInputs?.WithDiscoveredMcp(discoveredMcp) }
         let providerConfig = model?.SystemMessage ?? default(JsonElement)
         let windows = windowsFlavor ?? OperatingSystem.IsWindows()
         let assembler = JsonObject()
@@ -147,10 +158,10 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             row["subagentOnly"] = JsonValue.Create(available.SubagentOnly)
             models.Insert(models.Count, row)
         }
-        let externalToolsDigest = if let inputs = toolConfiguration.Inputs {
+        let externalToolsDigest = if let inputs = capturedTools {
             Digest(inputs.ExternalDefinitions)
         } else { currentOptions.ExternalToolsDigest }
-        let tools = toolConfiguration.Policy
+        let tools = frozen?.Policy ?? toolConfiguration.Policy
         let configSources = Strings(owner.Engine.PromptConfigSources)
         let document = JsonObject()
         let variables = JsonObject()
@@ -174,18 +185,20 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["allowTools"] = allowLists
         document["denyTools"] = Strings(tools.Excluded)
         var buildTools Func[SessionToolSurface]? = nil
-        if toolInputs != nil {
-            let facts = toolInputs.ResolveFacts(session, effective, windows)
+        var toolSnapshot RunToolSnapshot? = nil
+        if capturedTools != nil {
+            let facts = frozen?.Facts ?? capturedTools.ResolveFacts(session, effective, windows)
+            if freezePhaseTools { toolSnapshot = RunToolSnapshot(capturedTools, facts, tools, revision) }
             let root = session.AgentTree.Depth == 0
             let inputs = JsonObject()
-            inputs["descriptors"] = JsonValue.Create(toolInputs.Fingerprint)
+            inputs["descriptors"] = JsonValue.Create(capturedTools.Fingerprint)
             inputs["offline"] = JsonValue.Create(facts.Offline)
             inputs["editingStyle"] = JsonValue.Create(facts.EditingStyle)
             inputs["searchName"] = JsonValue.Create(facts.SearchName)
             inputs["customTools"] = JsonValue.Create(facts.CustomTools)
             document["toolInputs"] = inputs
             buildTools = () -> {
-                let (surface, _) = toolInputs.Build(facts, tools, root, diagnostics: false)
+                let (surface, _) = capturedTools.Build(facts, tools, root, diagnostics: false)
                 return surface
             }
         }
@@ -209,7 +222,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel,
             ModelReplayEnvironment(session.WorkingDirectory.Cwd ?? "", session.LocalContext?.StatePath ?? "",
                 ShellToolName: BuiltinToolPlan.ShellName(windows), WindowsPathFlavor: windows,
-                Session: session.Model.Replay))
+                Session: session.Model.Replay), toolSnapshot, sessionMode, session.Tools.LastExternalUpdate)
     }
 
     shared {

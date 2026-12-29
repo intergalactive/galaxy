@@ -5124,7 +5124,16 @@ public class ProviderDispatchTests {
         Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
         let durable = events.Read(nil, 100)
         Assert.Equal(assistantCommitted, durable.Any(record -> record.Type == "assistant.message"))
-        Assert.DoesNotContain(durable, record -> record.Type == "tool.execution_complete")
+        if !assistantCommitted {
+            Assert.DoesNotContain(durable, record -> record.Type == "tool.execution_start" || record.Type == "tool.execution_complete")
+            return
+        }
+        // A committed start still settles its precomputed failure when abort wins the receipt commit.
+        let types = durable.Select(record -> record.Type).ToList()
+        let receipt = Assert.Single(durable, record -> record.Type == "tool.execution_complete").Snapshot().Data
+        Assert.Equal("invalid", receipt.GetProperty("toolCallId").GetString())
+        Assert.False(receipt.GetProperty("success").GetBoolean())
+        Assert.True(types.IndexOf("tool.execution_start") < types.IndexOf("tool.execution_complete"))
     }
 
     @Theory

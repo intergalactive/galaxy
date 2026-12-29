@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
@@ -13,6 +14,27 @@ import System.Threading
 import System.Threading.Tasks
 
 internal shared class ExternalToolDispatch {
+    internal async func InvokeTurnToolAsync(route LiveSession, surface SessionToolSurface?, input TurnToolCall,
+                                          writer SessionEventCore.RunWriter, agentId string?, token CancellationToken)
+        Task[TurnToolEffect] {
+        token.ThrowIfCancellationRequested()
+        let name = input.Name ?? ""
+        if surface == nil {
+            return TurnToolEffect(OfferedToolRoutes.Unavailable(name, []string{}), TurnToolResult.Failure, Dispatched: false)
+        }
+        let (claim, failure) = ClaimAtCallStart(route, surface, name)
+        if claim == nil {
+            return TurnToolEffect(failure ?? "Tool '$name' has no available handler.", TurnToolResult.Failure, Dispatched: false)
+        }
+        let arguments ToolInput = if input.Custom { CustomInput(name, input.Input) } else { FunctionInput(name, input.Input) }
+        let call = ToolCall(input.Id, arguments, if let caller = input.Caller { ProgramCaller(caller) } else { nil })
+        if let event = ReportedIntent(call, agentId) {
+            await writer.EmitCompletionAsync(event, token).ConfigureAwait(false)
+        }
+        let result = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call)
+        return TurnToolEffect(result.Error, TurnToolResult.Failure, Dispatched: result.Dispatched)
+    }
+
     internal async func SettleAtCallStartAsync(route LiveSession, context TurnAttemptContext, result ModelAttemptResult,
                                                writer SessionEventCore.RunWriter, agentId string?,
                                                token CancellationToken) Task[ModelAttemptResult] {
@@ -31,7 +53,7 @@ internal shared class ExternalToolDispatch {
                     await writer.EmitCompletionAsync(event, token).ConfigureAwait(false)
                 }
                 // P03.89 takes the claimed registration through the external round trip.
-                error = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call)
+                error = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call).Error
             }
             if error != nil {
                 failures.Add(CanonicalMessage(MessageRole.Tool, TextContent(error), ToolCallId: call.Id, PairedCall: call))

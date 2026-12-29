@@ -13,6 +13,8 @@ import System.Threading.Tasks
 internal data class SessionHostEffectRequest(SessionId string, Effect string, Params JsonElement,
                                             CallerExtensionId string? = nil, RecordedEvent RecordedSessionEvent? = nil)
 
+internal data class ExternalToolStartResult(Error string, Dispatched bool)
+
 internal interface ISessionEventDelivery {
     // Runtime-owned writer hand-off only; runs under the session routing gate.
     func Handoff(session SessionScope);
@@ -59,8 +61,8 @@ public open class SessionHost {
     internal open func DispatchRecordedEventCallbacks(session SessionScope, record RecordedSessionEvent,
                                                        envelope SessionEventEnvelope) {}
     internal open func FindExternalToolEventOwner(session SessionScope, envelope SessionEventEnvelope) SessionAttachment? -> nil
-    internal open func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) string ->
-        "External tool '${claim.Tool.Name}' has no available handler."
+    internal open func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) ExternalToolStartResult ->
+        ExternalToolStartResult("External tool '${claim.Tool.Name}' has no available handler.", false)
 
     internal open func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
                                    token CancellationToken) Task[CallbackReply] {

@@ -1,0 +1,19 @@
+event: message_start
+data: {"message":{"id":"msg_repair","model":"claude-sonnet-4-5","usage":{"input_tokens":3}}}
+
+event: content_block_start
+data: {"index":0,"content_block":{"type":"tool_use","id":"repair","name":"fixture","input":{}}}
+
+event: content_block_delta
+data: {"index":0,"delta":{"type":"input_json_delta","partial_json":"{\"items\":\"[1,2]\"}"}}
+
+event: content_block_stop
+data: {"index":0}
+
+event: message_delta
+data: {"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}
+
+event: message_stop
+data: {}
+
+: end of recording

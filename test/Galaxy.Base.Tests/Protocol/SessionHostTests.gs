@@ -596,7 +596,8 @@ public class SessionHostTests {
 
 internal shared class HostScopeFixture {
     internal func CreateRegistry(host IHostProtocolEngine? = nil, registrar INativeHandlerRegistrar? = nil,
-                                 tools IToolHandlers? = nil, repositoryFiles IRepositorySettingsReader? = nil) SeamRegistry {
+                                 tools IToolHandlers? = nil, repositoryFiles IRepositorySettingsReader? = nil,
+                                 toolPhase ITurnToolPhaseFactory? = nil) SeamRegistry {
         let registry = SeamRegistry()
         let sessions = FixtureHooks()
         registry.SessionConstruction.Register(sessions)
@@ -608,6 +609,7 @@ internal shared class HostScopeFixture {
         if host != nil { registry.HostProtocolEngine.Register(host) }
         if registrar != nil { registry.NativeHandlerRegistrars.Register(registrar) }
         if tools != nil { registry.ToolHandlers.Register(tools) }
+        if toolPhase != nil { registry.TurnToolPhase.Register(toolPhase) }
         if repositoryFiles != nil { registry.RepositorySettingsReader.Register(repositoryFiles) }
         registry.Build()
         return registry

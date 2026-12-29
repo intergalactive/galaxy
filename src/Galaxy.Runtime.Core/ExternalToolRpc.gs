@@ -4,6 +4,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.PromptPreparation
 import System
 import System.Buffers
 import System.Collections.Immutable
@@ -25,6 +26,7 @@ internal shared class ExternalToolRpc {
         let definitions = ExternalToolDefinitions.Read(args, required: true)
         let route = session.Route!!
         var model string?
+        var changed bool
         lock connection.Engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if !connection.CanSetExternalToolsLocked(session) {
@@ -37,13 +39,20 @@ internal shared class ExternalToolRpc {
                 let offered = route.Tools.OfferedBuiltinsLocked(route, bound)
                 ExternalToolDefinitions.ValidateClashes(definitions.Tools, offered.Tools)
             }
-            route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools)
+            changed = route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools)
             connection.TrackDirectExternalToolsLocked(session, !definitions.Tools.IsEmpty)
+            if changed {
+                let update = ExternalToolUpdate(route.Tools.ExternalRevision, model)
+                route.Tools.LastExternalUpdate = update
+                route.Events.MarkExternalToolUpdate(update)
+            }
         }
-        let builder = SessionToolsUpdatedEventBuilder(model ?? "")
-        let updated = route.Events.TryEmitAsync(route.Key.Id,
-            EventEmission(builder.EventType, builder.BuildRawData(), true), CancellationToken.None)
-        let _ = await updated.ConfigureAwait(false)
+        if changed {
+            let builder = SessionToolsUpdatedEventBuilder(model ?? "")
+            let updated = route.Events.TryEmitAsync(route.Key.Id,
+                EventEmission(builder.EventType, builder.BuildRawData(), true), CancellationToken.None)
+            let _ = await updated.ConfigureAwait(false)
+        }
         for warning in definitions.Warnings {
             await SessionToolState.ReportWarningAsync(route, warning).ConfigureAwait(false)
         }

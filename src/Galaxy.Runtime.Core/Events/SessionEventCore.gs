@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Events
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
@@ -79,7 +80,11 @@ internal class SessionEventCore : IDisposable {
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
-    private let lastRequestTools Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    private let lastRequestTools Dictionary[string, (JsonElement, int64)] =
+        Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
+    private let toolRefreshAnnouncements Dictionary[string, int64] = Dictionary[string, int64](StringComparer.Ordinal)
+    private let externalToolAnnouncements Dictionary[string, int64] = Dictionary[string, int64](StringComparer.Ordinal)
+    private var sessionExternalToolAnnouncement int64
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -221,6 +226,57 @@ internal class SessionEventCore : IDisposable {
                     core.workingConversation = state with {
                         ChatMessages = state.ChatMessages.Add(state.Attribute(message with { Durability = MessageDurability.RunRetained }))
                     }
+                }
+            }
+        }
+
+        internal func RewriteToolCalls(start int32, originals IReadOnlyList[TurnToolCall],
+                                       effective IReadOnlyList[TurnToolCall]) {
+            if originals.Count != effective.Count || originals.SequenceEqual(effective) { return }
+            lock core.publicationLock {
+                ObjectDisposedException.ThrowIf(closed, this)
+                lock core.stateLock {
+                    let state = core.workingConversation!!
+                    let history = state.ChatMessages.ToBuilder()
+                    let replacements = Dictionary[ToolCall, ToolCall](ReferenceEqualityComparer.Instance)
+                    var occurrence = 0
+                    for index in start ... history.Count {
+                        let assistant = history[index]
+                        guard let calls = assistant.ToolCalls else { continue }
+                        var updated ImmutableList[ToolCall].Builder? = nil
+                        for position in 0 ... calls.Count {
+                            let call = calls[position]
+                            if call.ExecutionSuppressed { continue }
+                            if occurrence >= originals.Count { break }
+                            let old = originals[occurrence]
+                            let next = effective[occurrence]
+                            occurrence++
+                            if old == next || call.Id != old.Id || call.Caller?.CallerId != old.Caller ||
+                                old.Id != next.Id || old.Caller != next.Caller || old.Name != next.Name || next.Custom != old.Custom {
+                                continue
+                            }
+                            let raw = next.Input
+                            let input ToolInput = if next.Custom { CustomInput(call.Input.Name, core.redaction?.Redact(raw) ?? raw) }
+                                else {
+                                    let args = JsonElement.Parse(raw)
+                                    let safe = core.redaction?.RedactJsonValues(args) ?? args
+                                    FunctionInput(call.Input.Name, safe.GetRawText())
+                                }
+                            let replacement = call with { Input = input }
+                            updated ??= calls.ToImmutableList().ToBuilder()
+                            updated[position] = replacement
+                            replacements.Add(call, replacement)
+                        }
+                        if updated != nil { history[index] = assistant with { ToolCalls = updated.ToImmutable() } }
+                    }
+                    if replacements.Count == 0 { return }
+                    for index in start ... history.Count {
+                        let message = history[index]
+                        if message.PairedCall is ToolCall paired && replacements.TryGetValue(paired, out let replacement) {
+                            history[index] = message with { PairedCall = replacement }
+                        }
+                    }
+                    core.workingConversation = state with { ChatMessages = history.ToImmutable() }
                 }
             }
         }
@@ -377,7 +433,7 @@ internal class SessionEventCore : IDisposable {
         }
 
         internal func EmitAssistantWithStartsAsync(assistant EventEmission,
-            starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task {
+            starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task[bool] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAssistantWithStartsAsync(assistant, starts, token)
         }
@@ -408,17 +464,41 @@ internal class SessionEventCore : IDisposable {
         internal func PrepareAssistantChunks(chunks IReadOnlyList[EventEmission]) IReadOnlyList[EventEmission] ->
             core.RedactAssistantChunks(chunks)
 
-        internal func ToolsChanged(model string, tools JsonElement) bool {
+        internal func ToolsChanged(model string, tools JsonElement, update ExternalToolUpdate?) bool {
             lock core.stateLock {
-                if tools.ValueKind != JsonValueKind.Array || tools.GetArrayLength() == 0 {
-                    return core.lastRequestTools.Remove(model)
+                let revision = update?.Revision ?? 0L
+                let (previous, previousRevision) = core.lastRequestTools.GetValueOrDefault(model)
+                let replacement = core.LatestExternalToolAnnouncement(model)
+                if revision < previousRevision || revision < replacement { return false }
+                var announced = (revision == replacement && revision > previousRevision) ||
+                    update?.Covers(model, previousRevision) == true
+                if core.toolRefreshAnnouncements.TryGetValue(model, out let refreshed) && refreshed <= revision {
+                    let _ = core.toolRefreshAnnouncements.Remove(model)
+                    announced = announced || refreshed == revision
                 }
-                if core.lastRequestTools.TryGetValue(model, out let previous) && JsonElement.DeepEquals(previous, tools) {
-                    return false
-                }
-                core.lastRequestTools[model] = tools.Clone()
-                return true
+                let projected = if tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() != 0 { tools } else { default(JsonElement) }
+                let changed = previous.ValueKind != projected.ValueKind ||
+                    (projected.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, projected))
+                let snapshot = if !changed { previous } else if projected.ValueKind == JsonValueKind.Array { projected.Clone() }
+                    else { projected }
+                core.lastRequestTools[model] = (snapshot, revision)
+                return changed && !announced
             }
+        }
+
+        internal async func AnnounceToolRefreshAsync(model string, agentId string?, previous ExternalToolUpdate?,
+                                                     refreshed ExternalToolUpdate?, token CancellationToken) Task {
+            token.ThrowIfCancellationRequested()
+            if refreshed?.Covers(model, previous?.Revision ?? 0L) == true { return }
+            lock core.stateLock {
+                let revision = refreshed?.Revision ?? 0L
+                if revision < core.LatestExternalToolAnnouncement(model) { return }
+                if core.toolRefreshAnnouncements.TryGetValue(model, out let announced) && revision <= announced { return }
+                core.toolRefreshAnnouncements[model] = revision
+            }
+            let builder = SessionToolsUpdatedEventBuilder(model)
+            let _ = await EmitCompletionAsync(EventEmission(builder.EventType, builder.BuildRawData(), true, agentId),
+                token).ConfigureAwait(false)
         }
 
         internal async func PublishUsageAsync(build Func[EventEmission?]) Task {
@@ -600,8 +680,18 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
+    internal func MarkExternalToolUpdate(update ExternalToolUpdate) {
+        lock stateLock {
+            if let model = update.Model { externalToolAnnouncements[model] = update.Revision }
+            else { sessionExternalToolAnnouncement = update.Revision }
+        }
+    }
+
+    private func LatestExternalToolAnnouncement(model string) int64 ->
+        Math.Max(sessionExternalToolAnnouncement, externalToolAnnouncements.GetValueOrDefault(model))
+
     private async func EmitAssistantWithStartsAsync(assistant EventEmission,
-        starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task {
+        starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task[bool] {
         RejectListenerReentry()
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record assistant and tool starts", token).ConfigureAwait(false)
@@ -609,6 +699,7 @@ internal class SessionEventCore : IDisposable {
         try {
             let records = CommitAssistantWithStarts(write, assistant, starts, token, ref reservation)
             reservation?.Release(records)
+            return records.Length != 0
         } finally { reservation?.Dispose() }
     }
 

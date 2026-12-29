@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
@@ -109,6 +110,9 @@ internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs Se
 
 internal sealed class SessionToolState {
     internal let Slots ScopeSlots = ScopeSlots()
+    internal var ExternalRevision int64
+    internal var LastExternalUpdate ExternalToolUpdate?
+    internal var ExternalReplacementTools ImmutableArray[SessionTool] = ImmutableArray[SessionTool].Empty
     private var configuration SessionToolConfiguration = SessionToolConfiguration(SessionToolPolicy.Empty)
     internal prop Configuration SessionToolConfiguration {
         get -> Volatile.Read(in configuration)
@@ -136,10 +140,17 @@ internal sealed class SessionToolState {
         }
     }
 
-    internal func ReplaceExternalLocked(route LiveSession, owner ConnectionScope, definitions ImmutableArray[SessionTool]) {
+    internal func ReplaceExternalLocked(route LiveSession, owner ConnectionScope, definitions ImmutableArray[SessionTool]) bool {
         let current = ReadConfiguration(route)
         let next = PlanExternalLocked(current, owner, definitions)
-        Configuration = current.WithRegistrations(next).BuildSurface(route, EffectiveModel ?? route.Scope.ModelSelection.Identity)
+        let updated = current.WithRegistrations(next).BuildSurface(route, EffectiveModel ?? route.Scope.ModelSelection.Identity)
+        Configuration = updated
+        ExternalRevision++
+        ExternalReplacementTools = updated.Inputs?.ExternalTools ?? ImmutableArray[SessionTool].Empty
+        let previous = current.Inputs?.ExternalDefinitions ?? default(JsonElement)
+        let replacement = updated.Inputs?.ExternalDefinitions ?? default(JsonElement)
+        return previous.ValueKind != replacement.ValueKind ||
+            (previous.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, replacement))
     }
 
     internal func PlanExternalLocked(current SessionToolConfiguration, owner ConnectionScope, definitions ImmutableArray[SessionTool])
@@ -439,7 +450,9 @@ internal sealed class LiveSession : IDisposable {
         let admission = SessionSendAdmission(key, queue, drainer,
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
             () -> Mode.Current, engine.Clock, supportsSteering: false)
-        PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact)
+        let seam = engine.Process.FeatureHooks.TurnToolPhase.Lookup()
+        let toolPhase = if seam.IsCompiledOut { nil } else { seam.Provider.Create(engine.Clock) }
+        PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact, freezePhaseTools: toolPhase != nil)
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
                 flags: session.FeatureFlags, activity: activity,
@@ -451,7 +464,11 @@ internal sealed class LiveSession : IDisposable {
                 readMode: () -> Mode.Current.ToString().ToLowerInvariant(),
                 clearPending: () -> queue.ClearForStopAsync(int64.MaxValue, CancellationToken.None),
                 readModel: () -> session.ModelSelection.Identity, finalHistory: PromptInputs.FinalHistory,
-                capturePromptAsync: PromptInputs.CaptureAsync),
+                capturePromptAsync: PromptInputs.CaptureAsync,
+                toolPhase: toolPhase,
+                invokeTool: (context TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter,
+                    token CancellationToken) -> ExternalToolDispatch.InvokeTurnToolAsync(this,
+                    context.PreparedPrompt?.Surface, call, writer, context.Origin?.AgentId, token)),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity
         session.PendingRequests.AbortInProgress = () -> drainer.HasUserAbort

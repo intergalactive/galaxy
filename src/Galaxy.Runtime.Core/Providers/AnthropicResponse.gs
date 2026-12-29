@@ -307,6 +307,7 @@ internal class AnthropicResponse {
                         writer.WriteString("toolCallId", call.Id)
                         writer.WriteString("type", "function")
                         writer.WriteString("name", details.Name)
+                        ToolRecords.WriteCaller(writer, call.Caller, "caller")
                         writer.WritePropertyName("arguments")
                         if check.Failure != nil && !details.ArgumentsTruncated && details.Name != "" {
                             // Keep an invalid JSON shape for a failed function call, not the cleared input.

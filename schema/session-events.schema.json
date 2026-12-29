@@ -175,6 +175,15 @@
       "properties": {
         "toolCallId": {"type": "string", "minLength": 1},
         "toolCallOccurrence": {"type": "string", "description": "Identifies the specific assistant message and call position when tool call IDs repeat."},
+        "responses_caller": {
+          "type": "object",
+          "description": "Pairs this canonical result with an assistant call carrying the same caller.",
+          "required": ["type", "callerId"],
+          "properties": {
+            "type": {"type": "string", "enum": ["program"]},
+            "callerId": {"type": "string"}
+          }
+        },
         "success": {"type": "boolean"},
         "result": {"$ref": "#/definitions/ToolExecutionResult"},
         "error": {"$ref": "#/definitions/ToolExecutionError"},

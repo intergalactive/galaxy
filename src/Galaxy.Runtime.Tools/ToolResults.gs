@@ -18,15 +18,16 @@ public data class ToolFileSnapshot(Path string, Content string)
 public data class ToolFileEdit(Before ToolFileSnapshot?, After ToolFileSnapshot?)
 
 public data class ToolBackendResult(DurationMs long, Result ToolResult, FileEdits IReadOnlyList[ToolFileEdit]? = nil,
-                                    ToolUsage JsonElement? = nil)
+                                    ToolUsage JsonElement? = nil, Dispatched bool = true)
 
 public data class ToolExecutionEnvelope(DurationMs long, OriginalCall ToolCall, ToolResult ToolResult,
-                                        CommittedFileEdits IReadOnlyList[ToolFileEdit]? = nil, ToolUsage JsonElement? = nil)
+                                        CommittedFileEdits IReadOnlyList[ToolFileEdit]? = nil, ToolUsage JsonElement? = nil,
+                                        Dispatched bool = false)
 
 internal shared class ToolResultShaping {
     internal func Shape(call ToolCall, backend ToolBackendResult) ToolExecutionEnvelope {
         let result = if call.Caller != nil { backend.Result } else { ProcessOutput(backend.Result) }
-        return ToolExecutionEnvelope(backend.DurationMs, call, result, backend.FileEdits, backend.ToolUsage)
+        return ToolExecutionEnvelope(backend.DurationMs, call, result, backend.FileEdits, backend.ToolUsage, backend.Dispatched)
     }
 
     // Large-output processing and spill attribution attach here, never on the raw program-child path.

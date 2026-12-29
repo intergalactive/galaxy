@@ -34,7 +34,8 @@ public shared class SessionToolPlanning {
 // HistoryOrder is a permutation of occurrence indices in Precomputed followed by Executable.
 public data class ToolPhaseBatch(Precomputed IReadOnlyList[ToolExecutionEnvelope], Executable IReadOnlyList[ToolCall],
                                  Inventory ToolDispatchInventory, HistoryOrder IReadOnlyList[int]? = nil,
-                                 IsClaude bool = false, ResolvedSessionFlags IReadOnlyDictionary[string, bool]? = nil)
+                                 IsClaude bool = false, ResolvedSessionFlags IReadOnlyDictionary[string, bool]? = nil,
+                                 Validate Func[ToolCall, ToolDispatchRequest, string?]? = nil)
 
 public data class ToolPhaseOutcome(UserHalted bool, ResponseEmitted bool, AppendedMessages IReadOnlyList[JsonElement],
                                     RefreshedToolDefinitions IReadOnlyList[ToolMetadataEntry]?,
@@ -74,7 +75,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         using let work = CancellationTokenSource()
         let completed = CompletionQueue(token, work)
         using let abort = token.Register(() -> completed.Stop())
-        let state = PhaseState(batch, dispatch, callbacks, completed.TryAdmitPublication)
+        let state = PhaseState(batch, dispatch, callbacks)
         await ConsumePrecomputedAsync(batch, state, token).ConfigureAwait(false)
         let prepared = PrepareBatch(batch, dispatch, callbacks, token)
         await ExecuteBatchAsync(batch.Precomputed.Count, prepared, dispatch, invoker, backend, state, completed, token)
@@ -87,7 +88,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
         for index in 0 ... batch.Precomputed.Count {
             let processingFailure = await state.ProcessAcceptedAsync(index, batch.Precomputed[index],
-                failure == nil && !token.IsCancellationRequested, token, token).ConfigureAwait(false)
+                failure == nil, token).ConfigureAwait(false)
             failure ??= processingFailure
         }
         token.ThrowIfCancellationRequested()
@@ -103,7 +104,8 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         let prepared = List[PreparedToolCall](batch.Executable.Count)
         for planned in SessionToolPlanning.PrepareCalls(batch.Executable) {
             token.ThrowIfCancellationRequested()
-            prepared.Add(ToolBatchPreparation.Prepare(planned, dispatch, repair))
+            let call = ToolBatchPreparation.Prepare(planned, dispatch, repair)
+            prepared.Add(call with { Validate = batch.Validate })
         }
         token.ThrowIfCancellationRequested()
         return prepared
@@ -144,7 +146,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
             }
             let result = completion.Execution ?? throw InvalidOperationException("Expected a tool execution result.")
             let processingFailure = await state.ProcessAcceptedAsync(completion.Index, result,
-                failure == nil && !token.IsCancellationRequested, completed.WorkToken, token, stop).ConfigureAwait(false)
+                failure == nil, completed.WorkToken, stop).ConfigureAwait(false)
             failure ??= processingFailure
         }
         return failure
@@ -165,14 +167,9 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
 
         internal func Publish(completion Completion) {
             lock admission {
-                // The turn token may be canceled even while an earlier cancellation callback is blocked.
+                // This check linearizes admission against abort. Closing the queue cannot revoke accepted entries.
                 if !turn.IsCancellationRequested { let _ = channel.Writer.TryWrite(completion) }
             }
-        }
-
-        internal func TryAdmitPublication() bool {
-            // A work failure closes the queue, but withheld receipts can still be admitted until turn abort.
-            lock admission { return !turn.IsCancellationRequested }
         }
 
         internal func Stop() {
@@ -206,6 +203,9 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         let (prepared, failure) = dispatch.Prepare(call.Dispatch, backend as IToolFixtureRoute, call.Arguments)
         if let invalid = failure { return ToolExecutionEnvelope(0, call.Original, invalid) }
         let request = prepared ?? throw InvalidOperationException("Dispatch preparation did not produce a request.")
+        if let invalid = call.Validate?.Invoke(call.Original, request) {
+            return ToolExecutionEnvelope(0, call.Original, ToolResult(invalid, ToolResultType.Failure))
+        }
         let name = request.Call.Input.Name ?? throw InvalidOperationException("Expected a dispatch tool name.")
         if request.Route == ToolDispatchRoute.Shell {
             if name is ("bash" or "powershell") && ShellId(request) is string launchId {
@@ -251,7 +251,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
         } else {
             await invoker.DispatchAsync(call.Original, request, backend, token).ConfigureAwait(false)
         }
-        return AddNotes(result, call)
+        return if result.Dispatched { AddNotes(result, call) } else { result }
     }
 
     private func UsesGenericDeadline(request ToolDispatchRequest) bool {
@@ -274,7 +274,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
             if !timeout.IsCancellationRequested { rethrow }
             token.ThrowIfCancellationRequested()
             return ToolExecutionEnvelope(GenericTimeoutMs, original,
-                ToolResult(InterfaceStrings.Format(StringKeys.S08_177), ToolResultType.Timeout))
+                ToolResult(InterfaceStrings.Format(StringKeys.S08_177), ToolResultType.Timeout), Dispatched: true)
         }
     }
 
@@ -299,8 +299,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
     }
 }
 
-internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?,
-                          admitPublication Func[bool]) {
+internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?) {
     internal let Results List[ToolExecutionEnvelope] = List[ToolExecutionEnvelope]()
     private let messages []JsonElement? = [batch.Precomputed.Count + batch.Executable.Count]JsonElement?
     private let order []int = HistoryOrder(batch.HistoryOrder, batch.Precomputed.Count + batch.Executable.Count)
@@ -308,25 +307,28 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
     private var responseEmitted bool = false
 
     internal async func ProcessAcceptedAsync(index int, result ToolExecutionEnvelope, process bool,
-                                             token CancellationToken, turnToken CancellationToken, stop Action? = nil)
+                                             token CancellationToken, stop Action? = nil)
         Task[System.Runtime.ExceptionServices.ExceptionDispatchInfo?] {
         var effective = result
         var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
-        if process && callbacks is IToolPhaseCallbacks observer {
-            try { effective = await observer.PostProcessAsync(result, token).ConfigureAwait(false) }
+        let publication = callbacks as ToolResultPostProcessing
+        let processingToken = publication?.AcceptedProcessingToken(token) ?? token
+        let shouldProcess = process && !processingToken.IsCancellationRequested
+        if shouldProcess && callbacks is IToolPhaseCallbacks observer {
+            try { effective = await observer.PostProcessAsync(result, processingToken).ConfigureAwait(false) }
             catch (error Exception) {
                 stop?.Invoke()
                 failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
             }
         }
         try {
-            if let publication = callbacks as ToolResultPostProcessing {
+            if publication != nil {
                 Settle(effective)
                 publication.Settle(effective)
-                if turnToken.IsCancellationRequested { return failure }
-                if !process || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
+                if !shouldProcess || failure != nil { effective = ToolResultPostProcessing.Withheld(result) }
                 let prepared = publication.Project(effective)
-                if admitPublication() { messages[index] = publication.Publish(prepared) }
+                await publication.PublishAsync(prepared).ConfigureAwait(false)
+                messages[index] = prepared.Message.Message
             } else {
                 messages[index] = callbacks?.Deliver(effective)
                 Settle(effective)

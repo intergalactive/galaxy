@@ -101,7 +101,9 @@ offline and loopback requests never consult the seam. Environment routing,
 proxy authentication, and ambient OS/PAC discovery belong to follow-up work.
 TLS tests use a local CA and loopback server without mutating platform trust
 stores. An isolated platform chain policy trusts the peer in a live TLS
-handshake; an unrelated replacement bundle rejects the same peer. The real
+handshake; an unrelated replacement bundle rejects the same peer. With
+either a supplemental or a replacement bundle that trusts it, a
+localhost-only certificate fails a live handshake to `127.0.0.1`. The real
 public emSign root and a live local chain exercise the distrust rule.
 On macOS, the managed TLS callback supplies certificates, not the peer's
 native trust object or its stapled OCSP response. The separate cache-only

@@ -1618,6 +1618,57 @@ public class SessionKernelTests {
         Assert.Same(providers, live.Route!!.Model.Providers)
     }
 
+    @Theory
+    @InlineData("session.create", false, "", false, -32602, "Providers require an explicit model.")
+    @InlineData("session.create", false, ",\"model\":\"\"", false, -32602, "Providers require an explicit model.")
+    @InlineData("session.create", false, ",\"model\":\"gpt-4o\",\"providers\":[]", false, -32602, "provider cannot be combined with providers or models.")
+    @InlineData("session.create", false, ",\"model\":\"gpt-4o\",\"models\":null", true, -32602, "provider cannot be combined with providers or models.")
+    @InlineData("session.create", false, ",\"model\":\"gpt-4o\",\"models\":[]", false, -32020, "models")
+    @InlineData("session.create", true, ",\"model\":\"gpt-4o\",\"providers\":[]", false, -32602, "provider cannot be combined with providers or models.")
+    @InlineData("session.create", true, ",\"model\":\"gpt-4o\",\"models\":[]", true, -32602, "provider cannot be combined with providers or models.")
+    @InlineData("session.resume", false, "", false, -32602, "Providers require an explicit model.")
+    @InlineData("session.resume", true, "", false, -32602, "Providers require an explicit model.")
+    @InlineData("session.resume", true, ",\"model\":\" \"", false, -32602, "Providers require an explicit model.")
+    @InlineData("session.resume", true, ",\"model\":\"gpt-4o\",\"providers\":[]", false, -32602, "provider cannot be combined with providers or models.")
+    @InlineData("session.resume", true, ",\"model\":\"gpt-4o\",\"models\":null", true, -32602, "provider cannot be combined with providers or models.")
+    @InlineData("session.resume", true, ",\"model\":\"gpt-4o\",\"models\":[]", false, -32020, "models")
+    public async func ProviderAdmissionErrorsOverSessionRoutesCreateOrRebindNoSession(method string, live bool, model string,
+                                                                                    experimental bool, code int32, expected string) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let requester = engine.OpenConnection(authenticated: true)
+        requester.RecordClient(nil, false, experimental)
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"provider-owner\",\"availableTools\":[]}")
+        let existing = engine.FindSession("provider-owner")!!
+        let selection = existing.ModelSelection
+        let providers = existing.Route!!.Model.Providers
+        let events = existing.Route!!.Events.Read(nil, 100).Count()
+        let id = if live { "provider-owner" } else { "provider-absent" }
+        let parameters = "{\"sessionId\":\"$id\",\"availableTools\":[],\"provider\":{\"type\":\"openai\",\"modelId\":\"gpt-4o\"," +
+            "\"baseUrl\":\"https://provider.invalid/v1\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}$model}"
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = requester.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        let request = JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$parameters}\n"))
+        await engine.Requests.Start(requester, Assert.IsType[Request](request), output).Completion.WaitAsync(watchdog)
+
+        let error = (await ReadCreateFrameAsync(replies)).GetProperty("error")
+        Assert.Equal(code, error.GetProperty("code").GetInt32())
+        if code == -32020 {
+            // Named `models` is an experimental wire field; without opt-in, admission names it before the route runs.
+            Assert.Equal(InterfaceStrings.Format("S02-013"), error.GetProperty("message").GetString())
+            Assert.Equal(expected, error.GetProperty("data").GetProperty("field").GetString())
+        } else { Assert.Equal(expected, error.GetProperty("message").GetString()) }
+        Assert.Null(engine.FindSession("provider-absent"))
+        let listed = (await SessionQueryAsync(requester, "session.list", "{}")).GetProperty("sessions").EnumerateArray()
+        Assert.Equal("provider-owner", Assert.Single(listed).GetProperty("sessionId").GetString())
+        Assert.False(requester.HasOwningAttachment(existing))
+        lock engine.SessionGate { Assert.Same(owner, Assert.Single(existing.Attachments.Snapshot())) }
+        Assert.Same(selection, existing.ModelSelection)
+        Assert.Same(providers, existing.Route!!.Model.Providers)
+        Assert.Equal(events, existing.Route!!.Events.Read(nil, 100).Count())
+    }
+
     @Fact
     public async func CreateAdoptsLiveDescriptorWhenDiscoveryIsUnchanged() Task {
         let tools = CountedToolHandlers()

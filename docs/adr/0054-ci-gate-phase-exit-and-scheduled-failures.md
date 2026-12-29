@@ -144,3 +144,9 @@ retrying would reuse that evidence. The hook-enabled binary is never
 uploaded. A failed hook fixture fails the required job and remains
 reportable on nightlies. See the
 [post-stack timing record](../ci-budgets.md#post-stack-sample-2026-12-26).
+
+## Update (2026-12-29)
+
+[ADR-0204](0204-admit-every-main-ci-push.md) prevents pending main
+verification from being replaced by later pushes. Required evidence and
+failure reporting are unchanged.

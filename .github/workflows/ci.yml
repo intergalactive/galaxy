@@ -21,10 +21,13 @@ on:
 concurrency:
   # Stack updates can deliver duplicate PR events. A retry of one run must
   # not supersede its sibling or a new run for a later PR revision.
+  # Main pushes must not share a group, even while waiting for runners.
   group: >-
     ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build${{
     github.event_name == 'pull_request' && github.run_attempt != '1'
-    && format('-retry-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+    && format('-retry-{0}-{1}', github.run_id, github.run_attempt) || '' }}${{
+    github.event_name == 'push' && github.ref == 'refs/heads/main'
+    && format('-push-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 permissions:

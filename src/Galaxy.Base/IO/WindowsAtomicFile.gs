@@ -456,6 +456,58 @@ internal shared class WindowsAtomicFile {
         if error != 0 { throw Win32Failure("Cannot rotate the log entry", source, error) }
     }
 
+    internal func ListLogEntries(parent SafeFileHandle) List[string] {
+        let names = List[string]()
+        let size = 65536
+        let buffer = Marshal.AllocHGlobal(size)
+        try {
+            var kind = 15 // FileFullDirectoryRestartInfo, then FileFullDirectoryInfo.
+            while GetFileInfo(parent, kind, buffer, uint32(size)) != 0 {
+                kind = 14
+                var offset = 0
+                while true {
+                    // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60, FileName at 68.
+                    let length = Marshal.ReadInt32(buffer, offset + 60)
+                    let name = Marshal.PtrToStringUni(buffer + offset + 68, length / 2)
+                    if name != "." && name != ".." { names.Add(name) }
+                    let next = Marshal.ReadInt32(buffer, offset)
+                    if next == 0 { break }
+                    offset += next
+                }
+            }
+            let error = Marshal.GetLastPInvokeError()
+            if error != 18 { throw Win32Failure("Cannot list the log directory", ".", error) } // ERROR_NO_MORE_FILES
+            return names
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    internal func ReadLogEntryModified(parent SafeFileHandle, name string) DateTime? {
+        using let handle = OpenLogEntry(parent, name, 1, 0x80, 7) // FILE_READ_ATTRIBUTES
+        if handle == nil { return nil }
+        CheckLogEntry(handle, name)
+        let buffer = Marshal.AllocHGlobal(52)
+        try {
+            if GetBasicInfo(handle, buffer) == 0 { throw Win32Failure("Cannot inspect the log entry", name, Marshal.GetLastPInvokeError()) }
+            return DateTime.FromFileTimeUtc(Marshal.ReadInt64(buffer, 20)) // BY_HANDLE_FILE_INFORMATION.ftLastWriteTime
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    internal func DeleteLogEntry(parent SafeFileHandle, name string) {
+        using let handle = OpenLogEntry(parent, name, 1, 0x10080, 7) // DELETE | FILE_READ_ATTRIBUTES
+        if handle == nil { return }
+        CheckLogEntry(handle, name)
+        var flags = DeleteDisposition | PosixDisposition
+        if SetDispositionEx(handle, DeleteInfoEx, ref flags, 4) != 0 { return }
+        var remove = uint8(1)
+        if SetDisposition(handle, DeleteInfo, ref remove, 1) == 0 {
+            throw Win32Failure("Cannot delete the log entry", name, Marshal.GetLastPInvokeError())
+        }
+    }
+
     private func ValidateTarget(path string, resolved string, target string, parent SafeFileHandle,
                                 identity (int64, int64, int64)?, access RawSecurityDescriptor?) {
         let (current, exists) = AtomicFileWriter.ResolveWindowsTarget(path)

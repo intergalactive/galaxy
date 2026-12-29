@@ -90,3 +90,17 @@
   serialization, check the actual serialized size, and cap queued payload and
   scope bytes at 1 MiB and queued records at 256. Reading a record releases its
   byte charge; closing the writer leaves already queued records readable.
+
+## Update (2026-12-29)
+
+Retention prunes only the directory it verified
+([intergalactive/galaxy#146](https://github.com/intergalactive/galaxy/issues/146)).
+It opens the log directory once without following a final link or reparse
+point, takes the directory lock relative to that handle, and then lists,
+inspects and deletes entries relative to the same handle. It never reopens the
+directory by name. If the path no longer opens as a directory that is not a
+link, the pass is skipped. If the pinned directory is renamed and its path
+replaced after it opens, the pass finishes in the pinned directory and leaves
+the replacement untouched. Entries are inspected without following links, and
+only regular files are deleted. On Windows, the pinned handle also prevents
+renaming the directory during the pass.

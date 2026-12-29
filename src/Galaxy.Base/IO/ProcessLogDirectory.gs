@@ -1,7 +1,9 @@
 package Galaxy.Base.IO
 
+import Galaxy.Base.Processes
 import Microsoft.Win32.SafeHandles
 import System
+import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
 import System.Threading
@@ -72,6 +74,60 @@ internal class ProcessLogDirectory : IDisposable {
         }
     }
 
+    internal func Names() List[string] {
+        if OperatingSystem.IsWindows() { return WindowsAtomicFile.ListLogEntries(handle) }
+        // Read a fresh descriptor for the pinned directory; closing the stream closes it.
+        let reopened = UnixFilePermissions.TryOpenDirectoryAt(handle, ".")
+            ?? throw IOException("Cannot reopen the log directory.")
+        let stream = if !OperatingSystem.IsMacOS() { LinuxFdOpenDir(reopened) }
+            else if RuntimeInformation.ProcessArchitecture == Architecture.X64 { DarwinFdOpenDirInode64(reopened) }
+            else { DarwinFdOpenDir(reopened) }
+        if stream == IntPtr.Zero {
+            let error = Marshal.GetLastPInvokeError()
+            reopened.Dispose()
+            throw IOException("Cannot list the log directory (errno $error).", error)
+        }
+        reopened.SetHandleAsInvalid()
+        let names = List[string]()
+        try {
+            for {
+                let result = ReadDir(stream, out let entry)
+                // The runtime's native shim returns -1 at the end, or the raw errno on failure.
+                if result == -1 { return names }
+                if result != 0 { throw IOException("Cannot list the log directory (errno $result).", result) }
+                let name = Marshal.PtrToStringUTF8(entry.Name)
+                if name != "." && name != ".." { names.Add(name) }
+            }
+        } finally {
+            let _ = CloseDir(stream)
+        }
+    }
+
+    // Returns the last write time of a regular entry, or nil when the entry is gone.
+    internal func Modified(name string) DateTime? {
+        if OperatingSystem.IsWindows() { return WindowsAtomicFile.ReadLogEntryModified(handle, name) }
+        guard let entry = UnixFilePermissions.ReadAt(handle, name) else { return nil }
+        CheckUnixRegular(entry)
+        // O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, as in OpenUnix.
+        let flags = if OperatingSystem.IsMacOS() { 0x1000104 }
+            else { 0x80800 | (if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0x8000 } else { 0x20000 }) }
+        let fd = if OperatingSystem.IsMacOS() { DarwinOpenAt(handle, name, flags) } else { LinuxOpenAt(handle, name, flags) }
+        if fd == -1 {
+            if Marshal.GetLastPInvokeError() == 2 { return nil }
+            throw UnixError("Cannot open the log entry", name)
+        }
+        using let file = SafeFileHandle(IntPtr(fd), true)
+        let status = UnixFilePermissions.Read(file)
+        CheckUnixRegular(status)
+        return DateTime.UnixEpoch.AddTicks(status.ModificationTime * TimeSpan.TicksPerSecond +
+            status.ModificationTimeNanoseconds / 100)
+    }
+
+    internal func Delete(name string) {
+        if OperatingSystem.IsWindows() { WindowsAtomicFile.DeleteLogEntry(handle, name) }
+        else { UnixAtomicFile.Remove(handle, name) }
+    }
+
     private func OpenUnix(name string, mode FileMode, exclusive bool) SafeFileHandle {
         let darwin = OperatingSystem.IsMacOS()
         // O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW. Nonblocking open avoids waiting on a non-regular entry.
@@ -122,6 +178,17 @@ internal class ProcessLogDirectory : IDisposable {
         private func LinuxOpenAt(directory SafeFileHandle, name string, flags int32) int32;
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "openat", CharSet: CharSet.Ansi, SetLastError: true)
         private func DarwinOpenAt(directory SafeFileHandle, name string, flags int32) int32;
+
+        @DllImport("libc", EntryPoint: "fdopendir", SetLastError: true)
+        private func LinuxFdOpenDir(directory SafeFileHandle) nint;
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fdopendir", SetLastError: true)
+        private func DarwinFdOpenDir(directory SafeFileHandle) nint;
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fdopendir\u0024INODE64", SetLastError: true)
+        private func DarwinFdOpenDirInode64(directory SafeFileHandle) nint;
+        @DllImport("System.Native", EntryPoint: "SystemNative_ReadDir")
+        private func ReadDir(directory nint, out entry ProcfsDirectoryEntry) int32;
+        @DllImport("System.Native", EntryPoint: "SystemNative_CloseDir")
+        private func CloseDir(directory nint) int32;
 
         @DllImport("libc", EntryPoint: "flock", SetLastError: true)
         private func LinuxFlock(file SafeFileHandle, operation int32) int32;

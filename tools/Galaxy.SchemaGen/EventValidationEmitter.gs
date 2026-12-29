@@ -26,10 +26,10 @@ internal class EventValidationEmitter {
         source.Line("import System.Text.Json\n")
     }
 
-    internal func Emit(allCases SortedDictionary[string, PublicEventCase]) string {
+    internal func Emit(allCases SortedDictionary[string, PublicEventCase], completionWriter JsonElement) string {
         let names = Dictionary[string, string](StringComparer.Ordinal)
         let publicNames = Dictionary[string, string](StringComparer.Ordinal)
-        let writerNames = Dictionary[string, string](StringComparer.Ordinal)
+        let hasCompletionWriter = allCases.ContainsKey("tool.execution_complete") && completionWriter.ValueKind == JsonValueKind.Object
         let tagsByName = Dictionary[string, string](StringComparer.Ordinal)
         for tag, found in allCases {
             let name = "ValidateEvent_${Identifier(tag)}"
@@ -38,9 +38,6 @@ internal class EventValidationEmitter {
             }
             tagsByName.Add(name, tag)
             names.Add(tag, name)
-            if Field(found.Payload, "x-write-schema").ValueKind == JsonValueKind.Object {
-                writerNames.Add(tag, "ValidateWriterEvent_${Identifier(tag)}")
-            }
             let properties = Field(found.Payload, "properties")
             if properties.ValueKind == JsonValueKind.Object &&
                properties.EnumerateObject().Any(prop -> Field(prop.Value, "x-public-items").ValueKind != JsonValueKind.Undefined) {
@@ -91,17 +88,10 @@ internal class EventValidationEmitter {
 
         source.Line("    private func ValidatePayloadCore(tag string, data JsonElement, publicDelivery bool, writer bool) SessionEventValidationResult {")
         EmitLegacyContextTierCheck(allCases)
-        if writerNames.Count != 0 {
-            source.Line("        if writer {")
-            source.Line("            let error = switch tag {")
-            for tag, _ in allCases {
-                if writerNames.TryGetValue(tag, out let writerFn) {
-                    source.Line("                case ${Quote(tag)}: $writerFn(data, \"data\")")
-                }
-            }
-            source.Line("                default: nil")
-            source.Line("            }")
-            source.Line("            if error != nil { return Wrap(error) }")
+        if hasCompletionWriter {
+            source.Line("        if writer && tag == \"tool.execution_complete\" && data.ValueKind == JsonValueKind.Object &&")
+            source.Line("           data.TryGetProperty(\"result\", out let result) && result.ValueKind != JsonValueKind.Null {")
+            source.Line("            if let error = ValidateToolExecutionCompleteWriterResult(result, \"data.result\") { return Wrap(error) }")
             source.Line("        }")
         }
         if allCases.Count > 0 {
@@ -135,15 +125,12 @@ internal class EventValidationEmitter {
         }
 
         EmitQueuedValidators()
-        for tag, found in allCases {
-            if writerNames.TryGetValue(tag, out let writerFn) {
-                let schema = Field(found.Payload, "x-write-schema")
-                let required = SortedSet[string](StringComparer.Ordinal)
-                CollectRequired(schema, found.Anchor, required)
-                EmitValidator(writerFn, schema, found.Anchor, "", required, publicItems: false, strict: true)
-            }
+        if hasCompletionWriter {
+            let required = SortedSet[string](StringComparer.Ordinal)
+            CollectRequired(completionWriter, nil, required)
+            EmitValidator("ValidateToolExecutionCompleteWriterResult", completionWriter, nil, "", required, publicItems: false, strict: true)
+            EmitQueuedValidators()
         }
-        EmitQueuedValidators()
         for i in 0 ... exactNumbers.Count {
             source.Line("    private let ExactNumber_$i JsonElement = JsonElement.Parse(${Quote(exactNumbers[i])})")
         }
@@ -314,6 +301,13 @@ internal class EventValidationEmitter {
         }
 
         EmitTypeCheck(schema, representation)
+        if strictOptionals && Field(schema, "pattern").ValueKind == JsonValueKind.String {
+            let pattern = Quote(Text(schema, "pattern"))
+            source.Line("        if value.ValueKind == JsonValueKind.String &&")
+            source.Line("           !System.Text.RegularExpressions.Regex.IsMatch(ContractValidation.ReadString(value) ?? \"\", $pattern) {")
+            source.Line("            return \"Unexpected string at '\" + path + \"'.\"")
+            source.Line("        }")
+        }
         if Text(schema, "format") == "date-time" {
             source.Line("        if !ContractValidation.IsDateTime(value) { return \"Expected RFC 3339 date-time at '\" + path + \"'.\" }")
         }
@@ -587,6 +581,7 @@ internal class EventValidationEmitter {
            Field(propSchema, "const").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "minLength").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "maxLength").ValueKind == JsonValueKind.Undefined &&
+           (!strictOptionals || Field(propSchema, "pattern").ValueKind == JsonValueKind.Undefined) &&
            ExactNumericBound(propSchema) == nil &&
            Field(propSchema, "properties").ValueKind == JsonValueKind.Undefined &&
            Field(propSchema, "required").ValueKind == JsonValueKind.Undefined &&

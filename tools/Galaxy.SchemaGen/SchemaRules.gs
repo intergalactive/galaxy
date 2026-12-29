@@ -85,9 +85,6 @@ internal class SchemaRules {
                         Check(value, here, position)
                     }
                 }
-                case "x-write-schema" {
-                    if indexContracts { Check(value, here, position) }
-                }
                 case "additionalItems" or "additionalProperties" or "unevaluatedItems" or "unevaluatedProperties" or
                      "contains" or "propertyNames" or "not" or "if" or "then" or "else" or "contentSchema" {
                     Check(value, here, position)

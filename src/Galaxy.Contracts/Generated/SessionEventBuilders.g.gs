@@ -5353,7 +5353,7 @@ public partial class AbortEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "abort" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AbortData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("abort", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("abort", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "abort" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5394,7 +5394,7 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.idle" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantIdleData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.idle", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.idle", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.idle" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5448,7 +5448,7 @@ public partial class AssistantIntentEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.intent" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantIntentData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.intent", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.intent", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.intent" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5634,7 +5634,7 @@ public partial class AssistantMessageEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.message", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.message", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5685,7 +5685,7 @@ public partial class AssistantMessageDeltaEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message_delta" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageDeltaData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.message_delta", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.message_delta", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message_delta" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5734,7 +5734,7 @@ public partial class AssistantMessageStartEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message_start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageStartData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.message_start", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.message_start", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.message_start" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5798,7 +5798,7 @@ public partial class AssistantReasoningEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantReasoningData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.reasoning", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.reasoning", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5844,7 +5844,7 @@ public partial class AssistantReasoningDeltaEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning_delta" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantReasoningDeltaData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.reasoning_delta", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.reasoning_delta", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.reasoning_delta" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5888,7 +5888,7 @@ public partial class AssistantStreamingDeltaEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.streaming_delta" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantStreamingDeltaData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.streaming_delta", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.streaming_delta", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.streaming_delta" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -5947,7 +5947,7 @@ public partial class AssistantToolCallDeltaEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.tool_call_delta" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolCallDeltaData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.tool_call_delta", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.tool_call_delta", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.tool_call_delta" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6011,7 +6011,7 @@ public partial class AssistantTurnEndEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_end" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantTurnEndData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.turn_end", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.turn_end", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_end" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6087,7 +6087,7 @@ public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantTurnStartData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.turn_start", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.turn_start", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_start" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6292,7 +6292,7 @@ public partial class AssistantUsageEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.usage" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantUsageData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("assistant.usage", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.usage", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "assistant.usage" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6346,7 +6346,7 @@ public partial class ExternalToolCompletedEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.completed" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ExternalToolCompletedData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("external_tool.completed", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("external_tool.completed", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.completed" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6445,7 +6445,7 @@ public partial class ExternalToolRequestedEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ExternalToolRequestedData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("external_tool.requested", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("external_tool.requested", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "external_tool.requested" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6489,7 +6489,7 @@ public partial class ModelCallFailureEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "model.call_failure" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ModelCallFailureData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("model.call_failure", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("model.call_failure", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "model.call_failure" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6528,7 +6528,7 @@ public partial class PendingMessagesModifiedEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "pending_messages.modified" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("pending_messages.modified", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("pending_messages.modified", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "pending_messages.modified" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6653,7 +6653,7 @@ public partial class SessionErrorEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.error" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionErrorData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.error", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.error", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.error" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6715,7 +6715,7 @@ public partial class SessionHolderRegisteredEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.holder_registered" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.holder_registered", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.holder_registered", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.holder_registered" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6761,7 +6761,7 @@ public partial class SessionIdleEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.idle" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionIdleData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.idle", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.idle", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.idle" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6856,7 +6856,7 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.info" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionInfoData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.info", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.info", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.info" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -6985,7 +6985,7 @@ public partial class SessionPermissionRecoveryEventBuilder : SessionEventBuilder
             throw InvalidOperationException("Invalid payload for event '" + "session.permission_recovery" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.permission_recovery", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.permission_recovery", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.permission_recovery" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7126,7 +7126,7 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.resume" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionResumeData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.resume", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.resume", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.resume" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7177,7 +7177,7 @@ public partial class SessionRunSettledEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.run_settled" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionRunSettledData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.run_settled", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.run_settled", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.run_settled" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7348,7 +7348,7 @@ public partial class SessionShutdownEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.shutdown" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionShutdownData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.shutdown", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.shutdown", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.shutdown" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7515,7 +7515,7 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionStartData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.start", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.start", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.start" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7566,7 +7566,7 @@ public partial class SessionToolsUpdatedEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.tools_updated" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionToolsUpdatedData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.tools_updated", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.tools_updated", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.tools_updated" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7656,7 +7656,7 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "session.warning" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionWarningData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("session.warning", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.warning", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "session.warning" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7743,7 +7743,7 @@ public partial class SystemMessageEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "system.message" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SystemMessageData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("system.message", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("system.message", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "system.message" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -7971,7 +7971,7 @@ public partial class ToolExecutionProgressEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_progress" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionProgressData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("tool.execution_progress", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.execution_progress", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_progress" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -8111,7 +8111,7 @@ public partial class ToolExecutionStartEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_start" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolExecutionStartData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("tool.execution_start", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.execution_start", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "tool.execution_start" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -8190,7 +8190,7 @@ public partial class ToolShellOutputEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "tool.shell_output" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.ToolShellOutputData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("tool.shell_output", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("tool.shell_output", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "tool.shell_output" + "': " + (validation.Reason ?? "schema validation failed"))
         }
@@ -8347,7 +8347,7 @@ public partial class UserMessageEventBuilder : SessionEventBuilder {
             throw InvalidOperationException("Invalid payload for event '" + "user.message" + "': " + missing)
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.UserMessageData)
-        let validation = SessionEventRecordValidator.ValidateWriterPayload("user.message", raw)
+        let validation = SessionEventRecordValidator.ValidatePayload("user.message", raw)
         if validation.Status == SessionEventPayloadStatus.Invalid {
             throw InvalidOperationException("Invalid payload for event '" + "user.message" + "': " + (validation.Reason ?? "schema validation failed"))
         }

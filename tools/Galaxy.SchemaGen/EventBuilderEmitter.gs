@@ -266,7 +266,8 @@ internal class EventBuilderEmitter {
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + missing)")
         source.Line("        }")
         source.Line("        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.${ev.PayloadName})")
-        source.Line("        let validation = SessionEventRecordValidator.ValidateWriterPayload(${Quote(ev.Tag)}, raw)")
+        let validate = if ev.Tag == "tool.execution_complete" { "ValidateWriterPayload" } else { "ValidatePayload" }
+        source.Line("        let validation = SessionEventRecordValidator.$validate(${Quote(ev.Tag)}, raw)")
         source.Line("        if validation.Status == SessionEventPayloadStatus.Invalid {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + (validation.Reason ?? \"schema validation failed\"))")
         source.Line("        }")
@@ -373,7 +374,7 @@ internal class EventBuilderEmitter {
         let built = if ev.PayloadName == "JsonElement" { "payload.Clone()" } else { "${ev.PayloadName}(payload)" }
         source.Line("        let built = $built")
         source.Line("        let raw = ${RawDataExpression(ev)}")
-        source.Line("        let validation = SessionEventRecordValidator.ValidateWriterPayload(${Quote(ev.Tag)}, raw)")
+        source.Line("        let validation = SessionEventRecordValidator.ValidatePayload(${Quote(ev.Tag)}, raw)")
         source.Line("        if validation.Status == SessionEventPayloadStatus.Invalid {")
         source.Line("            throw InvalidOperationException(\"Invalid payload for event '\" + ${Quote(ev.Tag)} + \"': \" + (validation.Reason ?? \"schema validation failed\"))")
         source.Line("        }")

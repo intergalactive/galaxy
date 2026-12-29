@@ -467,6 +467,28 @@ public class CompatTests {
         Assert.Equal("/definitions/Choice/properties", Assert.Single(pair.Check().BlockingFindings).Path)
     }
 
+    @Theory
+    @InlineData("#/events/receipt/x-write-schema/properties/writer~1name", true)
+    @InlineData("#%2Fevents%2Freceipt%2Fx-write-schema%2Fproperties%2Fwriter~1name", true)
+    @InlineData("#/definitions/Writer~1Name", false)
+    public func PersistedAliasCannotHideAChangedWriterNameConstraint(target string, retiredKeyword bool) {
+        using let pair = CompatFixturePair()
+        let name = "{\"type\":\"string\",\"maxLength\":64}"
+        let before = "{\"definitions\":{\"Writer/Name\":$name,\"Alias\":{\"$$ref\":\"$target\"}},\"events\":{" +
+            "\"receipt\":{\"visibility\":\"internal\",\"type\":\"object\",\"properties\":{\"name\":{\"$$ref\":\"#/definitions/Alias\"}}" +
+            (if retiredKeyword { ",\"x-write-schema\":{\"type\":\"object\",\"properties\":{\"writer/name\":$name}}" } else { "" }) + "}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"maxLength\":64", "\"maxLength\":32"))
+        let report = pair.Check("schema-break-ok")
+        if retiredKeyword {
+            Assert.Contains(report.Errors, error -> error.Contains("unresolved scoped schema reference", StringComparison.Ordinal))
+        } else {
+            Assert.Empty(report.Errors)
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/definitions/Writer~1Name/maxLength", finding.Path)
+            Assert.False(finding.Waivable)
+        }
+    }
+
     @Fact
     public func RemoteScalarBoundsCannotTightenForExistingRequests() {
         using let pair = CompatFixturePair()

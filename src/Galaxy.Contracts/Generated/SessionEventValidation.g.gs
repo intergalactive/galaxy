@@ -90,12 +90,9 @@ public shared class SessionEventRecordValidator {
            !(ContractValidation.ReadString(tier) is "default" or "long_context") {
             return Wrap("Invalid enum value at 'data.contextTier'.")
         }
-        if writer {
-            let error = switch tag {
-                case "tool.execution_complete": ValidateWriterEvent_ToolExecutionComplete(data, "data")
-                default: nil
-            }
-            if error != nil { return Wrap(error) }
+        if writer && tag == "tool.execution_complete" && data.ValueKind == JsonValueKind.Object &&
+           data.TryGetProperty("result", out let result) && result.ValueKind != JsonValueKind.Null {
+            if let error = ValidateToolExecutionCompleteWriterResult(result, "data.result") { return Wrap(error) }
         }
         return switch tag {
             case "abort": Wrap(ValidateEvent_Abort(data, "data"))
@@ -4016,17 +4013,7 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateWriterEvent_ToolExecutionComplete(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            if value.TryGetProperty("result", out let opt_0) {
-                if let err = ValidateNode_304(opt_0, path + "." + "result") { return err }
-            }
-        }
-        return nil
-    }
-
-    private func ValidateNode_304(value JsonElement, path string) string? {
+    private func ValidateToolExecutionCompleteWriterResult(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("content", out let req_0) {
@@ -4034,26 +4021,35 @@ public shared class SessionEventRecordValidator {
             }
             if !(req_0.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "content" + "'." }
             if value.TryGetProperty("toolReferences", out let opt_1) {
-                if let err = ValidateNode_305(opt_1, path + "." + "toolReferences") { return err }
+                if let err = ValidateNode_304(opt_1, path + "." + "toolReferences") { return err }
             }
         }
         return nil
     }
 
-    private func ValidateNode_305(value JsonElement, path string) string? {
+    private func ValidateNode_304(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
             for item in value.EnumerateArray() {
-                if let err = ValidateNode_306(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                if let err = ValidateNode_305(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
                 index++
             }
         }
         return nil
     }
 
+    private func ValidateNode_305(value JsonElement, path string) string? {
+        if let err = ValidateNode_306(value, path) { return err }
+        return nil
+    }
+
     private func ValidateNode_306(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.String &&
+           !System.Text.RegularExpressions.Regex.IsMatch(ContractValidation.ReadString(value) ?? "", "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])") {
+            return "Unexpected string at '" + path + "'."
+        }
         return nil
     }
 

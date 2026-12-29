@@ -571,15 +571,6 @@ internal shared class GenerationProfile {
                 }
                 continue
             }
-            if key == "x-write-schema" {
-                if !path.StartsWith("session-events.schema.json#/events/", StringComparison.Ordinal) ||
-                   path.Split('/').Length != 3 || Text(value, "type") != "object" || IsRawJson(value) {
-                    Error(errors, here, "expected a writer object schema on a session event payload")
-                } else {
-                    Walk(value, here, false, sites, errors)
-                }
-                continue
-            }
             if key == "not" && ForbiddenRequiredMembers(node) != nil { continue }
             if (key is "if" or "then" or "else") &&
                path.StartsWith("session-events.schema.json#/events/", StringComparison.Ordinal) &&

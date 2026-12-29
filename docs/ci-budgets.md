@@ -203,3 +203,16 @@ Included run IDs:
 `52239912742`, `52234129920`, `52228406008`, `52221917898`, `52215499435`,
 `52213271920`, `52213259308`, `52211233055`, `52208450901`, `52207364240`,
 `52203923543`.
+
+## Ubuntu prerequisite bound (2026-12-29)
+
+The [CI usage review](https://github.com/intergalactive/galaxy/issues/433#issuecomment-8195524008)
+found a 54:59 Ubuntu apt stall before any build; 85 successful PR steps
+had a median of 12 seconds and a maximum of 24 seconds. The product Ubuntu
+step now has a three-minute ceiling, one acquire retry, 15-second HTTP/HTTPS
+connection and data timeouts, strict index refresh, and a package status
+check for `clang` and `zlib1g-dev`. Feed handling, package selection,
+Alpine provisioning and product job budgets are unchanged. Expect about
+52 runner-minutes saved if the stall recurs, zero if it does not. Track
+provisioning failures over the next 30 full attempts before claiming a
+measured saving.

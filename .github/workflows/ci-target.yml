@@ -116,6 +116,7 @@ jobs:
 
       - name: Install Linux NativeAOT prerequisites
         if: ${{ fromJSON(inputs.target).os_family == 'linux' }}
+        timeout-minutes: 3
         shell: bash
         run: |
           # Only Ubuntu packages are needed; the runner's Microsoft feed can return 403.
@@ -124,8 +125,15 @@ jobs:
               sudo rm -f -- "$source"
             fi
           done
-          sudo apt-get update
-          sudo apt-get install -y clang zlib1g-dev
+          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y clang zlib1g-dev
+          for package in clang zlib1g-dev; do
+            if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package")" != installed ]]; then
+              echo "ERROR: NativeAOT prerequisite $package is not fully installed." >&2
+              exit 1
+            fi
+          done
 
       - name: Build, test, and optionally publish and verify (Unix native host)
         if: ${{ !fromJSON(inputs.target).alpine && fromJSON(inputs.target).os_family != 'windows' }}

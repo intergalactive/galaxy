@@ -1,17 +1,28 @@
-"""Extract and verify P02 JUnit evidence from the existing product test runs."""
+"""Extract and verify checkpoint evidence from the existing product test runs."""
 
 import argparse
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 
+A0_CASES = {
+    "Galaxy.Base.Tests": {
+        ("Protocol.SendRpcTests", "StreamedSendMatchesCanonicalAndRequestGoldens"),
+        ("Protocol.SendRpcTests", "A0OfflineLoopbackSseMatchesReplaySequence"),
+        ("Protocol.SendRpcTests", "A0ChangedSystemPromptShapeMissesReplay"),
+    },
+    "Galaxy.Conformance.Tests": {
+        ("RuntimeTierIntegrationTests", "A0RunsThroughTheDotnetDriverAndRealRuntime"),
+        ("RuntimeTierIntegrationTests", "A0FailsTheScenarioWhenTheRequestChanges"),
+    },
+}
 CASES = {
     "Galaxy.Base.Tests": {
         ("WrapperArgumentTests", "ArgumentFailuresUseExactCatalogText"),
-    },
+    } | A0_CASES["Galaxy.Base.Tests"],
     "Galaxy.Conformance.Tests": {
         ("WireTierIntegrationTests", "CheckedInWireScenariosRunAgainstDotnetDriver"),
-    },
+    } | A0_CASES["Galaxy.Conformance.Tests"],
     "Galaxy.Sdk.Tests": {
         ("SdkLifecycleTests", "BuiltRuntimeConnectsAndSurvivesUnknownRawCall"),
         ("SdkTcpTests", "BuiltRuntimeAuthenticatesWithGeneratedTokenAndExits"),
@@ -42,7 +53,7 @@ def collect(directory, rid, destination):
                 if (definition := test.find("t:TestMethod", TRX)) is not None
                 and definition.get("className") == name and definition.get("name") == method
             ]
-            if len(definitions) != 1:
+            if len(definitions) != 1 or not definitions[0].get("id"):
                 raise ValueError(f"{rid}: expected one test definition for {name}.{method}")
             results = [
                 test for test in root.findall("t:Results/t:UnitTestResult", TRX)
@@ -89,7 +100,8 @@ def verify(directory, rids):
         wire = ET.parse(evidence / "wire.xml").getroot()
         verify_wire(wire, rid)
         verify_wire(wire, rid, SESSION_LIFECYCLE_SCENARIOS, "p03-session-lifecycle")
-        print(f"{rid}: {len(cases)} checkpoint-p02 tests, {len(WIRE_SCENARIOS)} P02 wire scenarios, and p03-session-lifecycle passed")
+        print(f"{rid}: {len(cases)} checkpoint tests (including p03-a0), "
+              f"{len(WIRE_SCENARIOS)} P02 wire scenarios, and p03-session-lifecycle passed")
 
 
 def main():

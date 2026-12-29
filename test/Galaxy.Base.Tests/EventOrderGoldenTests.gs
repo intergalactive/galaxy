@@ -8,6 +8,31 @@ import Xunit
 
 public class EventOrderGoldenTests {
     @Theory
+    @InlineData("", true)
+    @InlineData("origin", false)
+    @InlineData("parent", false)
+    @InlineData("chunk-link", false)
+    @InlineData("unexpected", false)
+    public func RuntimeWindowCoalescesOnlyEquivalentChunksAndChecksCorrelation(mutation string, matches bool) {
+        let started = "{\"type\":\"user.message\",\"id\":\"root\",\"timestamp\":\"then\",\"parentId\":null,\"data\":{\"messageId\":\"user\"}}"
+        let delta = "{\"type\":\"assistant.message_delta\",\"id\":\"chunk1\",\"ephemeral\":true,\"parentId\":\"root\",\"data\":{\"messageId\":\"reply\"}}"
+        let finished = "{\"type\":\"assistant.message\",\"id\":\"end\",\"parentId\":\"root\",\"data\":{\"messageId\":\"reply\",\"originatingMessageId\":\"user\"}}"
+        let expected = JsonElement.Parse("[$started,$delta,$finished]")
+        let chunkId = if mutation == "chunk-link" { "wrong-reply" } else { "reply" }
+        let extra = if mutation == "unexpected" { ",{\"type\":\"session.warning\",\"data\":{}}" } else { "" }
+        let parent = if mutation == "parent" { "chunk1" } else { "root" }
+        let origin = if mutation == "origin" { "wrong-user" } else { "user" }
+        let actualEnd = "{\"type\":\"assistant.message\",\"id\":\"end\",\"parentId\":\"$parent\",\"data\":{\"messageId\":\"reply\",\"originatingMessageId\":\"$origin\"}}"
+        let next = "{\"type\":\"assistant.message_delta\",\"id\":\"chunk2\",\"ephemeral\":true,\"parentId\":\"root\",\"data\":{\"messageId\":\"$chunkId\",\"deltaContent\":\"rest\"}}"
+        let actual = Events("[${started.Replace("then", "now")},$delta,$next$extra,$actualEnd]")
+        if matches {
+            EventOrderGolden.Matches("runtime turn", expected, actual, runtime: true)
+        } else {
+            Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("runtime turn", expected, actual, runtime: true))
+        }
+    }
+
+    @Theory
     @InlineData("root", "turn-a", false, true)
     @InlineData("child", "turn-a", false, false)
     @InlineData("root", "turn-b", false, false)

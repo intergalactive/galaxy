@@ -149,9 +149,19 @@ public class ConformanceSuite {
                 throw InvalidDataException("$file: expected scenarios/<area>/<area>-<nnn>.json for '$id'")
             }
             if scenario.TryGetProperty("recording", out let recording) {
-                CheckRecording(recording.GetString()!!)
+                CheckFixture("recording", RecordingsDirectory, recording.GetString()!!)
             }
-            CheckSteps(id, scenario.GetProperty("steps"), tables)
+            let steps = scenario.GetProperty("steps")
+            CheckSteps(id, steps, tables)
+            if scenario.TryGetProperty("eventGolden", out let golden) {
+                CheckFixture("eventGolden", GoldensDirectory, SuiteJson.Text(golden, "file"))
+                for field in []string{"afterStep", "sessionFrom"} {
+                    let name = SuiteJson.Text(golden, field)
+                    if !steps.EnumerateArray().Any(step -> step.TryGetProperty("id", out let key) && key.ValueEquals(name)) {
+                        throw InvalidDataException("$id: eventGolden.$field must name a scenario step: '$name'")
+                    }
+                }
+            }
             for item in scenario.GetProperty("covers").EnumerateArray() {
                 Cover(id, item.GetString()!!)
             }
@@ -251,14 +261,17 @@ public class ConformanceSuite {
     }
     }
 
-    private func CheckRecording(name string) {
-        let dir = DirectoryInfo(Path.Combine(root, "recordings"))
+    internal prop RecordingsDirectory string -> Path.GetFullPath(Path.Combine(root, "recordings"))
+    internal prop GoldensDirectory string -> Path.GetFullPath(Path.Combine(root, "goldens"))
+
+    private func CheckFixture(kind string, directory string, name string) {
+        let dir = DirectoryInfo(directory)
         let file = FileInfo(Path.Combine(dir.FullName, name))
         if name == "." || name == ".." || name.IndexOfAny([]char{'/', '\\', ':'}) >= 0 ||
            Path.IsPathRooted(name) || !file.Exists || dir.LinkTarget != nil || file.LinkTarget != nil ||
            (file.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None ||
            (dir.Attributes & FileAttributes.ReparsePoint) != FileAttributes.None {
-            throw InvalidDataException("recording must name an existing file under recordings/: $name")
+            throw InvalidDataException("$kind must name an existing file under ${dir.Name}/: $name")
         }
     }
 

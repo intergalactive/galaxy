@@ -25,16 +25,16 @@ public shared class EventOrderGolden {
         return captured.ToArray()
     }
 
-    public func MatchesFile(path string, actual IEnumerable[JsonElement]) {
+    public func MatchesFile(path string, actual IEnumerable[JsonElement], runtime bool = false) {
         using let document = JsonDocument.Parse(File.ReadAllText(path), documentOptions)
-        Matches(path, document.RootElement, actual)
+        Matches(path, document.RootElement, actual, runtime)
     }
 
-    public func Matches(name string, expected JsonElement, actual IEnumerable[JsonElement]) {
+    public func Matches(name string, expected JsonElement, actual IEnumerable[JsonElement], runtime bool = false) {
         let entries = ParseEntries(expected)
-        let observed = NormalizeAll(actual)
+        let observed = NormalizeAll(actual, runtime)
         let mismatch = SequenceMismatch()
-        let endpoints = Match(entries, List[MatchPosition]{MatchPosition(0, IdPlaceholders())}, observed, mismatch)
+        let endpoints = Match(entries, List[MatchPosition]{MatchPosition(0, IdPlaceholders())}, observed, mismatch, runtime)
         if endpoints.Any(position -> position.Index == observed.Count) { return }
         for position in endpoints { mismatch.Note(position.Index, "<end of sequence>", true) }
         let actualLine = if mismatch.Index < observed.Count { observed[mismatch.Index].GetRawText() } else { "<end of sequence>" }
@@ -43,7 +43,7 @@ public shared class EventOrderGolden {
 
     public func UpdateRequested() bool -> Environment.GetEnvironmentVariable(UpdateEnvironmentVariable) == "1"
 
-    public func UpdateFile(path string, actual IEnumerable[JsonElement]) {
+    public func UpdateFile(path string, actual IEnumerable[JsonElement], runtime bool = false) {
         if !UpdateRequested() || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI")) ||
            !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")) {
             throw InvalidOperationException("Event goldens can only be updated by an explicit local update command.")
@@ -53,7 +53,7 @@ public shared class EventOrderGolden {
             for entry in ParseEntries(current.RootElement) {
                 if entry.Optional != nil {
                     // A recording cannot tell whether an observed group is optional.
-                    Matches(path, current.RootElement, actual)
+                    Matches(path, current.RootElement, actual, runtime)
                     return
                 }
             }
@@ -61,7 +61,7 @@ public shared class EventOrderGolden {
         using let output = MemoryStream()
         using let writer = Utf8JsonWriter(output, JsonWriterOptions{Indented: true, NewLine: "\n", MaxDepth: GoldenDepthLimit})
         writer.WriteStartArray()
-        for item in NormalizeAll(actual) { item.WriteTo(writer) }
+        for item in NormalizeAll(actual, runtime) { item.WriteTo(writer) }
         writer.WriteEndArray()
         writer.Flush()
         output.WriteByte(10)
@@ -111,11 +111,15 @@ public shared class EventOrderGolden {
 
         internal func Write(writer Utf8JsonWriter, field JsonProperty) {
             writer.WritePropertyName(field.Name)
-            if field.Value.ValueKind != JsonValueKind.String {
-                field.Value.WriteTo(writer)
+            WriteValue(writer, field.Value)
+        }
+
+        internal func WriteValue(writer Utf8JsonWriter, value JsonElement) {
+            if value.ValueKind != JsonValueKind.String {
+                value.WriteTo(writer)
                 return
             }
-            let id = field.Value.GetString()!!
+            let id = value.GetString()!!
             if values.TryGetValue(id, out let placeholder) {
                 writer.WriteStringValue(placeholder)
             } else {
@@ -158,18 +162,18 @@ public shared class EventOrderGolden {
     }
 
     private func Match(entries List[Entry], starts List[MatchPosition], actual List[JsonElement],
-                       mismatch SequenceMismatch) List[MatchPosition] {
+                       mismatch SequenceMismatch, runtime bool) List[MatchPosition] {
         var positions = starts
         for entry in entries {
             if positions.Count == 0 { break }
             if let optional = entry.Optional {
                 // IDs in a skipped bracket must not consume placeholder numbers.
                 let take = positions.Select(position -> MatchPosition(position.Index, position.Ids.Copy())).ToList()
-                positions.AddRange(Match(optional, take, actual, mismatch))
+                positions.AddRange(Match(optional, take, actual, mismatch, runtime))
             } else {
                 let next = List[MatchPosition]()
                 for position in positions {
-                    let expected = Normalize(entry.EventValue, position.Ids)
+                    let expected = Normalize(entry.EventValue, position.Ids, runtime)
                     if position.Index < actual.Count && JsonElement.DeepEquals(expected, actual[position.Index]) {
                         next.Add(MatchPosition(position.Index + 1, position.Ids))
                     } else {
@@ -185,10 +189,25 @@ public shared class EventOrderGolden {
         return positions
     }
 
-    private func NormalizeAll(events IEnumerable[JsonElement]) List[JsonElement] {
+    private func NormalizeAll(events IEnumerable[JsonElement], runtime bool) List[JsonElement] {
         let result = List[JsonElement]()
         let ids = IdPlaceholders()
-        for eventValue in events { result.Add(Normalize(eventValue, ids)) }
+        let chunks = List[JsonElement]()
+        for eventValue in events {
+            if runtime {
+                let tag = ReadTag(eventValue)
+                if (tag is "assistant.message_delta" or "assistant.streaming_delta") &&
+                   eventValue.TryGetProperty("ephemeral", out let ephemeral) && ephemeral.ValueKind == JsonValueKind.True {
+                    // Coalesce only contiguous chunks with the same type and correlation links.
+                    let shape = Normalize(eventValue, nil, true, omitId: true)
+                    if chunks.Any(chunk -> JsonElement.DeepEquals(chunk, shape)) { continue }
+                    chunks.Add(shape)
+                } else {
+                    chunks.Clear()
+                }
+            }
+            result.Add(Normalize(eventValue, ids, runtime))
+        }
         return result
     }
 
@@ -200,7 +219,7 @@ public shared class EventOrderGolden {
         return tag.GetString()!!
     }
 
-    private func Normalize(eventValue JsonElement, ids IdPlaceholders) JsonElement {
+    private func Normalize(eventValue JsonElement, ids IdPlaceholders?, runtime bool, omitId bool = false) JsonElement {
         let tag = ReadTag(eventValue)
         using let output = MemoryStream()
         using let writer = Utf8JsonWriter(output, JsonWriterOptions{MaxDepth: GoldenDepthLimit})
@@ -208,11 +227,16 @@ public shared class EventOrderGolden {
         for field in eventValue.EnumerateObject().OrderBy(field -> field.Name, StringComparer.Ordinal) {
             switch field.Name {
                 case "timestamp": {}
-                case "id", "parentId": ids.Write(writer, field)
-                case "agentId": WriteMaskedField(writer, field)
+                case "id", "parentId": {
+                    if !omitId || field.Name != "id" { WriteIdentifier(writer, field, ids) }
+                }
+                case "agentId": {
+                    if runtime { WriteIdentifier(writer, field, ids) } else { WriteMaskedField(writer, field) }
+                }
                 case "data": {
                     writer.WritePropertyName("data")
-                    WriteData(writer, field.Value, tag, ids)
+                    if runtime { WriteRuntimeData(writer, field.Value, ids) }
+                    else { WriteData(writer, field.Value, tag, ids!!) }
                 }
                 default: field.WriteTo(writer)
             }
@@ -221,6 +245,57 @@ public shared class EventOrderGolden {
         writer.Flush()
         using let document = JsonDocument.Parse(output.ToArray(), documentOptions)
         return document.RootElement.Clone()
+    }
+
+    private func WriteIdentifier(writer Utf8JsonWriter, field JsonProperty, ids IdPlaceholders?) {
+        if ids == nil { field.WriteTo(writer) }
+        else {
+            writer.WritePropertyName(field.Name)
+            WriteRuntimeId(writer, field.Value, ids)
+        }
+    }
+
+    private func WriteRuntimeId(writer Utf8JsonWriter, value JsonElement, ids IdPlaceholders) {
+        if value.ValueKind == JsonValueKind.Array {
+            writer.WriteStartArray()
+            for item in value.EnumerateArray() { WriteRuntimeId(writer, item, ids) }
+            writer.WriteEndArray()
+        } else {
+            ids.WriteValue(writer, value)
+        }
+    }
+
+    private func IsIdentifier(name string) bool ->
+        name.EndsWith("Id", StringComparison.Ordinal) || name.EndsWith("Ids", StringComparison.Ordinal)
+
+    private func HasRuntimeIds(value JsonElement) bool {
+        return switch value.ValueKind {
+            case JsonValueKind.Object: value.EnumerateObject().Any(field -> IsIdentifier(field.Name) || HasRuntimeIds(field.Value))
+            case JsonValueKind.Array: value.EnumerateArray().Any(HasRuntimeIds)
+            default: false
+        }
+    }
+
+    private func WriteRuntimeData(writer Utf8JsonWriter, value JsonElement, ids IdPlaceholders?) {
+        switch value.ValueKind {
+            case JsonValueKind.Object: {
+                writer.WriteStartObject()
+                for field in value.EnumerateObject().OrderBy(field -> field.Name, StringComparer.Ordinal) {
+                    if IsIdentifier(field.Name) { WriteIdentifier(writer, field, ids) }
+                    else if HasRuntimeIds(field.Value) {
+                        writer.WritePropertyName(field.Name)
+                        WriteRuntimeData(writer, field.Value, ids)
+                    }
+                }
+                writer.WriteEndObject()
+            }
+            case JsonValueKind.Array: {
+                writer.WriteStartArray()
+                for item in value.EnumerateArray() { WriteRuntimeData(writer, item, ids) }
+                writer.WriteEndArray()
+            }
+            default: writer.WriteNullValue()
+        }
     }
 
     private func WriteData(writer Utf8JsonWriter, data JsonElement, tag string, ids IdPlaceholders) {

@@ -119,7 +119,11 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
             if args.TryGetProperty("testing", out let testing) {
                 options.Testing = testing.Deserialize(DriverSessionJsonContext.Default.GalaxyTestingOptions)
             }
-            client = GalaxyClient(options)
+            if args.TryGetProperty("runtimeEvents", out let runtimeEvents) && runtimeEvents.GetBoolean() {
+                client = GalaxyClient(options, TimeProvider.System, observeSessionEvent: driver.EnqueueSessionEvent)
+            } else {
+                client = GalaxyClient(options)
+            }
         }
         return Task.FromResult(JsonElement())
     }

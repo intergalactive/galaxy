@@ -24,6 +24,7 @@ public partial class GalaxyClient : IAsyncDisposable {
     private let spawnTcp Func[string, ISdkStdioChild]
     private let connectTcp Func[Socket, string, int32, Task]
     private let notify Action[string, JsonElement?]?
+    private let observeSessionEvent Action[JsonElement]?
     private let stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?
     private let beforeReadiness Action?
     private let beforeStdioSpawn Action?
@@ -82,7 +83,8 @@ public partial class GalaxyClient : IAsyncDisposable {
                   beforeReadiness Action? = nil, spawnTcp Func[string, ISdkStdioChild]? = nil,
                   connectTcp Func[Socket, string, int32, Task]? = nil,
                   beforeStdioSpawn Action? = nil, afterConnectResponse Action? = nil,
-                  beforeStopCommit Func[Task]? = nil, beforeRecordWriteLoss Action? = nil) {
+                  beforeStopCommit Func[Task]? = nil, beforeRecordWriteLoss Action? = nil,
+                  observeSessionEvent Action[JsonElement]? = nil) {
         configuration = ClientConfiguration.Validate(options)
         identity = ClientIdentity.FromOptions(configuration.Options)
         this.clock = clock ?? throw ArgumentNullException("clock")
@@ -93,6 +95,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         this.spawnTcp = spawnTcp ?? (token -> SdkStdioLaunch.Spawn(configuration, logger, tcpToken: token))
         this.connectTcp = connectTcp ?? SdkTcpSocket.Connect
         this.notify = notify
+        this.observeSessionEvent = observeSessionEvent
         this.stderrEcho = stderrEcho
         this.beforeReadiness = beforeReadiness
         this.beforeStdioSpawn = beforeStdioSpawn
@@ -533,7 +536,10 @@ public partial class GalaxyClient : IAsyncDisposable {
             // The internal notification sink enqueues; it never runs application handlers.
             if activeEpoch != sourceEpoch || sourceEpoch == 0 { return }
             if method == "session.event" {
-                if let payload = parameters { RouteSessionEvent(payload) }
+                if let payload = parameters {
+                    RouteSessionEvent(payload)
+                    observeSessionEvent?.Invoke(payload)
+                }
                 return
             }
             notify?.Invoke(method, parameters)

@@ -1,0 +1,10 @@
+{
+  "16b-U026": [
+    "replay-001",
+    "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.A0ChangedSystemPromptShapeMissesReplay",
+    "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.A0OfflineLoopbackSseMatchesReplaySequence",
+    "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.StreamedSendMatchesCanonicalAndRequestGoldens",
+    "xunit:Galaxy.Conformance.Tests.RuntimeTierIntegrationTests.A0FailsTheScenarioWhenTheRequestChanges",
+    "xunit:Galaxy.Conformance.Tests.RuntimeTierIntegrationTests.A0RunsThroughTheDotnetDriverAndRealRuntime"
+  ]
+}

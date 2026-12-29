@@ -88,6 +88,59 @@ public class RunnerTests {
                                "\"covers\":[\"16 §5.1\"],\"steps\":[$steps]}")
     }
 
+    private func RuntimeScenario(steps string, golden string) JsonElement ->
+        SuiteJson.Parse("{\"id\":\"replay-001\",\"title\":\"Trace\",\"tier\":\"runtime\",$golden,\"steps\":[$steps]}")
+
+    private func Settled(session string = "created") string ->
+        "{\"kind\":\"event\",\"session\":\"$session\",\"event\":{\"type\":\"session.run_settled\"}}"
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func RuntimeTypeGoldenIncludesEventsDrainedAtShutdown(exact bool) Task {
+        let last = if exact { "session.run_settled" } else { "session.idle" }
+        let scenario = RuntimeScenario("", "\"golden\":[\"session.run_settled\",\"$last\"]")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, ScriptDriver(Settled() + "," + Settled()), ".")
+        if exact { Assert.Null(result.Failure) }
+        else { Assert.Contains("Event-order mismatch", result.Failure!!, StringComparison.Ordinal) }
+    }
+
+    @Theory
+    @InlineData("client.stop", false)
+    @InlineData("client.forceStop", false)
+    @InlineData("client.stop", true)
+    public async func CorrelatedGoldenWaitsOnlyAtTheNamedBoundaryAndChecksRouting(stop string, misroute bool) Task {
+        using let dir = TestTempDirectory("runtime-window")
+        File.WriteAllText(dir.ChildPath("turn.events.golden.json"),
+            "[{\"type\":\"session.start\"},{\"type\":\"session.run_settled\"},{\"type\":\"session.run_settled\"}]")
+        let scenario = RuntimeScenario(
+            "{\"op\":\"rpc\",\"id\":\"create\"},{\"op\":\"session.send\",\"id\":\"first\"}," +
+            "{\"op\":\"session.send\",\"id\":\"second\"},{\"op\":\"$stop\",\"id\":\"stop\"}",
+            "\"eventGolden\":{\"file\":\"turn.events.golden.json\",\"through\":\"session.run_settled\"," +
+            "\"occurrence\":2,\"afterStep\":\"stop\",\"sessionFrom\":\"create\"}")
+        let driver = ScriptDriver("")
+        driver.OnSend = command -> {
+            let id = SuiteJson.Text(command, "id")
+            if id == "create" {
+                let session = if misroute { "other" } else { "created" }
+                driver.Enqueue(SuiteJson.Parse(
+                    "{\"kind\":\"event\",\"session\":\"$session\",\"event\":{\"type\":\"session.start\"}}"), 0L)
+                driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"create\",\"value\":{\"sessionId\":\"created\"}}"), 0L)
+            } else {
+                driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"$id\",\"value\":null}"), 0L)
+                if id == "first" { driver.Enqueue(SuiteJson.Parse(Settled()), 0L) }
+                else if id == "stop" {
+                    driver.Enqueue(SuiteJson.Parse(Settled()), 0L)
+                    driver.Enqueue(SuiteJson.Parse(Settled("outside-window")), 0L)
+                }
+            }
+        }
+        let runtime = RuntimeLaunchOptions("", "", dir.Path)
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: runtime).RunAsync(scenario, driver, ".")
+        if misroute { Assert.Contains("expected event for session 'created', got 'other'", result.Failure!!, StringComparison.Ordinal) }
+        else { Assert.Null(result.Failure) }
+    }
+
     @Theory
     @InlineData("", 5000, 0)
     @InlineData(",\"withinMs\":37", 37, 0)

@@ -31,8 +31,8 @@ internal shared class ExternalToolDispatch {
         if let event = ReportedIntent(call, agentId) {
             await writer.EmitCompletionAsync(event, token).ConfigureAwait(false)
         }
-        return TurnToolEffect(route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call),
-            TurnToolResult.Failure)
+        let result = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call)
+        return TurnToolEffect(result.Error, TurnToolResult.Failure, Dispatched: result.Dispatched)
     }
 
     internal async func SettleAtCallStartAsync(route LiveSession, context TurnAttemptContext, result ModelAttemptResult,
@@ -53,7 +53,7 @@ internal shared class ExternalToolDispatch {
                     await writer.EmitCompletionAsync(event, token).ConfigureAwait(false)
                 }
                 // P03.89 takes the claimed registration through the external round trip.
-                error = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call)
+                error = route.Scope.Engine.Process.SessionHost.DispatchExternalToolAtCallStart(claim, call).Error
             }
             if error != nil {
                 failures.Add(CanonicalMessage(MessageRole.Tool, TextContent(error), ToolCallId: call.Id, PairedCall: call))

@@ -1311,8 +1311,10 @@ public class SessionKernelTests {
         Assert.Contains("does not exist", result.Snapshot().Data.GetProperty("error").GetProperty("message").GetString()!!)
     }
 
-    @Fact
-    public async func StaleModelRequestCannotAcknowledgeReplacementOrReportRepairOfRemovedTool() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func StaleModelRequestCannotAcknowledgeReplacementOrReportRepairOfRemovedTool(warmRequest bool) Task {
         let host = IntentDispatchHost()
         var dispatches = 0
         host.Dispatch = (_, _) -> {
@@ -1322,37 +1324,26 @@ public class SessionKernelTests {
         await using let engine = OpenTestEngine(host, toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory())
         using let connection = engine.OpenConnection(authenticated: true)
         let modelId = "claude-sonnet-4-5"
-        let provider = "{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}"
-        let definition = "{\"name\":\"fixture\",\"description\":\"client fixture\",\"parameters\":" +
-            "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\"}}}}"
-        let _ = await CreateAsync(connection, "{\"sessionId\":\"stale-tools\",\"availableTools\":[\"custom:*\"]," +
-            "\"model\":\"$modelId\",\"provider\":$provider,\"tools\":[$definition],\"featureFlags\":{\"TOOL_CALL_REPAIR\":true}}")
-        let session = engine.FindSession("stale-tools")!!
+        let session = await OpenAnthropicToolFixtureAsync(engine, connection)
         let route = session.Route!!
         Assert.True(session.FeatureFlags.IsEnabled("TOOL_CALL_REPAIR"))
-        let _ = await route.Events.EmitAsync("stale-tools", EventEmission("user.message",
-            JsonElement.Parse("{\"content\":\"Run the fixture\"}")), CancellationToken.None)
         let stale = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let release = ManualResetEventSlim(false)
         let offered = List[string]()
+        let warmUploads = if warmRequest { 1 } else { 0 }
         let hooks = ModelRequestHooks(Guard: (_ JsonElement, _ int32) -> {
-            if offered.Count == 1 && stale.TrySetResult() { Assert.True(release.Wait(watchdog)) }
+            if offered.Count == warmUploads && stale.TrySetResult() { Assert.True(release.Wait(watchdog)) }
         }, Dispatch: (_ TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) -> {
             offered.Add(Assert.Single(attempt.ProjectedTools.EnumerateArray()).GetProperty("name").GetString()!!)
-            let fixture = if offered.Count == 2 { "array-as-string.sse" } else { "text.sse" }
-            let stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", fixture))
-            return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode.OK,
-                []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, stream))
+            return AnthropicFixtureResponse(attempt, if offered.Count == warmUploads + 1 { "array-as-string.sse" } else { "text.sse" })
         })
-        let model = ProviderModelClient((context TurnAttemptContext) -> engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
-            _ -> AnthropicConverter(_ -> throw NotSupportedException()), context.FlagSnapshot),
-            _ -> JsonElement.Parse("{\"max_tokens\":2048}"), hooks: hooks)
-        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
-        {
+        let work = TurnRunWork(ScriptedModelClient.Config(), AnthropicFixtureModel(engine, session, hooks), ContinuationState())
+        var prior = 0L
+        if warmRequest {
             using let warm = route.QueueAndTurn.Cancellation.BeginRun()
             Assert.IsType[RunResult.Completed](await route.TurnDriver.RunAsync(work, warm).WaitAsync(watchdog))
+            prior = Assert.Single(route.Events.TailEphemeral().Where(item -> item.Type == "session.tools_updated")).Ordinal
         }
-        let prior = Assert.Single(route.Events.TailEphemeral().Where(item -> item.Type == "session.tools_updated")).Ordinal
         using let run = route.QueueAndTurn.Cancellation.BeginRun()
         let pending = Task.Run(() -> route.TurnDriver.RunAsync(work, run))
         try {
@@ -1361,7 +1352,7 @@ public class SessionKernelTests {
                 "{\"tools\":[{\"name\":\"lookup\",\"description\":\"replacement\"}]}")
         } finally { release.Set() }
         Assert.IsType[RunResult.Completed](await pending.WaitAsync(watchdog))
-        Assert.Equal[string]([]string{"fixture", "fixture", "lookup"}, offered)
+        Assert.Equal[string](if warmRequest { []string{"fixture", "fixture", "lookup"} } else { []string{"fixture", "lookup"} }, offered)
         let update = Assert.Single(route.Events.TailEphemeral().Where(item -> item.Type == "session.tools_updated" && item.Ordinal > prior))
         Assert.Equal(modelId, update.Snapshot().Data.GetProperty("model").GetString())
         Assert.Equal(0, dispatches)
@@ -1370,6 +1361,93 @@ public class SessionKernelTests {
         Assert.Equal("failure", result.GetProperty("error").GetProperty("code").GetString())
         Assert.Equal("External tool 'fixture' is no longer available", result.GetProperty("error").GetProperty("message").GetString())
         Assert.False(result.TryGetProperty("result", out _))
+    }
+
+    @Fact
+    public async func RegisteredToolWithoutHandlerDoesNotReportAnArgumentRepair() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let session = await OpenAnthropicToolFixtureAsync(engine, connection)
+        let route = session.Route!!
+        var requests = 0
+        let model = AnthropicFixtureModel(engine, session, ModelRequestHooks(Dispatch:
+            (_ TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) ->
+                AnthropicFixtureResponse(attempt, if requests++ == 0 { "array-as-string.sse" } else { "text.sse" })))
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())
+        Assert.IsType[RunResult.Completed](await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog))
+        Assert.Equal(2, requests)
+        let receipt = Assert.Single(route.Events.Read(nil, 100), item -> item.Type == "tool.execution_complete").Snapshot().Data
+        Assert.False(receipt.GetProperty("success").GetBoolean())
+        Assert.False(receipt.TryGetProperty("result", out _))
+        let error = receipt.GetProperty("error")
+        Assert.Equal("failure", error.GetProperty("code").GetString())
+        Assert.Equal("External tool 'fixture' has no available handler.", error.GetProperty("message").GetString())
+    }
+
+    @Fact
+    public async func ToolPhaseKeepsLiveMcpDiscoveryBeforeUploadAndAfterToolResults() Task {
+        let discovery = DiscoverableMcpTools()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            tools: discovery, toolPhase: Galaxy.Runtime.RuntimeTurnToolPhaseFactory()))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let session = await OpenAnthropicToolFixtureAsync(engine, connection, "\"custom:*\",\"mcp:server/scan\"")
+        let route = session.Route!!
+        var discoveries = 0
+        discovery.Discovering = id -> {
+            Assert.Equal(session.PublicId, id)
+            if ++discoveries == 2 { discovery.Discover() }
+        }
+        let uploads = List[IReadOnlyList[string]]()
+        var firstUploadDiscoveries = 0
+        let model = AnthropicFixtureModel(engine, session, ModelRequestHooks(Dispatch:
+            (_ TurnAttemptContext, attempt ProviderAttempt, _ CancellationToken) -> {
+                uploads.Add(attempt.ProjectedTools.EnumerateArray().Select(tool -> tool.GetProperty("name").GetString()!!)
+                    .OrderBy(name -> name, StringComparer.Ordinal).ToArray())
+                if uploads.Count == 1 {
+                    firstUploadDiscoveries = discoveries
+                    discovery.RemoveAll()
+                }
+                return AnthropicFixtureResponse(attempt, if uploads.Count == 1 { "array-as-string.sse" } else { "text.sse" })
+            }))
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState(),
+            FinishAttempt: (_ TurnAttemptContext, result ModelAttemptResult) -> {
+                if result.Outcome is AttemptOutcome.ToolCallsReady { Assert.True(discoveries > firstUploadDiscoveries) }
+                return Task.FromResult(result)
+            })
+        Assert.IsType[RunResult.Completed](await route.TurnDriver.RunAsync(work, run).WaitAsync(watchdog))
+        Assert.Equal(2, uploads.Count)
+        Assert.Equal[string]([]string{"alias_match", "fixture"}, uploads[0])
+        Assert.Equal[string]([]string{"fixture"}, uploads[1])
+        Assert.Single(route.Events.Read(nil, 100), item -> item.Type == "tool.execution_complete")
+    }
+
+    private async func OpenAnthropicToolFixtureAsync(engine EngineScope, connection ConnectionScope,
+                                                    available string = "\"custom:*\"") Task[SessionScope] {
+        let provider = "{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}"
+        let definition = "{\"name\":\"fixture\",\"description\":\"client fixture\",\"parameters\":" +
+            "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\"}}}}"
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"anthropic-fixture\",\"availableTools\":[$available]," +
+            "\"model\":\"claude-sonnet-4-5\",\"provider\":$provider,\"tools\":[$definition]," +
+            "\"featureFlags\":{\"TOOL_CALL_REPAIR\":true}}")
+        let session = engine.FindSession("anthropic-fixture")!!
+        let _ = await session.Route!!.Events.EmitAsync(session.PublicId, EventEmission("user.message",
+            JsonElement.Parse("{\"content\":\"Run the fixture\"}")), CancellationToken.None)
+        return session
+    }
+
+    private func AnthropicFixtureModel(engine EngineScope, session SessionScope, hooks ModelRequestHooks) ProviderModelClient ->
+        ProviderModelClient((context TurnAttemptContext) -> engine.Fetch.CreateProviderTurn(session.Providers, session.ModelSelection,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), context.FlagSnapshot),
+            _ -> JsonElement.Parse("{\"max_tokens\":2048}"), hooks: hooks)
+
+    private func AnthropicFixtureResponse(attempt ProviderAttempt, fixture string) Task[ProviderHttpResponse] {
+        let stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", fixture))
+        return Task.FromResult(ProviderHttpResponse.FromWire(attempt.Url, HttpStatusCode.OK,
+            []FetchHeader{FetchHeader("Content-Type", "text/event-stream")}, stream))
     }
 
     @Theory
@@ -1424,8 +1502,8 @@ public class SessionKernelTests {
         internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
                                              operation SessionConstructionOperation, token CancellationToken) SessionScope ->
             SessionCreate.Construct(connection, settings, operation, token)
-        internal override func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) string ->
-            Dispatch!!.Invoke(claim, call)
+        internal override func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) ExternalToolStartResult ->
+            ExternalToolStartResult(Dispatch!!.Invoke(claim, call), true)
     }
 
     private sealed class IntentReportModel(tool string, arguments string) : IModelClient {

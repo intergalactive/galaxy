@@ -69,7 +69,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
                 lock session.Scope.Engine.SessionGate {
                     token.ThrowIfCancellationRequested()
                     configuration = session.Tools.ReadConfiguration(session)
-                    if runStart?.ToolSnapshot != nil || !(configuration.Inputs?.HasMcpDiscovery ?? false) {
+                    if !(configuration.Inputs?.HasMcpDiscovery ?? false) {
                         return CaptureLocked(work, flagSnapshot, runStart, configuration, configuration.Inputs)
                     }
                 }
@@ -89,7 +89,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
                     return CaptureLocked(work, flagSnapshot, runStart, latest, inputs)
                 }
                 if inputs.MatchesMcpDiscovery(snapshot) {
-                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs.WithDiscoveredMcp(discovered))
+                    return CaptureLocked(work, flagSnapshot, runStart, latest, inputs, discovered)
                 }
                 if attempts == MaxMcpDiscoveryAttempts { throw McpDiscoveryChurnException() }
             }
@@ -98,7 +98,8 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
 
     private func CaptureLocked(work TurnRunWork, flagSnapshot FeatureFlagSnapshot?,
                                runStart PromptCapture?, toolConfiguration SessionToolConfiguration,
-                               toolInputs SessionToolInputs?) PromptCapture {
+                               toolInputs SessionToolInputs?, discoveredMcp ImmutableArray[SessionTool] =
+                                   default(ImmutableArray[SessionTool])) PromptCapture {
         let currentOptions = Volatile.Read(in current)
         let config = currentOptions.SystemMessage
         let requestedTools = currentOptions.RequestedTools
@@ -113,9 +114,11 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             else { work.AgentMode ?? sessionMode }
         let revision = session.Tools.ExternalRevision
         let frozen = runStart?.ToolSnapshot
-        let capturedTools = if frozen == nil { toolInputs } else if frozen.ExternalRevision != revision {
+        let toolSnapshotInputs = if frozen == nil { toolInputs } else if frozen.ExternalRevision != revision {
             frozen.Inputs.WithExternal(session.Tools.ExternalReplacementTools)
         } else { frozen.Inputs }
+        let capturedTools = if discoveredMcp.IsDefault { toolSnapshotInputs }
+            else { toolSnapshotInputs?.WithDiscoveredMcp(discoveredMcp) }
         let providerConfig = model?.SystemMessage ?? default(JsonElement)
         let windows = windowsFlavor ?? OperatingSystem.IsWindows()
         let assembler = JsonObject()

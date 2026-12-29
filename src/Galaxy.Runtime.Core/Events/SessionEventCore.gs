@@ -83,6 +83,8 @@ internal class SessionEventCore : IDisposable {
     private let lastRequestTools Dictionary[string, (JsonElement, int64)] =
         Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let toolRefreshAnnouncements Dictionary[string, int64] = Dictionary[string, int64](StringComparer.Ordinal)
+    private let externalToolAnnouncements Dictionary[string, int64] = Dictionary[string, int64](StringComparer.Ordinal)
+    private var sessionExternalToolAnnouncement int64
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -431,7 +433,7 @@ internal class SessionEventCore : IDisposable {
         }
 
         internal func EmitAssistantWithStartsAsync(assistant EventEmission,
-            starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task {
+            starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task[bool] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
             return core.EmitAssistantWithStartsAsync(assistant, starts, token)
         }
@@ -466,8 +468,10 @@ internal class SessionEventCore : IDisposable {
             lock core.stateLock {
                 let revision = update?.Revision ?? 0L
                 let (previous, previousRevision) = core.lastRequestTools.GetValueOrDefault(model)
-                if revision < previousRevision { return false }
-                var announced = update?.Covers(model, previousRevision) == true
+                let replacement = core.LatestExternalToolAnnouncement(model)
+                if revision < previousRevision || revision < replacement { return false }
+                var announced = (revision == replacement && revision > previousRevision) ||
+                    update?.Covers(model, previousRevision) == true
                 if core.toolRefreshAnnouncements.TryGetValue(model, out let refreshed) && refreshed <= revision {
                     let _ = core.toolRefreshAnnouncements.Remove(model)
                     announced = announced || refreshed == revision
@@ -488,6 +492,7 @@ internal class SessionEventCore : IDisposable {
             if refreshed?.Covers(model, previous?.Revision ?? 0L) == true { return }
             lock core.stateLock {
                 let revision = refreshed?.Revision ?? 0L
+                if revision < core.LatestExternalToolAnnouncement(model) { return }
                 if core.toolRefreshAnnouncements.TryGetValue(model, out let announced) && revision <= announced { return }
                 core.toolRefreshAnnouncements[model] = revision
             }
@@ -675,8 +680,18 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
+    internal func MarkExternalToolUpdate(update ExternalToolUpdate) {
+        lock stateLock {
+            if let model = update.Model { externalToolAnnouncements[model] = update.Revision }
+            else { sessionExternalToolAnnouncement = update.Revision }
+        }
+    }
+
+    private func LatestExternalToolAnnouncement(model string) int64 ->
+        Math.Max(sessionExternalToolAnnouncement, externalToolAnnouncements.GetValueOrDefault(model))
+
     private async func EmitAssistantWithStartsAsync(assistant EventEmission,
-        starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task {
+        starts Func[JsonElement, IReadOnlyList[EventEmission]], token CancellationToken) Task[bool] {
         RejectListenerReentry()
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record assistant and tool starts", token).ConfigureAwait(false)
@@ -684,6 +699,7 @@ internal class SessionEventCore : IDisposable {
         try {
             let records = CommitAssistantWithStarts(write, assistant, starts, token, ref reservation)
             reservation?.Release(records)
+            return records.Length != 0
         } finally { reservation?.Dispose() }
     }
 

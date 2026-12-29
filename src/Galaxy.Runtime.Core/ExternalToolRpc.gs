@@ -41,7 +41,11 @@ internal shared class ExternalToolRpc {
             }
             changed = route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools)
             connection.TrackDirectExternalToolsLocked(session, !definitions.Tools.IsEmpty)
-            if changed { route.Tools.LastExternalUpdate = ExternalToolUpdate(route.Tools.ExternalRevision, model) }
+            if changed {
+                let update = ExternalToolUpdate(route.Tools.ExternalRevision, model)
+                route.Tools.LastExternalUpdate = update
+                route.Events.MarkExternalToolUpdate(update)
+            }
         }
         if changed {
             let builder = SessionToolsUpdatedEventBuilder(model ?? "")

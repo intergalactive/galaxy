@@ -14,9 +14,7 @@ internal shared class TurnToolFeedback {
     internal func IsClaude(model string?) bool ->
         model?.StartsWith("claude-", StringComparison.OrdinalIgnoreCase) == true
 
-    internal func Build(context TurnAttemptContext, response ModelCompletionResult,
-                        invoke Func[TurnToolCall, CancellationToken, Task[TurnToolEffect]],
-                        publish Func[JsonElement, JsonElement, Task]) TurnToolBatch {
+    internal func Calls(response ModelCompletionResult, committed IReadOnlySet[string]) IReadOnlyList[TurnToolCall] {
         let occurrences = response.CallOccurrences()
         let failures = Dictionary[ToolCall, int32](ReferenceEqualityComparer.Instance)
         let unbound = Dictionary[(string?, string?), Queue[int32]]()
@@ -47,13 +45,21 @@ internal shared class TurnToolFeedback {
                     if let index = order {
                         failure = (response.ToolFailures[index].Content as TextContent)?.Value ?? failure
                     }
+                    guard let occurrence = occurrences.GetValueOrDefault(call) else { continue }
+                    if !committed.Contains(occurrence) { continue }
                     let custom = call.Input as CustomInput
                     let raw = custom?.Input ?? (call.Input as FunctionInput)?.Arguments ?? ""
                     calls.Add(TurnToolCall(call.Id, call.Input.Name, raw, custom != nil, call.Caller?.CallerId,
-                        occurrences.GetValueOrDefault(call), failure, order))
+                        occurrence, failure, order))
                 }
             }
         }
+        return calls.AsReadOnly()
+    }
+
+    internal func Build(context TurnAttemptContext, response ModelCompletionResult, committed IReadOnlySet[string],
+                        invoke Func[TurnToolCall, CancellationToken, Task[TurnToolEffect]],
+                        publish Func[JsonElement, JsonElement, Task]) TurnToolBatch {
         let definitions = List[TurnToolDefinition]()
         let prepared = context.PreparedPrompt
         let advertised = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -92,7 +98,7 @@ internal shared class TurnToolFeedback {
                     return (checked.Failure?.Content as TextContent)?.Value
                 }
             } else { nil }
-        return TurnToolBatch(calls.AsReadOnly(), definitions.AsReadOnly(), context.TurnId, context.CallId,
+        return TurnToolBatch(Calls(response, committed), definitions.AsReadOnly(), context.TurnId, context.CallId,
             response.Completion.Model, context.Origin?.InteractionId, claude, context.FlagSnapshot?.Values,
             context.ToolVision, validate, invoke, publish)
     }

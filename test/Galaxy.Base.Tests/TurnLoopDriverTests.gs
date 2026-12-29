@@ -182,6 +182,65 @@ public class TurnLoopDriverTests {
                 .Select(message -> Assert.IsType[TextContent](message.Content).Value))
     }
 
+    @Theory
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func AbortBeforeToolPhaseDrainsOnlyPrecomputedOutcomesForCommittedStarts(phase bool, partial bool) Task {
+        var captures = 0
+        let invoke Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter, CancellationToken, Task[TurnToolEffect]]? =
+            if phase { (_, _, _, _) -> throw InvalidOperationException("Abort must not dispatch executable calls.") } else { nil }
+        using let rig = Rig(promptInputs: (_, _, _) -> {
+            captures++
+            return PhaseCapture("claude-fixture")
+        }, invokeTool: invoke)
+        let first = ToolCall("same", FunctionInput("fixture", "{}"))
+        let pendingCall = ToolCall("pending", FunctionInput("fixture", "{}"))
+        let second = ToolCall("same", FunctionInput("fixture", "{}"))
+        let script = Response("tool_calls", calls: []ToolCall{first, pendingCall}, useToolNames: true)
+        let head = script.Response!!
+        let tail = Response("tool_calls", calls: []ToolCall{second}, useToolNames: true).Response!!
+        let response = head with {
+            Completion = head.Completion with { Choices = head.Completion.Choices.Concat(tail.Completion.Choices).ToArray() },
+            AssistantEvents = head.AssistantEvents.Concat(tail.AssistantEvents).ToArray(),
+            RunnableTools = []ToolCall{pendingCall},
+            ToolFailures = []CanonicalMessage{
+                CanonicalMessage(MessageRole.Tool, TextContent("second invalid"), ToolCallId: second.Id, PairedCall: second),
+                CanonicalMessage(MessageRole.Tool, TextContent("first invalid"), ToolCallId: first.Id, PairedCall: first)}
+        }
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{script with { Response = response }})
+        var capturesAtAbort = 0
+        let abort Action = () -> {
+            capturesAtAbort = captures
+            rig.Cancellation.AbortAsync().GetAwaiter().GetResult()
+        }
+        var assistants = 0
+        if partial {
+            rig.Events.BeforeEventCommitForTest = kind -> {
+                if kind == "assistant.message" && ++assistants == 2 { abort() }
+            }
+        } else {
+            rig.Driver.BeforeFinishAttemptForTest = _ -> {
+                Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type == "tool.execution_complete")
+                abort()
+            }
+        }
+        using let run = rig.Cancellation.BeginRun()
+        let work = Work(model) with { FinishAttempt = (_, attempt) -> Task.FromResult(attempt) }
+        let result = await rig.Driver.RunAsync(work, run).WaitAsync(TestWatchdog.Timeout)
+        Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](result).Failure)
+        Assert.Single(model.Calls)
+        Assert.Equal(capturesAtAbort, captures)
+        let rows = rig.Events.Read(nil, 100)
+        Assert.Equal(if partial { 2 } else { 3 }, rows.Count(row -> row.Type == "tool.execution_start"))
+        let receipts = rows.Where(row -> row.Type == "tool.execution_complete").Select(row -> row.Snapshot().Data).ToArray()
+        let expected = if partial { []string{"first invalid"} } else { []string{"second invalid", "first invalid"} }
+        Assert.Equal[string](expected, receipts.Select(data -> data.GetProperty("error").GetProperty("message").GetString()!!))
+        Assert.All(receipts, data -> Assert.Equal("same", data.GetProperty("toolCallId").GetString()))
+        Assert.DoesNotContain(rows, row -> row.Type == "session.context_message")
+    }
+
     @Fact
     public async func ProductionToolPhasePairsCallerBearingAndDirectResultsWithTheSameId() Task {
         using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"),

@@ -116,3 +116,15 @@ A caller can leave at its own cutoff without letting a retry overlap those
 callbacks. Routing-gate contention uses one shared waiter per engine;
 individual callers can leave that wait or a pending authorization without
 cancelling engine work.
+
+## Update — 2026-12-29 (#215)
+
+A cancellation callback owns the work it starts until the callback returns.
+While a domain's cancellation runner has restored a callback's captured frame,
+shutdown of that domain is rejected from any work that inherits the frame,
+including a sync-over-async helper the callback waits on. Such a call fails at
+once instead of waiting for the callback until the embedding deadline. Once
+the callback returns, its scheduled work can join shutdown again. Ownership
+follows the captured frame, so other work that inherits the same completed
+worker's frame is also rejected while that callback runs. A callback captured
+without a frame is still identified only by its runner task.

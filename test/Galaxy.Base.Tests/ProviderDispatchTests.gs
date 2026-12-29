@@ -3003,6 +3003,57 @@ public class ProviderDispatchTests {
         }
     }
 
+    @Theory
+    @InlineData(500, "true", 1)
+    @InlineData(500, "true", 0)
+    @InlineData(500, "false", 1)
+    @InlineData(401, "true", 1)
+    public async func ContextLimitDoesNotRetryWithoutPromptReduction(status int32, hint string, maxRetries int32) Task {
+        let clock = PlacementRetryClock()
+        let handler = CaptureHandler(script: (_ int32) -> {
+            let response = HttpResponseMessage(HttpStatusCode(status))
+            response.Content = StringContent("{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Prompt is too long\"}}")
+            let _ = response.Headers.TryAddWithoutValidation("request-id", "req-context")
+            let _ = response.Headers.TryAddWithoutValidation("x-should-retry", hint)
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let model = "claude-sonnet-5.5"
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelId: model, ModelCapabilities: JsonElement.Parse(
+                "{\"limits\":{\"max_output_tokens\":4096,\"max_context_window_tokens\":128000}}")})
+        let turn = fetch.CreateProviderTurn(registry, key, "fixture/$model", model, model, nil,
+            _ -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        let client = ProviderModelClient(_ -> turn, _ -> JsonElement.Parse("{\"messages\":[]}"), clock: clock)
+        using let events = SessionEventCore(RegistryKey.Issue("context-limit"), RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let cancellation = SessionTurnCancellation()
+        using let run = cancellation.BeginRun()
+        let config = ScriptedModelClient.Config() with { MaxRetries = uint32(maxRetries) }
+        let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
+        let first = await Task.WhenAny(pending, clock.Armed.Reader.WaitToReadAsync(run.MainToken).AsTask()).WaitAsync(TestWatchdog.Timeout)
+        Assert.Same(pending, first)
+        let failed = Assert.IsType[RunResult.Failed](await pending)
+        let raw = Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
+        let api = Assert.IsType[AttemptOutcome.ApiError](raw.LastAttempt)
+        let expected = "Provider error: $status Prompt is too long"
+        Assert.Equal(expected, failed.Message)
+        let terminal = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data
+        Assert.Equal("context_limit", terminal.GetProperty("errorType").GetString())
+        Assert.Equal(expected, terminal.GetProperty("message").GetString())
+        Assert.Equal("req-context", api.LastRequestId)
+        Assert.False(api.RequestChangedByProcessor)
+        Assert.True(failed.Continuation.RetryBudgetRemaining)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.Equal(4096, sent.GetProperty("max_tokens").GetInt32())
+        let entry = registry.CatalogEntry(registry.Resolve(key), turn.Model, nil)
+        Assert.Equal(128000L, entry!!.Capabilities!!.Limits!!.MaxContextWindowTokens)
+        let notices = events.TailEphemeral()
+        Assert.DoesNotContain(notices, item -> item.Type == "assistant.turn_retry" ||
+            item.Type == "session.info" && item.Snapshot().Data.GetProperty("infoType").GetString() == "model_retry")
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
     private func RenderPlacementError(message string) string ->
         "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
 

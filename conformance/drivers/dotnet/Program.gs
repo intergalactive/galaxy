@@ -94,6 +94,7 @@ public class DriverShell {
     public let Errors ErrorKindMapper = ErrorKindMapper()
     private let clock TimeProvider
     private let pending Dictionary[string, PendingStep] = Dictionary[string, PendingStep](StringComparer.Ordinal)
+    private let events Channel[JsonElement] = Channel.CreateUnbounded[JsonElement](UnboundedChannelOptions{SingleReader: true})
     private var transportFailure Exception? = nil
 
     public prop PendingCount int32 {
@@ -139,15 +140,40 @@ public class DriverShell {
         return CallbackBehaviorInterpreter(name, behavior, Codec, clock)
     }
 
+    internal func EnqueueSessionEvent(payload JsonElement) {
+        let _ = events.Writer.TryWrite(payload)
+    }
+
+    private async func PumpEventsAsync() Task {
+        while await events.Reader.WaitToReadAsync() {
+            while events.Reader.TryRead(out let payload) {
+                await Codec.WriteAsync(writer -> {
+                    writer.WriteStartObject()
+                    writer.WriteString("kind", "event")
+                    writer.WriteString("session", SuiteJson.Text(payload, "sessionId"))
+                    writer.WritePropertyName("event")
+                    payload.GetProperty("event").WriteTo(writer)
+                    writer.WriteEndObject()
+                }, CancellationToken.None)
+            }
+        }
+    }
+
     public async func RunAsync() Task {
         using let reading = CancellationTokenSource()
         let commands = Channel.CreateUnbounded[string](UnboundedChannelOptions{SingleReader: true, SingleWriter: true})
         let input = PumpInputAsync(commands.Writer, reading.Token)
+        let eventPump = PumpEventsAsync()
         try {
             await DispatchCommandsAsync(commands.Reader, input)
         } finally {
             reading.Cancel()
-            await Task.WhenAll(input, CancelPendingAsync())
+            try {
+                await Task.WhenAll(input, CancelPendingAsync())
+            } finally {
+                let _ = events.Writer.TryComplete()
+                await eventPump
+            }
         }
         if let failure = transportFailure { throw failure }
     }

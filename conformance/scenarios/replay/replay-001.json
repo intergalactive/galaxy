@@ -1,0 +1,43 @@
+{
+  "id": "replay-001",
+  "title": "p03-a0: one offline Anthropic streaming turn",
+  "tier": "runtime",
+  "covers": ["16 §12.5.2", "16 §12.6", "16b-U026"],
+  "tags": ["p03-a0"],
+  "recording": "one-turn-anthropic.galaxy-replay.yaml",
+  "eventGolden": {
+    "file": "p03-a0.events.golden.json",
+    "through": "session.run_settled",
+    "afterStep": "send",
+    "sessionFrom": "create"
+  },
+  "steps": [
+    { "op": "client.new" },
+    { "op": "client.start" },
+    {
+      "id": "create",
+      "op": "rpc",
+      "args": {
+        "method": "session.create",
+        "params": {
+          "sessionId": "fixture",
+          "provider": { "type": "anthropic", "baseUrl": "https://provider.invalid", "apiKey": "test-only" },
+          "model": "claude-sonnet-4.6",
+          "availableTools": [],
+          "streaming": true
+        }
+      },
+      "expect": { "result": { "sessionId": "fixture" } }
+    },
+    {
+      "id": "send",
+      "op": "rpc",
+      "args": {
+        "method": "session.send",
+        "params": { "sessionId": "fixture", "prompt": "Where should I run the example?", "wait": true }
+      },
+      "expect": { "result": { "messageId": "$any" } }
+    },
+    { "op": "client.stop", "expect": { "result": [] } }
+  ]
+}

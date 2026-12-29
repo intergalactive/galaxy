@@ -5,23 +5,28 @@ import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
+
+public data class RuntimeLaunchOptions(Path string, RecordingsDirectory string, GoldensDirectory string)
 
 public class ScenarioRunner {
     private let sdk string
     private let clock TimeProvider
     private let peer PeerLaunchOptions?
     private let stepTimeout TimeSpan?
+    private let runtime RuntimeLaunchOptions?
 
     public init(sdk string) {
         this.sdk = sdk
         this.clock = TimeProvider.System
     }
 
-    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil, stepTimeout TimeSpan? = nil) {
+    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil, stepTimeout TimeSpan? = nil,
+                runtime RuntimeLaunchOptions? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.peer = peer
@@ -29,6 +34,7 @@ public class ScenarioRunner {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero)
         }
         this.stepTimeout = stepTimeout
+        this.runtime = runtime
     }
 
     public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string,
@@ -45,7 +51,8 @@ public class ScenarioRunner {
 
     private func RunExecutionAsync(scenario JsonElement, driver IDriver, dataDirectory string, start int64,
                                    token CancellationToken, peerSession PeerRunSession?) Task[ScenarioResult] {
-        let execution = Execution(sdk, clock, driver, dataDirectory, stepTimeout, peerSession)
+        let launch = if SuiteJson.Text(scenario, "tier") == "runtime" { runtime } else { nil }
+        let execution = Execution(sdk, clock, driver, dataDirectory, stepTimeout, peerSession, launch)
         return ScenarioResultAsync(execution.RunAsync(scenario, token), execution, scenario, start, token)
     }
 
@@ -74,7 +81,7 @@ public class ScenarioRunner {
             error = "${execution.Current}: ${e.Message}"
         }
         return ScenarioResult(SuiteJson.Text(scenario, "id"), SuiteJson.Text(scenario, "title"),
-                              clock.GetElapsedTime(start), error, nil, infrastructure)
+                              clock.GetElapsedTime(start), error, nil, infrastructure, execution.RuntimeEvents)
     }
 
     public async func RunDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement, dataDirectory string,
@@ -192,7 +199,7 @@ public class ScenarioRunner {
             } else { nil }
             return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, combinedError)
         }
-        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, error)
+        return ScenarioResult(result.Id, result.Title, clock.GetElapsedTime(start), failure, result.Skip, error, result.RuntimeEvents)
     }
 
     private func SignalPeerEnd(session PeerRunSession?) string? {
@@ -231,6 +238,11 @@ internal class Execution {
     private let dataDirectory string
     private let peerSession PeerRunSession?
     private let stepTimeout TimeSpan?
+    private let runtime RuntimeLaunchOptions?
+    private let events List[JsonElement] = List[JsonElement]()
+    private var eventTypes List[string]? = nil
+    private var eventWindow EventWindow? = nil
+    internal prop RuntimeEvents IReadOnlyList[JsonElement]? -> if eventWindow != nil { events } else { nil }
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -238,19 +250,56 @@ internal class Execution {
     internal var Current string = "driver"
 
     internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string,
-                  stepTimeout TimeSpan?, peerSession PeerRunSession? = nil) {
+                  stepTimeout TimeSpan?, peerSession PeerRunSession? = nil, runtime RuntimeLaunchOptions? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.driver = driver
         this.dataDirectory = dataDirectory
         this.peerSession = peerSession
         this.stepTimeout = stepTimeout
+        this.runtime = runtime
     }
 
     private func OperationBudget() TimeSpan -> stepTimeout ?? Budget()
 
+    private sealed class EventWindow {
+        internal let End string
+        internal let AfterStep string
+        internal let SessionFrom string
+        internal let Filename string
+        internal var Remaining int32 = 1
+        internal var Session string? = nil
+        internal let Recipients HashSet[string] = HashSet[string](StringComparer.Ordinal)
+
+        internal init(config JsonElement, names HashSet[string]) {
+            End = SuiteJson.Text(config, "through")
+            AfterStep = SuiteJson.Text(config, "afterStep")
+            SessionFrom = SuiteJson.Text(config, "sessionFrom")
+            Filename = SuiteJson.Text(config, "file")
+            if !names.Contains(AfterStep) || !names.Contains(SessionFrom) {
+                throw InvalidDataException("eventGolden.afterStep and eventGolden.sessionFrom must name scenario steps")
+            }
+            if config.TryGetProperty("occurrence", out let value) {
+                if !ExactJsonNumber.TryGetNonNegativeInt32(value, out let count) || count == 0 {
+                    throw InvalidDataException("eventGolden.occurrence must be a positive integer")
+                }
+                Remaining = count
+            }
+        }
+
+        internal func CheckRouting() {
+            let expected = Session ?? throw InvalidDataException("eventGolden.sessionFrom '$SessionFrom' did not return a sessionId")
+            for recipient in Recipients {
+                if recipient != expected {
+                    throw InvalidDataException("expected event for session '$expected', got '$recipient'")
+                }
+            }
+        }
+    }
+
     internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
+        let hasTypes = scenario.TryGetProperty("golden", out let golden)
         let steps = scenario.GetProperty("steps")
         let names = HashSet[string](StringComparer.Ordinal)
         for step in steps.EnumerateArray() {
@@ -258,6 +307,8 @@ internal class Execution {
                 throw InvalidDataException("duplicate step id")
             }
         }
+        if scenario.TryGetProperty("eventGolden", out let config) { eventWindow = EventWindow(config, names) }
+        if hasTypes { eventTypes = List[string]() }
         for i in 0 ... steps.GetArrayLength() {
             let step = steps[i]
             let op = SuiteJson.Text(step, "op")
@@ -270,6 +321,12 @@ internal class Execution {
                 }
             }
             await StepAsync(scenario, step, id, op, cancellation)
+            if let window = eventWindow {
+                if id == window.AfterStep && window.Remaining > 0 {
+                    Current = "event golden after '$id'"
+                    await WithDeadlineAsync(OperationBudget(), cancellation, token -> ReadGoldenWindowAsync(window, token))
+                }
+            }
         }
         // An unawaited operation still has to meet its own expectation.
         let unfinished = List[string](pending.Keys)
@@ -280,6 +337,28 @@ internal class Execution {
             await FinishWithBudgetAsync(id, step, cancellation)
         }
         await ShutdownAsync(cancellation)
+        if let window = eventWindow {
+            Current = "event golden"
+            window.CheckRouting()
+            let launch = runtime ?? throw InvalidOperationException("Runtime launch options are required for an event golden.")
+            EventOrderGolden.MatchesFile(Path.Combine(launch.GoldensDirectory, window.Filename), events, runtime: true)
+        }
+        if let observed = eventTypes {
+            Current = "event golden"
+            let expected = golden.EnumerateArray().Select(value -> value.GetString()!!).ToArray()
+            if !expected.SequenceEqual(observed, StringComparer.Ordinal) {
+                throw InvalidDataException("Event-order mismatch: expected [${string.Join(", ", expected)}], got [${string.Join(", ", observed)}]")
+            }
+        }
+    }
+
+    private async func ReadGoldenWindowAsync(window EventWindow, token CancellationToken) Task {
+        while window.Remaining > 0 {
+            if !await ReceiveAsync(token) {
+                token.ThrowIfCancellationRequested()
+                throw EndOfStreamException("EOF waiting for event '${window.End}' (${window.Remaining} remaining)")
+            }
+        }
     }
 
     private async func StepAsync(scenario JsonElement, step JsonElement, id string, op string, cancellation CancellationToken) Task {
@@ -380,6 +459,7 @@ internal class Execution {
         writer.WriteString("op", op)
         writer.WriteBoolean("async", step.TryGetProperty("async", out let start) && start.GetBoolean())
         writer.WriteStartObject("args")
+        let runtimeClient = op == "client.new" && runtime != nil
         if op == "wire.open" || op == "runtime.open" {
             writer.WriteString("dataDirectory", dataDirectory)
         }
@@ -392,7 +472,8 @@ internal class Execution {
             }
         }
         for key, value in args {
-            if op == "client.new" && key == "connection" && peerSession != nil {
+            if (op == "client.new" && key == "connection" && peerSession != nil) ||
+               (runtimeClient && (key == "connection" || key == "testing" || key == "runtimeEvents")) {
                 continue
             }
             writer.WritePropertyName(key)
@@ -402,6 +483,23 @@ internal class Execution {
             if let session = peerSession {
                 let _ = args.TryGetValue("connection", out let existing)
                 WriteWireConnection(writer, existing, session)
+            } else if let launch = runtime {
+                writer.WriteStartObject("connection")
+                writer.WriteString("kind", "stdio")
+                writer.WriteString("path", launch.Path)
+                writer.WriteStartArray("args")
+                writer.WriteStringValue("--offline")
+                writer.WriteEndArray()
+                writer.WriteEndObject()
+                if scenario.TryGetProperty("recording", out let recording) {
+                    writer.WriteStartObject("testing")
+                    writer.WriteStartObject("replay")
+                    writer.WriteString("file", Path.Combine(launch.RecordingsDirectory, recording.GetString()!!))
+                    writer.WriteString("mode", "replay")
+                    writer.WriteEndObject()
+                    writer.WriteEndObject()
+                }
+                writer.WriteBoolean("runtimeEvents", true)
             }
         }
         writer.WriteEndObject()
@@ -540,6 +638,11 @@ internal class Execution {
         let preferred = if SuiteJson.Text(check, "op") == "await" { Expectation(check) } else { JsonElement() }
         let expected = if preferred.ValueKind == JsonValueKind.Undefined { Expectation(original) } else { preferred }
         CheckOutcome(expected, outcome)
+        if let window = eventWindow {
+            if id == window.SessionFrom {
+                window.Session = DriverText(DriverField(outcome, "value"), "sessionId")
+            }
+        }
     }
 
     private func Expectation(step JsonElement) JsonElement {
@@ -657,9 +760,18 @@ internal class Execution {
                 return true
             }
             case "event" {
-                let _ = DriverText(item, "session")
-                if DriverField(item, "event").ValueKind != JsonValueKind.Object {
+                let session = DriverText(item, "session")
+                let event = DriverField(item, "event")
+                if event.ValueKind != JsonValueKind.Object {
                     throw InvalidDataException("event must be an object")
+                }
+                if let observed = eventTypes { observed.Add(DriverText(event, "type")) }
+                if let window = eventWindow {
+                    if window.Remaining > 0 {
+                        events.Add(event)
+                        let _ = window.Recipients.Add(session)
+                        if DriverText(event, "type") == window.End { window.Remaining-- }
+                    }
                 }
             }
             case "callback" {

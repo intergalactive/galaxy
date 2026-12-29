@@ -1,0 +1,75 @@
+package Galaxy.Conformance.Tests
+
+import Galaxy.Base.Processes
+import Galaxy.Base.Strings
+import Galaxy.Conformance
+import Galaxy.Testing.Common
+import System
+import System.IO
+import System.Text.Json.Nodes
+import System.Threading
+import System.Threading.Tasks
+import System.Xml
+import Xunit
+
+public class RuntimeTierIntegrationTests {
+    private let root string = RepoPaths.FindRepoRoot()
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public async func A0RunsThroughTheDotnetDriverAndRealRuntime() Task {
+        let conformance = Path.Combine(root, "conformance")
+        let recording = "one-turn-anthropic.galaxy-replay.yaml"
+        Assert.Equal(File.ReadAllBytes(Path.Combine(root, "recordings", "p03", recording)),
+            File.ReadAllBytes(Path.Combine(conformance, "recordings", recording)))
+        using let dir = TestTempDirectory("p03-a0", Artifacts())
+        let report = dir.ChildPath("runtime.xml")
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = dir.Path
+        options.Timeout = TestWatchdog.Timeout
+        options.Arguments.AddRange([]string{
+            RunnerPath(), "run", "--root", conformance, "--sdk", "dotnet", "--tier", "runtime",
+            "--driver", Executable("galaxy-conformance-dotnet"), "--runtime", Executable("galaxy-runtime"), "--junit", report
+        })
+        let result = await ChildProcessRunner.RunAsync(options)
+        let xml = if File.Exists(report) { File.ReadAllText(report) } else { "" }
+        Assert.True(result.ExitCode == 0, result.StdoutUtf8 + "\n" + result.StderrUtf8 + "\n" + xml)
+        let document = XmlDocument()
+        document.LoadXml(xml)
+        Assert.NotNull(document.SelectSingleNode("//testcase[starts-with(@name, 'replay-001: p03-a0:')]"))
+        Assert.Empty(document.SelectNodes("//testcase/skipped | //testcase/error | //testcase/failure")!!)
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public async func A0FailsTheScenarioWhenTheRequestChanges() Task {
+        let conformance = Path.Combine(root, "conformance")
+        let scenario = JsonNode.Parse(File.ReadAllBytes(Path.Combine(conformance, "scenarios", "replay", "replay-001.json")))!!
+        scenario["steps"]!![3]!!["args"]!!["params"]!!["prompt"] = JsonValue.Create("A different request.")
+        using let dir = TestTempDirectory("p03-a0-miss", Artifacts())
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let supervisor = ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{RunnerPath()})
+        let runtime = RuntimeLaunchOptions(Executable("galaxy-runtime"), Path.Combine(conformance, "recordings"),
+                                           Path.Combine(conformance, "goldens"))
+        let data = dir.ChildPath("data")
+        ScenarioDataDirectory.Create(data)
+        let result = await ScenarioRunner("dotnet", TimeProvider.System, runtime: runtime)
+            .RunDriverAsync(Executable("galaxy-conformance-dotnet"), supervisor, SuiteJson.Parse(scenario.ToJsonString()),
+                            data, watchdog.Token)
+        Assert.Null(result.Error)
+        Assert.True(result.Failure?.Contains("event golden", StringComparison.Ordinal) == true, result.Failure)
+        Assert.True(result.Failure?.Contains("\"type\":\"assistant.turn_end\"}", StringComparison.Ordinal) == true,
+            result.Failure)
+        let error = Assert.Single(result.RuntimeEvents!!, event -> event.GetProperty("type").ValueEquals("session.error"))
+        let payload = error.GetProperty("data")
+        Assert.Equal("replay", payload.GetProperty("errorType").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), payload.GetProperty("message").GetString())
+    }
+
+    private func RunnerPath() string -> Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")
+
+    private func Executable(name string) string ->
+        Path.Combine(AppContext.BaseDirectory, if OperatingSystem.IsWindows() { "$name.exe" } else { name })
+
+    private func Artifacts() string -> Directory.CreateDirectory(Path.Combine(root, "artifacts")).FullName
+}

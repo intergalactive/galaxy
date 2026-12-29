@@ -64,3 +64,13 @@ Leave unhandled context-limit errors unchanged rather than guessing a token
 budget. A corrupt-image error may not identify the bad part; for the documented
 data errors, use the request-only image placeholders rather than trying to
 infer which source file was bad.
+
+**2026-12-28:** A context-limit rejection stops retry planning unless a
+context processor has actually reduced the prompt. Neither a retryable status
+nor `x-should-retry: true` overrides this veto. With no reduction, return the
+original API error without changing the limits, resending, waiting, or charging
+the retry budget or recovery credit. Actual reduction can use the existing
+one-second retry path and shared recovery credit, subject to the usual vetoes.
+In particular, a server retry delay over the cap blocks the resend. A
+context-limit rejection carried by an authentication or rate-limit status keeps
+its context diagnostic and does not pause queued turns.

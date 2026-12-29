@@ -6,6 +6,20 @@ import System.Collections.Generic
 import System.Globalization
 import System.Text.Json
 
+public partial class AbortData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasReason {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        if Reason == nil {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class AccountingSnapshot {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -5312,6 +5326,57 @@ public partial class WorkingDirectoryContextBuilder {
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.WorkingDirectoryContext)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.WorkingDirectoryContext)
     }
+}
+
+public partial class AbortEventBuilder : SessionEventBuilder {
+    private var hasReason bool = false
+    private let data AbortData = AbortData()
+
+    public init() : base("abort", false) { }
+
+    public init($reason string) : base("abort", false) {
+        let _ = WithReason($reason)
+    }
+
+    public func WithReason(value string) AbortEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Reason = value
+        hasReason = true
+        return this
+    }
+
+    public func BuildData() AbortData {
+        if !hasReason {
+            throw InvalidOperationException("Missing required field '" + "reason" + "' on event '" + "abort" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "abort" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AbortData)
+        let validation = SessionEventRecordValidator.ValidatePayload("abort", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "abort" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AbortData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AbortData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AbortEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "abort" {
+            throw ArgumentException("Expected envelope type '" + "abort" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AbortData)
+        let wireEnvelope = envelope.CopyWithPayload("abort", raw, "envelope")
+        return AbortEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
 }
 
 public partial class AssistantIdleEventBuilder : SessionEventBuilder {

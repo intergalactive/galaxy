@@ -3753,6 +3753,44 @@ public partial class PendingMessagesModifiedData {
     }
 }
 
+public partial class AbortData {
+    private var _v_Reason string
+    internal var _hasReason bool
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(0)
+    public prop Reason string {
+        get -> _v_Reason
+        set {
+            _v_Reason = value
+            _hasReason = true
+        }
+    }
+
+    public init() {
+        _v_Reason = ""
+        _hasReason = false
+    }
+}
+
+public partial class ExternalToolCompletedData {
+    private var _v_RequestId string
+    internal var _hasRequestId bool
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string {
+        get -> _v_RequestId
+        set {
+            _v_RequestId = value
+            _hasRequestId = true
+        }
+    }
+
+    public init() {
+        _v_RequestId = ""
+        _hasRequestId = false
+    }
+}
+
 @JsonConverter(typeof(SessionErrorTypeConverter))
 public partial class SessionErrorType {
     public const Authentication string = "authentication"
@@ -5421,25 +5459,6 @@ public partial class AssistantTurnStartData {
     }
 }
 
-public partial class ExternalToolCompletedData {
-    private var _v_RequestId string
-    internal var _hasRequestId bool
-    @JsonPropertyName("requestId")
-    @JsonPropertyOrder(0)
-    public prop RequestId string {
-        get -> _v_RequestId
-        set {
-            _v_RequestId = value
-            _hasRequestId = true
-        }
-    }
-
-    public init() {
-        _v_RequestId = ""
-        _hasRequestId = false
-    }
-}
-
 public partial class ExternalToolRequestedData {
     private var _v_RequestId string
     internal var _hasRequestId bool
@@ -6210,6 +6229,7 @@ public sealed partial class SessionEvent {
     }
     internal func SerializeTypedData() JsonElement {
         return switch this {
+            case item is AbortEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AbortData)
             case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
             case item is AssistantIntentEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIntentData)
             case item is AssistantMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageData)
@@ -6267,6 +6287,7 @@ public sealed partial class SessionEvent {
         let nextEnvelope = Envelope.CopyWithPayload(Type, rawData, "rawData")
         let cloned = nextEnvelope.Data
         return switch this {
+            case _ is AbortEvent: AbortEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AbortData), cloned)
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
             case _ is AssistantIntentEvent: AssistantIntentEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIntentData), cloned)
             case _ is AssistantMessageEvent: AssistantMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageData), cloned)
@@ -6302,6 +6323,16 @@ public sealed partial class SessionEvent {
             case _ is UserMessageEvent: UserMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.UserMessageData), cloned)
             case unknown is UnknownSessionEvent: UnknownSessionEvent(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, "data", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, SessionEventsJsonContext.Default.SessionEventEnvelope) })
         }
+    }
+}
+
+public class AbortEvent : SessionEvent {
+    public let Data AbortData
+    public init(envelope SessionEventEnvelope, data AbortData) : base(envelope, "abort", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AbortData, rawData JsonElement) : base(envelope, "abort", rawData, true) {
+        Data = data
     }
 }
 
@@ -6656,6 +6687,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         if raw.ValueKind == JsonValueKind.Undefined { throw JsonException("Missing event data.") }
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
+            case "abort": AbortEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AbortData), raw)
             case "assistant.idle": AssistantIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIdleData), raw)
             case "assistant.intent": AssistantIntentEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIntentData), raw)
             case "assistant.message": AssistantMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageData), raw)
@@ -6712,6 +6744,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
     MaxDepth = 1000,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter), typeof(ContractUInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
+@JsonSerializable(typeof(AbortData))
 @JsonSerializable(typeof(AccountingSnapshot))
 @JsonSerializable(typeof(AgentMetric))
 @JsonSerializable(typeof(AssistantIdleData))

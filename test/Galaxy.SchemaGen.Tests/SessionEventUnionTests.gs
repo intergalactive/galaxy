@@ -951,11 +951,12 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(27, branches.Count)
+        Assert.Equal(28, branches.Count)
+        Assert.Equal("stable", branches["abort"].GetProperty("stability").GetString())
         for tag in []string{"tool.execution_progress", "tool.shell_output", "external_tool.completed", "session.tools_updated", "model.log"} {
             Assert.True(SessionEventPersistence.IsAlwaysEphemeral(tag))
         }
-        for tag in []string{"tool.execution_start", "tool.execution_complete", "external_tool.requested"} {
+        for tag in []string{"abort", "tool.execution_start", "tool.execution_complete", "external_tool.requested"} {
             Assert.False(SessionEventPersistence.IsAlwaysEphemeral(tag))
         }
         Assert.True(SessionEventPersistence.IsInternal("model.log"))

@@ -2216,19 +2216,22 @@ public class TurnLoopDriverTests {
         }
         scripts.Add(ModelScript(error))
         let model = ScriptedModelClient(rig.Clock, scripts)
+        let turns = Enumerable.Range(7, 101).Select(n -> n.ToString(CultureInfo.InvariantCulture)).ToArray()
         var settled bool = false
         let work = Work(model)
         Assert.True(rig.Driver.TryEnqueue(work with {
             Config = work.Config with { InitialTurnCount = 6U,
                 RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 10.0 } },
             Settle = _ -> {
-                AssertPairs(rig.Events, Enumerable.Range(7, 101).Select(n -> n.ToString(CultureInfo.InvariantCulture)).ToArray(),
-                    terminalError: true)
+                let beforeCommit = rig.Events.Read(nil, 1000)
+                Assert.Equal(turns.Length - 1, beforeCommit.Count(record -> record.Type == "assistant.turn_end"))
+                Assert.DoesNotContain(beforeCommit, record -> record.Type is "session.error" or "session.run_ended")
                 settled = true
                 return Task.CompletedTask
             }
         }))
         let drained = Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync())
+        AssertPairs(rig.Events, turns, terminalError: true)
         let result = Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
         let failure = Assert.IsType[FailedRun.RetriesExhausted](result.Failure)
         Assert.Same(error, failure.LastAttempt)

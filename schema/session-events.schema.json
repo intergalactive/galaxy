@@ -490,24 +490,6 @@
         }
       }
     },
-    "ExternalToolCompletedRecord": {
-      "type": "object",
-      "stability": "stable",
-      "description": "Dismisses a settled external tool request.",
-      "allOf": [{"$ref": "#/definitions/SessionEventEnvelope"}],
-      "required": ["ephemeral"],
-      "properties": {
-        "type": {"type": "string", "const": "external_tool.completed"},
-        "data": {
-          "type": "object",
-          "required": ["requestId"],
-          "properties": {
-            "requestId": {"type": "string", "minLength": 1}
-          }
-        },
-        "ephemeral": {"type": "boolean", "const": true, "x-raw-json": true}
-      }
-    },
     "ModelLogRecord": {
       "type": "object",
       "visibility": "internal",
@@ -651,10 +633,11 @@
         { "$ref": "#/definitions/ModelCallFailureRecord" },
         { "$ref": "#/definitions/ConversationRepetitionDetectedRecord" },
         { "$ref": "#/definitions/AssistantIntentRecord" },
+        { "$ref": "#/definitions/AbortRecord" },
+        { "$ref": "#/definitions/ExternalToolCompletedRecord" },
         { "$ref": "#/definitions/ToolExecutionProgressRecord" },
         { "$ref": "#/definitions/ToolShellOutputRecord" },
         { "$ref": "#/definitions/ExternalToolRequestedRecord" },
-        { "$ref": "#/definitions/ExternalToolCompletedRecord" },
         { "$ref": "#/definitions/ModelLogRecord" }
       ]
     },
@@ -1491,6 +1474,37 @@
         "type": { "type": "string", "const": "session.info" },
         "data": { "$ref": "#/definitions/SessionInfoData" }
       }
+    },
+    "AbortRecord": {
+      "type": "object",
+      "stability": "stable",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "properties": {
+        "type": { "type": "string", "const": "abort" },
+        "data": { "$ref": "#/definitions/AbortData" }
+      }
+    },
+    "AbortData": {
+      "type": "object",
+      "required": ["reason"],
+      "properties": { "reason": { "type": "string", "enum": ["user_initiated", "user_abort"] } }
+    },
+    "ExternalToolCompletedRecord": {
+      "type": "object",
+      "stability": "stable",
+      "description": "Dismisses a settled external tool request.",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "type": "string", "const": "external_tool.completed" },
+        "data": { "$ref": "#/definitions/ExternalToolCompletedData" },
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
+      }
+    },
+    "ExternalToolCompletedData": {
+      "type": "object",
+      "required": ["requestId"],
+      "properties": { "requestId": { "type": "string", "format": "uuid" } }
     },
     "SessionEventEnvelope": {
       "type": "object",

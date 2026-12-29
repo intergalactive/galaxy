@@ -752,6 +752,9 @@ public partial class ToolExecutionResult {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CitableSources List[JsonElement]?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Content = ""
         _hasContent = false
@@ -763,6 +766,7 @@ public partial class ToolExecutionResult {
         StructuredContent = default(JsonElement)
         McpResultMeta = default(JsonElement)
         CitableSources = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 

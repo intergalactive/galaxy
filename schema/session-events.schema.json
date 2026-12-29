@@ -726,6 +726,25 @@
     "ToolExecutionResult": {
       "type": "object",
       "required": ["content"],
+      "additionalProperties": true,
+      "anyOf": [
+        {"$ref": "#/definitions/CurrentToolExecutionResult"},
+        {
+          "type": "object",
+          "required": ["content"],
+          "properties": {
+            "content": {"type": "string"},
+            "toolReferences": {"x-raw-json": true, "description": "Ordered array of tool-name strings, including repeats. Readers ignore non-arrays and skip invalid entries; content remains a string fallback."},
+            "detailedContent": {"type": "string"},
+            "contents": {"type": "array", "items": {"x-raw-json": true}},
+            "binaryResultsForLlm": {"type": "array", "items": {"type": "object", "x-raw-json": true}},
+            "uiResource": {"type": "object", "x-raw-json": true},
+            "structuredContent": {"x-raw-json": true},
+            "mcpResultMeta": {"type": "object", "x-raw-json": true},
+            "citableSources": {"type": "array", "items": {"x-raw-json": true}}
+          }
+        }
+      ],
       "properties": {
         "content": {"type": "string"},
         "toolReferences": {"x-raw-json": true, "description": "Ordered array of tool-name strings, including repeats. Readers ignore non-arrays and skip invalid entries; content remains a string fallback."},
@@ -736,6 +755,18 @@
         "structuredContent": {"x-raw-json": true},
         "mcpResultMeta": {"type": "object", "x-raw-json": true},
         "citableSources": {"type": "array", "items": {"x-raw-json": true}}
+      }
+    },
+    "CurrentToolExecutionResult": {
+      "visibility": "internal",
+      "type": "object",
+      "properties": {
+        "toolReferences": {
+          "type": "array",
+          "items": {"type": "string"},
+          "x-stability": "experimental",
+          "description": "Tool names in emission order, including repeats."
+        }
       }
     },
     "MessageAttachment": {

@@ -50,7 +50,10 @@ internal shared class SdkMessageSend {
     }
 
     internal async func SendAsync(rpc SdkRpcRequests, parameters JsonElement, token CancellationToken) Task[string] {
-        let result = await rpc.CallAsync("session.send", parameters, token).ConfigureAwait(false)
+        let timeout = if parameters.TryGetProperty("wait", out let wait) && wait.ValueKind == JsonValueKind.True {
+            Timeout.Infinite
+        } else { SdkTimeouts.SendAndWaitMilliseconds }
+        let result = await rpc.CallAsync("session.send", parameters, token, timeout).ConfigureAwait(false)
         guard let id = SdkJsonMembers.FindLast(result, "messageId") else {
             throw GalaxyProtocolException("The session.send response did not contain a message ID.")
         }

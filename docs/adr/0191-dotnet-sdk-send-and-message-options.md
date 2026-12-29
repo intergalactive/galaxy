@@ -16,9 +16,12 @@ SDK surface in spec 16 §9.1 to that RPC.
   the session's connection and return its `messageId`. By default this is
   admission, not consumption. The SDK neither waits for an event nor retries
   when the conversation is silent. `Wait: true` delegates processing completion
-  to the runtime's existing `wait` control. There is no change to batch
-  controls or null-as-enqueue handling on the runtime; null `Mode` is omitted
-  by the SDK.
+  to the runtime's existing `wait` control. Spec 16 §9.1 sets no processing
+  deadline; the 60-second default in §9.2 is for `sendAndWait`. For
+  `SendAsync` with `Wait: true`, there is no SDK timer. Caller cancellation
+  sends `$/cancelRequest` and waits for the runtime's reply (spec 16 §5.1).
+  There is no change to batch controls or null-as-enqueue handling on the
+  runtime; null `Mode` is omitted by the SDK.
 - Use the generated `SendAttachment` union and RPC codec. Do not expose
   internal `source` in `MessageOptions`; omit runtime-owned `taggedFilesEntry`
   from outbound file and directory attachments without changing caller data.
@@ -33,8 +36,10 @@ SDK surface in spec 16 §9.1 to that RPC.
 - Supported local file images (PNG, JPEG, WebP and GIF) use the existing
   authorized, bounded runtime staging path and are forwarded as base64 without
   resizing. Recognized unsupported image extensions keep their path reference
-  and get the localized omission note without reading bytes. Other paths,
-  including remote paths that cannot be read, remain references.
+  and get the localized omission note without reading bytes. Omission-only
+  paths have their own bounded stat allowance and do not consume supported
+  image staging slots. Other paths, including remote paths that cannot be
+  read, remain references.
 
 ## Scope
 

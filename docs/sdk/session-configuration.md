@@ -47,8 +47,9 @@ Call `session.SendAsync("Summarize the changes")` or pass a
 `MessageOptions` with a prompt, attachments, or turn settings. The returned
 message ID normally means the runtime accepted the message, not that it has
 processed it. Do not resend just because no reply has appeared. Use
-`Wait = true` to wait for processing, or subscribe to session events for
-the reply.
+`Wait = true` to wait for processing without a fixed SDK deadline, or
+subscribe to session events for the reply. Pass a cancellation token to
+request cancellation of a waiting call.
 
 Omit `Mode` to enqueue, or choose `immediate` or `interrupt` for steering.
 `ResponseSchema` applies to the whole turn, including model calls after tools;

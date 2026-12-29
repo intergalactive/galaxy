@@ -948,6 +948,31 @@ public class TurnLoopDriverTests {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC")
 
     @Fact
+    public async func OmissionPathsCannotExhaustTheSupportedImageAllowance() Task {
+        let png = TinyPng()
+        let entries = Enumerable.Range(0, 17).Select(i -> "{\"type\":\"file\",\"path\":\"diagram${i}.svg\"}")
+        let attachments = JsonElement.Parse("[" + string.Join(",", entries) + ",{\"type\":\"file\",\"path\":\"photo.png\"}]")
+        let stats = List[string]()
+        let files = RecordingExecutionTarget(stat: (path string, _ CancellationToken) -> {
+            stats.Add(path)
+            return ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.File, png.LongLength, DateTimeOffset.UnixEpoch))
+        }, read: (path string) -> {
+            Assert.Equal("photo.png", path)
+            return MemoryStream(png, false)
+        })
+        let staged = await AttachmentImageStage.PrepareAsync(attachments, (_ string) -> files, asset -> {
+            Assert.Equal(Convert.ToBase64String(png), asset.Payload.GetProperty("data").GetString())
+            return Task.CompletedTask
+        }, CancellationToken.None)
+
+        Assert.True(staged.HasImage)
+        Assert.Equal("unsupported_format", staged.Attachments[15].GetProperty("omittedReason").GetString())
+        Assert.False(staged.Attachments[16].TryGetProperty("omittedReason", out _))
+        Assert.DoesNotContain("diagram16.svg", stats)
+        Assert.True(staged.Attachments[17].TryGetProperty("assetId", out _))
+    }
+
+    @Fact
     public async func UnsupportedLocalImageKeepsItsPathAndRendersAnOmissionWithoutReadingBytes() Task {
         let path = "/work/diagram.svg"
         let files = RecordingExecutionTarget(stat: (_ string, _ CancellationToken) ->

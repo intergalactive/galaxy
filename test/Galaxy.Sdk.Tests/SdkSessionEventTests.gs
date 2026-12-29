@@ -41,6 +41,28 @@ public class SdkSessionEventTests {
         } finally { await client.ForceStopAsync() }
     }
 
+    @Fact
+    public async func SendWithWaitSurvivesTheSendAndWaitDeadline() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.SendAndWaitMilliseconds)
+        let client = await ConnectAsync(data, peer, clock)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            let options = MessageOptions("hello")
+            options.Wait = true
+            let send = session.SendAsync(options)
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            Assert.True(request.GetProperty("params").GetProperty("wait").GetBoolean())
+            clock.Advance(61_000)
+            Assert.False(send.IsCompleted)
+            await ReplyToSendTestAsync(peer, request, "{\"messageId\":\"processed\"}")
+            Assert.Equal("processed", await send.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
     @Theory
     @InlineData("immediate")
     @InlineData("interrupt")

@@ -151,7 +151,8 @@ internal class SdkRpcRequests {
         }
         try {
             using let registration = token.Register(() -> ScheduleCancellation(call))
-            using let timer = handshake != nil ? nil : clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
+            using let timer = handshake != nil || timeoutMilliseconds == Timeout.Infinite ? nil :
+                clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
                 RpcErrors.SendAndWaitTimeout() : TimeoutException("The runtime did not reply to $method before the deadline."),
                 retainAdmittedLifecycle: true), nil,
                 TimeSpan.FromMilliseconds(timeoutMilliseconds), Timeout.InfiniteTimeSpan)

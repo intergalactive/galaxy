@@ -170,7 +170,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         } catch (failure Exception) {
             if child is SdkStdioChild stdio {
                 if let stopError = stdio.DisposeAfterFailedStart() {
-                    throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(failure, stopError))
+                    throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(failure, stopError, stdio))
                 }
             } else { child?.Dispose() }
             rethrow
@@ -234,13 +234,15 @@ public partial class GalaxyClient : IAsyncDisposable {
     private async func FailStartAsync(attempt SdkStartAttempt, candidate SdkClientConnection?, error Exception) Task {
         lock gate { activeEpoch = 0 }
         CancelLifetime(attempt.Lifetime)
+        var owned = candidate
         if candidate != nil {
             attempt.CleanupErrors = await candidate.ClaimStop().Completion.ConfigureAwait(false)
         } else if error.InnerException is SdkStdioRollbackException rollback {
             attempt.CleanupErrors = []Exception{rollback.StopFailure}
+            owned = SdkClientConnection(rollback.Child, clock)
         }
         lock gate {
-            if candidate?.HasLiveChild == true { retained = candidate }
+            if owned?.HasLiveChild == true { retained = owned }
             starting = nil
             state = GalaxyClientState.Error
             let _ = attempt.Completion.TrySetException(stopping == nil ? error : SdkErrorMessages.InitializationInterrupted())
@@ -396,7 +398,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         let sessions = disconnected.Select(session -> session.StopSession).ToArray()
         if graceful && escalation?.Requested != true {
             let detachErrors = await SdkSessionShutdown.DetachAsync(sessions, clock,
-                () -> connection == nil || connection.Rpc.Termination.IsCompleted, escalation?.Token ?? CancellationToken.None).ConfigureAwait(false)
+                () -> connection?.RpcClosed != false, escalation?.Token ?? CancellationToken.None).ConfigureAwait(false)
             errors.AddRange(detachErrors)
         }
         for session in sessions {

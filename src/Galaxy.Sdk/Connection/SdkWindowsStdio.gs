@@ -66,9 +66,7 @@ internal shared class SdkWindowsStdio {
             if DuplicateProcessHandle(owner, process, owner, out let retained, ProcessStopAccess, 0, 0) == 0 {
                 let errorCode = Marshal.GetLastWin32Error()
                 let error = Win32Exception(errorCode, "Could not retain the runtime process handle.")
-                if let stopError = SdkStdioChild.Rollback(int32(child.Pid), process) {
-                    throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(error, stopError))
-                }
+                SdkStdioChild.Rollback(int32(child.Pid), process, error)
                 throw error
             }
             process.Dispose() // Ownership continues through the retained duplicate.

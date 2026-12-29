@@ -106,7 +106,9 @@ Before the connection owns exit observation, Windows teardown waits up to the
 existing ten-second termination budget for the process handle to signal, even
 when `TerminateProcess` succeeds. An unconfirmed exit records a stop failure
 and keeps the process handle; disposal still closes the local pipes and may
-retry without closing them again. If startup rollback has no caller to retry,
-it reports the cleanup failure with the startup error and hands the process to
-the exit watcher. Unix cleanup still waits for the child to be reaped. Connected
-teardown already retains ownership on timeout under [ADR-0060](0060-sdk-graceful-stop.md).
+retry without closing them again. If startup rollback cannot confirm exit,
+it reports the cleanup failure with the startup error. The client retains the
+watched child even if it never established a connection. Under
+[ADR-0060](0060-sdk-graceful-stop.md), a later stop retries termination within
+the existing budget, and a replacement start is refused until exit is
+confirmed. Unix cleanup still waits for the child to be reaped.

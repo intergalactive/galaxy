@@ -11,8 +11,10 @@ import System.Threading.Tasks
 
 internal class SdkStdioRollbackException : AggregateException {
     internal prop StopFailure Exception { get; }
-    internal init(startFailure Exception, stopFailure Exception) : base(startFailure, stopFailure) {
+    internal prop Child ISdkStdioChild { get; }
+    internal init(startFailure Exception, stopFailure Exception, child ISdkStdioChild) : base(startFailure, stopFailure) {
         StopFailure = stopFailure
+        Child = child
     }
 }
 
@@ -80,9 +82,7 @@ internal class SdkStdioChild : ISdkStdioChild {
                 return SdkStdioChild(pid, ignoreInput ? Stream.Null : stdin, stdout, stderr, process)
             } catch (failure Exception) {
                 try {
-                    if let stopError = Rollback(pid, process) {
-                        throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(failure, stopError))
-                    }
+                    Rollback(pid, process, failure)
                 } finally {
                     input?.Dispose()
                     output?.Dispose()
@@ -95,11 +95,14 @@ internal class SdkStdioChild : ISdkStdioChild {
         private func ChildFd(pipe AnonymousPipeServerStream) int32 ->
             pipe.ClientSafePipeHandle.DangerousGetHandle().ToInt32()
 
-        internal func Rollback(pid int32, process SafeFileHandle?) Exception? {
+        internal func Rollback(pid int32, process SafeFileHandle?, startFailure Exception) {
             let failure = TryStop(pid, process)
             if failure == nil { process?.Dispose() }
-            else { SdkClientConnection.Observe(SdkChildExit(pid, process, nil).Completion) }
-            return failure
+            else {
+                let child = SdkStdioChild(pid, Stream.Null, Stream.Null, Stream.Null, process)
+                SdkClientConnection.Observe(child.WatchExit())
+                throw SdkErrorMessages.CannotStart(SdkStdioRollbackException(startFailure, failure, child))
+            }
         }
 
         private func TryStop(pid int32, process SafeFileHandle?, stopWindows Action[SafeFileHandle]? = nil) Exception? {

@@ -10,7 +10,7 @@
     "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
     "version.props"
   ],
-  "inputs": "5d1172a0866dfc478f533c1f87b3ad759f29d032c3fadba51416ddf75f7cbf83",
+  "inputs": "7cef53c54046daaf89fb8be6f20677be39cedf9e144edf86e9a79f795deb808e",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -242,6 +242,7 @@
       "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
     ],
     "test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj": [],
+    "test/Fixtures/Architecture/OpaqueJsonFixture/OpaqueJsonFixture.gsproj": [],
     "test/Fixtures/Architecture/RethrowFixture/RethrowFixture.csproj": [],
     "test/Fixtures/Architecture/Runtime/Runtime.gsproj": [
       "test/Fixtures/Architecture/Base/Base.gsproj",
@@ -335,6 +336,7 @@
       "src/galaxy-runtime/galaxy-runtime.gsproj",
       "test/Fixtures/Architecture/ExecutionBypassFixture/ExecutionBypassFixture.csproj",
       "test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj",
+      "test/Fixtures/Architecture/OpaqueJsonFixture/OpaqueJsonFixture.gsproj",
       "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj",
       "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj",

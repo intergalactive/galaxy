@@ -7,6 +7,7 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Linq
+import System.Threading.Tasks
 import Xunit
 import Xunit.Abstractions
 
@@ -121,6 +122,10 @@ public class OpaqueJsonGuardTests {
         let twice = []OpaqueJsonFinding{suppressed, suppressed}
         let ambiguous = OpaqueJsonSuppressions.Apply(twice, []string{"${suppressed.Key} | Fixture: reviewed."})
         Assert.Contains("AmbiguousOpaqueJsonSuppression: ${suppressed.Key} matches 2 findings", ambiguous)
+
+        let unkeyed = OpaqueJsonFinding(OpaqueJsonGuard.DefaultParseDepth, nil, "Probe: unresolved closure")
+        Assert.Equal([]string{unkeyed.Report()}, OpaqueJsonSuppressions.Apply([]OpaqueJsonFinding{unkeyed}, []string{}))
+        Assert.EndsWith("[no stable suppression key]", unkeyed.Report())
     }
 
     @Fact
@@ -137,5 +142,46 @@ public class OpaqueJsonGuardTests {
         Assert.DoesNotContain(entries, entry -> entry.StartsWith("stale", StringComparison.Ordinal))
         Assert.Equal(findings.Length - 1, entries.Count(entry -> entry.EndsWith(" | ", StringComparison.Ordinal)))
         Assert.Equal(entries.OrderBy(entry -> entry, StringComparer.Ordinal), entries)
+    }
+
+    @Fact
+    public async func ClosureKeysSurviveAnUnrelatedEarlierLambda() Task {
+        let parent = Path.Combine(RepoPaths.FindRepoRoot(), "artifacts")
+        let _ = Directory.CreateDirectory(parent)
+        using let artifacts = TestTempDirectory("opaque-json-closures", parent)
+        let original = await CompileClosureProbe(artifacts.ChildPath("original"), false)
+        let renumbered = await CompileClosureProbe(artifacts.ChildPath("renumbered"), true)
+        Assert.Equal(2, original.Length)
+        Assert.Equal(2, renumbered.Length)
+        for before in original {
+            Assert.Contains("|lambda:body.1:", before.Key!!, StringComparison.Ordinal)
+            let after = Assert.Single(renumbered, finding -> finding.Key == before.Key)
+            Assert.NotEqual(before.Location, after.Location)
+            Assert.Empty(OpaqueJsonSuppressions.Apply([]OpaqueJsonFinding{after}, []string{"${before.Key} | Fixture: same closure."}))
+        }
+    }
+
+    private async func CompileClosureProbe(directory string, insertUnrelated bool) Task[[]OpaqueJsonFinding] {
+        let _ = Directory.CreateDirectory(directory)
+        let project = Path.Combine(directory, "OpaqueClosureProbe.gsproj")
+        File.WriteAllText(project, "<Project Sdk=\"Gsharp.NET.Sdk\"><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>")
+        File.WriteAllLines(Path.Combine(directory, "OpaqueClosureProbe.gs"), []string{
+            "package Probe",
+            "import System",
+            "import System.Text.Json",
+            "public class OpaqueCopy {",
+            if insertUnrelated { "    public func Earlier(value int32) Action -> () -> GC.KeepAlive(value)" } else { "" },
+            if insertUnrelated { "    public func EarlierHost() Action -> () -> GC.KeepAlive(0)" } else { "" },
+            "    public func Deferred() Func[JsonElement, string?] -> value -> value.GetString()",
+            "    public func Captured(text string) Func[JsonElement] -> () -> JsonElement.Parse(text)",
+            "}"
+        })
+        let output = Path.Combine(directory, "output")
+        let _ = await FixtureTools.Run(RepoPaths.ResolveDotnetPath(), []string{
+            "build", project, "-c", "Release", "-nr:false", "-o", output
+        })
+        using let image = ManagedAssembly(Path.Combine(output, "OpaqueClosureProbe.dll"))
+        let owners = HashSet[string](StringComparer.Ordinal) { "Probe.OpaqueCopy" }
+        return OpaqueJsonGuard.Check(image, owners)
     }
 }

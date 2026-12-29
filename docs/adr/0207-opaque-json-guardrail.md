@@ -48,11 +48,18 @@ Review alone has not caught these patterns
 Every finding must match one entry in
 `test/Galaxy.Architecture.Tests/opaque-json-suppressions.txt`. Each entry
 has the form `<key> | <reason>`. The key is
-`Rule|Assembly|Owner|Method(signature):return|Callee#ordinal`. It uses the
-same rules as the async-discipline keys in
-[ADR-0177](0177-stable-async-discipline-suppression-keys.md): async state
-machines map to their logical method, and the ordinal counts calls to the
-same callee under the same rule within one body. IL offsets are excluded.
+`Rule|Assembly|Site|Callee#ordinal`. For a named method, the site is
+`Owner|Method(signature):return`; an async state machine maps to its logical
+method. For a lambda or closure, the site comes from
+`ClosureSuppressionKeys.TryCreate`, the helper that
+[ADR-0177](0177-stable-async-discipline-suppression-keys.md) uses: the
+named root method, the creator path, and a fingerprint of the creator and
+lambda bodies. It does not use the compiler type name, whose counter runs
+across the whole assembly. A lambda without a unique creator path has no key
+and cannot be suppressed. The ordinal counts calls to the same callee under
+the same rule within one body. IL offsets are excluded. Unlike ADR-0177,
+named-method keys do not fingerprint repeated call sites, so the ordinal can
+shift when a call to the same callee is added earlier in the body.
 The test reports unsuppressed findings, stale entries
 (`StaleOpaqueJsonSuppression`), keys that match more than one finding
 (`AmbiguousOpaqueJsonSuppression`), duplicate keys, missing reasons and
@@ -67,7 +74,7 @@ three known violations:
 
 | Issue | Finding |
 |---|---|
-| #708 | Client opaque JSON in external tool definitions, tool metadata, and the response-format schema is re-serialized with `WriteTo`, which throws on escaped lone surrogates. |
+| #708 | Client opaque JSON in external tool definitions, tool metadata, and the response-format schema is re-serialized with `WriteTo`, which throws on escaped lone surrogates. `ToolSchemas.WriteSchema` reads `$ref` and `$anchor` with `GetString`, which throws on the same input (for example `"$ref":"#\uD800"`). |
 | #709 | Generated contract helpers (`ContractWire`, `EventDataTransform`) read opaque params and event data at the default depth of 64. |
 | #710 | `NamedProviderRows` and `ModelQueries` round-trip client JSON through `JsonNode` at the default depth. |
 
@@ -87,8 +94,10 @@ property-name helper.
 - The producer walk is straight-line and conservative. It stops at branches
   and exception-handler entries, and it does not flag options it cannot
   trace. It can miss options created in another method.
-- Lambda and closure type names, and ordinals, can change when nearby code
-  changes. Such an edit rewrites the affected keys, as in ADR-0177.
+- Lambda keys survive compiler renumbering of closure types, but an edit to
+  the creator or lambda body changes the fingerprint and makes the entry
+  stale. Call ordinals can change when a call to the same callee is added
+  earlier in the same body.
 
 ## Regeneration
 

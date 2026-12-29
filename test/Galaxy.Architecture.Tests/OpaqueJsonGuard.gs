@@ -8,8 +8,11 @@ import System.Reflection
 import System.Reflection.Emit
 import System.Reflection.Metadata
 
-internal data class OpaqueJsonFinding(Rule string, Key string, Location string) {
-    internal func Report() string -> "$Rule: $Location [suppression key: $Key]"
+// Key is nil when a closure has no stable creator path; such findings cannot be suppressed.
+internal data class OpaqueJsonFinding(Rule string, Key string?, Location string) {
+    internal func Report() string -> if Key == nil { "$Rule: $Location [no stable suppression key]" } else {
+        "$Rule: $Location [suppression key: $Key]"
+    }
 }
 
 // Flags JSON decoding that can change or reject opaque payloads (ADR-0026, ADR-0207).
@@ -50,17 +53,23 @@ internal class OpaqueJsonGuard {
         internal func Check(image ManagedAssembly, opaqueOwners IReadOnlySet[string]) []OpaqueJsonFinding {
             let findings = List[OpaqueJsonFinding]()
             let resolver = UninstantiatedTypeNames(image)
-            let stateMachines = resolver.MapAsyncStateMachines(SignatureNames(image, true))
+            let signatures = SignatureNames(image, true)
+            let stateMachines = resolver.MapAsyncStateMachines(signatures)
+            let closures = ClosureSuppressionKeys(image, signatures, resolver, stateMachines)
             for handle in image.Metadata.MethodDefinitions {
                 let method = image.Metadata.GetMethodDefinition(handle)
                 let owner = image.TypeName(image.Metadata.GetTypeDefinition(method.GetDeclaringType()))
                 let name = image.Metadata.GetString(method.Name)
                 let origin = if name == "MoveNext" && stateMachines.TryGetValue(owner, out let site) { site } else { nil }
                 let keyOwner = origin?.TypeName ?? owner
-                let keyMethod = if let source = origin { source.MethodKey() } else { name + resolver.FormatMethodSignature(method) }
                 let opaque = opaqueOwners.Contains(keyOwner.Split('+', 2)[0])
                 let body = ILDecoder.Decode(image, method)
                 if body == nil { continue }
+                let logical = origin ?? MethodOrigin(owner, name, resolver.FormatMethodSignature(method), nil)
+                // Compiler closure names carry an assembly-wide counter; key lambdas by creator path and body (ADR-0177).
+                let isLambda = ClosureSuppressionKeys.IsLambda(logical)
+                var keySite string? = if isLambda { nil } else { "$keyOwner|${logical.MethodKey()}" }
+                var keyResolved = !isLambda
                 let instructions = body.Instructions
                 let flow = IlExceptionFlow(body, image.Metadata)
                 let ordinals = Dictionary[string, int32](StringComparer.Ordinal)
@@ -76,11 +85,17 @@ internal class OpaqueJsonGuard {
                         rule = DecodesOpaqueJson
                     }
                     if let found = rule {
+                        if !keyResolved {
+                            let full = MethodOrigin(logical.TypeName, logical.MethodName, logical.Signature,
+                                logical.FullSignature ?? signatures.FullMethod(method))
+                            keySite = closures.TryCreate(full, method, body)
+                            keyResolved = true
+                        }
                         let callee = call.Target.FullKey()
                         let identity = "$found|$callee"
                         let _ = ordinals.TryGetValue(identity, out let count)
                         ordinals[identity] = count + 1
-                        let key = "$found|${image.Name}|$keyOwner|$keyMethod|$callee#${count + 1}"
+                        let key = if keySite == nil { nil } else { "$found|${image.Name}|$keySite|$callee#${count + 1}" }
                         findings.Add(OpaqueJsonFinding(found, key,
                             "${image.Name}: $owner::$name calls $callee at IL_${instruction.Offset:X4}"))
                     }
@@ -253,7 +268,7 @@ internal class OpaqueJsonSuppressions {
             }
             let counts = CountKeys(findings)
             for finding in findings {
-                if !entries.ContainsKey(finding.Key) || counts[finding.Key] != 1 {
+                if finding.Key == nil || !entries.ContainsKey(finding.Key) || counts[finding.Key] != 1 {
                     remaining.Add(finding.Report())
                 }
             }
@@ -276,8 +291,10 @@ internal class OpaqueJsonSuppressions {
             let counts = CountKeys(findings)
             let candidates = SortedDictionary[string, string](StringComparer.Ordinal)
             for finding in findings {
-                if counts[finding.Key] == 1 {
-                    candidates.Add(finding.Key, if entries.TryGetValue(finding.Key, out let reason) { reason } else { "" })
+                if let key = finding.Key {
+                    if counts[key] == 1 {
+                        candidates.Add(key, if entries.TryGetValue(key, out let reason) { reason } else { "" })
+                    }
                 }
             }
             let result = List[string](Header)
@@ -338,8 +355,10 @@ internal class OpaqueJsonSuppressions {
         private func CountKeys(findings []OpaqueJsonFinding) Dictionary[string, int32] {
             let counts = Dictionary[string, int32](StringComparer.Ordinal)
             for finding in findings {
-                let _ = counts.TryGetValue(finding.Key, out let count)
-                counts[finding.Key] = count + 1
+                if let key = finding.Key {
+                    let _ = counts.TryGetValue(key, out let count)
+                    counts[key] = count + 1
+                }
             }
             return counts
         }

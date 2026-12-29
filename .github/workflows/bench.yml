@@ -16,7 +16,7 @@ jobs:
 
   pinned:
     name: Pinned startup and hot paths (${{ matrix.rid }})
-    if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && vars.GALAXY_BENCH_PINNED_RUNNERS == 'true' }}
     runs-on: [self-hosted, galaxy-bench-pinned, "${{ matrix.os }}", X64]
     timeout-minutes: 20
     strategy:

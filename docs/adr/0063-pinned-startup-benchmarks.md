@@ -44,8 +44,9 @@ baselines can ratchet accepted latency upward and obscure regressions.
 
 ## Consequences
 
-The nightly matrix queues until the pinned runners are registered. Its
-first successful run can supply the missing pinned baselines without
+The nightly matrix requires the explicit opt-in in
+[ADR-0201](0201-opt-in-pinned-benchmark-runners.md). Its first successful run
+can supply the missing pinned baselines without
 enforcing an invented threshold. Additional architectures and musl have
 advisory coverage. See the [benchmark runbook](../../bench/README.md) for
 artifact capture and re-recording.

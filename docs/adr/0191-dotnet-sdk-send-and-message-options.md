@@ -28,9 +28,11 @@ SDK surface in spec 16 §9.1 to that RPC.
   Leave file attachments as path references at admission rather than reading
   the SDK host's filesystem.
 - Wrap `ResponseSchema` as the strict JSON Schema response format named
-  `response`. The runtime applies it across the request's model calls,
-  including tool iterations. Reject `immediate` and `interrupt` locally when
-  a response schema is supplied.
+  `response`. The runtime uses the wrapper's name and strictness and passes
+  the caller's schema into provider conversion without nesting the wrapper.
+  Bare RPC schemas retain their existing handling. The format applies across
+  the request's model calls, including tool iterations. Reject `immediate`
+  and `interrupt` locally when a response schema is supplied.
 - Fill each unset trace field from the current W3C `Activity`. Preserve explicit
   values and do not send a hierarchical activity ID as a W3C trace header.
 - Supported local file images (PNG, JPEG, WebP and GIF) use the existing

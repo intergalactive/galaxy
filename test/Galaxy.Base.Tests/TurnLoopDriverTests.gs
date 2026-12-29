@@ -1851,6 +1851,45 @@ public class TurnLoopDriverTests {
         Assert.False(clock.Armed.Reader.TryRead(out _))
     }
 
+    @Theory
+    @InlineData("retry-after", "5", true)
+    @InlineData("retry-after", "6", false)
+    @InlineData("retry-after-ms", "5001", false)
+    public async func ReducedContextUsesSharedRecoveryCreditOnlyWithinServerDelayCap(header string, value string, retry bool) Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let clock = RetryClock(rig.Clock)
+        let driver = TurnLoopDriver(rig.Events, rig.Cancellation, clock)
+        let headers = Dictionary[string, []string](StringComparer.OrdinalIgnoreCase){[header] = []string{value}}
+        let reduced = AttemptOutcome.ApiError("context_limit", JsonElement.Parse("{}"), nil, nil, false, false, false,
+            nil, "Prompt is too long.", wire: WireError(400, headers, nil), promptReducedForContextLimit: true)
+        let refresh = ApiError(401, refreshed: true)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(reduced), ModelScript(refresh)})
+        let work = Work(model)
+        let config = work.Config with { MaxRetries = 0U,
+            RateLimitRetryPolicy = work.Config.RateLimitRetryPolicy with { MaxRetryAfterSeconds = 5.0 } }
+        let pending = driver.RunAsync(work with { Config = config }, run)
+        let armed = clock.Armed.Reader.WaitToReadAsync(run.MainToken).AsTask()
+        let first = await Task.WhenAny(pending, armed).WaitAsync(TestWatchdog.Timeout)
+        Assert.Same(if retry { armed as Task } else { pending as Task }, first)
+        if retry {
+            let delay = await clock.NextDelayAsync()
+            Assert.Equal(TimeSpan.FromSeconds(1), delay)
+            rig.Clock.Advance(delay)
+        }
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestWatchdog.Timeout))
+        if retry {
+            let exhausted = Assert.IsType[FailedRun.RetriesExhausted](failed.Failure)
+            Assert.Same(refresh, exhausted.LastAttempt)
+            Assert.Equal(1U, exhausted.RetryCount)
+            Assert.Equal(2, model.Calls.Length)
+        } else {
+            Assert.Same(reduced, Assert.IsType[FailedRun.RawApiFailure](failed.Failure).LastAttempt)
+            Assert.Single(model.Calls)
+        }
+        Assert.False(clock.Armed.Reader.TryRead(out _))
+    }
+
     @Fact
     public async func Transient401WithoutRefreshMakesOnlyTwoOneSecondRetries() Task {
         using let rig = Rig()

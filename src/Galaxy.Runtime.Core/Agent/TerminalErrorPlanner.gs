@@ -61,14 +61,15 @@ internal shared class TerminalErrorPlanner {
             case _ when input.ProviderCode == "cyber_policy": TerminalErrorPlan(SessionErrorType.Query,
                 "The provider refused this request under its cybersecurity policy. " + input.Message, failed,
                 SessionRemediation.RewindConversation)
-            case _ when input.Status is (401 or 403): TerminalErrorPlan(SessionErrorType.Authentication, input.Message, failed)
+            case _ when input.Status is (401 or 403) && !input.ContextLimit:
+                TerminalErrorPlan(SessionErrorType.Authentication, input.Message, failed)
             case _ when input.Status == 402 || input.OutOfCredits || input.ProviderCode == "subscription_sharing_usage_limit_exceeded":
                 TerminalErrorPlan(SessionErrorType.Quota, input.Message, failed)
             case _ when input.ProviderCode == "subscription_sharing_user_not_eligible":
                 TerminalErrorPlan(SessionErrorType.Authentication, input.Message, failed)
+            case _ when input.ContextLimit: TerminalErrorPlan(SessionErrorType.ContextLimit, input.Message, failed)
             case _ when input.Status == 429: TerminalErrorPlan(SessionErrorType.RateLimit, input.Message,
                 failed with { ErrorCode = RunOutcome.RateLimitedCode, RetryAfterSeconds = input.RetryAfterSeconds })
-            case _ when input.ContextLimit: TerminalErrorPlan(SessionErrorType.ContextLimit, input.Message, failed)
             case _ when input.Offline: TerminalErrorPlan(SessionErrorType.Offline, input.Message, failed)
             case _ when input.ReasoningExhausted: TerminalErrorPlan(SessionErrorType.Query,
                 InterfaceStrings.Format(StringKeys.S05_004, []StringSlot{StringSlot("message value", input.Message)}), failed)

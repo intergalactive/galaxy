@@ -29,18 +29,19 @@ internal shared class ProviderErrors {
         let retryAfter = headers?.Get("retry-after")
         let hasRetryHint = retryAfter != nil || headers?.Get("retry-after-ms") != nil
         let allowedSignal = AllowListedSignal(error, provider)
-        let failure = ClassifySignal(error, provider, allowedSignal, baseUrl, wireModel, hasRetryHint, publish)
+        let contextLimit = IsContextLimit(error)
+        let failure = ClassifySignal(error, provider, allowedSignal, baseUrl, wireModel, hasRetryHint, contextLimit, publish)
         return failure with {
             DiagnosticCode = allowedSignal ?? "other",
             Fields = ProviderErrorFields(PublishField(error.Code ?? error.DetailsCode, identifier, publish),
                 PublishField(error.Type, identifier, publish), PublishField(error.Param, parameterPath, publish)),
             RetryAfterSeconds = RetryDelay.ReadRetryAfterSeconds(retryAfter, clock),
-            ContextLimit = IsContextLimit(error)
+            ContextLimit = contextLimit
         }
     }
 
     private func ClassifySignal(error WireError, provider ProviderKind, allowedSignal string?, baseUrl string, wireModel string?,
-                                hasRetryHint bool, publish Func[string, string]) ProviderFailure {
+                                hasRetryHint bool, contextLimit bool, publish Func[string, string]) ProviderFailure {
         let status = error.Status
         let signal = if error.Code is ("subscription_sharing_usage_limit_exceeded" or "subscription_sharing_user_not_eligible") {
             error.Code
@@ -69,12 +70,12 @@ internal shared class ProviderErrors {
             return ProviderFailure("out_of_credits", message, status, code,
                 Url: if url.Success { url.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}') } else { nil }, NeverRetry: true)
         }
-        if status is (401 or 403) {
+        if status is (401 or 403) && !contextLimit {
             let message = InterfaceStrings.Format(StringKeys.SX_014, []StringSlot{StringSlot("baseUrl", DisplayUrl(Uri(baseUrl))),
                 StringSlot("status", status.Value.ToString(CultureInfo.InvariantCulture))})
             return ProviderFailure("authentication", message, status, code)
         }
-        let message = if status == 404 {
+        let message = if status == 404 && !contextLimit {
             let url = DisplayUrl(Uri(baseUrl))
             if string.IsNullOrWhiteSpace(wireModel) { At(5, url) }
             else { InterfaceStrings.Format(StringKeys.S06_088, 4, []StringSlot{StringSlot("model", wireModel), StringSlot("url", url)}) }
@@ -83,6 +84,7 @@ internal shared class ProviderErrors {
             return ProviderFailure("content_policy", message, status, code, NeverRetry: true)
         }
 
+        if contextLimit { return ProviderFailure("context_limit", message, status, code) }
         if status == 429 || (status == 529 && signal == "overloaded_error") ||
             (status == 503 && signal == "server_is_overloaded") {
             return ProviderFailure("rate_limit", message, status, code)

@@ -266,8 +266,10 @@ internal class ConnectionScope : IDisposable {
         get { lock Engine.SessionGate { return phase } }
     }
 
-    // A close claim can fence callbacks before the phase changes during fatal drain.
-    internal prop CanRouteHostCapabilityLocked bool -> phase == ConnectionPhase.Active && closeReason == nil
+    // A close claim can fence callbacks before the phase changes during fatal drain. A reliable encode
+    // failure seals the writer, and may close callback input, while the connection is still Active.
+    internal prop CanRouteHostCapabilityLocked bool ->
+        phase == ConnectionPhase.Active && closeReason == nil && !callbackInputClosed && writer?.IsAccepting != false
 
     internal func MarkAuthenticated() {
         lock Engine.SessionGate {

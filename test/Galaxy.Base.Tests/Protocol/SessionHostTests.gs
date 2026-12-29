@@ -360,6 +360,60 @@ public class SessionHostTests {
     }
 
     @Fact
+    public async func ProviderFlushingAReliableEncodeFailureCannotDeclareOrDisplaceTheLiveProvider() Task {
+        let method = "shellAuthentication.request"
+        let capability = "shell-authentication"
+        let effect = "shell_authentication_request"
+        let host = StandaloneSessionHost(SessionHostEffectRouting.Standalone.WithShellAuthentication())
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host, CallbackRegistration([]string{method})))
+        let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{EngineRoute(method)},
+            clock: ManualTimeProvider())
+        using let older = engine.OpenConnection(authenticated: true)
+        using let newer = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: older, publicId: "bound")
+        using let original = older.FindOwningAttachment(session)!!
+        using let latest = newer.AttachSession(session)
+        await using let livePeer = CallbackPeer(older)
+        let rejected = HostEventTests.RejectFrameMemory()
+        // The bad frame joins the first callback's batch, so the writer seals and then holds its flush.
+        let sink = HostEventTests.GatedFailureFlushSink(() -> {
+            Assert.True(newer.RequestOutput.TryEnqueue(rejected.Body))
+        }, watchdog)
+        let pipe = Pipe()
+        let run = newer.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, TimeProvider.System, () -> {}, CancellationToken.None)
+        var verified = false
+        try {
+            host.DeclareCapability(original, capability)
+            host.DeclareCapability(latest, capability)
+            let flushing = session.InvokeHostEffectAsync(effect, JsonElement.Parse("{\"requestId\":\"flushing\"}"),
+                CancellationToken.None)
+            let _ = await sink.FlushStarted.Task.WaitAsync(watchdog)
+            Assert.Equal(ConnectionPhase.Active, newer.Phase)
+            Assert.True(latest.IsAttached)
+            let _ = Assert.Throws[InvalidOperationException](() -> host.DeclareCapability(latest, capability))
+
+            let pending = session.InvokeHostEffectAsync(effect, JsonElement.Parse("{\"requestId\":\"fallback\"}"),
+                CancellationToken.None)
+            let frame = await livePeer.ReadAsync(watchdog)
+            Assert.Equal(method, frame.GetProperty("method").GetString())
+            Assert.Equal("fallback", frame.GetProperty("params").GetProperty("requestId").GetString())
+            await livePeer.ReplyAsync(frame, watchdog)
+            let _ = Assert.IsType[CallbackResult](await pending.WaitAsync(watchdog))
+
+            sink.ReleaseFlush.SetResult()
+            let closed = await Assert.ThrowsAsync[StructuredRequestException](() -> flushing.WaitAsync(watchdog))
+            Assert.Equal(RequestErrorCode.ConnectionInactive, closed.Error.Code)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> run).WaitAsync(watchdog)
+            verified = true
+        } finally {
+            let _ = sink.ReleaseFlush.TrySetResult()
+            pipe.Writer.Complete()
+            try { await engine.DisposeAsync().AsTask().WaitAsync(watchdog) }
+            catch (TimeoutException) when (!verified) { }
+        }
+    }
+
+    @Fact
     public async func ShellPromptCanRetryAfterNoEnqueueButKeepsItsPinAfterReplyCancellation() Task {
         let request = "shellAuthentication.request"
         let cancel = "shellAuthentication.cancel"

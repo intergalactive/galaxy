@@ -1,4 +1,4 @@
-package Galaxy.Base.IO
+package Galaxy.Base.Text
 
 import System
 import System.Collections.Generic

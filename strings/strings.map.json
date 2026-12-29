@@ -651,7 +651,7 @@
     "sliceId": "P03.85",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.ToolPhaseTests",
-    "testMethod": "RepairRequiresClaudeAndFlagAndKeepsTheOriginalCall"
+    "testMethod": "AliasThenRepairNotesAppearOnlyOnDispatchAndHistoryKeepsOriginalCalls"
   },
   "S08-008": {
     "sliceId": "P03.88",

@@ -219,7 +219,8 @@ internal class RequestPipeline {
     internal func Start(connection ConnectionScope, request Request, outbound OutboundFrameWriter,
                         token CancellationToken = default(CancellationToken), retained InboundJsonRpcMessage? = nil) OwnedTaskHandle {
         let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
-        let dispatch = RequestDispatch(engine.Queries != nil && request.Method == ServerQueries.SchemaMethod) {
+        let dispatch = RequestDispatch((engine.Queries != nil && request.Method == ServerQueries.SchemaMethod) ||
+            ModelQueries.CarriesOpaqueJson(request.Method)) {
             RequestKey = "${id.Item1}:${id.Item2}"
         }
         let lifetime = InboundRequestLifetime()

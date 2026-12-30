@@ -1,0 +1,15 @@
+format: 1
+runtimeVersion: fixture
+conversations:
+  - messages:
+      - {role: system, content: Stable system block}
+      - {role: system, content: Session system block}
+      - {role: user, content: What is the weather in Paris?}
+      - role: assistant
+        toolCalls: [{id: toolcall_0, name: lookup_weather, arguments: '{"city":"Paris"}'}]
+        finishReason: tool_calls
+        usage: {inputTokens: 20, outputTokens: 7}
+      - {role: tool, toolCallId: toolcall_0, content: Sunny and 21 degrees.}
+      - role: assistant
+        content: It is sunny and 21 degrees in Paris.
+        usage: {inputTokens: 30, outputTokens: 11}

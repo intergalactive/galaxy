@@ -13,11 +13,14 @@ import System.Threading.Tasks
 internal shared class SdkMessageSend {
     internal const WrappedResponseSchemaFeature string = "sendResponseSchemaEnvelope"
     private let documentOptions JsonDocumentOptions = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}
-    internal func Parameters(id string, options MessageOptions) JsonElement {
+    internal func Parameters(id string, options MessageOptions, typedSchema JsonElement? = nil) JsonElement {
         if options == nil { throw ArgumentNullException(nameof(options)) }
         if options.Prompt == nil { throw ArgumentException("A prompt is required.", nameof(options)) }
+        if typedSchema != nil && options.ResponseSchema != nil {
+            throw ArgumentException("A typed result cannot be combined with a response schema.", nameof(options))
+        }
         let mode = options.Mode
-        let responseFormat = if let schema = options.ResponseSchema {
+        let responseFormat = if let schema = typedSchema ?? options.ResponseSchema {
             if schema.ValueKind != JsonValueKind.Object {
                 throw ArgumentException("A response schema must be a JSON object.", nameof(options))
             }

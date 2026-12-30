@@ -1,0 +1,404 @@
+package Galaxy.Sdk.Tests
+
+import Galaxy.Base.Time
+import Galaxy.Base.Strings
+import Galaxy.Contracts
+import Galaxy.Sdk
+import System
+import System.Collections.Generic
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class SdkSendAndWaitTests {
+    private let timeout TimeSpan = TimeSpan.FromSeconds(10)
+
+    @Fact
+    public async func PathAReturnsOnlyAfterSubscribersSawTheCompletionEvent() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\"")
+        try {
+            let session = client.RegisterSession("known")
+            let entered = Signal()
+            let release = Signal()
+            let finished = Signal()
+            using let idle = session.On[SessionIdleEvent](_ -> {
+                let _ = entered.TrySetResult(true)
+                release.Task.Wait()
+                let _ = finished.TrySetResult(true)
+            })
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
+            Assert.Equal("hello", request.GetProperty("params").GetProperty("prompt").GetString())
+            // The reply arrives before the completion event has been dispatched.
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"completionEventId\":\"idle-1\",\"response\":" +
+                AssistantEvent("a-1", "m-1", "final") + "}")
+            await RoundTripAsync(client, peer)
+            Assert.False(send.IsCompleted)
+            await EventAsync(peer, "a-1", "assistant.message", AssistantData("a-1", "m-1", "final"))
+            await EventAsync(peer, "idle-1", "session.idle", "{}")
+            await entered.Task.WaitAsync(timeout)
+            Assert.False(send.IsCompleted)
+            let _ = release.TrySetResult(true)
+            let message = (await send.WaitAsync(timeout))!!
+            Assert.True(finished.Task.IsCompleted)
+            Assert.Equal("final", message.Data.Content)
+            Assert.Equal("m-1", message.Data.OriginatingMessageId)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func PathAErrorIsSurfacedAfterItsCompletionEventIsDispatched() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\"")
+        try {
+            let session = client.RegisterSession("known")
+            let seen = Signal()
+            using let errors = session.On[SessionErrorEvent](_ -> { let _ = seen.TrySetResult(true) })
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            await peer.ErrorAsync(request.GetProperty("id").GetInt32(), -32603,
+                "{\"completionEventId\":\"error-1\",\"stack\":\"turn stack\"}")
+            await RoundTripAsync(client, peer)
+            Assert.False(send.IsCompleted)
+            await EventAsync(peer, "error-1", "session.error", "{\"errorType\":\"query\",\"message\":\"turn failed\"}")
+            let failure = await Assert.ThrowsAsync[GalaxyRpcException](() -> send.WaitAsync(timeout))
+            Assert.True(seen.Task.IsCompletedSuccessfully)
+            Assert.Equal(-32603, failure.Code)
+            Assert.Equal("turn stack", failure.StackTrace)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func PeerWithoutTheFeatureUsesPathBWithoutACompletionFrame() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "")
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            // Events that arrive before session.send returns are buffered and replayed.
+            await EventAsync(peer, "u-1", "user.message", "{\"content\":\"hello\",\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "a-0", "assistant.message", AssistantData("a-0", nil, "first"))
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "a-1", "assistant.message", AssistantData("a-1", "m-1", "final"))
+            await EventAsync(peer, "idle-1", "session.idle", "{}")
+            let message = (await send.WaitAsync(timeout))!!
+            Assert.Equal("final", message.Data.Content)
+            await RoundTripAsync(client, peer)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func SubagentAssistantMessageNeverCompletesTheWait() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "")
+        try {
+            let session = client.RegisterSession("known")
+            let marker = Signal()
+            using let warnings = session.On[SessionWarningEvent](_ -> { let _ = marker.TrySetResult(true) })
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "u-1", "user.message", "{\"content\":\"hello\",\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "c-1", "assistant.message", AssistantData("c-1", "m-1", "from a subagent"), child: true)
+            await EventAsync(peer, "c-2", "session.idle", "{}", child: true)
+            await EventAsync(peer, "w-1", "session.warning", "{\"warningType\":\"mcp\",\"message\":\"marker\"}")
+            await marker.Task.WaitAsync(timeout)
+            Assert.False(send.IsCompleted)
+            await EventAsync(peer, "idle-1", "session.idle", "{}")
+            Assert.Null(await send.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func MethodNotFoundFallsBackToPathBWithinTheRemainingTimeout() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = ManualTimeProvider()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\"", clock)
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync("hello", TimeSpan.FromMilliseconds(1000))
+            let first = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", first.GetProperty("method").GetString())
+            clock.Advance(TimeSpan.FromMilliseconds(600))
+            await peer.ErrorAsync(first.GetProperty("id").GetInt32(), -32601, "null")
+            let second = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", second.GetProperty("method").GetString())
+            await ReplyAsync(peer, second, "{\"messageId\":\"m-1\"}")
+            await RoundTripAsync(client, peer)
+            clock.Advance(TimeSpan.FromMilliseconds(399))
+            Assert.False(send.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            let expired = await Assert.ThrowsAsync[TimeoutException](() -> send.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_012, []StringSlot{StringSlot("n", "1000")}), expired.Message)
+
+            // The connection stays marked: the next call does not probe the completion RPC again.
+            let next = session.SendAndWaitAsync("again")
+            let third = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", third.GetProperty("method").GetString())
+            await ReplyAsync(peer, third, "{\"messageId\":\"m-2\"}")
+            await EventAsync(peer, "u-2", "user.message", "{\"content\":\"again\",\"messageId\":\"m-2\"}")
+            await EventAsync(peer, "idle-2", "session.idle", "{}")
+            Assert.Null(await next.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func AbortedRunThrowsTheExactAbortText() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\"")
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":true}")
+            let aborted = await Assert.ThrowsAsync[GalaxyRunAbortedException](() -> send.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_013), aborted.Message)
+            Assert.Equal("The requested run was aborted before completion.", aborted.Message)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func PathBAutopilotErrorThrowsTheExactText() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "")
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "u-1", "user.message", "{\"content\":\"hello\",\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "i-1", "session.idle", "{\"mode\":\"autopilot\"}")
+            await EventAsync(peer, "s-1", "session.autopilot_stopped", "{\"requestId\":\"m-1\",\"reason\":\"error\"}")
+            let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_014), failure.Message)
+            Assert.Equal("Autopilot request failed", failure.Message)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func InvalidStructuredOutputThrowsTheExactTextWithTheRawContent() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"")
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync[StructuredAnswer]("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            let format = request.GetProperty("params").GetProperty("responseFormat").GetProperty("jsonSchema")
+            Assert.Equal("response", format.GetProperty("name").GetString())
+            Assert.True(format.GetProperty("strict").GetBoolean())
+            let schema = format.GetProperty("schema")
+            Assert.False(schema.GetProperty("additionalProperties").GetBoolean())
+            Assert.Equal(2, schema.GetProperty("required").GetArrayLength())
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"response\":" +
+                AssistantEvent("a-1", "m-1", "not json") + "}")
+            let failure = await Assert.ThrowsAsync[StructuredOutputException](() -> send.WaitAsync(timeout))
+            Assert.Equal("not json", failure.RawContent)
+            let problem = Assert.Single(failure.Problems)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_023, []StringSlot{StringSlot("first problem", problem)}), failure.Message)
+            Assert.StartsWith("The response is not valid structured output: ", failure.Message)
+
+            let valid = session.SendAndWaitAsync[StructuredAnswer]("again")
+            let second = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            await ReplyAsync(peer, second, "{\"messageId\":\"m-2\",\"aborted\":false,\"response\":" +
+                AssistantEvent("a-2", "m-2", "{\\\"answer\\\":\\\"yes\\\",\\\"count\\\":2}") + "}")
+            let answer = await valid.WaitAsync(timeout)
+            Assert.Equal("yes", answer.Answer)
+            Assert.Equal(2, answer.Count)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func TypedSchemaConflictsAreRejectedBeforeSending() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"")
+        try {
+            let session = client.RegisterSession("known")
+            let both = MessageOptions("hello")
+            both.ResponseSchema = JsonElement.Parse("{\"type\":\"object\"}")
+            let _ = Assert.Throws[ArgumentException](() -> { let _ = session.SendAndWaitAsync[StructuredAnswer](both) })
+            let immediate = MessageOptions("hello")
+            immediate.Mode = "immediate"
+            let _ = Assert.Throws[ArgumentException](() -> { let _ = session.SendAndWaitAsync[StructuredAnswer](immediate) })
+            await RoundTripAsync(client, peer)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func TimeoutThrowsTheExactTextAndNeverAborts() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = ManualTimeProvider()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\"", clock)
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
+            clock.Advance(TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds - 1))
+            Assert.False(send.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            let expired = await Assert.ThrowsAsync[TimeoutException](() -> send.WaitAsync(timeout))
+            Assert.Equal("Timeout after 60000ms waiting for a response", expired.Message)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_012, []StringSlot{StringSlot("n", "60000")}), expired.Message)
+            // Only the wait ends: a JSON-RPC cancellation may follow, but never session.abort.
+            let ping = client.CallAsync("ping")
+            while true {
+                let next = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+                let method = next.GetProperty("method").GetString()
+                if method == "ping" {
+                    await ReplyAsync(peer, next, "true")
+                    break
+                }
+                Assert.Equal("$/cancelRequest", method)
+            }
+            let _ = await ping.WaitAsync(timeout)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func ForceStopDuringAPendingPathAWaitThrowsTheDisconnectedText() Task {
+        let failure = await ForceStopWhilePendingAsync("\"sendAndWait\"", "session.sendAndWait",
+            session -> session.SendAndWaitAsync("hello"))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+        Assert.Equal("Session disconnected while waiting for a response", failure.Message)
+    }
+
+    @Fact
+    public async func ForceStopDuringAPendingStructuredWaitThrowsTheStructuredDisconnectedText() Task {
+        let failure = await ForceStopWhilePendingAsync("\"sendAndWait\",\"sendResponseSchemaEnvelope\"", "session.sendAndWait",
+            session -> session.SendAndWaitAsync[StructuredAnswer]("hello"))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), failure.Message)
+    }
+
+    @Fact
+    public async func ForceStopBeforeThePathBSendIsAcknowledgedThrowsTheDisconnectedText() Task {
+        let failure = await ForceStopWhilePendingAsync("", "session.send", session -> session.SendAndWaitAsync("hello"))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+    }
+
+    @Fact
+    public async func ForceStopWhileDrainingThePathACompletionEventThrowsTheDisconnectedText() Task {
+        let failure = await DisconnectWhileDrainingAsync("\"sendAndWait\"", session -> session.SendAndWaitAsync("hello"),
+            (client, _) -> client.ForceStopAsync())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+    }
+
+    @Fact
+    public async func ConnectionLossWhileDrainingThePathACompletionEventThrowsTheDisconnectedText() Task {
+        let failure = await DisconnectWhileDrainingAsync("\"sendAndWait\"", session -> session.SendAndWaitAsync("hello"),
+            (_, peer) -> {
+                peer.CloseOutput()
+                return Task.FromResult(true)
+            })
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+    }
+
+    @Fact
+    public async func ForceStopWhileDrainingAStructuredCompletionEventThrowsTheStructuredDisconnectedText() Task {
+        let failure = await DisconnectWhileDrainingAsync("\"sendAndWait\",\"sendResponseSchemaEnvelope\"",
+            session -> session.SendAndWaitAsync[StructuredAnswer]("hello"), (client, _) -> client.ForceStopAsync())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), failure.Message)
+    }
+
+    @Fact
+    public async func ADrainRequestedAfterTheDisconnectFailsInsteadOfHanging() Task {
+        let tracker = SdkSessionWait(nil, false, _ -> {}, correlate: false, recordDispatched: true)
+        tracker.FailDisconnected()
+        let drain = tracker.DispatchedAsync("idle-1")
+        let failure = await Assert.ThrowsAsync[GalaxyError](() -> drain.WaitAsync(timeout))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+    }
+
+    // The runtime has replied with a completion event id whose event never arrives, so path A is draining.
+    private async func DisconnectWhileDrainingAsync(features string, start Func[GalaxySession, Task],
+                                                    disconnect Func[GalaxyClient, LifecyclePeer, Task]) Task[GalaxyError] {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, features)
+        var send Task? = nil
+        try {
+            let session = client.RegisterSession("known")
+            send = start.Invoke(session)
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"completionEventId\":\"idle-1\",\"response\":" +
+                AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\"}") + "}")
+            await RoundTripAsync(client, peer)
+            Assert.False(send.IsCompleted)
+            await disconnect.Invoke(client, peer)
+            let failure = await Assert.ThrowsAnyAsync[Exception](() -> send!!.WaitAsync(timeout))
+            return Assert.IsType[GalaxyError](failure)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    private async func ForceStopWhilePendingAsync(features string, method string, start Func[GalaxySession, Task]) Task[GalaxyError] {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, features)
+        var send Task? = nil
+        try {
+            let session = client.RegisterSession("known")
+            send = start.Invoke(session)
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal(method, request.GetProperty("method").GetString())
+            Assert.False(send.IsCompleted)
+        } finally { await client.ForceStopAsync() }
+        let failure = await Assert.ThrowsAnyAsync[Exception](() -> send!!.WaitAsync(timeout))
+        return Assert.IsType[GalaxyError](failure)
+    }
+
+    // Every frame written before the ping has been read, and every reply sent before the pong has been routed.
+    private async func RoundTripAsync(client GalaxyClient, peer LifecyclePeer) Task {
+        let ping = client.CallAsync("ping")
+        let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+        Assert.Equal("ping", request.GetProperty("method").GetString())
+        await ReplyAsync(peer, request, "true")
+        let _ = await ping.WaitAsync(timeout)
+    }
+
+    private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer, features string,
+                                   clock TimeProvider? = nil) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System, spawn: () -> peer)
+        let startup = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1,\"features\":[" + features + "]}")
+        await startup
+        return client
+    }
+
+    private func ReplyAsync(peer LifecyclePeer, request JsonElement, result string) Task ->
+        peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + request.GetProperty("id").GetRawText() + ",\"result\":" + result + "}")
+
+    private func AssistantData(id string, origin string?, content string) string ->
+        "{\"messageId\":\"$id\",\"content\":\"$content\"" + (origin == nil ? "" : ",\"originatingMessageId\":\"$origin\"") + "}"
+
+    private func AssistantEvent(id string, origin string, content string) string ->
+        "{\"id\":\"$id\",\"type\":\"assistant.message\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":" +
+            AssistantData(id, origin, content) + "}"
+
+    private func EventAsync(peer LifecyclePeer, id string, tag string, data string, child bool = false) Task ->
+        peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"known\",\"event\":{" +
+            "\"id\":\"$id\",\"type\":\"$tag\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":" + data +
+            (child ? ",\"agentId\":\"child\"" : "") + "}}}")
+
+    private func Signal() TaskCompletionSource[bool] -> TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+}
+
+public class StructuredAnswer {
+    public prop Answer string?
+    public prop Count int32
+}

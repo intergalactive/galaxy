@@ -35,6 +35,7 @@ internal class SdkRpcRequests {
     private var nextId int64
     private var started bool
     private var supportsWrappedResponseSchema bool
+    private var supportsServerSendAndWait bool
     private var closed Exception?
     private var lifecycleWritesInvalidated bool
 
@@ -127,6 +128,20 @@ internal class SdkRpcRequests {
                 }
             }
         }
+    }
+
+    internal prop Clock TimeProvider -> clock
+
+    internal func EnableServerSendAndWait(features IReadOnlyList[string]) {
+        let supported = SdkSessionWire.UseServerSendAndWait(features)
+        lock gate { supportsServerSendAndWait = supported }
+    }
+
+    // A -32601 from a runtime that listed the feature disables the completion RPC for this connection.
+    internal prop UsesServerSendAndWait bool { get { lock gate { return supportsServerSendAndWait } } }
+
+    internal func MarkServerSendAndWaitUnsupported() {
+        lock gate { supportsServerSendAndWait = false }
     }
 
     internal func CallAsync(method string, parameters JsonElement?, token CancellationToken,

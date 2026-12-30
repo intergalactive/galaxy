@@ -367,6 +367,40 @@ public class RunnerTests {
         Assert.Contains("character 4: expected \"line\\nnext\", received \"line\\r\\nnext\"", result.Failure!!, StringComparison.Ordinal)
     }
 
+    @Fact
+    public async func ErrorMessageExcerptKeepsSurrogatePairAtStartBoundary() Task {
+        // The 16-unit lead-in would begin on the emoji's low surrogate.
+        let prefix = "a\\uD83D\\uDE00" + String('b', 15)
+        let result = await MessageMismatchAsync(prefix + "EXPECTED", prefix + "RECEIVED")
+        Assert.Contains("differs at character 18: expected …\"\\uD83D\\uDE00" + String('b', 15) + "EXPECTED\", " +
+                        "received …\"\\uD83D\\uDE00" + String('b', 15) + "RECEIVED\"", result, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func ErrorMessageExcerptKeepsSurrogatePairAtEndBoundary() Task {
+        // The 80-unit window would end between the emoji's high and low surrogates.
+        let suffix = String('b', 78) + "\\uD83D\\uDE00tail"
+        let result = await MessageMismatchAsync("X" + suffix, "Y" + suffix)
+        Assert.Contains("differs at character 0: expected \"X" + String('b', 78) + "\\uD83D\\uDE00\"…, " +
+                        "received \"Y" + String('b', 78) + "\\uD83D\\uDE00\"…", result, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func ErrorMessageExcerptEscapesLoneSurrogates() {
+        // JSON input already maps lone surrogates to U+FFFD, so drive the excerpt directly with raw code units.
+        Assert.Equal("\"lone \\uDE00 low\"", Execution.MessageExcerpt("lone \uDE00 low", 5))
+        Assert.Equal("\"lone \\uD83D high\"", Execution.MessageExcerpt("lone \uD83D high", 5))
+        Assert.Equal("…\"" + String('b', 16) + "\\uD83D\"", Execution.MessageExcerpt("a" + String('b', 16) + "\uD83D", 17))
+    }
+
+    private async func MessageMismatchAsync(expected string, received string) Task[string] {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"startupFailed\",\"message\":\"$received\"}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"startupFailed\"," +
+                                "\"message\":\"$expected\"}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        return result.Failure!!
+    }
+
     @Theory
     @InlineData("code", "-32601")
     @InlineData("problems", "[\"bad option\"]")

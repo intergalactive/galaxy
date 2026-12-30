@@ -4,6 +4,7 @@ import Galaxy.Base.Processes
 import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Linq
 import System.Text
@@ -231,6 +232,35 @@ internal class Execution {
     shared {
         internal const BudgetSeconds int32 = 300
         internal func Budget() TimeSpan -> TimeSpan.FromSeconds(BudgetSeconds)
+
+        internal func MessageExcerpt(message string, offset int32) string {
+            var start = Math.Max(0, offset - 16)
+            var end = offset + Math.Min(message.Length - offset, 80)
+            // Widen rather than split a surrogate pair at either edge of the window.
+            if start > 0 && char.IsSurrogatePair(message, start - 1) { start-- }
+            if end > 0 && end < message.Length && char.IsSurrogatePair(message, end - 1) { end++ }
+            return (start == 0 ? "" : "…") + "\"${EscapeExcerpt(message, start, end)}\"" + (end == message.Length ? "" : "…")
+        }
+
+        // JsonEncodedText rejects or replaces lone surrogates, which would hide the mismatch, so escape them as code units.
+        private func EscapeExcerpt(message string, start int32, end int32) string {
+            let escaped = StringBuilder()
+            var run = start
+            var i = start
+            while i < end {
+                if char.IsSurrogatePair(message, i) {
+                    i += 2
+                } else if char.IsSurrogate(message[i]) {
+                    let _ = escaped.Append(JsonEncodedText.Encode(message.Substring(run, i - run)).ToString())
+                    let _ = escaped.Append("\\u").Append(int32(message[i]).ToString("X4", CultureInfo.InvariantCulture))
+                    i++
+                    run = i
+                } else {
+                    i++
+                }
+            }
+            return escaped.Append(JsonEncodedText.Encode(message.Substring(run, end - run)).ToString()).ToString()
+        }
     }
     private let sdk string
     private let clock TimeProvider
@@ -710,13 +740,6 @@ internal class Execution {
             throw InvalidDataException("error message differs at character $offset: " +
                 "expected ${MessageExcerpt(expected, offset)}, received ${MessageExcerpt(received, offset)}")
         }
-    }
-
-    private func MessageExcerpt(message string, offset int32) string {
-        let start = Math.Max(0, offset - 16)
-        let end = offset + Math.Min(message.Length - offset, 80)
-        let escaped = JsonEncodedText.Encode(message.Substring(start, end - start)).ToString()
-        return (start == 0 ? "" : "…") + "\"$escaped\"" + (end == message.Length ? "" : "…")
     }
 
     private func Description(outcome JsonElement) string {

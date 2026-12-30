@@ -41,7 +41,9 @@ async func Main(args []string) Task[int32] {
                     File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-fork-denied"), "")
                 }
                 File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-root-pid"), Environment.ProcessId.ToString())
-                if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(35)) }
+                // Outlive the product's probe deadline plus the test's reaping watchdog, so a root
+                // that the product abandons is still live when the test checks it.
+                if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(120)) }
                 if mode == "host-group" {
                     let directory = AppContext.BaseDirectory
                     File.WriteAllText(Path.Combine(directory, "probe-ready"), "")

@@ -556,8 +556,11 @@ outcome:
 - The peer deadline tests in `PeerEntryTests` check the peer's own
   `--timeout-ms` deadline.
 - The regex budget test uses a 2 ms budget to expect `BudgetExceeded`.
-- The containment hang mode sleeps past the product's probe deadline, and the
-  version-probe tests pass an explicit 20-second start deadline.
+- The containment hang mode sleeps for 120 seconds. That outlasts the
+  product's 8-second probe deadline plus the 30-second reaping watchdog, so the
+  test still fails if the product abandons the probe root. It previously slept
+  35 seconds, which a 30-second reaping wait could no longer tell apart from a
+  kill. The version-probe tests pass an explicit 20-second start deadline.
 
 Other short bounds remain in tests that do not appear in the cited failures.
 Examples are the `DotnetDriverTests` child-process timeouts, the Linux-only

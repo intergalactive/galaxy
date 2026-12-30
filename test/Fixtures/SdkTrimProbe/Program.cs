@@ -273,6 +273,7 @@ static async Task<int> ProbeDisposeLiveChildAsync()
     // The test's watchdog bounds this probe, then kills its tree and reports its output.
     using var child = client.SpawnStdio();
     using var output = new StreamReader(child.Output, leaveOpen: true);
+    Console.Error.WriteLine("dispose-live-child: waiting for the child's ready line");
     if (await output.ReadLineAsync() != "ready")
         throw new InvalidOperationException("The child did not reach its stdin read.");
 
@@ -280,11 +281,13 @@ static async Task<int> ProbeDisposeLiveChildAsync()
     using var process = OperatingSystem.IsWindows() ? Process.GetProcessById(child.Id) : null;
     if (process is not null)
         _ = process.SafeHandle;
+    Console.Error.WriteLine("dispose-live-child: disposing the live child");
     await Task.Run(child.Dispose);
     if (child.StopFailure is { } failure)
         throw new InvalidOperationException("Could not dispose the live runtime.", failure);
     if (process is not null)
     {
+        Console.Error.WriteLine("dispose-live-child: waiting for the child to exit");
         await process.WaitForExitAsync();
         if (process.ExitCode != 1)
             throw new InvalidOperationException($"Expected Windows termination, got exit code {process.ExitCode}.");

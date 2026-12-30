@@ -637,7 +637,7 @@ public class SdkSessionEventTests {
             Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), disconnectedStructured.Message)
             Assert.Equal("Session disconnected while waiting for a structured response", disconnectedStructured.Message)
             await invoked.Task.WaitAsync(TestWatchdog.Timeout)
-            let _ = Assert.Throws[InvalidOperationException](() -> { let _ = session.On[SessionEvent](_ -> {}) })
+            let _ = Assert.Throws[SessionDisconnectedException](() -> { let _ = session.On[SessionEvent](_ -> {}) })
         } finally { await client.ForceStopAsync() }
     }
 
@@ -722,7 +722,7 @@ public class SdkSessionEventTests {
         public override func Post(callback SendOrPostCallback, state object?) {
             let reentry = Task.Run(() -> {
                 try { using let subscription = session.On[SessionEvent](_ -> {}) }
-                catch (InvalidOperationException) { }
+                catch (SessionDisconnectedException) { }
             })
             let _ = Reentered.TrySetResult(reentry.Wait(TestWatchdog.Timeout))
             callback.Invoke(state)

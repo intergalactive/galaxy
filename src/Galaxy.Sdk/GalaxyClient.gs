@@ -103,6 +103,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         this.beforeStopCommit = beforeStopCommit
         this.beforeRecordWriteLoss = beforeRecordWriteLoss
         this.registrations = registrations ?? Array.Empty[SdkConnectionRegistration]()
+        Rpc = ServerRpcProxy(SdkContractTransport(CallContractAsync))
     }
 
     public func StartAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
@@ -460,22 +461,30 @@ public partial class GalaxyClient : IAsyncDisposable {
     }
 
     public func CallAsync(method string, parameters JsonElement? = nil,
-                          cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] {
+                          cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] ->
+        DispatchAsync(method, parameters, nil, cancellationToken)
+
+    private func CallContractAsync(method string, parameters JsonElement?, feature string?, token CancellationToken) Task[JsonElement] {
+        let call = DispatchAsync(method, parameters, feature, token)
+        return feature == nil ? call : TranslateOptionalCallAsync(call, feature)
+    }
+
+    private func DispatchAsync(method string, parameters JsonElement?, feature string?, token CancellationToken) Task[JsonElement] {
         if method is "session.create" or "session.resume" or "session.delete" {
             if let id = SdkJsonMembers.ReadSessionId(parameters) {
                 var rpc SdkRpcRequests
                 var capturedGeneration int64
                 var connectionToken CancellationToken
                 lock gate {
-                    rpc = ActiveRpc(nil)
+                    rpc = ActiveRpc(feature)
                     capturedGeneration = generation
                     connectionToken = lifetime!!.Token
                 }
-                return CallRawLifecycleAsync(method, id, parameters!!.Clone(), cancellationToken,
+                return CallRawLifecycleAsync(method, id, parameters!!.Clone(), token,
                     rpc, capturedGeneration, connectionToken)
             }
         }
-        return ActiveRpc(nil).CallAsync(method, parameters, cancellationToken)
+        return ActiveRpc(feature).CallAsync(method, parameters, token)
     }
 
     private async func CallRawLifecycleAsync(method string, id string, parameters JsonElement, token CancellationToken,
@@ -556,6 +565,7 @@ public partial class GalaxyClient : IAsyncDisposable {
                 }
                 return
             }
+            if method == "session.lifecycle" { RouteLifecycleLocked(parameters) }
             notify?.Invoke(method, parameters)
         }
     }
@@ -564,7 +574,8 @@ public partial class GalaxyClient : IAsyncDisposable {
         lock gate {
             let rpc = ActiveRpc(nil)
             if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
-            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc, callFeature: FeatureCall())
+            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc, callFeature: FeatureCall(),
+                release: ReleaseSession)
             sessions.Add(id, session)
             return session
         }

@@ -135,6 +135,10 @@ internal class SdkRpcRequests {
                             wrappedResponseSchema bool = false) Task[JsonElement] ->
         CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil, nil, wrappedResponseSchema)
 
+    internal func CallWithSettlementAsync(method string, parameters JsonElement, token CancellationToken,
+                                         settlement SdkRpcSettlement) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, nil, false)
+
     internal func CallLifecycleAsync(method string, parameters JsonElement, token CancellationToken,
                                      holdSlot Action[Task], settlement SdkRpcSettlement? = nil) Task[JsonElement] ->
         CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot, false)

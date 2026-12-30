@@ -6,6 +6,7 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.Diagnostics.CodeAnalysis
 import System.Text.Json
+import System.Text.Json.Serialization.Metadata
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -22,7 +23,7 @@ public partial class GalaxyClient {
     public async func ListSessionsAsync(filter SessionListOptions? = nil,
                                         cancellationToken CancellationToken = default(CancellationToken)) Task[IReadOnlyList[SessionMetadata]] {
         let parameters = SessionListParams{Filter: SdkSessionMetadata.Filter(filter)}
-        let result = await CallServerQueryAsync("session.list",
+        let result = await CallMetadataQueryAsync("session.list",
             JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionListParams),
             RpcJsonContext.Default.SessionListResult, cancellationToken).ConfigureAwait(false)
         return SdkSessionMetadata.MapAll(result.Sessions, "session.list")
@@ -32,11 +33,17 @@ public partial class GalaxyClient {
                                               cancellationToken CancellationToken = default(CancellationToken)) Task[SessionMetadata?] {
         if sessionId == nil { throw ArgumentNullException(nameof(sessionId)) }
         let parameters = SessionGetMetadataParams{SessionId: sessionId}
-        let result = await CallServerQueryAsync("session.getMetadata",
+        let result = await CallMetadataQueryAsync("session.getMetadata",
             JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionGetMetadataParams),
             RpcJsonContext.Default.SessionGetMetadataResult, cancellationToken).ConfigureAwait(false)
         guard let session = result.Session else { return nil }
         return SdkSessionMetadata.Map(session, "session.getMetadata")
+    }
+
+    private async func CallMetadataQueryAsync[T class](method string, parameters JsonElement,
+                                                      type JsonTypeInfo[T], token CancellationToken) Task[T] {
+        try { return await CallServerQueryAsync(method, parameters, type, token).ConfigureAwait(false) }
+        catch (error JsonException) { throw GalaxyProtocolException("The $method response has invalid metadata.", error) }
     }
 
     public async func GetLastSessionIdAsync(cancellationToken CancellationToken = default(CancellationToken)) Task[string?] {

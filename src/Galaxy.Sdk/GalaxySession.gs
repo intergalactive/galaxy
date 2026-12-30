@@ -20,6 +20,7 @@ public class GalaxySession {
     private let detach Func[CancellationToken, Task]?
     private let release Action[GalaxySession]?
     private let rpc SdkRpcRequests?
+    private let initialization SdkSessionInitialization
     private let subscriberQueue Channel[SessionDelivery] =
         Channel.CreateUnbounded[SessionDelivery](UnboundedChannelOptions{SingleReader: true})
     private let broadcasts Dictionary[string, SessionBroadcast] = Dictionary[string, SessionBroadcast](StringComparer.Ordinal)
@@ -58,12 +59,14 @@ public class GalaxySession {
                   onUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]? = nil,
                   rpc SdkRpcRequests? = nil,
                   callFeature Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]]? = nil,
-                  release Action[GalaxySession]? = nil) {
+                  release Action[GalaxySession]? = nil,
+                  initialization SdkSessionInitialization? = nil) {
         Id = id
         this.release = release
         this.eventLog = eventLog
         this.detach = detach
         this.rpc = rpc
+        this.initialization = initialization ?? SdkSessionInitialization()
         this.callFeature = callFeature
         OnUserInputRequest = onUserInputRequest
         InvocationCancellation = invocationStop.Token
@@ -77,6 +80,7 @@ public class GalaxySession {
     internal let InvocationCancellation CancellationToken
     internal let StopSession ISdkStopSession
     internal prop DispatchStopped Task -> dispatchStopped.Task
+    internal prop RoutingClosed bool -> Interlocked.CompareExchange(ref disconnected, 0, 0) != 0
 
     public func SendAsync(prompt string, cancellationToken CancellationToken = default(CancellationToken)) Task[string] ->
         SendAsync(MessageOptions(prompt), cancellationToken)
@@ -128,7 +132,7 @@ public class GalaxySession {
         var completion TaskCompletionSource[bool]
         lock gate {
             if let existing = detaching {
-                return token.CanBeCanceled ? existing.Task.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token) : existing.Task
+                return WaitForDetachAsync(existing.Task, token)
             }
             if stopping && disconnected != 0 { return Task.FromResult(true) }
             let _ = RequireRpc()
@@ -136,14 +140,21 @@ public class GalaxySession {
             completion = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
             detaching = completion
         }
-        SdkClientConnection.Observe(RunDetachAsync(closeIfIdle, token, retry: !stopping, completion))
-        return completion.Task
+        SdkClientConnection.Observe(completion.Task)
+        SdkClientConnection.Observe(RunDetachAsync(closeIfIdle, stopping ? token : CancellationToken.None, stopping, completion))
+        return WaitForDetachAsync(completion.Task, token)
     }
 
-    private async func RunDetachAsync(closeIfIdle bool?, token CancellationToken, retry bool,
+    private func WaitForDetachAsync(operation Task, token CancellationToken) Task ->
+        token.CanBeCanceled ? operation.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token) : operation
+
+    private async func RunDetachAsync(closeIfIdle bool?, token CancellationToken, stopping bool,
                                     completion TaskCompletionSource[bool]) Task {
         var failure Exception? = nil
-        try { await DisconnectCoreAsync(closeIfIdle, token, retry).ConfigureAwait(false) }
+        try {
+            let _ = await initialization.RunAsync(Id, token,
+                holdSlot -> DisconnectCoreAsync(closeIfIdle, token, stopping, holdSlot)).ConfigureAwait(false)
+        }
         catch (error Exception) { failure = error }
         lock gate {
             detaching = nil
@@ -157,17 +168,20 @@ public class GalaxySession {
         }
     }
 
-    private async func DisconnectCoreAsync(closeIfIdle bool?, token CancellationToken, retry bool) Task {
+    private async func DisconnectCoreAsync(closeIfIdle bool?, token CancellationToken, stopping bool,
+                                          holdSlot Action[Task]) Task[bool] {
+        if stopping && RoutingClosed { return true }
         let payload = JsonSerializer.SerializeToElement(SessionDetachParams{SessionId: Id, CloseIfIdle: closeIfIdle},
             RpcJsonContext.Default.SessionDetachParams)
-        var result = await DetachAsync(payload, token).ConfigureAwait(false)
-        if retry && !result.Success { result = await DetachAsync(payload, token).ConfigureAwait(false) }
+        var result = await DetachAsync(payload, token, holdSlot).ConfigureAwait(false)
+        if !result.Success { result = await DetachAsync(payload, token, holdSlot).ConfigureAwait(false) }
         if !result.Success {
             throw GalaxyError(if string.IsNullOrEmpty(result.Error) { "The session.detach request did not succeed." } else { result.Error!! })
         }
+        return true
     }
 
-    private async func DetachAsync(payload JsonElement, token CancellationToken) Task[SessionDetachResult] {
+    private async func DetachAsync(payload JsonElement, token CancellationToken, holdSlot Action[Task]) Task[SessionDetachResult] {
         var decoded SessionDetachResult? = nil
         let settlement = SdkRpcSettlement(gate, (reply JsonElement?) -> {
             if let value = reply {
@@ -176,8 +190,8 @@ public class GalaxySession {
                 decoded = result
                 if result.Success { SealDetached() }
             }
-        })
-        let _ = await RequireRpc().CallWithSettlementAsync("session.detach", payload, token, settlement).ConfigureAwait(false)
+        }, ApplyLate: true)
+        let _ = await RequireRpc().CallDetachAsync(payload, token, holdSlot, settlement).ConfigureAwait(false)
         return decoded!!
     }
 
@@ -209,7 +223,7 @@ public class GalaxySession {
     }
 
     private func RequireRpc() SdkRpcRequests {
-        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { throw SessionDisconnectedException() }
+        if RoutingClosed { throw SessionDisconnectedException() }
         return rpc ?? throw SessionDisconnectedException()
     }
 

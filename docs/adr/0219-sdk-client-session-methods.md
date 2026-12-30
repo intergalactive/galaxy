@@ -58,12 +58,19 @@ feature and translate method-not-found errors to `FeatureUnavailableException`.
 `DisconnectAsync` sends `session.detach {sessionId, closeIfIdle?}`. If the
 runtime answers `success: false`, it sends the request once more.
 Concurrent callers share the in-flight disconnect, using the first caller's
-options. Graceful client stop
-also sends `session.detach` before runtime teardown, using its own retry
-budget. After a successful detach, the SDK removes the session from routing
-and marks the object dead. Running tool invocations are canceled, but queued
-events are still delivered. Disconnect does not wait for subscribers; once
-the queue drains, subscriptions close and pending response waits fail.
+options. Canceling a caller's wait does not cancel the shared detach.
+Detach and initialization for the same ID use the same lock until the
+runtime replies. A timed-out detach can still seal the session on late
+success without changing the caller's timeout result.
+
+Graceful client stop detaches sessions before runtime teardown. Each stop
+attempt includes the immediate retry on `success: false`, within the shared
+stop deadline. During this phase, only session events from the stopping
+connection are routed. After a successful detach, the SDK removes the
+session from routing and marks the object dead. Running tool invocations
+are canceled, but queued events are still delivered. Disconnect does not
+wait for subscribers; once the queue drains, subscriptions close and
+pending response waits fail.
 
 A disconnected session raises the new `SessionDisconnectedException`, a
 `GalaxyError` whose message is S16-027, `Session is disconnected`.

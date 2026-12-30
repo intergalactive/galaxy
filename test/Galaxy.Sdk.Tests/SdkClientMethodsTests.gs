@@ -14,6 +14,8 @@ import Xunit
 
 public class SdkClientMethodsTests {
     private let timeout TimeSpan = TestWatchdog.Timeout
+    private const ShutdownEventData string = "{\"shutdownType\":\"routine\",\"totalApiDurationMs\":0,\"sessionStartTime\":0," +
+        "\"codeChanges\":{\"linesAdded\":0,\"linesRemoved\":0,\"filesModified\":[]},\"modelMetrics\":{}}"
 
     @Fact
     public async func ListSessionsSendsCwdAndMapsDates() Task {
@@ -93,6 +95,25 @@ public class SdkClientMethodsTests {
         } finally { await client.ForceStopAsync() }
     }
 
+    @Theory
+    @InlineData(false, "42")
+    @InlineData(true, "{}")
+    public async func NonStringMetadataTimestampsAreProtocolErrors(list bool, timestamp string) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        try {
+            let item = "{\"sessionId\":\"known\",\"startTime\":$timestamp}"
+            let method = list ? "session.list" : "session.getMetadata"
+            let query Task = if list { client.ListSessionsAsync() } else { client.GetSessionMetadataAsync("known") }
+            await ReplyAsync(peer, await ReadAsync(peer, method),
+                list ? "{\"sessions\":[$item]}" : "{\"session\":$item}")
+            let error = await Assert.ThrowsAsync[GalaxyProtocolException](() -> query.WaitAsync(timeout))
+            Assert.Contains(method, error.Message, StringComparison.Ordinal)
+            Assert.IsType[JsonException](error.InnerException)
+        } finally { await client.ForceStopAsync() }
+    }
+
     @Fact
     public async func ConcurrentListModelsMakesOneRpcAndReturnsDistinctNormalizedCopies() Task {
         using let data = SdkPrivateDirectory()
@@ -143,6 +164,94 @@ public class SdkClientMethodsTests {
     }
 
     @Fact
+    public async func FailedReplacementCreateDoesNotRestoreTheDetachedSession() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        try {
+            let config = SessionConfig{SessionId: "known", AvailableTools: []string{}}
+            let create = client.CreateSessionAsync(config)
+            await ReplyAsync(peer, await ReadAsync(peer, "session.create"), "{\"sessionId\":\"known\"}")
+            let session = await create.WaitAsync(timeout)
+
+            let detach = session.DisconnectAsync()
+            let detaching = await ReadAsync(peer, "session.detach")
+            let replace = client.CreateSessionAsync(config)
+            await BarrierAsync(client, peer)
+            await ReplyAsync(peer, detaching, "{\"success\":true}")
+            await detach.WaitAsync(timeout)
+
+            let creating = await ReadAsync(peer, "session.create")
+            await peer.ErrorAsync(creating.GetProperty("id").GetInt32(), -32602, "{}")
+            let _ = await Assert.ThrowsAsync[GalaxyRpcException](() -> replace.WaitAsync(timeout))
+            let _ = client.RegisterSession("known")
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func FailedReplacementCreateWillNotRestoreAClosedPriorRoute() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        try {
+            let prior = client.RegisterSession("known")
+            let replace = client.CreateSessionAsync(SessionConfig{SessionId: "known", AvailableTools: []string{}})
+            let creating = await ReadAsync(peer, "session.create")
+            prior.MarkDisconnected()
+
+            await peer.ErrorAsync(creating.GetProperty("id").GetInt32(), -32602, "{}")
+            let _ = await Assert.ThrowsAsync[GalaxyRpcException](() -> replace.WaitAsync(timeout))
+            let _ = client.RegisterSession("known")
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func GracefulStopRetriesFalseBeforeStartingTheBackoff() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.FirstDetachRetryMilliseconds)
+        let client = await ConnectAsync(data, peer, clock: clock)
+        try {
+            let _ = client.RegisterSession("known")
+            let stop = client.StopAsync()
+            await ReplyAsync(peer, await ReadAsync(peer, "session.detach"), "{\"success\":false}")
+            // No clock advance: the false reply must cause an immediate retry.
+            await ReplyAsync(peer, await ReadAsync(peer, "session.detach"), "{\"success\":false}")
+            await clock.Armed.Task.WaitAsync(timeout)
+            clock.Advance(SdkTimeouts.FirstDetachRetryMilliseconds)
+            await ReplyAsync(peer, await ReadAsync(peer, "session.detach"), "{\"success\":false}")
+            await ReplyAsync(peer, await ReadAsync(peer, "session.detach"), "{\"success\":true}")
+            await ReplyAsync(peer, await ReadAsync(peer, "runtime.shutdown"), "{}")
+            Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(timeout))
+            peer.Exit(0)
+            Assert.Empty(await stop.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func GracefulStopRoutesShutdownBeforeDetachSettles() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        try {
+            let session = client.RegisterSession("known")
+            let observed = ConcurrentQueue[string]()
+            using let terminal = session.On[SessionShutdownEvent](event -> observed.Enqueue(event.Envelope.Id))
+            let stop = client.StopAsync()
+            let detach = await ReadAsync(peer, "session.detach")
+            await SessionEventAsync(peer, "before-reply", "session.shutdown", ShutdownEventData)
+            await ReplyAsync(peer, detach, "{\"success\":true}")
+            await SessionEventAsync(peer, "after-reply", "session.shutdown", ShutdownEventData)
+            await ReplyAsync(peer, await ReadAsync(peer, "runtime.shutdown"), "{}")
+            Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(timeout))
+            peer.Exit(0)
+            Assert.Empty(await stop.WaitAsync(timeout))
+            await session.DispatchStopped.WaitAsync(timeout)
+            Assert.Equal("before-reply", Assert.Single(observed))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
     public async func OverlappingDisconnectsShareOneDetach() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
@@ -158,6 +267,54 @@ public class SdkClientMethodsTests {
             await ReplyAsync(peer, detach, "{\"success\":true}")
             await Task.WhenAll(first, second).WaitAsync(timeout)
             await BarrierAsync(client, peer)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func CancelledFirstDisconnectCallerDoesNotCancelTheSharedDetach() Task {
+        using let data = SdkPrivateDirectory()
+        using let cancellation = CancellationTokenSource()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        try {
+            let session = client.RegisterSession("known")
+            let first = session.DisconnectAsync(cancellationToken: cancellation.Token)
+            let detach = await ReadAsync(peer, "session.detach")
+            let second = session.DisconnectAsync()
+            cancellation.Cancel()
+            await BarrierAsync(client, peer)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> first.WaitAsync(timeout))
+            Assert.False(second.IsCompleted)
+
+            await ReplyAsync(peer, detach, "{\"success\":true}")
+            await second.WaitAsync(timeout)
+            await BarrierAsync(client, peer)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func LateDetachSuccessSealsTheSessionAndReleasesTheInitializationSlot() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.SendAndWaitMilliseconds)
+        let client = await ConnectAsync(data, peer, clock: clock)
+        try {
+            let session = client.RegisterSession("known")
+            let disconnect = session.DisconnectAsync()
+            let detach = await ReadAsync(peer, "session.detach")
+            await clock.Armed.Task.WaitAsync(timeout)
+            clock.Advance(SdkTimeouts.SendAndWaitMilliseconds)
+            let error = await Assert.ThrowsAsync[TimeoutException](() -> disconnect.WaitAsync(timeout))
+            Assert.Equal(RpcErrors.SendAndWaitTimeout().Message, error.Message)
+
+            let resume = client.Rpc.SessionResumeAsync(SessionResumeParams{SessionId: "known"}, CancellationToken.None)
+            await BarrierAsync(client, peer)
+            await ReplyAsync(peer, detach, "{\"success\":true}")
+            let resuming = await ReadAsync(peer, "session.resume")
+            await ReplyAsync(peer, resuming, "{\"sessionId\":\"known\"}")
+            let _ = await resume.WaitAsync(timeout)
+            let _ = Assert.Throws[SessionDisconnectedException](() -> { let _ = session.On[SessionEvent](_ -> {}) })
+            Assert.Same(error, await Assert.ThrowsAsync[TimeoutException](() -> disconnect))
         } finally { await client.ForceStopAsync() }
     }
 
@@ -178,11 +335,9 @@ public class SdkClientMethodsTests {
 
             await SessionEventAsync(peer, "trigger", "assistant.message", "{\"messageId\":\"m\",\"content\":\"start\"}")
             let detach = await ReadAsync(peer, "session.detach")
-            let shutdown = "{\"shutdownType\":\"routine\",\"totalApiDurationMs\":0,\"sessionStartTime\":0," +
-                "\"codeChanges\":{\"linesAdded\":0,\"linesRemoved\":0,\"filesModified\":[]},\"modelMetrics\":{}}"
-            await SessionEventAsync(peer, "queued", "session.shutdown", shutdown)
+            await SessionEventAsync(peer, "queued", "session.shutdown", ShutdownEventData)
             await ReplyAsync(peer, detach, "{\"success\":true}")
-            await SessionEventAsync(peer, "late", "session.shutdown", shutdown)
+            await SessionEventAsync(peer, "late", "session.shutdown", ShutdownEventData)
             await disconnected.Task.WaitAsync(timeout)
             await session.DispatchStopped.WaitAsync(timeout)
             await BarrierAsync(client, peer)
@@ -435,8 +590,9 @@ public class SdkClientMethodsTests {
         peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"known\",\"event\":" +
             "{\"id\":\"$id\",\"type\":\"$type\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":" + data + "}}}")
 
-    private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer, extra string = "") Task[GalaxyClient] {
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, TimeProvider.System, spawn: () -> peer)
+    private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer, extra string = "",
+                                   clock TimeProvider? = nil) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System, spawn: () -> peer)
         let startup = client.StartAsync()
         let _ = await peer.ReadAsync()
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1" + extra + "}")

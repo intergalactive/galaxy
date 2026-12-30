@@ -15,6 +15,7 @@ internal class ConnectionTeardown {
     private let writerDiagnostics Queue[(TeardownDiagnostic, bool)] = Queue[(TeardownDiagnostic, bool)]()
     private var publishingWriterDiagnostics bool
     internal prop Begin Action[bool]?
+    internal prop ClaimFatalClose Action?
     internal prop WriterFailed Action?
     internal prop Cleanup Func[CancellationToken, Task]?
     internal prop CreateCleanupOwner Func[OwnedTaskScope]?

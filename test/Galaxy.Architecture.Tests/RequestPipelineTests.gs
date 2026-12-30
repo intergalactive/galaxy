@@ -1723,7 +1723,7 @@ public class RequestPipelineTests {
         let releaseAdmission = Signal()
         let releasePostWork = Signal()
         let dispatched = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let clock = FatalDeadlineClock()
+        let callbackAtDeadline = TaskCompletionSource[Task[int64]](TaskCreationOptions.RunContinuationsAsynchronously)
         let callback = "fixture.callback"
         let inbound = "fixture.inbound"
         let hooks = RequestPipelineHooks{
@@ -1745,10 +1745,11 @@ public class RequestPipelineTests {
         }, hooks: hooks)
         using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None, publicId: "fixture")
+        let clock = FatalDeadlineClock(() -> callbackAtDeadline.SetResult(Call(connection, callback)))
         let flushOnSignal Func[CancellationToken, Task] = async (token) -> {
-            flushStarted.SetResult(token)
+            let _ = flushStarted.TrySetResult(token)
             await releaseFlush.Task.WaitAsync(token)
-            flushed.SetResult()
+            let _ = flushed.TrySetResult()
         }
         await using let host = WireHost(connection, flush: flushOnSignal, flushAfterFrames: 2, clock: clock)
         let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
@@ -1756,8 +1757,8 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("1", inbound, "{\"sessionId\":\"fixture\"}"))
             await admissionStarted.Task.WaitAsync(HangLimit)
             await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
-            await clock.Armed.Task.WaitAsync(HangLimit)
-            await CallbackError(Call(connection, callback), -32096, "no live connection ${connection.ConnectionId}")
+            await CallbackError(await callbackAtDeadline.Task.WaitAsync(HangLimit), -32096,
+                "no live connection ${connection.ConnectionId}")
             connection.Dispose()
             Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
             Assert.Equal(0, connection.PendingCallbacks)
@@ -2396,7 +2397,7 @@ public class RequestPipelineTests {
         Assert.Equal(message, error.Error.Message)
     }
 
-    private class FatalDeadlineClock : TimeProvider {
+    private class FatalDeadlineClock(onArmed Action? = nil) : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
         internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
@@ -2407,7 +2408,9 @@ public class RequestPipelineTests {
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
-            if dueTime == Limits.FatalLimitFlushTimeout { let _ = Armed.TrySetResult() }
+            if dueTime == Limits.FatalLimitFlushTimeout && Armed.TrySetResult() {
+                onArmed?.Invoke()
+            }
             return timer
         }
     }

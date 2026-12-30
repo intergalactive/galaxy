@@ -634,11 +634,14 @@ public class FramedJsonRpcConnection {
 
     private func FinishFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
                                   timeout TimeSpan, cancellationToken CancellationToken, onFatalClose Action?) Task {
-        // The flush budget starts at the fault, before the transport learns that input ended.
-        let deadline = CancellationTokenSource(timeout, timeProvider)
+        // Fence new callbacks before arming the timer, but count the close claim against the budget.
+        let start = timeProvider.GetTimestamp()
+        let steps = fatalTeardown
+        steps?.ClaimFatalClose?.Invoke()
+        let remaining = timeout - timeProvider.GetElapsedTime(start)
+        let deadline = CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, timeProvider)
         Volatile.Write(ref fatalFrame, 1)
         onFatalClose?.Invoke()
-        let steps = fatalTeardown
         steps?.RejectCallbacks?.Invoke()
         let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
         // Start cleanup without delaying a final reply that does not depend on it.

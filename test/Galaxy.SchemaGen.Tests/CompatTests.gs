@@ -1273,6 +1273,51 @@ public class CompatTests {
         }
     }
 
+    @Theory
+    @InlineData(true, true)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(false, false)
+    public func ReferencedEventRecordsFollowTheirOwnPersistenceClass(wasPersisted bool, isPersisted bool) {
+        using let pair = CompatFixturePair()
+        let record = "{\"type\":\"object\",\"stability\":\"experimental\"," +
+            "\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}],\"required\":[\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"preview\"},\"ephemeral\":{\"const\":EPHEMERAL}," +
+            "\"data\":{\"x-stability\":\"experimental\",\"$$ref\":\"api.schema.json#/definitions/EventPayload\"}}}"
+        let events = "{\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"ephemeral\":{\"type\":\"boolean\"},\"data\":{}}}," +
+            "\"Preview\":$record,\"SessionEvent\":{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/Preview\"}]}}}"
+        pair.Change("session-events.schema.json", events.Replace("EPHEMERAL", if wasPersisted { "false" } else { "true" }),
+            events.Replace("EPHEMERAL", if isPersisted { "false" } else { "true" }))
+        let api = "{\"definitions\":{\"EventPayload\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}}"
+        pair.Change("api.schema.json", api, api.Replace("\"string\"", "\"integer\""))
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let payload = report.BlockingFindings.Concat(report.WaivedFindings).Single(f -> f.File == "api.schema.json")
+        Assert.Equal(wasPersisted || isPersisted, !payload.Waivable)
+        Assert.Equal(!(wasPersisted || isPersisted), report.WaivedFindings.Contains(payload))
+    }
+
+    @Theory
+    @InlineData("api.schema.json", "\"stability\":\"experimental\"")
+    @InlineData("api.schema.json", "\"visibility\":\"internal\"")
+    @InlineData("session-events.schema.json", "\"stability\":\"experimental\"")
+    @InlineData("session-events.schema.json", "\"visibility\":\"internal\"")
+    public func EventMarkersOnOrdinaryDeclarationsDoNotRelaxStableUses(file string, marker string) {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"Foo\":{\"type\":\"object\",$marker," +
+            "\"properties\":{\"bar\":{\"$$ref\":\"#/definitions/Bar\"}}}," +
+            "\"Bar\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}}"
+        pair.Change(file, before, before.Replace("\"string\"", "\"integer\""))
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.BlockingFindings)
+        Assert.False(finding.Waivable)
+        Assert.Empty(report.WaivedFindings)
+    }
+
     @Fact
     public func CannotDemoteStableEventsOrMakePinnedEventsDurable() {
         using let pair = CompatFixturePair()

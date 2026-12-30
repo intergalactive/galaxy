@@ -108,7 +108,9 @@ internal class CompatUseSites {
                 if (entry.Name is "definitions" or "$$defs") && index.IsSchemaSite(node) &&
                    entry.Value.ValueKind == JsonValueKind.Object {
                     for declaration in entry.Value.EnumerateObject() {
-                        AddRoot(declaration.Value, false, CompatDirection.Invariant)
+                        // Only a referenced event record declares its own stability, as an inline arm does.
+                        let experimental = EventRecord(declaration.Value) && DocumentProof.ExperimentalEvent(declaration.Value)
+                        AddRoot(declaration.Value, experimental, CompatDirection.Invariant)
                     }
                 }
                 AddDeclarationUses(entry.Value)
@@ -291,7 +293,14 @@ internal class CompatUseSites {
             } else if field.Name == "oneOf" && !underOpaque && referenceEventUnions.Contains(node) {
                 // Disjoint, required tags fix the choice before a payload is validated.
                 for arm in field.Value.EnumerateArray() {
-                    Walk(arm, isExperimental, referenced, true, direction, AdditivePath.EventChoice, constraints)
+                    // Like an inline arm, a referenced record keeps its own event stability and is not persisted when pinned.
+                    let record = index.Resolve(arm, "$$ref") ?? arm
+                    if !persisted || !DocumentProof.DirectlyPinned(record) {
+                        let experimental = if referenced || declared == "stable" { isExperimental } else {
+                            DocumentProof.ExperimentalEvent(record)
+                        }
+                        Walk(arm, experimental, referenced, true, direction, AdditivePath.EventChoice, constraints)
+                    }
                 }
             } else if field.Name == "items" && !opaqueShape && !constraints.Opaque &&
                       IsPlainEventArray(node, field.Value) {
@@ -317,6 +326,10 @@ internal class CompatUseSites {
             }
         }
     }
+
+    private func EventRecord(node JsonElement) bool ->
+        referenceEventUnions.Any(union -> Field(union, "oneOf").EnumerateArray().Any(arm ->
+            index.Resolve(arm, "$$ref") is JsonElement record && record.Equals(node)))
 
     private func HasEnclosingPropertyRules(node JsonElement) bool ->
         node.EnumerateObject().Any(entry -> entry.Name is "properties" or "additionalProperties" or "patternProperties" or

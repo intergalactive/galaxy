@@ -9,8 +9,10 @@ import System.Text.Json
 
 internal class NativeRouterEmitter {
     private let references ApiReferences
+    private let reach AdmissionReach
     internal init(references ApiReferences) {
         this.references = references
+        this.reach = AdmissionReach(references)
     }
 
     internal func Emit(methods []RpcLeaf) string {
@@ -49,7 +51,7 @@ internal class NativeRouterEmitter {
 
     private func Rule(schema JsonElement, active HashSet[JsonElement],
                       member string? = nil, each bool = false, selectTag Func[(string?, string?)]? = nil) string? {
-        if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) { return nil }
+        if schema.ValueKind != JsonValueKind.Object || !reach.Reaches(schema) || !active.Add(schema) { return nil }
         try {
             let children = List[string]()
             let unions = Dictionary[string, Dictionary[JsonElement, (string?, string?)]](StringComparer.Ordinal)
@@ -132,6 +134,63 @@ internal class NativeRouterEmitter {
     private func Flag(schema JsonElement, name string) string -> Bool(Field(schema, name).ValueKind == JsonValueKind.True)
 
     private func Bool(value bool) string -> if value { "true" } else { "false" }
+}
+
+// Matches the annotations that make Rule emit an entry for a schema itself.
+func HasAdmissionAnnotation(schema JsonElement) bool ->
+    Text(schema, "x-stability") == "experimental" || Text(schema, "x-feature") != ""
+
+// Rule emission keeps per-path output, but a node whose admission edges reach no annotation always emits nothing.
+// Caching that answer per node keeps shared annotation-free references linear and stays exact on cycles.
+internal class AdmissionReach {
+    private let references ApiReferences
+    private let explored HashSet[JsonElement] = HashSet[JsonElement]()
+    private let reaching HashSet[JsonElement] = HashSet[JsonElement]()
+    private let predecessors Dictionary[JsonElement, List[JsonElement]] = Dictionary[JsonElement, List[JsonElement]]()
+
+    internal init(references ApiReferences) {
+        this.references = references
+    }
+
+    internal func Reaches(schema JsonElement) bool {
+        if schema.ValueKind != JsonValueKind.Object { return false }
+        if !explored.Contains(schema) { Explore(schema) }
+        return reaching.Contains(schema)
+    }
+
+    private func Explore(root JsonElement) {
+        // Explored nodes have complete closures, so they never point at the nodes found here.
+        let pending = Stack[JsonElement]()
+        let marked = Stack[JsonElement]()
+        let _ = explored.Add(root)
+        pending.Push(root)
+        while pending.Count > 0 {
+            let node = pending.Pop()
+            var seed = HasAdmissionAnnotation(node)
+            for edge in AdmissionEdges(node, references) {
+                let target = edge.Target
+                if target.ValueKind != JsonValueKind.Object { continue }
+                if let sources = predecessors.GetValueOrDefault(target) {
+                    sources.Add(node)
+                } else {
+                    predecessors.Add(target, List[JsonElement]([]JsonElement{node}))
+                }
+                if explored.Add(target) {
+                    pending.Push(target)
+                } else if reaching.Contains(target) {
+                    seed = true
+                }
+            }
+            if seed && reaching.Add(node) { marked.Push(node) }
+        }
+        while marked.Count > 0 {
+            if predecessors.TryGetValue(marked.Pop(), out let sources) {
+                for source in sources {
+                    if reaching.Add(source) { marked.Push(source) }
+                }
+            }
+        }
+    }
 }
 
 internal data class AdmissionEdge(Path string, Target JsonElement, Member string?, Each bool, UnionKeyword string?)

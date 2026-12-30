@@ -43,6 +43,8 @@ internal class RequestDispatch {
     internal prop ToolSetSlot ToolSetOrder.Slot?
     internal prop RequestKey string? { get; init; }
     internal prop OnReplyFailure Action? { get; init; }
+    // Tests shrink the segments to split escapes and surrogate pairs.
+    internal prop MessageSegmentChars int32 { get; init; }
     internal prop AbandonedEventGateCleanup Task? { get; private set; }
     internal var ResumeReply Func[JsonElement, IReadOnlyList[ReadOnlyMemory[uint8]], bool]? = nil
     internal var BeforeResumeReply Func[CancellationToken, Task]? = nil
@@ -50,6 +52,7 @@ internal class RequestDispatch {
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
+        MessageSegmentChars = 1024 * 1024
     }
 
     internal func RegisterEventGate(attachment SessionAttachment) {
@@ -222,7 +225,8 @@ internal class RequestDispatch {
         if error != nil {
             writer.WriteStartObject("error")
             writer.WriteNumber("code", error.Code)
-            writer.WriteString("message", error.Message)
+            writer.WritePropertyName("message")
+            WriteSegmented(writer, error.Message)
             if let data = error.Data {
                 writer.WritePropertyName("data")
                 writer.WriteRawValue(data.GetRawText(), skipInputValidation: true)
@@ -237,6 +241,19 @@ internal class RequestDispatch {
         writer.WriteEndObject()
         writer.Flush()
         return buffer.WrittenMemory
+    }
+
+    // WriteString rejects values above the writer's single-token limit, which an echoed request value can exceed.
+    private func WriteSegmented(writer Utf8JsonWriter, text string) {
+        let chars = text.AsSpan()
+        var offset = 0
+        while true {
+            let count = Math.Min(MessageSegmentChars, chars.Length - offset)
+            let final = offset + count == chars.Length
+            writer.WriteStringValueSegment(chars.Slice(offset, count), final)
+            if final { return }
+            offset += count
+        }
     }
 }
 

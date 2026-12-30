@@ -510,6 +510,18 @@ public class SendQueueTests {
     }
 
     @Fact
+    public func ResponseFormatSchemaKeepsEscapedLoneSurrogates() {
+        let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"const\":\"\\udc00\"}}}"
+        let format = "{\"type\":\"json_schema\",\"jsonSchema\":$schema}"
+        let single = SendRequests.ReadSingle(JsonElement.Parse("{\"sessionId\":\"queue\",\"prompt\":\"\",\"responseFormat\":$format}"))
+        Assert.Equal(format, single.Options.ResponseFormat!!.GetRawText())
+        let wrapped = "{\"name\":\"answer\",\"strict\":true,\"schema\":$schema}"
+        let bound = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"\",\"responseFormat\":" +
+            "{\"type\":\"json_schema\",\"jsonSchema\":$wrapped}}"), "queue", false, structured: true)
+        Assert.Equal(wrapped, bound.Options.ResponseFormat!!.GetProperty("json_schema").GetRawText())
+    }
+
+    @Fact
     public async func ConcurrentEnqueuesShareOneIncreasingOrder() Task {
         using let fixture = QueueFixture()
         let ordinals = List[int64]()

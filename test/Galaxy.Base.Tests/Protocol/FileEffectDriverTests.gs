@@ -577,22 +577,24 @@ public class FileEffectDriverTests {
         let manager = RewindCaptureManager(MemoryBackups(), ManualTimeProvider())
         var records = 0
         var timeouts = 0
-        var contentions = 0
+        var acquisitions = 0
         for i in 0 ... 20 {
             let clock = ManualTimeProvider()
             let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             files.WriteGate = () -> {
+                let _ = Interlocked.Increment(ref acquisitions)
                 writing.TrySetResult()
                 return release.Task
             }
             manager.BeginTurn("turn-$i", "race")
-            // A timed-out writer releases the transferred path lock just after settlement, so the next writer may wait.
-            let write = CreateDriver(MemoryPaths(files), ApprovingInvoker(), clock,
-                () -> { let _ = Interlocked.Increment(ref contentions) }).WriteAsync(Call("edit"), "/work/a",
+            // An on-time or timed-out write hands off the path lock if settlement is still pending;
+            // otherwise the scope releases it. This writer must acquire the lock and reach its write.
+            let write = CreateDriver(MemoryPaths(files), ApprovingInvoker(), clock).WriteAsync(Call("edit"), "/work/a",
                 "edit", text -> Plan(0, text?.Text.Length ?? 0, "v$i"), CancellationToken.None,
                 recordEdit: _ -> { let _ = Interlocked.Increment(ref records) }, rewind: manager)
             await writing.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(i + 1, Volatile.Read(in acquisitions))
             let racers = []Task{
                 Task.Run(() -> { let _ = release.TrySetResult() }),
                 Task.Run(() -> clock.Advance(TimeSpan.FromSeconds(30)))
@@ -601,13 +603,13 @@ public class FileEffectDriverTests {
             let result = await write.WaitAsync(TestWatchdog.Timeout)
             if result.ToolResult.ResultType == ToolResultType.Timeout { timeouts++ }
             else { Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType) }
-            let snapshot = (await manager.ReadSnapshotsAsync(CancellationToken.None)).Last()
+            let snapshot = (await manager.ReadSnapshotsAsync(CancellationToken.None).WaitAsync(TestWatchdog.Timeout)).Last()
             Assert.Equal("turn-$i", snapshot.EventId)
             Assert.Equal(RewindCaptureManager.Hash(Encoding.UTF8.GetBytes("v$i")), Assert.Single(snapshot.Files).Postimage!!.ContentHash)
             Assert.Equal(0, manager.InFlight)
         }
         Assert.Equal(20, records + timeouts)
-        Assert.True(contentions <= timeouts)
+        Assert.Equal(20, acquisitions)
 
         files.WriteGate = nil
         let final = await CreateDriver(MemoryPaths(files), ApprovingInvoker(), ManualTimeProvider())

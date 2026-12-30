@@ -12,6 +12,7 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Testing.Common
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
@@ -637,6 +638,75 @@ public class RequestPipelineTests {
         let text = InterfaceStrings.Format("SX-009", []StringSlot{StringSlot("method", "fixture.unencodable")})
         Error(replies[0], "\"a\"", -32603, text)
         Assert.Equal("next", replies[1].GetProperty("result").GetProperty("origin").GetString())
+    }
+
+    @Fact
+    public func ErrorMessageAboveTheWriterStringLimitKeepsItsFullReply() {
+        // WriteString rejects more than 166,666,666 characters; an echoed request value can exceed that.
+        let length = 166_666_667
+        let error = RequestErrorEnvelope(RequestErrorCode.InvalidParams, String('x', length), nil)
+        using let message = ReplyTarget()
+        var failures = 0
+        let dispatch = RequestDispatch() { OnReplyFailure = () -> failures++ }
+        let (body, encoded) = dispatch.WriteReply(message, default(JsonElement), error)
+        Assert.True(encoded)
+        Assert.Equal(0, failures)
+        // Check the bytes in place; decoding the message again would hold another large copy.
+        let prefix = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"")
+        let suffix = Encoding.UTF8.GetBytes("\"}}")
+        Assert.Equal(prefix.Length + length + suffix.Length, body.Length)
+        Assert.True(body.Span.StartsWith(ReadOnlySpan[uint8](prefix)))
+        Assert.True(body.Span.EndsWith(ReadOnlySpan[uint8](suffix)))
+        Assert.Equal(-1, body.Span.Slice(prefix.Length, length).IndexOfAnyExcept(uint8('x')))
+    }
+
+    @Theory
+    @InlineData(1)
+    @InlineData(3)
+    public func SegmentedErrorMessagesMatchASingleWrite(segmentChars int32) {
+        let high = String(Convert.ToChar(0xD83D), 1)
+        let low = String(Convert.ToChar(0xDE00), 1)
+        let texts = []string{
+            "say \"hi\" \\ back\\",
+            String(Convert.ToChar(0), 1) + "\u0001\b\t\n\u001f\u007f",
+            "caf\u00e9 \u2028 line",
+            // With three-character segments the pair starts at offset 2, so both sizes split it.
+            "ab" + high + low + "\u00e9",
+            "a" + high + "b",
+            "a" + low + "b",
+            "end" + high,
+            low
+        }
+        using let message = ReplyTarget()
+        let dispatch = RequestDispatch() { MessageSegmentChars = segmentChars }
+        for text in texts {
+            let error = RequestErrorEnvelope(RequestErrorCode.InvalidParams, text, nil)
+            Assert.Equal(Outcome(() -> SingleWrite(text)), Outcome(() -> dispatch.WriteResponse(message, default(JsonElement), error)))
+        }
+    }
+
+    private func ReplyTarget() JsonRpcMessage ->
+        Assert.IsType[Request](JsonRpcClassifier.Classify(
+            ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(RequestBody("7", "fixture.reply"))))).Message
+
+    private func SingleWrite(text string) ReadOnlyMemory[uint8] {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WriteNumber("id", 7)
+        writer.WriteStartObject("error")
+        writer.WriteNumber("code", RequestErrorCode.InvalidParams)
+        writer.WriteString("message", text)
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.Flush()
+        return buffer.WrittenMemory
+    }
+
+    // Any encoding failure takes the same internal-error fallback, so only success bytes must match.
+    private func Outcome(write Func[ReadOnlyMemory[uint8]]) string {
+        try { return Convert.ToHexString(write().Span) } catch (Exception) { return "throws" }
     }
 
     @Theory
@@ -1653,7 +1723,7 @@ public class RequestPipelineTests {
         let releaseAdmission = Signal()
         let releasePostWork = Signal()
         let dispatched = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let clock = FatalDeadlineClock()
+        let callbackAtDeadline = TaskCompletionSource[Task[int64]](TaskCreationOptions.RunContinuationsAsynchronously)
         let callback = "fixture.callback"
         let inbound = "fixture.inbound"
         let hooks = RequestPipelineHooks{
@@ -1675,10 +1745,11 @@ public class RequestPipelineTests {
         }, hooks: hooks)
         using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None, publicId: "fixture")
+        let clock = FatalDeadlineClock(() -> callbackAtDeadline.SetResult(Call(connection, callback)))
         let flushOnSignal Func[CancellationToken, Task] = async (token) -> {
-            flushStarted.SetResult(token)
+            let _ = flushStarted.TrySetResult(token)
             await releaseFlush.Task.WaitAsync(token)
-            flushed.SetResult()
+            let _ = flushed.TrySetResult()
         }
         await using let host = WireHost(connection, flush: flushOnSignal, flushAfterFrames: 2, clock: clock)
         let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
@@ -1686,8 +1757,8 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("1", inbound, "{\"sessionId\":\"fixture\"}"))
             await admissionStarted.Task.WaitAsync(HangLimit)
             await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
-            await clock.Armed.Task.WaitAsync(HangLimit)
-            await CallbackError(Call(connection, callback), -32096, "no live connection ${connection.ConnectionId}")
+            await CallbackError(await callbackAtDeadline.Task.WaitAsync(HangLimit), -32096,
+                "no live connection ${connection.ConnectionId}")
             connection.Dispose()
             Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
             Assert.Equal(0, connection.PendingCallbacks)
@@ -1843,6 +1914,44 @@ public class RequestPipelineTests {
             Assert.False(host.HasFrame())
         } finally {
             release.SetResult()
+        }
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func FatalDrainTimerArmingConsumesTheFlushBudget(entireBudget bool, delayInChange bool) Task {
+        let budget = Limits.FatalLimitFlushTimeout
+        let armingTime = entireBudget ? budget : TimeSpan.FromSeconds(2)
+        let clock = FatalDeadlineClock(advanceOnRegistration: delayInChange ? TimeSpan.Zero : armingTime,
+            advanceOnChange: delayInChange ? armingTime : TimeSpan.Zero)
+        let flushStarted = Signal()
+        let releaseFlush = Signal()
+        await using let engine = Open([]NativeContractRoute{}, _ -> {})
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock, flush: token -> {
+            if entireBudget { return Task.CompletedTask }
+            flushStarted.SetResult()
+            return releaseFlush.Task.WaitAsync(token)
+        })
+        try {
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            if !entireBudget {
+                await flushStarted.Task.WaitAsync(HangLimit)
+                Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                    "{\"limit\":\"id\",\"max\":4096}")
+                clock.Advance(budget - armingTime - TimeSpan.FromTicks(1))
+                Assert.True(connection.IsOpen())
+                clock.Advance(TimeSpan.FromTicks(1))
+            }
+            await host.Completion.WaitAsync(HangLimit)
+            Assert.False(connection.IsOpen())
+            Assert.False(host.HasFrame())
+        } finally {
+            releaseFlush.SetResult()
         }
     }
 
@@ -2326,8 +2435,10 @@ public class RequestPipelineTests {
         Assert.Equal(message, error.Error.Message)
     }
 
-    private class FatalDeadlineClock : TimeProvider {
+    private class FatalDeadlineClock(onRegistration Action? = nil, advanceOnRegistration TimeSpan = default(TimeSpan),
+                                     advanceOnChange TimeSpan = default(TimeSpan)) : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
+        private var deadlineRegistered int32
         internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(delta TimeSpan) -> clock.Advance(delta)
@@ -2336,10 +2447,35 @@ public class RequestPipelineTests {
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            let timer = clock.CreateTimer(callback, state, dueTime, period)
-            if dueTime == Limits.FatalLimitFlushTimeout { let _ = Armed.TrySetResult() }
-            return timer
+            if (dueTime == Timeout.InfiniteTimeSpan || dueTime == Limits.FatalLimitFlushTimeout) &&
+                Interlocked.Exchange(ref deadlineRegistered, 1) == 0 {
+                if advanceOnRegistration != TimeSpan.Zero { clock.Advance(advanceOnRegistration) }
+                let timer = clock.CreateTimer(callback, state, dueTime, period)
+                onRegistration?.Invoke()
+                if dueTime == Timeout.InfiniteTimeSpan {
+                    return FatalDeadlineTimer(timer, Armed, () -> {
+                        if advanceOnChange != TimeSpan.Zero { clock.Advance(advanceOnChange) }
+                    })
+                }
+                let _ = Armed.TrySetResult()
+                return timer
+            }
+            return clock.CreateTimer(callback, state, dueTime, period)
         }
+    }
+
+    private class FatalDeadlineTimer(inner ITimer, armed TaskCompletionSource, onFirstChange Action) : ITimer {
+        private var changedOnce int32
+
+        public func Change(dueTime TimeSpan, period TimeSpan) bool {
+            if Interlocked.Exchange(ref changedOnce, 1) == 0 { onFirstChange() }
+            let changed = inner.Change(dueTime, period)
+            let _ = armed.TrySetResult()
+            return changed
+        }
+
+        public func Dispose() { inner.Dispose() }
+        public func DisposeAsync() ValueTask -> inner.DisposeAsync()
     }
 
     private class WireHost : IOutboundFrameSink, IAsyncDisposable {

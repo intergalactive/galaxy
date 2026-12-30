@@ -39,10 +39,14 @@ arrive as soon as the writer hands off a frame.
   transport I/O and fallback code are outside the close gate. Reply,
   cancellation and close compete to remove the same entry. A writer
   refusal claims close if nothing else has, and settles pending calls
-  without retrying. A fatal drain stops decoding and settles callbacks
-  immediately. Previously decoded requests still use the normal writer.
-  One five-second deadline covers their reply enqueue and the final error
-  frame's flush. A successful response enqueue settles its dispatch's slot,
+  without retrying. A fatal drain stops decoding and closes callback
+  admission before arming the flush timer. New calls fail with `-32096`
+  (`no live connection <n>`); pending calls settle immediately with `-32096`
+  (`connection closed`). Previously decoded requests still use the normal
+  writer.
+  The five-second budget starts at the fault and includes timer arming,
+  their reply enqueue, and the final error frame's flush. A successful response
+  enqueue settles its dispatch's slot,
   even when multiple dispatches share an ID. Public handlers use
   `message.TryReply`; bare `TrySend` does not settle a slot. Dispatches that
   have not sent a tracked reply release the slot when they finish. The writer

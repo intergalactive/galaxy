@@ -161,3 +161,12 @@ not commit client state or open the token gate. A warm resume whose reply
 cannot be encoded fails before it commits, and the ordinary completion path
 sends the internal error. Notifications are encoded when a handler stages
 them, so a failure there is a handler failure, not a reply failure.
+
+## 2026-12-30 amendment: long error messages ([#194](https://github.com/intergalactive/galaxy/issues/194))
+
+An error message that echoes a request value, such as SX-005 for an invalid
+send mode, can exceed the JSON writer's single-string limit of 166,666,666
+characters while the request still fits the body budget. The dispatcher
+writes the error `message` in segments, so the reply keeps its code and full
+text instead of falling back to the internal error above. The value is not
+truncated, and the encoded bytes match a single-call write.

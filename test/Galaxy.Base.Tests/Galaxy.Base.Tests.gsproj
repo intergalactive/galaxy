@@ -17,6 +17,7 @@
     <None Include="provider-headers.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Fixtures\AnthropicStreams\*.sse" Link="AnthropicStreams\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\recordings\p03\one-turn-anthropic.galaxy-replay.yaml" Link="one-turn-anthropic.galaxy-replay.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\recordings\p03\steering-anthropic.galaxy-replay.yaml" Link="steering-anthropic.galaxy-replay.yaml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="conversation-recording.jsonl" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="JsonSchema.Net" />

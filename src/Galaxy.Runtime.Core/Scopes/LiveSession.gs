@@ -451,7 +451,7 @@ internal sealed class LiveSession : IDisposable {
         // The event writer already holds an admission lease for this route's generation.
         let admission = SessionSendAdmission(key, queue, drainer,
             () -> Phase == LiveSessionPhase.LiveUnsaved && !Retiring && !session.IsClosing && !session.AttachmentCloseClaimed,
-            () -> Mode.Current, engine.Clock, supportsSteering: false)
+            () -> Mode.Current, engine.Clock)
         let seam = engine.Process.FeatureHooks.TurnToolPhase.Lookup()
         let toolPhase = if seam.IsCompiledOut { nil } else { seam.Provider.Create(engine.Clock) }
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact, freezePhaseTools: toolPhase != nil)
@@ -470,7 +470,8 @@ internal sealed class LiveSession : IDisposable {
                 toolPhase: toolPhase,
                 invokeTool: (context TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter,
                     token CancellationToken) -> ExternalToolDispatch.InvokeTurnToolAsync(this,
-                    context.PreparedPrompt?.Surface, call, writer, context.Origin?.AgentId, token)),
+                    context.PreparedPrompt?.Surface, call, writer, context.Origin?.AgentId, token),
+                steering: queue),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity
         session.PendingRequests.AbortInProgress = () -> drainer.HasUserAbort

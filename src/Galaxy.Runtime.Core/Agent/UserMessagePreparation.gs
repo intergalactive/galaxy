@@ -111,6 +111,21 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
         }
     }
 
+    // Steering gets no preamble and no prompt hooks; its model text is the selection block and the prompt.
+    internal async func EmitSteeringAsync(entry ImmediateEntry, interactionId string, turnId string, agentMode string?,
+                                          cwd string?, writer SessionEventCore.RunWriter, token CancellationToken) Task {
+        let message = entry.Options.Message
+        let transformed = UserMessageTemplate.Steering(message.Prompt, message.Attachments, cwd)
+        let builder = UserMessageEventBuilder(message.DisplayText)
+            .WithMessageId(entry.MessageId)
+            .WithTransformedContent(if transformed != message.Prompt || message.DisplayPrompt != nil { transformed } else { nil })
+            .WithSource(message.Source).WithClientTurnId(entry.Options.Options.ClientTurnId)
+            .WithInteractionId(interactionId).WithTurnId(turnId).WithAgentMode(agentMode).WithDelivery("steering")
+        let emission = EventEmission(builder.EventType, Payload(builder, message)) with { UserSlot = RequestSlot.F1 }
+        let recorded = await writer.EmitCompletionAsync(emission, token).ConfigureAwait(false)
+        if recorded == nil { throw EventEmissionException("User message could not be recorded.") }
+    }
+
     internal func SessionStartAsync(identity UserMessageRunIdentity) Task ->
         if let start = hooks?.SessionStart { start(identity) } else { Task.CompletedTask }
 

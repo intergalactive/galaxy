@@ -1021,6 +1021,192 @@ public class QueueDrainerTests {
     }
 
     @Fact
+    public async func LateSteeringStartsTheNextRunBeforeOlderQueuedItems() Task {
+        await using let fixture = Fixture()
+        let seen = List[string]()
+        let queued = Gate()
+        let done = Gate()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (work FifoWork, _ CancellationToken) -> {
+            let item = Assert.IsType[FifoItem.Message](work.Item)
+            seen.Add(item.DisplayText)
+            if item.DisplayText == "older" { done.SetResult() }
+            if item.DisplayText == "late steer" { Assert.Equal(FifoDelivery.Queued, item.Delivery) }
+            if item.DisplayText == "first" {
+                await queued.Task.WaitAsync(timeout)
+                // The final model call has returned; this steering is not consumed by the run.
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late steer"), ImmediateClass.Visible)
+                let snapshot = await fixture.Queue.SnapshotAsync()
+                Assert.Equal("older", Assert.IsType[FifoItem.Message](Assert.Single(snapshot.Items).Item).DisplayText)
+            }
+            return DrainStep.TurnCompleted()
+        }))
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("first"))
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("older"))
+        let _ = fixture.Drainer.TryDrainAsync()
+        queued.SetResult()
+        await done.Task.WaitAsync(timeout)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal[string]([]string{"first", "late steer", "older"}, seen)
+        let snapshot = await fixture.Queue.SnapshotAsync()
+        Assert.Empty(snapshot.Items)
+        Assert.Empty(snapshot.Immediate)
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
+    public async func SteeringAfterAnAbortSitsAtTheFifoFront() Task {
+        await using let fixture = Fixture()
+        var aborted = false
+        let abort = DrainAbortRequest()
+        let seen = List[string]()
+        let queued = Gate()
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if Volatile.Read(in aborted) { DrainStop(abort) } else { DrainStop.None }))
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (work FifoWork, _ CancellationToken) -> {
+            seen.Add(Assert.IsType[FifoItem.Message](work.Item).DisplayText)
+            await queued.Task.WaitAsync(timeout)
+            Assert.True(await fixture.Queue.ClearPendingForAbortAsync(CancellationToken.None))
+            Volatile.Write(ref aborted, true)
+            let _ = await fixture.Queue.EnqueueImmediateAsync(Send("system note", ",\"source\":\"system\""),
+                ImmediateClass.Visible)
+            let _ = await fixture.Queue.EnqueueImmediateAsync(Send("after abort"), ImmediateClass.Visible)
+            return DrainStep.TurnCompleted()
+        }))
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("first"))
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("dropped"))
+        let draining = fixture.Drainer.TryDrainAsync()
+        queued.SetResult()
+        let _ = await draining.WaitAsync(timeout)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal[string]([]string{"first"}, seen)
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("newer"))
+        let snapshot = await fixture.Queue.SnapshotAsync()
+        Assert.Equal[string]([]string{"after abort", "system note", "newer"},
+            snapshot.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).DisplayText))
+        Assert.All(snapshot.Items.Take(2), work -> Assert.Equal(FifoDelivery.Queued, Assert.IsType[FifoItem.Message](work.Item).Delivery))
+        Assert.Empty(snapshot.Immediate)
+        Assert.Empty(snapshot.InFlight)
+    }
+
+    @Fact
+    public func QueueAndSteeringStateMachinesFollowTheTransitionTables() {
+        let items = Enum.GetValues[QueueItemState]()
+        let allowed = HashSet[(QueueItemState, QueueItemState)]{
+            (QueueItemState.Admitted, QueueItemState.Popped), (QueueItemState.Admitted, QueueItemState.Withdrawn),
+            (QueueItemState.Admitted, QueueItemState.Cleared), (QueueItemState.Popped, QueueItemState.Processing),
+            (QueueItemState.Popped, QueueItemState.Cleared), (QueueItemState.Processing, QueueItemState.Completed),
+            (QueueItemState.Processing, QueueItemState.NotProcessed), (QueueItemState.Processing, QueueItemState.Withdrawn),
+            (QueueItemState.Processing, QueueItemState.Cleared), (QueueItemState.NotProcessed, QueueItemState.Admitted)
+        }
+        for from in items {
+            for to in items { Assert.Equal(allowed.Contains((from, to)), QueueStateMachines.CanMove(from, to)) }
+        }
+        let steering = Enum.GetValues[SteeringEntryState]()
+        let moves = HashSet[(SteeringEntryState, SteeringEntryState)]{
+            (SteeringEntryState.Buffered, SteeringEntryState.InFlight), (SteeringEntryState.Buffered, SteeringEntryState.Salvaged),
+            (SteeringEntryState.InFlight, SteeringEntryState.Consumed)
+        }
+        for from in steering {
+            for to in steering { Assert.Equal(moves.Contains((from, to)), QueueStateMachines.CanMove(from, to)) }
+            Assert.Equal(if from == SteeringEntryState.Buffered { QueueItemState.Admitted } else { nil },
+                QueueStateMachines.Salvage(from))
+        }
+    }
+
+    @Fact
+    public async func RealLaneOperationsOnlyMakeTableTransitions() Task {
+        // No drainer: admissions must not start work behind the test's back.
+        let clock = ManualTimeProvider()
+        let stateLock = RecursiveReadWriteLock.CreateSessionLock(clock)
+        using let events = SessionEventCore(RegistryKey.Issue("machines"), stateLock, clock, () -> true)
+        let queue = SessionQueue(events, stateLock)
+
+        let first = await queue.EnqueueMessageAsync(Send("first"))
+        var item = QueueItemState.Admitted
+        Assert.Equal("fifo", await LaneAsync(queue, first.Order))
+        let popped = (await queue.TryStartFifoItemAsync()).Work!!
+        Assert.Same(first, popped.Item)
+        item = Step(Step(item, QueueItemState.Popped), QueueItemState.Processing)
+        Assert.Equal("reserved", await LaneAsync(queue, first.Order))
+        let second = await queue.EnqueueMessageAsync(Send("second"))
+        Assert.False(await queue.FinishFifoItemAsync(second.Order))
+        Assert.False(QueueStateMachines.CanMove(QueueItemState.Admitted, QueueItemState.Completed))
+        Assert.True(await queue.RestoreFifoItemAsync(popped))
+        item = Step(Step(item, QueueItemState.NotProcessed), QueueItemState.Admitted)
+        Assert.Equal[int64]([]int64{first.Order, second.Order}, (await queue.SnapshotAsync()).Items.Select(work -> work.Item.Order))
+        let again = (await queue.TryStartFifoItemAsync()).Work!!
+        item = Step(Step(item, QueueItemState.Popped), QueueItemState.Processing)
+        Assert.True(await queue.FinishFifoItemAsync(first.Order))
+        item = Step(item, QueueItemState.Completed)
+        Assert.Equal("gone", await LaneAsync(queue, first.Order))
+        Assert.False(await queue.RestoreFifoItemAsync(again))
+        Assert.False(QueueStateMachines.CanMove(item, QueueItemState.NotProcessed))
+        Assert.Equal("gone", await LaneAsync(queue, first.Order))
+
+        Assert.Equal(1, await queue.RemoveAsync(second.Order))
+        let withdrawn = Step(QueueItemState.Admitted, QueueItemState.Withdrawn)
+        Assert.Equal("gone", await LaneAsync(queue, second.Order))
+        Assert.Equal(0, await queue.RemoveAsync(second.Order))
+        Assert.False(QueueStateMachines.CanMove(withdrawn, QueueItemState.Admitted))
+        let third = await queue.EnqueueMessageAsync(Send("third"))
+        Assert.True(await queue.ClearPendingForAbortAsync(CancellationToken.None))
+        let _ = Step(QueueItemState.Admitted, QueueItemState.Cleared)
+        Assert.Equal("gone", await LaneAsync(queue, third.Order))
+
+        let consumed = await queue.EnqueueImmediateAsync(Send("consumed"), ImmediateClass.Visible)
+        var steering = SteeringEntryState.Buffered
+        Assert.Equal("immediate", await LaneAsync(queue, consumed.Order))
+        Assert.False(await queue.ClearInFlightSteeringAsync())
+        Assert.False(QueueStateMachines.CanMove(steering, SteeringEntryState.Consumed))
+        Assert.Equal("immediate", await LaneAsync(queue, consumed.Order))
+        Assert.Equal[int64]([]int64{consumed.Order}, (await queue.TakeSteeringAsync()).Select(entry -> entry.Order))
+        steering = Step(steering, SteeringEntryState.InFlight)
+        Assert.Equal("inflight", await LaneAsync(queue, consumed.Order))
+        Assert.Empty(await queue.TakeSteeringAsync())
+        let late = await queue.EnqueueImmediateAsync(Send("late"), ImmediateClass.Visible)
+        // Salvage moves only buffered entries; the in-flight one is consumed, never re-queued.
+        Assert.Equal(late.Order, await queue.SalvageSteeringAsync())
+        Assert.Equal[QueueItemState?](nil, QueueStateMachines.Salvage(steering))
+        steering = Step(steering, SteeringEntryState.Consumed)
+        Assert.Equal("gone", await LaneAsync(queue, consumed.Order))
+        let lateState = Step(SteeringEntryState.Buffered, SteeringEntryState.Salvaged)
+        Assert.Equal(QueueItemState.Admitted, QueueStateMachines.Salvage(SteeringEntryState.Buffered))
+        Assert.Equal("fifo", await LaneAsync(queue, late.Order))
+        let salvaged = Assert.IsType[FifoItem.Message](Assert.Single((await queue.SnapshotAsync()).Items).Item)
+        Assert.Equal(FifoDelivery.Queued, salvaged.Delivery)
+        Assert.False(QueueStateMachines.CanMove(lateState, SteeringEntryState.InFlight))
+        Assert.Empty(await queue.TakeSteeringAsync())
+
+        let shown = await queue.EnqueueImmediateAsync(Send("shown"), ImmediateClass.Visible)
+        let _ = await queue.TakeSteeringAsync()
+        Assert.True(await queue.ClearInFlightSteeringAsync())
+        let _ = Step(Step(SteeringEntryState.Buffered, SteeringEntryState.InFlight), SteeringEntryState.Consumed)
+        Assert.Equal("gone", await LaneAsync(queue, shown.Order))
+    }
+
+    private func Step(from QueueItemState, to QueueItemState) QueueItemState {
+        Assert.True(QueueStateMachines.CanMove(from, to), "$from -> $to")
+        return to
+    }
+
+    private func Step(from SteeringEntryState, to SteeringEntryState) SteeringEntryState {
+        Assert.True(QueueStateMachines.CanMove(from, to), "$from -> $to")
+        return to
+    }
+
+    // Lane membership is the only stored state.
+    private async func LaneAsync(queue SessionQueue, order int64) Task[string] {
+        let snapshot = await queue.SnapshotAsync()
+        if snapshot.Items.Any(work -> work.Item.Order == order) { return "fifo" }
+        if snapshot.Immediate.Any(entry -> entry.Order == order) { return "immediate" }
+        if snapshot.InFlight.Any(entry -> entry.Order == order) { return "inflight" }
+        return if queue.HasReservedItem { "reserved" } else { "gone" }
+    }
+
+    private func Send(prompt string, extra string = "") ValidatedSend ->
+        SendRequests.ReadSingle(JsonElement.Parse("{\"sessionId\":\"drainer\",\"prompt\":\"$prompt\"$extra}"))
+
+    @Fact
     public async func ImmediateAdmissionDuringFlushDoesNotHideLateAbort() Task {
         let flushing = Gate()
         let flushed = Gate()

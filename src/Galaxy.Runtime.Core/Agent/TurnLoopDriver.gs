@@ -74,7 +74,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     capturePromptAsync Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, CancellationToken, Task[PromptCapture]]? = nil,
                                     toolPhase ITurnToolPhase? = nil,
                                     invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
-                                        CancellationToken, Task[TurnToolEffect]]? = nil) {
+                                        CancellationToken, Task[TurnToolEffect]]? = nil,
+                                    steering SessionQueue? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -82,6 +83,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         internal var TurnEnd EventEmission?
         internal var TerminalError EventEmission?
         internal var FailSendWait bool
+        internal var ClientTurnId string?
         internal prop Parent RunFrame? -> parent
         internal prop IsActive bool -> Volatile.Read(in active) != 0
 
@@ -99,6 +101,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     })
     private var draining int32
     internal var BeforeFinishAttemptForTest Action[AttemptOutcome]? = nil
+    // The running turn's client turn ID; consumed steering hands it over.
+    internal prop RunClientTurnId string? -> activeRun.Value?.ClientTurnId
     private let promptCache PreparedPromptCache = PreparedPromptCache()
     private let preparation UserMessagePreparation = userMessages ?? UserMessagePreparation(clock)
 
@@ -160,6 +164,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         activeRun.Value = frame
         let configured = ConfigureRun(work)
         let root = string.IsNullOrEmpty(configured.AgentId)
+        frame.ClientTurnId = (configured.Input?.Item as FifoItem.Messages)?.TurnClientTurnId ??
+            configured.Input?.TurnOptions?.ClientTurnId
         if root { await writer.EmitAsync(RunStart(configured)).ConfigureAwait(false) }
         using let setup = TurnCancellationSignal()
         using let mainLink = setup.Link(run.MainToken)
@@ -228,6 +234,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         using let conversation = if root { writer.BeginConversation(work.InteractionId) } else { nil }
         let initialModel = readModel?.Invoke()
         var result = await TurnLoopAsync(work, cancellation, writer, conversation, setupToken).ConfigureAwait(false)
+        if let lane = steering {
+            if root { let _ = await lane.ClearInFlightSteeringAsync(CancellationToken.None).ConfigureAwait(false) }
+        }
         if setupToken.IsCancellationRequested { result = PreferCancellation(result, writer) }
         conversation?.Persist((result as RunResult.Completed)?.TerminalTool == true, finalHistory?.Invoke(initialModel))
         return result
@@ -322,10 +331,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
         let refreshOnAttempt = captured?.BuildTools != nil
         let connectionPolicy = ModelConnectionPolicy()
+        let drainImmediate = SteeringDrain(work, identity.InteractionId, captured, conversation, writer)
         for {
             if setupToken.IsCancellationRequested { return CancelledRun(state) }
             let context = AttemptContext(work, number, state, phase, conversation, origin, flagSnapshot, captured, prompt, progress)
-                with { ConnectionPolicy = connectionPolicy, FinalizeTools = finalizeTools }
+                with { ConnectionPolicy = connectionPolicy, FinalizeTools = finalizeTools, DrainImmediate = drainImmediate }
             var result RetryResult
             try {
                 let pending = DriveTurnAsync(work, context, cancellation, writer,
@@ -360,6 +370,27 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 }
             }
             number++
+        }
+    }
+
+    private func SteeringDrain(work TurnRunWork, interactionId string, captured PromptCapture?,
+                               conversation SessionEventCore.RunConversation?, writer SessionEventCore.RunWriter)
+                               Func[TurnAttemptContext, CancellationToken, Task]? {
+        guard let lane = steering else { return nil }
+        if conversation == nil || !string.IsNullOrEmpty(work.AgentId) { return nil }
+        let frame = activeRun.Value!!
+        let cwd = if captured != nil {
+            EventEmissionFields.Text(ProjectionField.Member(captured.Document, "assembler"), "currentWorkingDirectory")
+        } else { nil }
+        return async (context, token) -> {
+            if events.CurrentRunInteractionId == nil { return }
+            let entries = await lane.TakeSteeringAsync(token).ConfigureAwait(false)
+            for entry in entries {
+                // Consumed entries are recorded even when the attempt is cancelled meanwhile.
+                await preparation.EmitSteeringAsync(entry, interactionId, context.TurnId,
+                    context.PreparedPrompt?.AgentMode ?? work.AgentMode, cwd, writer, CancellationToken.None).ConfigureAwait(false)
+                frame.ClientTurnId = entry.Options.Options.ClientTurnId
+            }
         }
     }
 
@@ -737,6 +768,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             try {
                 let pending = PersistCompletionAsync(response, current, work, writer, committed, mainToken)
                 await pending.ConfigureAwait(false)
+                if current.DrainImmediate != nil {
+                    let _ = await steering!!.ClearInFlightSteeringAsync(CancellationToken.None).ConfigureAwait(false)
+                }
                 if let nudge = classified.Nudge {
                     await writer.EmitCompletionAsync(nudge with { AgentId = work.AgentId }, mainToken).ConfigureAwait(false)
                 }

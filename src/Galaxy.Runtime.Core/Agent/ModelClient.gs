@@ -32,7 +32,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        UploadStage int32 = 0, RepeatUpload ProviderAttempt? = nil,
                                        FreshConnection bool = false, AllowCredentialRefresh bool = false,
                                        ToolVision bool = false, ToolsExecuteInPhase bool = false,
-                                       FinalizeTools Func[TurnAttemptContext, CancellationToken, Task]? = nil) {
+                                       FinalizeTools Func[TurnAttemptContext, CancellationToken, Task]? = nil,
+                                       DrainImmediate Func[TurnAttemptContext, CancellationToken, Task]? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -132,6 +133,11 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let prepared = context with { Reasoning = pipeline.UpdateEffort(context.Reasoning, effort) }
             observe?.Invoke(ModelRequestStep.PrepareHistory)
             let repeated = context.RepeatUpload
+            if repeated == nil {
+                let draining = pipeline.DrainImmediateAsync(prepared, httpToken)
+                await draining.ConfigureAwait(false)
+                CheckBeforeDispatch(context, httpToken)
+            }
             let input = if repeated == nil { request(prepared) } else { repeated.Input }
             let messages = if repeated == nil {
                 let source = turn.RequestMessages(input, prepared.Conversation, prepared.PreparedPrompt)

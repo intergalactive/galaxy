@@ -1,0 +1,9 @@
+format: 1
+runtimeVersion: fixture
+conversations:
+  - messages:
+      - {role: system, content: Stable system block}
+      - {role: system, content: Session system block}
+      - {role: user, content: Where should I run the example?}
+      - {role: user, content: Run it from the repository root.}
+      - {role: assistant, content: Run it from the repository root.}

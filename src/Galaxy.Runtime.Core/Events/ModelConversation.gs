@@ -234,12 +234,22 @@ internal class ModelConversation {
 
         private func RequestChatBySlot(state ConversationProjection) ILookup[RequestSlot, CanonicalMessage] {
             let callSlots = Dictionary[ToolCall, RequestSlot](ReferenceEqualityComparer.Instance)
+            let current Func[CanonicalMessage, bool] = message ->
+                state.RequestRun != nil && object.ReferenceEquals(message.RequestRun, state.RequestRun)
+            // Steering stays in F1 only until a later message of the run answers it; it is then history (E).
+            var answered = -1
+            for index in 0 ... state.ChatMessages.Count {
+                let message = state.ChatMessages[index]
+                if current(message) && message.Slot != RequestSlot.F1 { answered = index }
+            }
+            var position = -1
             return state.ChatMessages.ToLookup(message -> {
+                position++
                 if let owner = message.PairedCall {
                     if callSlots.TryGetValue(owner, out let ownerSlot) { return ownerSlot }
                 }
-                let slot = if state.RequestRun != nil && object.ReferenceEquals(message.RequestRun, state.RequestRun) {
-                    message.Slot ?? RequestSlot.E
+                let slot = if current(message) {
+                    if message.Slot == RequestSlot.F1 && position < answered { RequestSlot.E } else { message.Slot ?? RequestSlot.E }
                 } else { RequestSlot.C }
                 if let calls = message.ToolCalls {
                     for call in calls { callSlots[call] = slot }

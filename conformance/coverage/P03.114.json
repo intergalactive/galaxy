@@ -1,0 +1,19 @@
+{
+  "05a-U040": [
+    "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.SteeringDuringBackoffJoinsTheRetriedRequestOfTheSameRun",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SteeringDuringToolPhaseJoinsTheNextRequestAfterToolResultsWithoutHooks",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SteeringQueuedBeforeAnAttemptLandsInThatRequestsF1",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SteeringReplacesTheRunClientTurnIdAndAnAbsentValueClearsIt"
+  ],
+  "05a-U042": [
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.LateSteeringStartsTheNextRunBeforeOlderQueuedItems",
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.SteeringAfterAnAbortSitsAtTheFifoFront"
+  ],
+  "05b-U029": [
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.QueueAndSteeringStateMachinesFollowTheTransitionTables"
+  ],
+  "18-U044": [
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SteeringDuringToolPhaseJoinsTheNextRequestAfterToolResultsWithoutHooks",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SteeringQueuedBeforeAnAttemptLandsInThatRequestsF1"
+  ]
+}

@@ -1644,6 +1644,156 @@ public class TurnLoopDriverTests {
         Assert.DoesNotContain("private attachment detail", data.GetProperty("message").GetString()!!)
     }
 
+    @Fact
+    public async func SteeringDuringToolPhaseJoinsTheNextRequestAfterToolResultsWithoutHooks() Task {
+        var hookCalls = 0
+        let hooks = UserMessagePreparationHooks(
+            UserPromptSubmitted: (_ UserMessageRunIdentity, options SendMessageOptions) -> {
+                hookCalls++
+                return Task.FromResult(options.Prompt)
+            },
+            UserPromptTransformed: (_ UserMessageRunIdentity, text string) -> {
+                hookCalls++
+                return Task.FromResult(text)
+            })
+        let inFlight = List[int32]()
+        var tools = 0
+        var lane SessionQueue? = nil
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"), userHooks: hooks, steering: true,
+            invokeTool: async (_ TurnAttemptContext, _ TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) -> {
+                if ++tools == 1 {
+                    for prompt in []string{"first steer", "second steer", "third steer"} {
+                        let _ = await lane!!.EnqueueImmediateAsync(Steer(prompt), ImmediateClass.Visible)
+                    }
+                }
+                return TurnToolEffect("tool result", TurnToolResult.Success, nil)
+            })
+        lane = rig.Queue
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{ToolCall("call", FunctionInput("fixture", "{}"))}, useToolNames: true),
+            Response("tool_calls", calls: []ToolCall{ToolCall("answer", FunctionInput("fixture", "{}"))}, useToolNames: true),
+            Response("stop", "done")
+        })
+        let requests = List[ImmutableList[CanonicalMessage]]()
+        model.OnDispatch = _ -> {
+            requests.Add(ModelConversation.BuildRequestMessages(rig.Events.ReadConversation(), nil))
+            inFlight.Add(rig.Queue.SnapshotAsync().GetAwaiter().GetResult().InFlight.Length)
+        }
+        using let run = rig.Cancellation.BeginRun()
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(Work(model), run).WaitAsync(TestWatchdog.Timeout))
+        Assert.Equal(3, requests.Count)
+        // The assistant message answering the steering clears the display before the run ends.
+        Assert.Equal[int32]([]int32{0, 3, 0}, inFlight)
+        let second ImmutableList[CanonicalMessage] = requests[1]
+        let tool = second.FindLastIndex(message -> message.Role == MessageRole.Tool)
+        Assert.Equal(second.Count - 4, tool)
+        Assert.Equal[string]([]string{"first steer", "second steer", "third steer"},
+            second.Skip(tool + 1).Select(message -> (message.Content as TextContent)!!.Value))
+        Assert.All(second.Skip(tool + 1), message -> {
+            Assert.Equal(MessageRole.User, message.Role)
+            Assert.Equal(RequestSlot.F1, message.Slot)
+        })
+        Assert.DoesNotContain(second, message -> (message.Content as TextContent)?.Value.Contains("<current_datetime>") == true)
+        Assert.Equal(0, hookCalls)
+        let steering = rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message").Select(row -> row.Snapshot().Data).ToArray()
+        Assert.Equal(3, steering.Length)
+        let interaction = ProjectionField.Text(rig.Events.Read(nil, 100).First(row -> row.Type == "session.run_started")
+            .Snapshot().Data, "interactionId")
+        Assert.All(steering, (data JsonElement) -> {
+            Assert.Equal("steering", ProjectionField.Text(data, "delivery"))
+            Assert.Equal(interaction, ProjectionField.Text(data, "interactionId"))
+        })
+        Assert.Empty((await rig.Queue.SnapshotAsync()).InFlight)
+        let history = rig.Events.ReadPersistedConversation().ChatMessages
+        let answered = history.FindLastIndex(message -> message.Role == MessageRole.User)
+        Assert.Equal("third steer", (history[answered].Content as TextContent)!!.Value)
+        Assert.Equal(MessageRole.Assistant, history[answered + 1].Role)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func AbortClearsInFlightSteeringWithoutAnAnsweringAssistantMessage(clearQueue bool) Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"), steering: true)
+        let _ = await rig.Queue.EnqueueImmediateAsync(Steer("steer"), ImmediateClass.Visible)
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("stop", "never") with { Steps = []ModelStep{delay} }
+        })
+        using let run = rig.Cancellation.BeginRun()
+        let pending = rig.Driver.RunAsync(Work(model), run)
+        let _ = await delay.NextArmingAsync().AsTask().WaitAsync(TestWatchdog.Timeout)
+        Assert.Single((await rig.Queue.SnapshotAsync()).InFlight)
+        if clearQueue {
+            // session.abort clears the lanes before it cancels the run.
+            Assert.True(await rig.Queue.ClearPendingForAbortAsync(CancellationToken.None))
+            Assert.Empty((await rig.Queue.SnapshotAsync()).InFlight)
+        }
+        await rig.Cancellation.AbortAsync()
+        Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](
+            await pending.WaitAsync(TestWatchdog.Timeout)).Failure)
+        Assert.DoesNotContain(rig.Events.Read(nil, 100), row -> row.Type == "assistant.message")
+        Assert.Empty((await rig.Queue.SnapshotAsync()).InFlight)
+    }
+
+    @Fact
+    public async func SteeringReplacesTheRunClientTurnIdAndAnAbsentValueClearsIt() Task {
+        var calls = 0
+        var lane SessionQueue? = nil
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"), steering: true,
+            invokeTool: async (_ TurnAttemptContext, _ TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) -> {
+                calls++
+                let extra = if calls == 1 { ",\"clientTurnId\":\"steer-turn\"" } else { "" }
+                let _ = await lane!!.EnqueueImmediateAsync(Steer("steer $calls", extra), ImmediateClass.Visible)
+                return TurnToolEffect("tool result", TurnToolResult.Success, nil)
+            })
+        lane = rig.Queue
+        let batch = await rig.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"turns\",\"clientTurnId\":\"client-turn\",\"messages\":[{\"prompt\":\"primary\"}]}")))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{ToolCall("one", FunctionInput("fixture", "{}"))}, useToolNames: true),
+            Response("tool_calls", calls: []ToolCall{ToolCall("two", FunctionInput("fixture", "{}"))}, useToolNames: true),
+            Response("stop", "done")
+        })
+        let seen = List[string?]()
+        model.OnDispatch = _ -> seen.Add(rig.Driver.RunClientTurnId)
+        Assert.True(rig.Driver.TryEnqueue(Work(model) with { Input = FifoWork(batch) }))
+        Assert.IsType[RunResult.Completed](Assert.Single(
+            Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs))
+        Assert.Equal[string?]([]string?{"client-turn", "steer-turn", nil}, seen)
+        let steering = rig.Events.Read(nil, 100).Where(row -> row.Type == "user.message").Skip(1)
+            .Select(row -> row.Snapshot().Data).ToArray()
+        Assert.Equal[string?]([]string?{"steer-turn", nil}, steering.Select(data -> ProjectionField.Text(data, "clientTurnId")))
+    }
+
+    @Fact
+    public async func SteeringQueuedBeforeAnAttemptLandsInThatRequestsF1() Task {
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"), steering: true,
+            invokeTool: (_ TurnAttemptContext, _ TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) ->
+                Task.FromResult(TurnToolEffect("tool result", TurnToolResult.Success)))
+        let _ = await rig.Queue.EnqueueImmediateAsync(Steer("early steer", ",\"displayPrompt\":\"shown\""), ImmediateClass.Visible)
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: []ToolCall{ToolCall("call", FunctionInput("fixture", "{}"))}, useToolNames: true),
+            Response("stop", "done")
+        })
+        let requests = List[ImmutableList[CanonicalMessage]]()
+        model.OnDispatch = _ -> requests.Add(ModelConversation.BuildRequestMessages(rig.Events.ReadConversation(), nil))
+        using let run = rig.Cancellation.BeginRun()
+        Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(Work(model), run).WaitAsync(TestWatchdog.Timeout))
+        let first = requests[0][requests[0].Count - 1]
+        Assert.Equal(RequestSlot.F1, first.Slot)
+        Assert.Equal("early steer", (first.Content as TextContent)!!.Value)
+        let answered = requests[1].Single(message -> message.Role == MessageRole.User)
+        Assert.Equal(RequestSlot.E, answered.Slot)
+        Assert.Equal(MessageRole.Assistant, requests[1][requests[1].IndexOf(answered) + 1].Role)
+        let data = rig.Events.Read(nil, 100).Single(row -> row.Type == "user.message").Snapshot().Data
+        Assert.Equal("shown", ProjectionField.Text(data, "content"))
+        Assert.Equal("early steer", ProjectionField.Text(data, "transformedContent"))
+    }
+
+    private func Steer(prompt string, extra string = "") ValidatedSend ->
+        SendRequests.ReadSingle(JsonElement.Parse("{\"sessionId\":\"turns\",\"prompt\":\"$prompt\",\"mode\":\"immediate\"$extra}"))
+
     private func PreparationCapture(cwd string) PromptCapture ->
         PromptCapture(JsonElement.Parse("{\"assembler\":{\"currentWorkingDirectory\":\"$cwd\",\"osType\":\"linux\"},\"variables\":{}}"))
 
@@ -2743,21 +2893,24 @@ public class TurnLoopDriverTests {
         internal let Events SessionEventCore
         internal let Driver TurnLoopDriver
         internal let Flags SessionFeatureFlags?
+        internal let Queue SessionQueue
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                       stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
                       documentStage NativeDocumentStage? = nil, userHooks UserMessagePreparationHooks? = nil,
                       redaction RedactionFilter? = nil, flagOverrides IReadOnlyDictionary[string, bool]? = nil,
                       invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
-                        CancellationToken, Task[TurnToolEffect]]? = nil) {
+                        CancellationToken, Task[TurnToolEffect]]? = nil, steering bool = false) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp,
                 redaction: redaction)
+            Queue = SessionQueue(Events, RecursiveReadWriteLock.CreateSessionLock(Clock))
             Flags = if flagOverrides == nil { nil } else { SessionFeatureFlags(ImmutableDictionary[string, bool].Empty, flagOverrides) }
             Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs, flags: Flags,
                 userMessages: UserMessagePreparation(Clock, hooks: userHooks, authorizedImageFiles: authorizedImageFiles,
                     documentStage: documentStage), invokeTool: invokeTool,
-                toolPhase: if invokeTool != nil { Galaxy.Runtime.RuntimeTurnToolPhase(Clock) } else { nil })
+                toolPhase: if invokeTool != nil { Galaxy.Runtime.RuntimeTurnToolPhase(Clock) } else { nil },
+                steering: if steering { Queue } else { nil })
         }
 
         public func Dispose() {

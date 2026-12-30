@@ -5,6 +5,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -227,6 +228,41 @@ public class ToolWirePolicyTests {
         let schema = JsonElement.Parse("{\"properties\":{\"\\uD800\":{\"type\":\"string\",\"x-extra\":true}},\"\\uDC00\":1}")
         let actual = if anthropic { ToolSchemas.Anthropic(schema) } else { ToolSchemas.OpenAi(schema) }
         Assert.Equal("{\"properties\":{\"\\uD800\":{\"type\":\"string\"}}}", actual.GetRawText())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func ResolvesReferencesAndAnchorsSpelledWithEscapedLoneSurrogates(anthropic bool) {
+        let json = "{\"properties\":{\"payload\":{\"$$anchor\":\"\\ud800\",\"type\":\"string\"},\"item\":{\"$$ref\":\"#\\ud800\"}}}"
+        let actual = if anthropic { ToolSchemas.Anthropic(JsonElement.Parse(json)) } else { ToolSchemas.OpenAi(JsonElement.Parse(json)) }
+        Assert.Equal(json, actual.GetRawText())
+        let dangling = JsonElement.Parse("{\"properties\":{\"item\":{\"$$ref\":\"#\\udc00\"}}}")
+        let error = Assert.Throws[JsonException](() -> if anthropic { ToolSchemas.Anthropic(dangling) } else { ToolSchemas.OpenAi(dangling) })
+        Assert.Equal("Tool schema reference '#\\udc00' has no target after sanitization.", error.Message)
+    }
+
+    @Fact
+    public func ExternalToolDefinitionsCopyEscapedLoneSurrogatesRaw() {
+        let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"type\":\"string\",\"description\":\"\\udc00\"}}}"
+        let metadata = "{\"note\":\"\\ud800\",\"\\udc00\":[1e0]}"
+        let wire = "[{\"name\":\"lookup\",\"description\":\"external\",\"title\":\"\\ud800\",\"metadata\":$metadata,\"parameters\":$schema}]"
+        let definitions = ExternalToolDefinitions.Read(JsonElement.Parse("{\"tools\":$wire}"))
+        Assert.Empty(definitions.Warnings)
+        Assert.Equal(wire, definitions.Wire.GetRawText())
+        Assert.Equal(wire, ExternalToolDefinitions.WireFor(definitions.Tools).GetRawText())
+        let sent = JsonElement.Parse(SessionToolSurface(definitions.Tools, System.Collections.Immutable.ImmutableArray[string].Empty)
+            .Definitions())
+        Assert.Equal(schema, Assert.Single(sent.EnumerateArray()).GetProperty("function").GetProperty("parameters").GetRawText())
+    }
+
+    @Fact
+    public func ResponseFormatSchemaKeepsEscapedLoneSurrogates() {
+        let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"const\":\"\\udc00\"}}}"
+        let turn = ScriptedModelClient.Config() with { ResponseFormat = JsonElement.Parse("{\"jsonSchema\":$schema}") }
+        let prepared = ChatRequestOptions.Prepare(JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[]}"), true, nil, nil,
+            turn: turn)
+        Assert.Equal(schema, prepared.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema").GetRawText())
     }
 
     @Fact

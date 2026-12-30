@@ -177,7 +177,7 @@ internal shared class ExternalToolRpc {
                 else if isCustom { custom } else { tool.Definition }
             if let external = tool.ExternalMetadata {
                 for field in external.EnumerateObject() {
-                    if !field.NameEquals("name") && !field.NameEquals("parameters") { field.WriteTo(writer) }
+                    if let name = MetadataField(field) { WriteRaw(writer, name, field.Value) }
                 }
             } else {
                 if isCustom { writer.WriteString("type", "custom") }
@@ -199,6 +199,15 @@ internal shared class ExternalToolRpc {
     }
 
     // Copies the parsed token's original UTF-8 bytes; the source was already validated when it was parsed.
+    // ExternalToolDefinitions.Read writes these names verbatim; matching them avoids decoding client names.
+    private func MetadataField(field JsonProperty) string? {
+        for name in []string{"description", "title", "isTerminal", "idempotent", "defer", "skipPermission",
+                             "overridesBuiltInTool", "hasHandler", "metadata", "namespace"} {
+            if field.NameEquals(name) { return name }
+        }
+        return nil
+    }
+
     private func WriteRaw(writer Utf8JsonWriter, name string, value JsonElement) {
         writer.WritePropertyName(name)
         writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(value), skipInputValidation: true)

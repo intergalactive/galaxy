@@ -345,6 +345,29 @@ internal shared class SessionCreate {
             } else if mode == 1 {
                 throw Invalid("systemMessage.content is required in replace mode.")
             }
+            // The system message becomes prompt text, so it must decode; tools stay opaque.
+            if !Decodes(message) { throw Invalid("systemMessage must contain only valid strings.") }
+        }
+    }
+
+    private func Decodes(value JsonElement) bool {
+        try {
+            switch value.ValueKind {
+                case JsonValueKind.Object {
+                    for field in value.EnumerateObject() {
+                        let _ = field.Name
+                        if !Decodes(field.Value) { return false }
+                    }
+                }
+                case JsonValueKind.Array {
+                    for item in value.EnumerateArray() { if !Decodes(item) { return false } }
+                }
+                case JsonValueKind.String { let _ = value.GetString() }
+                default {}
+            }
+            return true
+        } catch (InvalidOperationException) {
+            return false
         }
     }
 
@@ -392,7 +415,12 @@ internal shared class SessionCreate {
             if (updates.ValueKind == JsonValueKind.Object && updates.TryGetProperty(name, out var member)) ||
                 (previous.ValueKind == JsonValueKind.Object && previous.TryGetProperty(name, out member)) {
                 writer.WritePropertyName(name)
-                member.WriteTo(writer)
+                // Tool definitions are opaque client JSON; the other options are validated and decoded.
+                if name == "tools" {
+                    writer.WriteRawValue(member.GetRawText(), skipInputValidation: true)
+                } else {
+                    member.WriteTo(writer)
+                }
             }
         }
     }

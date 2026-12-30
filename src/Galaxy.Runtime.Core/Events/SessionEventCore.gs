@@ -6,6 +6,7 @@ import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tools
 import Galaxy.Contracts
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import System
@@ -478,8 +479,7 @@ internal class SessionEventCore : IDisposable {
                     announced = announced || refreshed == revision
                 }
                 let projected = if tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() != 0 { tools } else { default(JsonElement) }
-                let changed = previous.ValueKind != projected.ValueKind ||
-                    (projected.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, projected))
+                let changed = !OpaqueJsonEquality.Same(previous, projected)
                 let snapshot = if !changed { previous } else if projected.ValueKind == JsonValueKind.Array { projected.Clone() }
                     else { projected }
                 core.lastRequestTools[model] = (snapshot, revision)

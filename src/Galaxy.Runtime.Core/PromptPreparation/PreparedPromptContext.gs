@@ -7,6 +7,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Shared
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -14,7 +15,9 @@ import System.Collections.Immutable
 import System.Globalization
 import System.Linq
 import System.Numerics
+import System.Runtime.InteropServices
 import System.Security.Cryptography
+import System.Text
 import System.Text.Json
 
 internal data class PreparedPromptContext(Fingerprint string, SystemMessage string, Tools JsonElement?,
@@ -154,10 +157,22 @@ internal sealed class PreparedPromptCache {
         private func WriteCanonical(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object {
-                    writer.WriteStartObject()
                     // Duplicate names use the same last-value semantics as JsonElement.GetProperty.
                     let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
-                    for field in value.EnumerateObject() { fields[field.Name] = field.Value }
+                    var undecodable = false
+                    for field in value.EnumerateObject() {
+                        if let name = DecodedName(field) {
+                            fields[name] = field.Value
+                        } else {
+                            fields[CodeUnitName(field)] = field.Value
+                            undecodable = true
+                        }
+                    }
+                    if undecodable {
+                        WriteCodeUnitObject(writer, fields)
+                        return
+                    }
+                    writer.WriteStartObject()
                     for field in fields.OrderBy(field -> field.Key, StringComparer.Ordinal) {
                         writer.WritePropertyName(field.Key)
                         WriteCanonical(writer, field.Value)
@@ -170,9 +185,62 @@ internal sealed class PreparedPromptCache {
                     writer.WriteEndArray()
                 }
                 case JsonValueKind.Number { writer.WriteRawValue(CanonicalNumber(value.GetRawText()), skipInputValidation: true) }
-                case JsonValueKind.String { writer.WriteStringValue(value.GetString()) }
+                case JsonValueKind.String {
+                    if let text = DecodedString(value) {
+                        writer.WriteStringValue(text)
+                    } else {
+                        writer.WriteRawValue(CodeUnitToken(JsonStringCodeUnits.Read(value)!!), skipInputValidation: true)
+                    }
+                }
                 default { value.WriteTo(writer) }
             }
+        }
+
+        // Escaped lone surrogates cannot be decoded by System.Text.Json. Their code units are fingerprinted
+        // with an explicit escape; the writer never emits a lone surrogate escape, so the forms cannot collide.
+        private func DecodedName(field JsonProperty) string? {
+            try { return field.Name }
+            catch (InvalidOperationException) { return nil }
+        }
+
+        private func DecodedString(value JsonElement) string? {
+            try { return value.GetString() }
+            catch (InvalidOperationException) { return nil }
+        }
+
+        private func CodeUnitName(field JsonProperty) string ->
+            JsonStringCodeUnits.Read(JsonElement.Parse(
+                "\"" + Encoding.UTF8.GetString(JsonMarshal.GetRawUtf8PropertyName(field)) + "\"",
+                JsonDocumentOptions{MaxDepth: MaxDocumentDepth}))!!
+
+        private func WriteCodeUnitObject(writer Utf8JsonWriter, fields Dictionary[string, JsonElement]) {
+            let text = StringBuilder("{")
+            var separator = false
+            for field in fields.OrderBy(field -> field.Key, StringComparer.Ordinal) {
+                if separator { let _ = text.Append(',') }
+                let member = ArrayBufferWriter[uint8]()
+                using let inner = Utf8JsonWriter(member, JsonWriterOptions{MaxDepth: MaxDocumentDepth})
+                WriteCanonical(inner, field.Value)
+                inner.Flush()
+                let _ = text.Append(CodeUnitToken(field.Key)).Append(':').Append(Encoding.UTF8.GetString(member.WrittenSpan))
+                separator = true
+            }
+            let _ = text.Append('}')
+            writer.WriteRawValue(text.ToString(), skipInputValidation: true)
+        }
+
+        private func CodeUnitToken(value string) string {
+            let token = StringBuilder("\"")
+            for unit in value {
+                if unit == '"' || unit == '\\' {
+                    let _ = token.Append('\\').Append(unit)
+                } else if int32(unit) < 0x20 || int32(unit) > 0x7E {
+                    let _ = token.Append("\\u").Append(int32(unit).ToString("x4", CultureInfo.InvariantCulture))
+                } else {
+                    let _ = token.Append(unit)
+                }
+            }
+            return token.Append('"').ToString()
         }
 
         // Normalize decimal spelling without rounding or expanding large exponents.

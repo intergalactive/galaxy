@@ -149,8 +149,7 @@ internal sealed class SessionToolState {
         ExternalReplacementTools = updated.Inputs?.ExternalTools ?? ImmutableArray[SessionTool].Empty
         let previous = current.Inputs?.ExternalDefinitions ?? default(JsonElement)
         let replacement = updated.Inputs?.ExternalDefinitions ?? default(JsonElement)
-        return previous.ValueKind != replacement.ValueKind ||
-            (previous.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, replacement))
+        return !OpaqueJsonEquality.Same(previous, replacement)
     }
 
     internal func PlanExternalLocked(current SessionToolConfiguration, owner ConnectionScope, definitions ImmutableArray[SessionTool])

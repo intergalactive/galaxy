@@ -529,6 +529,43 @@ public class SdkLifecycleTests {
     }
 
     @Fact
+    public async func FinishReplayFailsLocallyWithoutTheReplayFeature() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = Client(data, peer)
+        await ConnectAsync(client, peer, ",\"features\":[\"hooks\"]")
+        let unavailable = await Assert.ThrowsAsync[FeatureUnavailableException](() -> client.FinishReplayAsync())
+        Assert.Equal("replay", unavailable.Feature)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_021, []StringSlot{StringSlot("feature", "replay")}), unavailable.Message)
+        let next = client.CallFeatureAsync("hooks", "hooks.list")
+        let request = (await peer.ReadAsync())!!
+        Assert.Equal("hooks.list", request.GetProperty("method").GetString())
+        Assert.Equal(2, request.GetProperty("id").GetInt32())
+        await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}")
+        let _ = await next
+        await client.ForceStopAsync()
+    }
+
+    @Fact
+    public async func FinishReplaySendsAnEmptyObjectAndReadsTheReport() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = Client(data, peer)
+        await ConnectAsync(client, peer, ",\"features\":[\"replay\"]")
+        let finishing = client.FinishReplayAsync()
+        let request = (await peer.ReadAsync())!!
+        Assert.Equal("replay.finish", request.GetProperty("method").GetString())
+        Assert.Equal("{}", request.GetProperty("params").GetRawText())
+        await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"mode\":\"replay\",\"file\":\"r.yaml\",\"matched\":2,\"scripted\":0,\"captured\":0," +
+            "\"refused\":0,\"misses\":[{\"wire\":\"anthropic\",\"messages\":3}],\"stale\":[],\"unused\":2,\"written\":false}}")
+        let report = await finishing
+        Assert.Equal(2, report.Matched)
+        Assert.Equal(2, report.Unused)
+        Assert.Equal(3, Assert.Single(report.Misses!!).Messages)
+        await client.ForceStopAsync()
+    }
+
+    @Fact
     public async func ExplicitRegistrationWithMissingFeatureFailsStartupWithoutCallingIt() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()

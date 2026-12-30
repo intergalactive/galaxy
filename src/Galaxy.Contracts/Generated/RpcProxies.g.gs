@@ -28,6 +28,11 @@ public class ServerRpcProxy {
         return ContractWire.RequestAsync(transport, "ping", payload, RpcJsonContext.Default.PingResult, token)
     }
 
+    public func ReplayFinishAsync(parameters ReplayFinishParams, token CancellationToken) Task[ReplayFinishResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.ReplayFinishParams)
+        return ContractWire.RequestAsync(transport, "replay.finish", payload, RpcJsonContext.Default.ReplayFinishResult, token)
+    }
+
     public func RuntimeGetSchemaAsync(parameters RuntimeGetSchemaParams, token CancellationToken) Task[RuntimeGetSchemaResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.RuntimeGetSchemaParams)
         return ContractWire.RequestAsync(transport, "runtime.getSchema", payload, RpcJsonContext.Default.RuntimeGetSchemaResult, token)

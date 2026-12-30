@@ -7,6 +7,7 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO
 import System.Linq
+import System.Runtime.ExceptionServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -278,6 +279,10 @@ internal class Execution {
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let notifications Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
     internal var Current string = "driver"
+    private var replayFinishId string? = nil
+    private var replayReport JsonElement? = nil
+    private var replayFinishAttempted bool
+    private var replayFinishFailure InvalidDataException? = nil
 
     internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string,
                   stepTimeout TimeSpan?, peerSession PeerRunSession? = nil, runtime RuntimeLaunchOptions? = nil) {
@@ -339,7 +344,41 @@ internal class Execution {
         }
         if scenario.TryGetProperty("eventGolden", out let config) { eventWindow = EventWindow(config, names) }
         if hasTypes { eventTypes = List[string]() }
+        // A runtime-tier replay scenario ends its test with replay.finish before the last client stop.
+        let finishBefore = if runtime != nil && scenario.TryGetProperty("recording", out _) { FinishPoint(steps) } else { -1 }
+        if finishBefore >= 0 {
+            var finishId = "#replay.finish"
+            while !names.Add(finishId) { finishId = "#" + finishId }
+            replayFinishId = finishId
+        }
+        let failure = await ObserveFailureAsync(RunStepsAsync(scenario, steps, names, finishBefore, cancellation))
+        if failure != nil {
+            if replayFinishId != nil && !replayFinishAttempted && !cancellation.IsCancellationRequested {
+                await FinishAfterFailureAsync(scenario, cancellation)
+            }
+            failure.Throw()
+        }
+        await ShutdownAsync(cancellation)
+        if let window = eventWindow {
+            Current = "event golden"
+            window.CheckRouting()
+            let launch = runtime ?? throw InvalidOperationException("Runtime launch options are required for an event golden.")
+            EventOrderGolden.MatchesFile(Path.Combine(launch.GoldensDirectory, window.Filename), events, runtime: true)
+        }
+        if let observed = eventTypes {
+            Current = "event golden"
+            let expected = golden.EnumerateArray().Select(value -> value.GetString()!!).ToArray()
+            if !expected.SequenceEqual(observed, StringComparer.Ordinal) {
+                throw InvalidDataException("Event-order mismatch: expected [${string.Join(", ", expected)}], got [${string.Join(", ", observed)}]")
+            }
+        }
+        if let id = replayFinishId { CheckReplayReport(id) }
+    }
+
+    private async func RunStepsAsync(scenario JsonElement, steps JsonElement, names HashSet[string], finishBefore int32,
+                                     cancellation CancellationToken) Task {
         for i in 0 ... steps.GetArrayLength() {
+            if i == finishBefore { await FinishReplayAsync(scenario, cancellation) }
             let step = steps[i]
             let op = SuiteJson.Text(step, "op")
             var id = "#${i + 1}"
@@ -358,6 +397,7 @@ internal class Execution {
                 }
             }
         }
+        if finishBefore == steps.GetArrayLength() { await FinishReplayAsync(scenario, cancellation) }
         // An unawaited operation still has to meet its own expectation.
         let unfinished = List[string](pending.Keys)
         for i in 0 ... unfinished.Count {
@@ -366,19 +406,55 @@ internal class Execution {
             Current = "$id (${SuiteJson.Text(step, "op")})"
             await FinishWithBudgetAsync(id, step, cancellation)
         }
-        await ShutdownAsync(cancellation)
-        if let window = eventWindow {
-            Current = "event golden"
-            window.CheckRouting()
-            let launch = runtime ?? throw InvalidOperationException("Runtime launch options are required for an event golden.")
-            EventOrderGolden.MatchesFile(Path.Combine(launch.GoldensDirectory, window.Filename), events, runtime: true)
+    }
+
+    private func FinishPoint(steps JsonElement) int32 {
+        var point = steps.GetArrayLength()
+        for i in 0 ... steps.GetArrayLength() {
+            if SuiteJson.Text(steps[i], "op") is "client.stop" or "client.forceStop" { point = i }
         }
-        if let observed = eventTypes {
-            Current = "event golden"
-            let expected = golden.EnumerateArray().Select(value -> value.GetString()!!).ToArray()
-            if !expected.SequenceEqual(observed, StringComparer.Ordinal) {
-                throw InvalidDataException("Event-order mismatch: expected [${string.Join(", ", expected)}], got [${string.Join(", ", observed)}]")
-            }
+        return point
+    }
+
+    private async func FinishReplayAsync(scenario JsonElement, cancellation CancellationToken) Task {
+        replayFinishAttempted = true
+        let id = replayFinishId!!
+        let step = SuiteJson.Parse("{\"op\":\"rpc\",\"args\":{\"method\":\"replay.finish\",\"params\":{}}}")
+        let failure = await ObserveFailureAsync(StepAsync(scenario, step, id, "rpc", cancellation))
+        if failure?.SourceException is InvalidDataException invalid {
+            // Invalid driver outcomes can fail before the pending step is removed.
+            let _ = pending.Remove(id)
+            replayFinishFailure = invalid
+        } else {
+            failure?.Throw()
+        }
+    }
+
+    private async func FinishAfterFailureAsync(scenario JsonElement, cancellation CancellationToken) Task {
+        let failedStep = Current
+        // Even a broken driver must not replace the original scenario failure.
+        let _ = await ObserveFailureAsync(FinishReplayAsync(scenario, cancellation))
+        Current = failedStep
+    }
+
+    private async func ObserveFailureAsync(run Task) Task[ExceptionDispatchInfo?] {
+        try {
+            await run
+            return nil
+        } catch (e Exception) {
+            return ExceptionDispatchInfo.Capture(e)
+        }
+    }
+
+    // The runtime tier requires every recorded reply position to be used and no call to miss (16 §12.5.2).
+    private func CheckReplayReport(id string) {
+        Current = "$id (replay report)"
+        if let failure = replayFinishFailure { throw InvalidDataException(failure.Message, failure) }
+        let report = replayReport ?? throw InvalidDataException("replay.finish returned no report")
+        let misses = report.GetProperty("misses").GetArrayLength()
+        let unused = report.GetProperty("unused").GetInt64()
+        if misses != 0 || unused != 0 {
+            throw InvalidDataException("replay.finish reported $misses missed model calls and $unused unused recorded replies")
         }
     }
 
@@ -668,6 +744,7 @@ internal class Execution {
         let preferred = if SuiteJson.Text(check, "op") == "await" { Expectation(check) } else { JsonElement() }
         let expected = if preferred.ValueKind == JsonValueKind.Undefined { Expectation(original) } else { preferred }
         CheckOutcome(expected, outcome)
+        if id == replayFinishId { replayReport = DriverField(outcome, "value") }
         if let window = eventWindow {
             if id == window.SessionFrom {
                 window.Session = DriverText(DriverField(outcome, "value"), "sessionId")

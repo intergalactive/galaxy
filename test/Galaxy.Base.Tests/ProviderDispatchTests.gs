@@ -781,6 +781,12 @@ public class ProviderDispatchTests {
         let expected = "Replay does not support model calls through provider 'test-backend'."
         Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}))
         Assert.Equal(expected, data.GetProperty("message").GetString())
+        let report = fetch.ReplayRun!!.Finish()
+        Assert.Equal(1, report.GetProperty("refused").GetInt64())
+        Assert.Equal(0, report.GetProperty("misses").GetArrayLength())
+        let late = Assert.Throws[ModelReplayFailure](() -> { using let _ = ReplayAnthropicTurn(fetch, registry, Key("anthropic")) })
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), late.Message)
+        Assert.Equal(report.GetRawText(), fetch.ReplayRun!!.Finish().GetRawText())
     }
 
     private func ReplayLaunch(directory TestTempDirectory, recordingPath string? = nil) LaunchConfiguration {

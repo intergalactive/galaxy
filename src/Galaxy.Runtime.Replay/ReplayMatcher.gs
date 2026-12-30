@@ -8,6 +8,7 @@ import System.Collections.Frozen
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Text
+import System.Text.Json
 import System.Text.Json.Nodes
 
 internal abstract class ReplayMatch {}
@@ -45,9 +46,9 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
     private let answered ConcurrentDictionary[int32, bool] = ConcurrentDictionary[int32, bool]()
 
     internal func Match(body JsonObject, options ReplayNormalizationOptions, shellToolName string,
-                        relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil) ReplayMatch {
-        let redacted = ReplayRequestInput.Parse(Redact(body)).Body
-        let live = ReplayRequestNormalizer.Normalize(ReplayRequestInput(redacted, nil, relocatedImages), options)
+                        relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil,
+                        missOnly bool = false) ReplayMatch {
+        guard let live = NormalizeLive(body, options, relocatedImages) else { return ReplayMatchMiss(0, nil) }
         let liveNodes = live.Messages
         let liveRelocations = ToolRelocations(liveNodes, live.RelocatedImages)
         let messages = ProjectMessages(live, liveNodes, nil, ImmutableArray[RecordedMessage].Empty)
@@ -63,7 +64,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
             let position = EqualPrefix(expected, messages)
             let exactFormat = recorded.HasResponseFormat == live.HasResponseFormat &&
                 ReplayRequestComparer.ValuesEqual(ReplayRequestComparer.NormalizeRecordingFormat(recorded.ResponseFormat), actualFormat)
-            if position == messages.Count && (exactFormat || !recorded.HasResponseFormat) {
+            // A miss-only comparison counts and finds the closest candidate without answering or consuming one.
+            if !missOnly && position == messages.Count && (exactFormat || !recorded.HasResponseFormat) {
                 let candidate = FindReply(conversation, i, position, expected, mappings)
                 if candidate != nil {
                     if exactFormat {
@@ -81,10 +83,25 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
         for fallback in fallbacks {
             if TryAnswer(fallback) { return fallback }
         }
-        return ReplayMatchMiss(messages.Count, closest)
+        return ReplayMatchMiss(liveNodes.Count, closest)
     }
 
     private func Redact(body JsonObject) string -> filter.RedactJson(ReplayJson.WriteCompact(body))
+
+    // A live request the matcher cannot normalize is a miss with no count or candidate, so no partial input leaks.
+    private func NormalizeLive(body JsonObject, options ReplayNormalizationOptions,
+                               relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]?) NormalizedReplayRequest? {
+        try {
+            let redacted = ReplayRequestInput.Parse(Redact(body)).Body
+            return ReplayRequestNormalizer.Normalize(ReplayRequestInput(redacted, nil, relocatedImages), options)
+        } catch (ArgumentException) {
+            return nil
+        } catch (InvalidOperationException) {
+            return nil
+        } catch (JsonException) {
+            return nil
+        }
+    }
 
     private func NormalizeRecording(conversation Conversation, options ReplayNormalizationOptions) NormalizedReplayRequest {
         let body = ReplayRequestInput.Parse(Redact(ToCanonicalBody(conversation))).Body

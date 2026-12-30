@@ -60,6 +60,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let replay bool
     private let replayEnabled bool
     private let replayProxy ModelReplayProxy?
+    internal let ReplayRun ModelReplayRun?
     private let credentialCommand ProviderCredentialCommand?
     private let proxyEnvironment FetchProxyEnvironment
     private let readEnvironment Func[string, string?]
@@ -100,7 +101,10 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         proxyMode = launch.ProxyMode
         replayEnabled = launch.ReplayRecordingPath != nil
         replay = replayEnabled && launch.ReplayMode == ReplayMode.Replay
-        replayProxy = if replay { ModelReplayProxy(replayFactory?.Create(launch, redaction ?? RedactionFilter(clock))) } else { nil }
+        ReplayRun = if replayEnabled { ModelReplayRun(launch) } else { nil }
+        replayProxy = if replay {
+            ModelReplayProxy(replayFactory?.Create(launch, redaction ?? RedactionFilter(clock)), ReplayRun)
+        } else { nil }
         this.credentialCommand = credentialCommand
         proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
@@ -223,7 +227,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                                    clientName string?, userAgent ProviderUserAgent?,
                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]?, runFlags FeatureFlagSnapshot?) ProviderTurn {
         let config = provider.Configuration
+        if ReplayRun?.Finished == true { throw ModelReplayFailure.Miss() }
         if replayEnabled && !provider.UsesModelTransport {
+            ReplayRun?.RecordRefused()
             throw ModelReplayFailure.UnsupportedProvider(config.ProviderName ?? provider.Key.Id)
         }
         let row = provider.FindRow(model)
@@ -252,7 +258,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
             anthropicBudget, providers.RejectedThinkingBindings, redaction, entry?.Name ?? row?.Name,
-            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), replayProxy, ThinkingControls)
+            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), replayProxy, ThinkingControls, ReplayRun)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

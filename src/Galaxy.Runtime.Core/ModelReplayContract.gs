@@ -103,20 +103,69 @@ public sealed class ModelReplayRequest {
     }
 }
 
+public sealed class ModelReplayClosest {
+    internal let Conversation int32
+    internal let Position int32
+    internal let Expected JsonElement?
+    internal let Actual JsonElement?
+
+    public init(conversation int32, position int32, expected JsonElement?, actual JsonElement?) {
+        Conversation = conversation
+        Position = position
+        Expected = expected
+        Actual = actual
+    }
+}
+
 public sealed class ModelReplayReply {
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
     internal let Body []uint8
     internal var OpenBodyForTest Func[Stream]? = nil
+    // The recorded answer position this reply uses, or -1 when it uses none.
+    internal let Conversation int32
+    internal let Position int32
+    internal let IsHold bool
+    internal let IsMiss bool
+    internal let MissMessages int32
+    internal let MissClosest ModelReplayClosest?
 
     public init(status int32, headers IReadOnlyDictionary[string, []string], body []uint8) {
         Status = status
         Headers = headers
         Body = body
+        Conversation = -1
+        Position = -1
+    }
+
+    private init(status int32, headers IReadOnlyDictionary[string, []string], body []uint8, conversation int32,
+                 position int32, hold bool, miss bool, messages int32, closest ModelReplayClosest?) {
+        Status = status
+        Headers = headers
+        Body = body
+        Conversation = conversation
+        Position = position
+        IsHold = hold
+        IsMiss = miss
+        MissMessages = messages
+        MissClosest = closest
     }
 
     shared {
         public let Hold ModelReplayReply = ModelReplayReply(0, System.Collections.Immutable.ImmutableDictionary[string, []string].Empty,
-            Array.Empty[uint8]())
+            Array.Empty[uint8](), -1, -1, true, false, 0, nil)
+
+        // A reply that answers from recorded position `position` of conversation `conversation`.
+        public func Answer(status int32, headers IReadOnlyDictionary[string, []string], body []uint8,
+                           conversation int32, position int32) ModelReplayReply ->
+            ModelReplayReply(status, headers, body, conversation, position, false, false, 0, nil)
+
+        public func HoldAt(conversation int32, position int32) ModelReplayReply ->
+            ModelReplayReply(0, System.Collections.Immutable.ImmutableDictionary[string, []string].Empty,
+                Array.Empty[uint8](), conversation, position, true, false, 0, nil)
+
+        public func Missed(messages int32, closest ModelReplayClosest?) ModelReplayReply ->
+            ModelReplayReply(0, System.Collections.Immutable.ImmutableDictionary[string, []string].Empty,
+                Array.Empty[uint8](), -1, -1, false, true, messages, closest)
     }
 }

@@ -405,8 +405,10 @@ internal shared class WindowsAtomicFile {
 
     internal func CreatePrivateLogEntry(parent SafeFileHandle, name string) SafeFileHandle {
         let expected = PrivateStageDescriptor()
-        // GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES.
-        let entry = CreateStage(parent, name, 0x40020080u, false, expected, allowPathFallback: false)
+        // The synchronous NtCreateFile path requires explicit SYNCHRONIZE access.
+        let rights = FileSystemRights.Write | FileSystemRights.ReadPermissions |
+            FileSystemRights.ReadAttributes | FileSystemRights.Synchronize
+        let entry = CreateStage(parent, name, uint32(rights), false, expected, allowPathFallback: false)
         try {
             CheckLogEntry(entry, name)
             if !IsPrivateOwnerAcl(GetDacl(entry, name, true), expected) { throw UnauthorizedAccessException() }

@@ -139,6 +139,7 @@ public class ShellEnvironmentTests {
     public async func ExplicitLaunchBundleWinsOverAnAvailableRuntimeBundle() Task {
         if BundledSearchBinaries.ArchitectureName == "" { return }
         using let data = TestTempDirectory("shell-bundle-data")
+        let dataDirectory = WrapperArgumentTests.PrivateDataDirectory(data)
         using let runtime = TestTempDirectory("shell-module-bundle")
         using let selected = TestTempDirectory("shell-selected-bundle")
         let runtimeSearch = BundledSearchBinaries.DirectoryPath(runtime.Path, "ripgrep")!!
@@ -155,7 +156,7 @@ public class ShellEnvironmentTests {
                 File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute)
             }
         }
-        let (launch, diagnostic, _) = LaunchArguments.Parse([]string{"--data-dir=${data.Path}", "--bundled-binary-root=${selected.Path}"})
+        let (launch, diagnostic, _) = LaunchArguments.Parse([]string{"--data-dir=$dataDirectory", "--bundled-binary-root=${selected.Path}"})
         Assert.Null(diagnostic)
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
         await using let engine = process.OpenEngine(launch!!, runtimeModulePath: library)
@@ -771,7 +772,10 @@ public class ShellEnvironmentTests {
         {
             using let pinned = ProcessLogDirectory(directory, privateOnly: true)
             using let file = pinned.Open("shell-test.log", FileMode.CreateNew)
+            using let stream = FileStream(file, FileAccess.Write)
+            stream.WriteByte(uint8(42))
         }
+        Assert.Equal([]uint8{42}, File.ReadAllBytes(path))
         let sections = AccessControlSections.Owner | AccessControlSections.Access
         let directoryAcl = FileSystemAclExtensions.GetAccessControl(DirectoryInfo(directory), sections)
         let fileAcl = FileSystemAclExtensions.GetAccessControl(FileInfo(path), sections)

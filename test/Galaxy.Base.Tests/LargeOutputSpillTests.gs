@@ -1,0 +1,377 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Strings
+import Galaxy.Base.Tools
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Tools
+import Galaxy.Testing.Common
+import System
+import System.Collections.Concurrent
+import System.Collections.Generic
+import System.Diagnostics
+import System.IO
+import System.Linq
+import System.Security.AccessControl
+import System.Security.Principal
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class LargeOutputSpillTests {
+    shared {
+        // Mode 0600 on Linux and macOS; on Windows a protected DACL with one allow entry for the current user.
+        internal func AssertPrivate(path string) {
+            if OperatingSystem.IsWindows() {
+                let security = FileSystemAclExtensions.GetAccessControl(FileInfo(path))
+                Assert.True(security.AreAccessRulesProtected)
+                let rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast[FileSystemAccessRule]().ToArray()
+                let rule = Assert.Single(rules)
+                Assert.Equal(WindowsIdentity.GetCurrent().User, rule.IdentityReference)
+                Assert.Equal(AccessControlType.Allow, rule.AccessControlType)
+            } else {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path))
+            }
+        }
+    }
+
+    private let warnings ConcurrentQueue[string] = ConcurrentQueue[string]()
+
+    @Theory
+    @InlineData(1023L, "1023 bytes")
+    @InlineData(1536L, "1.5 KB")
+    @InlineData(2097152L, "2.0 MB")
+    @InlineData(6000L, "5.9 KB")
+    @InlineData(1280L, "1.3 KB")
+    public func SizeFormatGoldensRoundHalfAwayFromZero(bytes int64, expected string) {
+        Assert.Equal(expected, LargeOutputMessage.FormatSize(bytes))
+    }
+
+    @Fact
+    public async func ModelTextOverThresholdSpillsPrivatelyWithTheCatalogMessage() Task {
+        using let directory = TestTempDirectory("large-output-text")
+        let processor = Processor(Policy(directory.Path))
+        let output = String('x', 20481)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("spill", "run_program", output, nil), CancellationToken.None)
+        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        Assert.Equal(LargeOutputMessage.Build(output, 20481L, path, "grep", "full", "Program output"), shaped.Text)
+        Assert.StartsWith("Program output too large to read at once (20.0 KB). Saved to: $path\n", shaped.Text)
+        Assert.EndsWith("Preview (first 500 chars):\n" + String('x', 500), shaped.Text)
+        Assert.Equal(output, File.ReadAllText(path))
+        AssertPrivate(path)
+        Assert.Equal(String('x', 5000) + "\n\n[Truncated — full output (20.0 KB) temporarily saved to $path]", shaped.SessionLog)
+        let facts = Facts(shaped)
+        Assert.Equal(true, facts["galaxy.tool.large_output_written_to_file"])
+        Assert.Equal(20481L, facts["galaxy.tool.large_output_original_size_bytes"])
+        Assert.Equal(false, facts["galaxy.tool.large_output_json_formatted"])
+        Assert.True(int64(facts["galaxy.tool.large_output_estimated_tokens"]) > 0L)
+        Assert.Equal(true, facts["galaxy.tool.large_session_log_written_to_file"])
+
+        let atThreshold = String('y', 20480)
+        let kept = await processor.ProcessAsync(TurnToolOutput("kept", "lookup", atThreshold, nil), CancellationToken.None)
+        Assert.Equal(atThreshold, kept.Text)
+        Assert.Empty(Facts(kept))
+        Assert.Single(Directory.GetFiles(directory.Path))
+    }
+
+    @Fact
+    public async func JsonIsPrettyPrintedInTheFileAndSizedBeforeFormatting() Task {
+        using let directory = TestTempDirectory("large-output-json")
+        let processor = Processor(Policy(directory.Path) with { ThresholdBytes = 10L })
+        let json = "  {\"items\":[1,2],\"name\":\"é\"}"
+        let shaped = await processor.ProcessAsync(TurnToolOutput("json", "lookup", json, nil), CancellationToken.None)
+        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let expected = "{\n  \"items\": [\n    1,\n    2\n  ],\n  \"name\": \"é\"\n}"
+        Assert.Equal(expected, File.ReadAllText(path).Replace("\r\n", "\n"))
+        let facts = Facts(shaped)
+        Assert.Equal(true, facts["galaxy.tool.large_output_json_formatted"])
+        Assert.Equal(int64(Encoding.UTF8.GetByteCount(json)), facts["galaxy.tool.large_output_original_size_bytes"])
+
+        let notJson = "{not json at all"
+        let _ = await processor.ProcessAsync(TurnToolOutput("text", "lookup", notJson, nil), CancellationToken.None)
+        let raw = Assert.Single(Directory.GetFiles(directory.Path).Where(file -> file != path))
+        Assert.Equal(notJson, File.ReadAllText(raw))
+    }
+
+    @Fact
+    public async func FailedWriteKeepsTheOriginalResultAndLogsTheFailure() Task {
+        using let directory = TestTempDirectory("large-output-failed")
+        let processor = Processor(Policy(Path.Combine(directory.Path, "missing")))
+        let text = String('t', 30000)
+        let log = String('l', 30000)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("failed", "lookup", text, log), CancellationToken.None)
+        Assert.Equal(text, shaped.Text)
+        Assert.Equal(log, shaped.SessionLog)
+        Assert.Equal(2, warnings.Count)
+        Assert.All(warnings, warning -> Assert.Contains("was not saved", warning))
+        let facts = Facts(shaped)
+        Assert.Equal(false, facts["galaxy.tool.large_output_written_to_file"])
+        Assert.Equal(false, facts["galaxy.tool.large_session_log_written_to_file"])
+        Assert.Empty(Directory.GetFiles(directory.Path))
+    }
+
+    @Fact
+    public async func LongLogWithoutSpillUsesHeadBlankLineAndCatalogSuffix() Task {
+        using let directory = TestTempDirectory("large-output-log")
+        let registry = Registry()
+        let processor = LargeOutputProcessor(registry, Policy(directory.Path))
+        let exact = String('a', 5000)
+        let unchanged = await processor.ProcessAsync(TurnToolOutput("exact", "lookup", "ok", exact), CancellationToken.None)
+        Assert.Equal(exact, unchanged.SessionLog)
+
+        let log = String('b', 6000)
+        let suffix = InterfaceStrings.Format(StringKeys.S08_178, []StringSlot{StringSlot("size", "5.9 KB")})
+        Assert.Equal("[Truncated — full output (5.9 KB)]", suffix)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("long", "lookup", "ok", log), CancellationToken.None)
+        Assert.Equal(String('b', 5000) + "\n\n" + suffix, shaped.SessionLog)
+        Assert.Equal("ok", shaped.Text)
+        Assert.Empty(Facts(shaped))
+        Assert.Empty(Directory.GetFiles(directory.Path))
+        Assert.Equal(0, registry.Count())
+        Assert.Null(registry.SpillSource(Path.Combine(directory.Path, "anything.txt")))
+
+        let onlyText = await processor.ProcessAsync(TurnToolOutput("text", "lookup", String('c', 30000), log),
+            CancellationToken.None)
+        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        Assert.Contains("Saved to: $path", onlyText.Text)
+        Assert.Equal(String('b', 5000) + "\n\n" + suffix, onlyText.SessionLog)
+        Assert.DoesNotContain(path, onlyText.SessionLog)
+        Assert.False(Facts(onlyText).ContainsKey("galaxy.tool.large_session_log_written_to_file"))
+
+        let disabled = LargeOutputProcessor(registry, Policy(directory.Path) with { Enabled = false })
+        let off = await disabled.ProcessAsync(TurnToolOutput("off", "lookup", String('d', 30000), log), CancellationToken.None)
+        Assert.Equal(String('d', 30000), off.Text)
+        Assert.Equal(String('b', 5000) + "\n\n" + suffix, off.SessionLog)
+        Assert.Empty(Facts(off))
+        Assert.Single(Directory.GetFiles(directory.Path))
+    }
+
+    @Fact
+    public func HeadNeverSplitsASurrogatePair() {
+        let log = String('a', 4999) + "🙂" + String('a', 1000)
+        let display = SessionLogDisplay.Format(log, int64(Encoding.UTF8.GetByteCount(log)))
+        Assert.Equal(String('a', 4999) + "\n\n[Truncated — full output (5.9 KB)]", display)
+        Assert.Equal(String('a', 4998) + "🙂", SessionLogDisplay.Head(String('a', 4998) + "🙂" + "tail", 5000))
+        Assert.Equal("ab", SessionLogDisplay.HeadWithinBytes("ab🙂", 5L))
+    }
+
+    @Fact
+    public func PreviewEndsOnAScalarBoundary() {
+        let output = String('a', 499) + "🙂" + String('b', 30000)
+        let message = LargeOutputMessage.Build(output, int64(Encoding.UTF8.GetByteCount(output)), "/spill.txt", "grep", "full")
+        Assert.EndsWith("Preview (first 500 chars):\n" + String('a', 499), message)
+        let lean = LargeOutputMessage.Build(String('a', 199) + "🙂", 204L, "/spill.txt", "grep", "lean")
+        Assert.EndsWith("Preview (first 200 chars):\n" + String('a', 199), lean)
+    }
+
+    @Fact
+    public async func FailedSpillWithoutASeparateLogIsWrittenOnce() Task {
+        using let directory = TestTempDirectory("large-output-failed-once")
+        let processor = Processor(Policy(Path.Combine(directory.Path, "missing")))
+        let text = String('t', 30000)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("once", "lookup", text, nil), CancellationToken.None)
+        Assert.Equal(text, shaped.Text)
+        Assert.Null(shaped.SessionLog)
+        Assert.Contains("was not saved", Assert.Single(warnings))
+        Assert.Equal(false, Facts(shaped)["galaxy.tool.large_session_log_written_to_file"])
+    }
+
+    @Fact
+    public async func SpanFactsNeverLandOnAnAmbientForeignSpan() Task {
+        using let directory = TestTempDirectory("large-output-ambient")
+        using let source = ActivitySource("large-output-foreign-" + Guid.NewGuid().ToString("N"))
+        using let listener = ActivityListener()
+        listener.ShouldListenTo = candidate -> candidate.Name == source.Name
+        listener.Sample = (ref _ ActivityCreationOptions[ActivityContext]) -> ActivitySamplingResult.AllDataAndRecorded
+        ActivitySource.AddActivityListener(listener)
+        using let foreign = source.StartActivity("foreign")!!
+        Assert.Same(foreign, Activity.Current)
+
+        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
+        let spilled = await output.ProcessAsync("ambient", "lookup", String('x', 30000), nil, CancellationToken.None)
+        Assert.Contains("Saved to:", spilled.Text)
+        output.RecordRead("ambient-reader", Assert.Single(Directory.GetFiles(directory.Path)))
+        let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
+        let _ = await Dispatch(invoker, ReadingBackend(output), "ambient-writer", "{\"emit\":30000}")
+
+        Assert.Same(foreign, Activity.Current)
+        Assert.False(foreign.TagObjects.Any(tag -> tag.Key.StartsWith("galaxy.tool.", StringComparison.Ordinal)))
+    }
+
+    @Fact
+    public async func OnlyASuccessfulLogSpillNamesItsPathAndAFailedLogWriteKeepsTheOriginal() Task {
+        using let directory = TestTempDirectory("large-output-log-spill")
+        let processor = Processor(Policy(directory.Path))
+        let log = String('s', 30000)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("log", "lookup", "short", log), CancellationToken.None)
+        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        Assert.Equal("short", shaped.Text)
+        Assert.Equal(String('s', 5000) + "\n\n[Truncated — full output (29.3 KB) temporarily saved to $path]", shaped.SessionLog)
+        Assert.Equal(log, File.ReadAllText(path))
+        Assert.False(Facts(shaped).ContainsKey("galaxy.tool.large_output_written_to_file"))
+        Assert.Equal(true, Facts(shaped)["galaxy.tool.large_session_log_written_to_file"])
+
+        let failing = Processor(Policy(Path.Combine(directory.Path, "missing")))
+        let kept = await failing.ProcessAsync(TurnToolOutput("kept", "lookup", "short", log), CancellationToken.None)
+        Assert.Equal(log, kept.SessionLog)
+        Assert.DoesNotContain("[Truncated", kept.SessionLog)
+    }
+
+    @Fact
+    public func HostByteCapShortensTheHeadThenFallsBackToTheShortMarkers() {
+        let log = String('h', 6000)
+        let path = "/spill/1-galaxy-tool-output-0.txt"
+        let spilled = "[Truncated — full output (5.9 KB) temporarily saved to $path]"
+        let plain = "[Truncated — full output (5.9 KB)]"
+        let spilledBytes = int64(Encoding.UTF8.GetByteCount(spilled))
+        let plainBytes = int64(Encoding.UTF8.GetByteCount(plain))
+        Assert.Equal(String('h', 10) + "\n\n" + spilled, SessionLogDisplay.Format(log, 6000L, path, spilledBytes + 12L))
+        Assert.Equal(String('h', 10) + "\n\n" + plain, SessionLogDisplay.Format(log, 6000L, nil, plainBytes + 12L))
+        Assert.Equal(spilled, SessionLogDisplay.Format(log, 6000L, path, spilledBytes))
+        Assert.Equal("[Truncated; full output spilled]", SessionLogDisplay.Format(log, 6000L, path, spilledBytes - 1L))
+        Assert.Equal("[Truncated", SessionLogDisplay.Format(log, 6000L, path, 10L))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_178, 1), SessionLogDisplay.Format(log, 6000L, nil, plainBytes - 1L))
+        Assert.Equal("[Truncated]", SessionLogDisplay.Format(log, 6000L, nil, 11L))
+        Assert.Equal("[Trun", SessionLogDisplay.Format(log, 6000L, nil, 5L))
+
+        let small = String('é', 100)
+        Assert.Equal(small, SessionLogDisplay.Format(small, 200L, nil, 200L))
+        let smallSuffix = "[Truncated — full output (200 bytes)]"
+        let smallBytes = int64(Encoding.UTF8.GetByteCount(smallSuffix))
+        Assert.Equal(smallSuffix, SessionLogDisplay.Format(small, 200L, nil, smallBytes))
+        let headed = SessionLogDisplay.Format(small, 200L, nil, 100L)
+        Assert.Equal(String('é', int32((100L - smallBytes - 2L) / 2L)) + "\n\n" + smallSuffix, headed)
+        Assert.StartsWith("éé", headed)
+    }
+
+    @Fact
+    public async func LeanProfileUsesAScaledThresholdAndAShortPreview() Task {
+        let unset = LargeOutputConfig.Unset
+        let lean = LargeOutputPolicy.Resolve(unset, unset, nil, "lean", 32768L)
+        Assert.Equal(10485L, lean.ThresholdBytes)
+        Assert.Equal(2048L, LargeOutputPolicy.Resolve(unset, unset, nil, "lean", 1000L).ThresholdBytes)
+        Assert.Equal(20480L, LargeOutputPolicy.Resolve(unset, unset, nil, "lean", 1000000L).ThresholdBytes)
+        Assert.Equal(20480L, LargeOutputPolicy.Resolve(unset, unset, nil, "full", 32768L).ThresholdBytes)
+        Assert.Equal(4096L, LargeOutputPolicy.Resolve(unset, LargeOutputConfig(MaxSizeBytes: 4096L), nil, "lean", 32768L).ThresholdBytes)
+        Assert.Equal(3000L, LargeOutputPolicy.Resolve(unset, unset, "3000", "lean", 32768L).ThresholdBytes)
+        Assert.Equal(10485L, LargeOutputPolicy.Resolve(unset, unset, "-1", "lean", 32768L).ThresholdBytes)
+        Assert.Equal(5000L, LargeOutputPolicy.Resolve(LargeOutputConfig(MaxSizeBytes: 5000L),
+            LargeOutputConfig(MaxSizeBytes: 4096L), "3000", "full", 32768L).ThresholdBytes)
+        Assert.False(LargeOutputPolicy.Resolve(unset, LargeOutputConfig(Enabled: false), nil, "full", 1L).Enabled)
+        Assert.True(LargeOutputPolicy.Resolve(LargeOutputConfig(Enabled: true), LargeOutputConfig(Enabled: false), nil, "full", 1L).Enabled)
+
+        using let directory = TestTempDirectory("large-output-lean")
+        let processor = Processor(lean with { OutputDir = directory.Path })
+        let below = String('l', 10485)
+        Assert.Equal(below, (await processor.ProcessAsync(TurnToolOutput("below", "lookup", below, nil), CancellationToken.None)).Text)
+        let over = String('l', 10486)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("over", "lookup", over, nil), CancellationToken.None)
+        Assert.EndsWith("Preview (first 200 chars):\n" + String('l', 200), shaped.Text)
+        Assert.Single(Directory.GetFiles(directory.Path))
+    }
+
+    @Fact
+    public async func CleanupDeletesSpillsUnlessKeepTempFilesIsSet() Task {
+        using let directory = TestTempDirectory("large-output-cleanup")
+        var keep = true
+        let registry = LargeOutputRegistry(() -> LocalWorkspaceFiles.Instance, TimeProvider.System, warnings.Enqueue, () -> keep)
+        let processor = LargeOutputProcessor(registry, Policy(directory.Path))
+        let _ = await processor.ProcessAsync(TurnToolOutput("one", "lookup", String('o', 30000), nil), CancellationToken.None)
+        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        await registry.CleanupAsync()
+        Assert.True(File.Exists(path))
+        keep = false
+        File.Delete(path)
+        let _ = await processor.ProcessAsync(TurnToolOutput("two", "lookup", String('p', 30000), nil), CancellationToken.None)
+        await registry.CleanupAsync()
+        Assert.Empty(Directory.GetFiles(directory.Path))
+        Assert.Equal(0, registry.Count())
+        Assert.Null(registry.SpillSource(path))
+        Assert.Empty(warnings)
+    }
+
+    @Fact
+    public async func ReadingASpillFileRecordsTheSpillingCallOnTheExecuteToolSpan() Task {
+        using let directory = TestTempDirectory("large-output-attribution")
+        let prefix = Guid.NewGuid().ToString("N")
+        let spans = ConcurrentQueue[Activity]()
+        using let listener = ActivityListener()
+        listener.ShouldListenTo = source -> source.Name == Galaxy.Runtime.ToolTelemetry.SourceName
+        listener.Sample = (ref _ ActivityCreationOptions[ActivityContext]) -> ActivitySamplingResult.AllDataAndRecorded
+        listener.ActivityStopped = span -> {
+            if (span.GetTagItem("gen_ai.tool.call.id") as string)?.StartsWith(prefix) == true { spans.Enqueue(span) }
+        }
+        ActivitySource.AddActivityListener(listener)
+        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
+        let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
+        let backend = ReadingBackend(output)
+
+        let writer = await Dispatch(invoker, backend, "$prefix-writer", "{\"emit\":30000}")
+        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        Assert.Contains("Saved to: $path", writer.ToolResult.TextResultForLlm)
+        let _ = await Dispatch(invoker, backend, "$prefix-reader", JsonSerializer.Serialize(Dictionary[string, string]{["path"] = path}))
+        let _ = await Dispatch(invoker, backend, "$prefix-other", JsonSerializer.Serialize(
+            Dictionary[string, string]{["path"] = Path.Combine(directory.Path, "plain.txt")}))
+
+        let byId = spans.ToDictionary(span -> span.GetTagItem("gen_ai.tool.call.id") as string ?? "")
+        Assert.Equal("execute_tool reader", byId["$prefix-reader"].DisplayName)
+        Assert.Equal("$prefix-writer", byId["$prefix-reader"].GetTagItem(Galaxy.Runtime.ToolTelemetry.SpillSourceCallIdAttribute))
+        Assert.Null(byId["$prefix-other"].GetTagItem(Galaxy.Runtime.ToolTelemetry.SpillSourceCallIdAttribute))
+        Assert.Null(byId["$prefix-writer"].GetTagItem(Galaxy.Runtime.ToolTelemetry.SpillSourceCallIdAttribute))
+        Assert.Equal(true, byId["$prefix-writer"].GetTagItem("galaxy.tool.large_output_written_to_file"))
+        Assert.Equal(30000L, byId["$prefix-writer"].GetTagItem("galaxy.tool.large_output_original_size_bytes"))
+    }
+
+    @Fact
+    public async func SkipLargeOutputProcessingAndProgramChildrenKeepRawResults() Task {
+        using let directory = TestTempDirectory("large-output-skip")
+        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
+        let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
+        let big = String('r', 30000)
+        let skipped = await Dispatch(invoker, ReadingBackend(output, skip: true), "skip", "{\"emit\":30000}")
+        Assert.Equal(big, skipped.ToolResult.TextResultForLlm)
+        Assert.Null(skipped.ToolResult.SessionLog)
+        let child = Galaxy.Runtime.Tools.ToolCall("child", FunctionInput("reader", "{\"emit\":30000}"), ProgramCaller("parent"))
+        let raw = await invoker.DispatchAsync(child, ToolDispatchRequest(child, ToolDispatchRoute.External, JsonElement.Parse("{\"emit\":30000}"), nil),
+            ReadingBackend(output), CancellationToken.None)
+        Assert.Equal(big, raw.ToolResult.TextResultForLlm)
+        Assert.Empty(Directory.GetFiles(directory.Path))
+    }
+
+    private func Dispatch(invoker SessionToolInvoker, backend IToolDispatchBackend, id string,
+                          arguments string) Task[ToolExecutionEnvelope] {
+        let call = Galaxy.Runtime.Tools.ToolCall(id, FunctionInput("reader", arguments))
+        return invoker.DispatchAsync(call, ToolDispatchRequest(call, ToolDispatchRoute.External, JsonElement.Parse(arguments), nil),
+            backend, CancellationToken.None)
+    }
+
+    private func Registry() LargeOutputRegistry ->
+        LargeOutputRegistry(() -> LocalWorkspaceFiles.Instance, TimeProvider.System, warnings.Enqueue, () -> false)
+
+    private func Processor(policy LargeOutputPolicy) LargeOutputProcessor -> LargeOutputProcessor(Registry(), policy)
+
+    private func Policy(directory string) LargeOutputPolicy ->
+        LargeOutputPolicy.Resolve(LargeOutputConfig(OutputDir: directory), LargeOutputConfig.Unset, nil, nil, 128000L)
+
+    private func Facts(shaped TurnToolShapedOutput) Dictionary[string, object] ->
+        shaped.Facts.ToDictionary(fact -> fact.Key, fact -> fact.Value)
+
+    // A fixture reading tool: emits a large result on request, and reports each path it reads to the spill registry.
+    private sealed class ReadingBackend(output IToolOutputProcessor, skip bool = false) : IToolDispatchBackend {
+        public func PreparePermission(request ToolDispatchRequest) ToolPermissionRequest ->
+            CustomToolPermissionRequest("reader", "", request.Arguments)
+
+        public func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult] {
+            let arguments = request.Arguments!!
+            if arguments.TryGetProperty("path", out let path) {
+                output.RecordRead(request.Call.Id, path.GetString()!!)
+                return Task.FromResult(ToolBackendResult(0L, ToolResult("read", ToolResultType.Success)))
+            }
+            let text = String('r', arguments.GetProperty("emit").GetInt32())
+            return Task.FromResult(ToolBackendResult(0L, ToolResult(text, ToolResultType.Success,
+                SkipLargeOutputProcessing: skip)))
+        }
+    }
+}

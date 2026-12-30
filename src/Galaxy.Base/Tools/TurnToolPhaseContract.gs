@@ -17,7 +17,8 @@ public data class TurnToolBatch(Calls IReadOnlyList[TurnToolCall], Tools IReadOn
                                Claude bool, Flags IReadOnlyDictionary[string, bool]?, Vision bool,
                                Validate Func[TurnToolCall, JsonElement, string?]?,
                                Invoke Func[TurnToolCall, CancellationToken, Task[TurnToolEffect]],
-                               Publish Func[JsonElement, JsonElement, Task])
+                               Publish Func[JsonElement, JsonElement, Task],
+                               Output ITurnToolOutputProcessor? = nil)
 
 public enum TurnToolResult { Success, Failure, Timeout, Rejected, Denied }
 
@@ -27,6 +28,19 @@ public data class TurnToolEffect(Text string, ResultType TurnToolResult, NewMess
 public data class TurnToolInjection(CallId string, Message JsonElement)
 public data class TurnToolOutcome(UserHalted bool, ResponseEmitted bool,
                                  EffectiveToolCalls IReadOnlyList[TurnToolCall], NewMessages IReadOnlyList[TurnToolInjection])
+
+// Result-shaping step 4 input: the model text and the session log before large-output processing.
+public data class TurnToolOutput(CallId string, ToolName string?, Text string, SessionLog string?)
+
+// Facts are the spill attributes for the call's execute_tool span.
+public data class TurnToolShapedOutput(Text string, SessionLog string?,
+                                      Facts IReadOnlyList[KeyValuePair[string, object]])
+
+public interface ITurnToolOutputProcessor {
+    func ProcessAsync(output TurnToolOutput, token CancellationToken) Task[TurnToolShapedOutput];
+    // Returns the id of the call that spilled the file at path, or nil when the path is not a spill file.
+    func SpillSource(path string) string?;
+}
 
 public interface ITurnToolPhase {
     func RunAsync(batch TurnToolBatch, token CancellationToken) Task[TurnToolOutcome];

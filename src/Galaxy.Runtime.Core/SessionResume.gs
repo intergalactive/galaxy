@@ -171,6 +171,7 @@ internal shared class SessionResume {
                     if generationOverride { route.Events.SetStreaming(streaming) }
                 }
                 route.PromptInputs.CommitResume(prompt)
+                if let largeOutput = LargeOutputConfig.Option(plan.Options) { route.LargeOutput.Session = LargeOutputConfig.Read(largeOutput) }
                 route.Identity.Metadata = route.Identity.Metadata with { Descriptor = descriptor }
                 if target != nil {
                     connection.CommitResumeLocked(target, plan.Options, plan.Features.Callbacks, reply != nil, reference)

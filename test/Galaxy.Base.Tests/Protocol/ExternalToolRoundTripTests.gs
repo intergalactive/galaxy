@@ -430,6 +430,82 @@ public class ExternalToolRoundTripTests {
     }
 
     @Fact
+    public async func DefaultThresholdSpillsAboveTwentyKilobytesPrivatelyAndCloseDeletesTheFile() Task {
+        await using let rig = Rig.Open()
+        rig.Phase.OrderedStarts = true
+        let turn = rig.Start("{\"q\":\"at\"}", "{\"q\":\"over\"}")
+        let atThreshold = String('a', 20480)
+        let over = String('b', 20481)
+        for text in []string{atThreshold, over} {
+            let id = await rig.NextRequestAsync()
+            let answered = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+                "{\"requestId\":\"$id\",\"result\":\"$text\"}")
+            Assert.True(answered.GetProperty("success").GetBoolean())
+        }
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal(2, rig.Client.ToolMessages.Count)
+        Assert.Equal(atThreshold, rig.Client.ToolMessages[0])
+        let spilled = rig.Client.ToolMessages[1]
+        let label = "Saved to: "
+        let firstLine = spilled.Substring(0, spilled.IndexOf('\n'))
+        let path = firstLine.Substring(firstLine.IndexOf(label) + label.Length)
+        Assert.Equal(LargeOutputMessage.Build(over, 20481L, path, "grep", "full"), spilled)
+        Assert.Equal("Output too large to read at once (20.0 KB). Saved to: $path", firstLine)
+        Assert.EndsWith("Preview (first 500 chars):\n" + String('b', 500), spilled)
+        Assert.Equal(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(Path.GetDirectoryName(path)!! + Path.DirectorySeparatorChar))
+        Assert.Matches("^[0-9]+-galaxy-tool-output-[0-9a-f]{32}\\.txt\\z", Path.GetFileName(path))
+        Assert.Equal(over, File.ReadAllText(path))
+        LargeOutputSpillTests.AssertPrivate(path)
+        Assert.Equal("call-2", rig.Route.LargeOutput.SpillSource(path))
+
+        let logs = rig.Route.Events.Read(nil, 100).Where(record -> record.Type == "tool.execution_complete")
+            .ToDictionary(record -> record.Snapshot().Data.GetProperty("toolCallId").GetString()!!,
+                record -> record.Snapshot().Data.GetProperty("result").GetProperty("detailedContent").GetString()!!)
+        Assert.Equal(String('a', 5000) + "\n\n[Truncated — full output (20.0 KB)]", logs["call-1"])
+        Assert.Equal(String('b', 5000) + "\n\n[Truncated — full output (20.0 KB) temporarily saved to $path]", logs["call-2"])
+        Assert.Equal(1, rig.Route.LargeOutput.Count())
+
+        let destroyed = await Rpc(rig.Owner, nil, "session.destroy", "{\"sessionId\":\"$SessionId\"}")
+        Assert.True(destroyed.GetProperty("success").GetBoolean())
+        Assert.False(File.Exists(path))
+    }
+
+    @Fact
+    public async func KeepTempFilesKnobLeavesSpillFilesAfterClose() Task {
+        using let directory = TestTempDirectory("large-output-keep")
+        await using let rig = Rig.Open(options: ",\"largeOutput\":{\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}",
+            environment: Dictionary[string, string?]{["GALAXY_KEEP_TEMP_FILES"] = "true"})
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"${String('k', 30000)}\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        let file = Assert.Single(Directory.GetFiles(directory.Path))
+        let destroyed = await Rpc(rig.Owner, nil, "session.destroy", "{\"sessionId\":\"$SessionId\"}")
+        Assert.True(destroyed.GetProperty("success").GetBoolean())
+        Assert.True(File.Exists(file))
+    }
+
+    @Fact
+    public async func DisabledLargeOutputNeverSpills() Task {
+        using let directory = TestTempDirectory("large-output-disabled")
+        await using let rig = Rig.Open(
+            options: ",\"largeOutput\":{\"enabled\":false,\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}")
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let text = String('d', 30000)
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"$text\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal[string]([]string{text}, rig.Client.ToolMessages)
+        Assert.Empty(Directory.GetFiles(directory.Path))
+        let receipt = Assert.Single(rig.Route.Events.Read(nil, 100).Where(record -> record.Type == "tool.execution_complete"))
+        Assert.Equal(String('d', 5000) + "\n\n[Truncated — full output (29.3 KB)]",
+            receipt.Snapshot().Data.GetProperty("result").GetProperty("detailedContent").GetString())
+        Assert.Equal(0, rig.Route.LargeOutput.Count())
+    }
+
+    @Fact
     public async func NullResultAnswersWithEmptyText() Task {
         await using let rig = Rig.Open()
         let turn = rig.Start("{\"q\":\"x\"}")
@@ -570,9 +646,10 @@ public class ExternalToolRoundTripTests {
             Assert.DoesNotContain(rig.Route.Events.TailEphemeral(), record -> record.Type == "external_tool.completed")
         }
 
-        private func OpenTestEngine(host IHostProtocolEngine, phase ITurnToolPhaseFactory? = nil) EngineScope {
+        private func OpenTestEngine(host IHostProtocolEngine, phase ITurnToolPhaseFactory? = nil,
+                                    environment Dictionary[string, string?]? = nil) EngineScope {
             let process = ProcessScope(HostScopeFixture.CreateRegistry(host, toolPhase: phase ?? RecordingPhaseFactory()))
-            let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+            let knobs = EnvironmentKnobRegistry(LogEnvironment(environment ?? Dictionary[string, string?]()), TimeProvider.System)
             return process.OpenEngine(LaunchConfiguration(), knobs: knobs)
         }
 
@@ -605,13 +682,14 @@ public class ExternalToolRoundTripTests {
         }
 
         shared {
-            internal func Open(host IHostProtocolEngine? = nil, registerAtCreate bool = true) Rig {
+            internal func Open(host IHostProtocolEngine? = nil, registerAtCreate bool = true, options string = "",
+                               environment Dictionary[string, string?]? = nil) Rig {
                 let phase = RecordingPhaseFactory()
-                let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase)
+                let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase, environment)
                 let owner = engine.OpenConnection(authenticated: true)
                 let tools = if registerAtCreate { ",\"tools\":$Tools" } else { "" }
                 let _ = Rpc(owner, nil, "session.create",
-                    "{\"sessionId\":\"$SessionId\",\"availableTools\":[\"custom:*\"]$tools}").GetAwaiter().GetResult()
+                    "{\"sessionId\":\"$SessionId\",\"availableTools\":[\"custom:*\"]$tools$options}").GetAwaiter().GetResult()
                 return Rig(engine, owner, engine.FindSession(SessionId)!!, phase)
             }
         }

@@ -76,7 +76,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
                                         CancellationToken, Task[TurnToolEffect]]? = nil,
                                     steering SessionQueue? = nil,
-                                    readEffort Func[string?]? = nil) {
+                                    readEffort Func[string?]? = nil,
+                                    largeOutput Func[TurnAttemptContext, ITurnToolOutputProcessor?]? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -847,7 +848,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 let emission = EventEmission("tool.execution_complete", receipt, AgentId: context.Origin?.AgentId)
                 let _ = await writer.EmitAsync(emission).ConfigureAwait(false)
             })
-        let execution = toolPhase!!.RunAsync(batch, token)
+        let output = largeOutput?.Invoke(context)
+        let execution = toolPhase!!.RunAsync(if output == nil { batch } else { batch with { Output = output } }, token)
         let outcome = await execution.ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
         context.Conversation?.RewriteToolCalls(ready.AssistantMessageStart, batch.Calls, outcome.EffectiveToolCalls)

@@ -7,11 +7,24 @@ import subprocess
 import sys
 import unittest
 
+WATCHDOG = Path(__file__).with_name("startup-probe-deadline.py")
+# Generous bound for real process work on a loaded runner; a healthy run finishes in well under a second.
+REAL_WORK = 30
+
+
+def kill_group(pid):
+    if pid is None:
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
 
 @unittest.skipUnless(os.name == "posix", "uses Unix process groups and pipes")
 class StartupProbeDeadlineSmokeTest(unittest.TestCase):
     def test_kills_grandchild_in_its_own_process_group(self):
-        watchdog = runpy.run_path(str(Path(__file__).with_name("startup-probe-deadline.py")))
+        watchdog = runpy.run_path(str(WATCHDOG))
         child = (
             "import subprocess, sys; "
             "runtime = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], "
@@ -35,12 +48,84 @@ class StartupProbeDeadlineSmokeTest(unittest.TestCase):
                 pipe_closed = True
             finally:
                 if not pipe_closed:
-                    if grandchild_pid is not None:
-                        try:
-                            os.killpg(grandchild_pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                    kill_group(grandchild_pid)
+                    kill_group(probe.pid)
+
+    def test_kills_runtime_launched_after_the_first_snapshot(self):
+        watchdog = runpy.run_path(str(WATCHDOG))
+        kill_unix_tree = watchdog["kill_unix_tree"]
+        # The launcher starts the runtime in its own session only when told to, after the watchdog has looked.
+        launcher = (
+            "import subprocess, sys; sys.stdin.readline(); "
+            "runtime = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+            "start_new_session=True, stdin=subprocess.DEVNULL); "
+            "print(runtime.pid, flush=True); runtime.wait()"
+        )
+        wrapper = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', sys.argv[1]]))"
+        with subprocess.Popen([sys.executable, "-c", wrapper, launcher], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, start_new_session=True) as probe:
+            runtime_pids = []
+            real_snapshot = kill_unix_tree.__globals__["snapshot_descendants"]
+
+            def snapshot_then_launch(*args, **kwargs):
+                descendants = real_snapshot(*args, **kwargs)
+                if not runtime_pids:
+                    probe.stdin.write(b"go\n")
+                    probe.stdin.flush()
+                    self.assertTrue(select.select([probe.stdout], [], [], REAL_WORK)[0], "runtime did not start")
+                    runtime_pids.append(int(probe.stdout.readline()))
+                return descendants
+
+            pipe_closed = False
+            kill_unix_tree.__globals__["snapshot_descendants"] = snapshot_then_launch
+            try:
+                kill_unix_tree(probe.pid)
+                self.assertEqual(1, len(runtime_pids), "the fixture never launched the runtime")
+                probe.wait(timeout=REAL_WORK)
+                self.assertTrue(select.select([probe.stdout], [], [], REAL_WORK)[0],
+                                "the late runtime survived cleanup")
+                self.assertEqual(b"", probe.stdout.read(1))
+                pipe_closed = True
+            finally:
+                kill_unix_tree.__globals__["snapshot_descendants"] = real_snapshot
+                if not pipe_closed:
+                    for pid in runtime_pids:
+                        kill_group(pid)
+                    kill_group(probe.pid)
+
+
+@unittest.skipIf(sys.platform == "darwin", "macOS has no subreaper; the stop-then-kill loop covers live launchers only")
+class StartupProbeDeadlineOrphanTest(unittest.TestCase):
+    def test_deadline_kills_runtime_whose_launcher_already_exited(self):
+        windows = os.name == "nt"
+        detach = ("creationflags=subprocess.CREATE_NEW_PROCESS_GROUP" if windows
+                  else "start_new_session=True")
+        # The launcher exits right away, so the runtime is an orphan outside the probe's process group.
+        launcher = (
+            "import subprocess, sys; "
+            "runtime = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+            f"stdin=subprocess.DEVNULL, {detach}); print(runtime.pid, flush=True)"
+        )
+        probe = ("import subprocess, sys, time; subprocess.call([sys.executable, '-c', sys.argv[1]]); "
+                 "time.sleep(60)")
+        harness = ("import runpy, sys; watchdog = runpy.run_path(sys.argv[1]); "
+                   "sys.exit(watchdog['run']([sys.executable, '-c', sys.argv[2], sys.argv[3]], 5))")
+        with subprocess.Popen([sys.executable, "-c", harness, str(WATCHDOG), probe, launcher],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as watchdog:
+            try:
+                # communicate() needs EOF, which proves no runtime still holds the inherited pipe.
+                output, _ = watchdog.communicate(timeout=REAL_WORK)
+            except subprocess.TimeoutExpired as timeout:
+                watchdog.kill()
+                for pid in (timeout.output or b"").split():
                     try:
-                        os.killpg(probe.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                        os.kill(int(pid), signal.SIGTERM if windows else signal.SIGKILL)
+                    except OSError:
                         pass
+                self.fail("the orphaned runtime survived the deadline cleanup")
+            self.assertEqual(124, watchdog.returncode)
+            self.assertTrue(output.split(), "the launcher never reported its runtime")
+
+
+if __name__ == "__main__":
+    unittest.main()

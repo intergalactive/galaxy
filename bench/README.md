@@ -7,6 +7,9 @@ the JIT echo fixture. Pull requests that already run the
 from its existing Release outputs. There is no
 separate PR benchmark matrix. Probes run after required uploads, have a
 90-second process deadline, and skip when the product job is near its deadline.
+At the deadline, `ci/startup-probe-deadline.py` kills the whole probe tree,
+including runtimes launched late or orphaned: a Job Object on Windows, and on
+Unix a process group plus a stop-then-kill loop (with a subreaper on Linux).
 Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
 reports and validated `startup-baseline/<rid>.json` snapshots for all seven
 native [targets](../ci/runners.md).

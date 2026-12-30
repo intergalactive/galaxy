@@ -287,6 +287,145 @@ public partial class BuiltinToolDescriptorWire {
     }
 }
 
+public partial class ReplayReport {
+    @JsonPropertyName("mode")
+    @JsonPropertyOrder(0)
+    public prop Mode string
+
+    @JsonPropertyName("file")
+    @JsonPropertyOrder(1)
+    public prop File string
+
+    @JsonPropertyName("matched")
+    @JsonPropertyOrder(2)
+    public prop Matched int64
+
+    @JsonPropertyName("scripted")
+    @JsonPropertyOrder(3)
+    public prop Scripted int64
+
+    @JsonPropertyName("captured")
+    @JsonPropertyOrder(4)
+    public prop Captured int64
+
+    @JsonPropertyName("refused")
+    @JsonPropertyOrder(5)
+    public prop Refused int64
+
+    @JsonPropertyName("misses")
+    @JsonPropertyOrder(6)
+    public prop Misses List[ReplayMiss]?
+
+    @JsonPropertyName("stale")
+    @JsonPropertyOrder(7)
+    public prop Stale List[ReplayStale]?
+
+    @JsonPropertyName("unused")
+    @JsonPropertyOrder(8)
+    public prop Unused int64
+
+    @JsonPropertyName("written")
+    @JsonPropertyOrder(9)
+    public prop Written bool
+
+    public init() {
+        Mode = ""
+        File = ""
+        Matched = default(int64)
+        Scripted = default(int64)
+        Captured = default(int64)
+        Refused = default(int64)
+        Misses = nil
+        Stale = nil
+        Unused = default(int64)
+        Written = default(bool)
+    }
+}
+
+public partial class ReplayMiss {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionId string?
+
+    @JsonPropertyName("agentId")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentId string?
+
+    @JsonPropertyName("interactionType")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionType string?
+
+    @JsonPropertyName("wire")
+    @JsonPropertyOrder(3)
+    public prop Wire string
+
+    @JsonPropertyName("messages")
+    @JsonPropertyOrder(4)
+    public prop Messages int64
+
+    @JsonPropertyName("closest")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Closest ReplayClosest?
+
+    public init() {
+        SessionId = nil
+        AgentId = nil
+        InteractionType = nil
+        Wire = ""
+        Messages = default(int64)
+        Closest = nil
+    }
+}
+
+public partial class ReplayClosest {
+    @JsonPropertyName("conversation")
+    @JsonPropertyOrder(0)
+    public prop Conversation int64
+
+    @JsonPropertyName("position")
+    @JsonPropertyOrder(1)
+    public prop Position int64
+
+    @JsonPropertyName("expected")
+    @JsonPropertyOrder(2)
+    public prop Expected JsonElement
+
+    @JsonPropertyName("actual")
+    @JsonPropertyOrder(3)
+    public prop Actual JsonElement
+
+    public init() {
+        Conversation = default(int64)
+        Position = default(int64)
+        Expected = default(JsonElement)
+        Actual = default(JsonElement)
+    }
+}
+
+public partial class ReplayStale {
+    @JsonPropertyName("conversation")
+    @JsonPropertyOrder(0)
+    public prop Conversation int64
+
+    @JsonPropertyName("reply")
+    @JsonPropertyOrder(1)
+    public prop Reply int64
+
+    @JsonPropertyName("stamps")
+    @JsonPropertyOrder(2)
+    public prop Stamps List[string]?
+
+    public init() {
+        Conversation = default(int64)
+        Reply = default(int64)
+        Stamps = nil
+    }
+}
+
 public partial class SessionCloseResult {
     @JsonPropertyName("success")
     @JsonPropertyOrder(0)
@@ -3252,6 +3391,70 @@ public partial class PingResult {
     }
 }
 
+public partial class ReplayFinishParams {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class ReplayFinishResult {
+    @JsonPropertyName("mode")
+    @JsonPropertyOrder(0)
+    public prop Mode string
+
+    @JsonPropertyName("file")
+    @JsonPropertyOrder(1)
+    public prop File string
+
+    @JsonPropertyName("matched")
+    @JsonPropertyOrder(2)
+    public prop Matched int64
+
+    @JsonPropertyName("scripted")
+    @JsonPropertyOrder(3)
+    public prop Scripted int64
+
+    @JsonPropertyName("captured")
+    @JsonPropertyOrder(4)
+    public prop Captured int64
+
+    @JsonPropertyName("refused")
+    @JsonPropertyOrder(5)
+    public prop Refused int64
+
+    @JsonPropertyName("misses")
+    @JsonPropertyOrder(6)
+    public prop Misses List[ReplayMiss]?
+
+    @JsonPropertyName("stale")
+    @JsonPropertyOrder(7)
+    public prop Stale List[ReplayStale]?
+
+    @JsonPropertyName("unused")
+    @JsonPropertyOrder(8)
+    public prop Unused int64
+
+    @JsonPropertyName("written")
+    @JsonPropertyOrder(9)
+    public prop Written bool
+
+    public init() {
+        Mode = ""
+        File = ""
+        Matched = default(int64)
+        Scripted = default(int64)
+        Captured = default(int64)
+        Refused = default(int64)
+        Misses = nil
+        Stale = nil
+        Unused = default(int64)
+        Written = default(bool)
+    }
+}
+
 @JsonConverter(typeof(RuntimeGetSchemaParamsNameConverter))
 public partial class RuntimeGetSchemaParamsName {
     public const Api string = "api"
@@ -5683,6 +5886,12 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(ProviderModelContextProfile))
 @JsonSerializable(typeof(ProviderModelTier))
 @JsonSerializable(typeof(ProviderVertexConfig))
+@JsonSerializable(typeof(ReplayClosest))
+@JsonSerializable(typeof(ReplayFinishParams))
+@JsonSerializable(typeof(ReplayFinishResult))
+@JsonSerializable(typeof(ReplayMiss))
+@JsonSerializable(typeof(ReplayReport))
+@JsonSerializable(typeof(ReplayStale))
 @JsonSerializable(typeof(RequestId))
 @JsonSerializable(typeof(RpcJsonContextCollections))
 @JsonSerializable(typeof(RuntimeConfiguration))

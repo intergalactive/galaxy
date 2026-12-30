@@ -459,6 +459,14 @@ public partial class GalaxyClient : IAsyncDisposable {
         return reply.Deserialize(SdkHandshakeJsonContext.Default.PingResult) ?? throw GalaxyProtocolException("The ping response was null.")
     }
 
+    // Ends a replay test (16 §12.5.2). A runtime without `--replay` fails locally with FeatureUnavailableException.
+    public async func FinishReplayAsync(cancellationToken CancellationToken = default(CancellationToken)) Task[ReplayFinishResult] {
+        let parameters = JsonSerializer.SerializeToElement(ReplayFinishParams(), RpcJsonContext.Default.ReplayFinishParams)
+        let reply = await CallFeatureAsync("replay", "replay.finish", parameters, cancellationToken).ConfigureAwait(false)
+        return reply.Deserialize(RpcJsonContext.Default.ReplayFinishResult) ??
+            throw GalaxyProtocolException("The replay.finish response was null.")
+    }
+
     public func CallAsync(method string, parameters JsonElement? = nil,
                           cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] {
         if method is "session.create" or "session.resume" or "session.delete" {

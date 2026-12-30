@@ -4,9 +4,17 @@ import Galaxy.Base.Configuration
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Text.Json
 import System.Threading
+
+internal sealed class ReplayDecisionTag(clientTurnId string) {
+    internal let ClientTurnId string = clientTurnId
+    private var sent int32
+
+    internal func TrySignal() bool -> Interlocked.Exchange(ref sent, 1) == 0
+}
 
 // The report state of one `--replay` engine (16 §12.5.2). `replay.finish` freezes it.
 internal sealed class ModelReplayRun {
@@ -16,6 +24,7 @@ internal sealed class ModelReplayRun {
     private let positions int32
     private let used HashSet[(int32, int32)] = HashSet[(int32, int32)]()
     private let misses List[ReplayMiss] = List[ReplayMiss]()
+    private let watchers List[DecisionWatch] = List[DecisionWatch]()
     private var matched int64
     private var refused int64
     private var report JsonElement? = nil
@@ -29,6 +38,59 @@ internal sealed class ModelReplayRun {
 
     internal prop Finished bool -> Volatile.Read(in finished)
 
+    internal func WatchDecision(connection ConnectionScope, sessionId string, clientTurnId string?) IDisposable? {
+        if clientTurnId == nil || connection.IsDirect { return nil }
+        lock gate {
+            if finished { return nil }
+            let watch = DecisionWatch(this, connection, sessionId, clientTurnId)
+            watchers.Add(watch)
+            return watch
+        }
+    }
+
+    internal func NotifyDecision(context TurnAttemptContext) {
+        let sessionId = context.Origin?.SessionId
+        let tag = context.ReplayDecision
+        if sessionId == nil || tag == nil || !tag.TrySignal() { return }
+        let clientTurnId = tag.ClientTurnId
+        var recipient ConnectionScope? = nil
+        lock gate {
+            for i in 0 ... watchers.Count {
+                let watch = watchers[i]
+                if watch.SessionId == sessionId && watch.ClientTurnId == clientTurnId {
+                    recipient = watch.Connection
+                    watchers.RemoveAt(i)
+                    break
+                }
+            }
+        }
+        if let connection = recipient {
+            let body = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(body)
+            writer.WriteStartObject()
+            writer.WriteString("jsonrpc", "2.0")
+            writer.WriteString("method", "replay.decision")
+            writer.WriteStartObject("params")
+            writer.WriteString("sessionId", sessionId)
+            writer.WriteString("clientTurnId", clientTurnId)
+            writer.WriteEndObject()
+            writer.WriteEndObject()
+            writer.Flush()
+            connection.EnqueueReplayDecision(body.WrittenMemory)
+        }
+    }
+
+    private sealed class DecisionWatch(run ModelReplayRun, connection ConnectionScope, sessionId string,
+                                       clientTurnId string) : IDisposable {
+        internal let Connection ConnectionScope = connection
+        internal let SessionId string = sessionId
+        internal let ClientTurnId string = clientTurnId
+
+        public func Dispose() {
+            lock run.gate { let _ = run.watchers.Remove(this) }
+        }
+    }
+
     // Counts each selected answer for `matched`, but marks its position only once for `unused`.
     internal func RecordAnswer(conversation int32, position int32) bool {
         lock gate {
@@ -39,7 +101,7 @@ internal sealed class ModelReplayRun {
         }
     }
 
-    internal func RecordMiss(request ModelReplayRequest, reply ModelReplayReply?) {
+    internal func RecordMiss(request ModelReplayRequest, reply ModelReplayReply?) bool {
         let miss = ReplayMiss{
             SessionId: request.SessionId,
             AgentId: request.AgentId,
@@ -56,13 +118,17 @@ internal sealed class ModelReplayRun {
             } else { nil }
         }
         lock gate {
-            if !finished { misses.Add(miss) }
+            if finished { return false }
+            misses.Add(miss)
+            return true
         }
     }
 
-    internal func RecordRefused() {
+    internal func RecordRefused() bool {
         lock gate {
-            if !finished { refused++ }
+            if finished { return false }
+            refused++
+            return true
         }
     }
 

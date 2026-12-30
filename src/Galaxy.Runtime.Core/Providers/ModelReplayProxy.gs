@@ -14,7 +14,11 @@ internal data class ModelReplayEnvironment(WorkingDirectory string = "", Session
                                            Session ModelReplaySession? = nil)
 
 internal sealed class ModelReplayFailure(message string, refusedRun ModelReplayRun? = nil) : Exception(message) {
-    internal func RecordRefusal() { refusedRun?.RecordRefused() }
+    internal func RecordRefusal(context TurnAttemptContext) {
+        if let run = refusedRun {
+            if run.RecordRefused() { run.NotifyDecision(context) }
+        }
+    }
 
     shared {
         internal const ResultClass string = "replay"
@@ -37,10 +41,13 @@ internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelRe
         let reply = dispatch?.Invoke(request)
         token.ThrowIfCancellationRequested()
         if reply == nil || reply.IsMiss {
-            run?.RecordMiss(request, reply)
+            if let replayRun = run {
+                if replayRun.RecordMiss(request, reply) { replayRun.NotifyDecision(context) }
+            }
             throw ModelReplayFailure.Miss()
         }
         if run?.RecordAnswer(reply.Conversation, reply.Position) == false { throw ModelReplayFailure.Miss() }
+        run?.NotifyDecision(context)
         if reply.IsHold { return HoldAsync(token) }
         let headers = List[FetchHeader]()
         for field in reply.Headers {

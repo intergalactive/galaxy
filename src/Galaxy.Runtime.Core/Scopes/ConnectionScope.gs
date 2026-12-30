@@ -1066,6 +1066,16 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
+    internal func EnqueueReplayDecision(body ReadOnlyMemory[uint8]) {
+        var closeWriter = false
+        lock Engine.SessionGate {
+            if let output = writer {
+                if ReceivesLifecycleLocked && !output.TryEnqueue(body) { closeWriter = RefuseCallbackWriterLocked() }
+            }
+        }
+        if closeWriter { StopInput() }
+    }
+
     // Called with Engine.SessionGate held, so readiness and attachment are tested for the same recipient.
     internal func HandoffHostEventLocked(session SessionScope, body ReadOnlyMemory[uint8], clock TimeProvider?,
                                          start int64) HostEventWriterHandoff {

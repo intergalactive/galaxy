@@ -10,6 +10,7 @@ import System.Linq
 import System.Runtime.ExceptionServices
 import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
 
@@ -277,6 +278,8 @@ internal class Execution {
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    private let replayCalls Dictionary[string, (string, string)] = Dictionary[string, (string, string)](StringComparer.Ordinal)
+    private let replayDecided HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let notifications Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
     internal var Current string = "driver"
     private var replayFinishId string? = nil
@@ -379,7 +382,7 @@ internal class Execution {
                                      cancellation CancellationToken) Task {
         for i in 0 ... steps.GetArrayLength() {
             if i == finishBefore {
-                await SettlePendingAsync(cancellation, rpcOnly: true)
+                await AwaitReplayDecisionsAsync(cancellation)
                 await FinishReplayAsync(scenario, cancellation)
             }
             let step = steps[i]
@@ -400,19 +403,36 @@ internal class Execution {
                 }
             }
         }
+        if finishBefore == steps.GetArrayLength() {
+            await AwaitReplayDecisionsAsync(cancellation)
+            await FinishReplayAsync(scenario, cancellation)
+        }
         await SettlePendingAsync(cancellation)
-        if finishBefore == steps.GetArrayLength() { await FinishReplayAsync(scenario, cancellation) }
     }
 
-    private async func SettlePendingAsync(cancellation CancellationToken, rpcOnly bool = false) Task {
+    private func AwaitReplayDecisionsAsync(cancellation CancellationToken) Task ->
+        WithDeadlineAsync(OperationBudget(), cancellation, WaitForReplayDecisionsAsync)
+
+    private async func WaitForReplayDecisionsAsync(token CancellationToken) Task {
+        for id in replayCalls.Keys {
+            if !pending.ContainsKey(id) { continue }
+            Current = "$id (replay decision)"
+            while !replayDecided.Contains(id) && !outcomes.ContainsKey(id) {
+                if !await ReceiveAsync(token) {
+                    token.ThrowIfCancellationRequested()
+                    throw EndOfStreamException("EOF waiting for replay decision for '$id'")
+                }
+            }
+        }
+    }
+
+    private async func SettlePendingAsync(cancellation CancellationToken) Task {
         // An unawaited operation still has to meet its own expectation.
         let unfinished = List[string](pending.Keys)
         for i in 0 ... unfinished.Count {
             let id = unfinished[i]
             let (step, _) = pending[id]
-            let op = SuiteJson.Text(step, "op")
-            if rpcOnly && op != "rpc" { continue }
-            Current = "$id ($op)"
+            Current = "$id (${SuiteJson.Text(step, "op")})"
             await FinishWithBudgetAsync(id, step, cancellation)
         }
     }
@@ -442,7 +462,6 @@ internal class Execution {
     private async func FinishAfterFailureAsync(scenario JsonElement, cancellation CancellationToken) Task {
         let failedStep = Current
         // Even a broken driver must not replace the original scenario failure.
-        let _ = await ObserveFailureAsync(SettlePendingAsync(cancellation, rpcOnly: true))
         let _ = await ObserveFailureAsync(FinishReplayAsync(scenario, cancellation))
         Current = failedStep
     }
@@ -567,6 +586,9 @@ internal class Execution {
             for item in supplied.EnumerateObject() {
                 args[item.Name] = item.Value
             }
+            if replayFinishId != nil && op == "rpc" && step.TryGetProperty("async", out let deferred) && deferred.GetBoolean() {
+                TrackReplayCall(args, id)
+            }
         }
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream, JsonWriterOptions{MaxDepth: 1100})
@@ -622,6 +644,24 @@ internal class Execution {
         writer.WriteEndObject()
         writer.Flush()
         return SuiteJson.Parse(System.Text.Encoding.UTF8.GetString(stream.ToArray()))
+    }
+
+    private func TrackReplayCall(args Dictionary[string, JsonElement], id string) {
+        if !args.TryGetValue("method", out let method) || method.ValueKind != JsonValueKind.String ||
+            method.GetString() is not ("session.send" or "session.sendMessages" or "session.sendAndWait") ||
+            !args.TryGetValue("params", out let parameters) || parameters.ValueKind != JsonValueKind.Object ||
+            !parameters.TryGetProperty("sessionId", out let session) || session.ValueKind != JsonValueKind.String { return }
+        var clientTurnId string
+        if parameters.TryGetProperty("clientTurnId", out let supplied) {
+            if supplied.ValueKind != JsonValueKind.String { return }
+            clientTurnId = supplied.GetString()!!
+        } else {
+            clientTurnId = Guid.NewGuid().ToString("D")
+            let value = JsonNode.Parse(parameters.GetRawText(), nil, JsonDocumentOptions{MaxDepth: 1100})!!.AsObject()
+            value["clientTurnId"] = JsonValue.Create(clientTurnId)
+            args["params"] = SuiteJson.Parse(value.ToJsonString(JsonSerializerOptions{MaxDepth: 1100}))
+        }
+        replayCalls.Add(id, (session.GetString()!!, clientTurnId))
     }
 
     private func WriteWireConnection(writer Utf8JsonWriter, existing JsonElement, session PeerRunSession) {
@@ -849,6 +889,18 @@ internal class Execution {
         }
         let kind = DriverText(item, "kind")
         switch kind {
+            case "replay.decision" {
+                let sessionId = DriverText(item, "sessionId")
+                let clientTurnId = DriverText(item, "clientTurnId")
+                for id in replayCalls.Keys {
+                    let (session, turn) = replayCalls[id]
+                    if session == sessionId && turn == clientTurnId && pending.TryGetValue(id, out let issued) {
+                        let (_, sendPoint) = issued
+                        if lastSent >= sendPoint && !outcomes.ContainsKey(id) && replayDecided.Add(id) { break }
+                    }
+                }
+                return true
+            }
             case "result" or "error" {
                 let id = DriverText(item, "step")
                 if kind == "result" {

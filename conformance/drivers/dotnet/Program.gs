@@ -94,7 +94,8 @@ public class DriverShell {
     public let Errors ErrorKindMapper = ErrorKindMapper()
     private let clock TimeProvider
     private let pending Dictionary[string, PendingStep] = Dictionary[string, PendingStep](StringComparer.Ordinal)
-    private let events Channel[JsonElement] = Channel.CreateUnbounded[JsonElement](UnboundedChannelOptions{SingleReader: true})
+    private let events Channel[(string, JsonElement)] =
+        Channel.CreateUnbounded[(string, JsonElement)](UnboundedChannelOptions{SingleReader: true})
     private var transportFailure Exception? = nil
 
     public prop PendingCount int32 {
@@ -141,18 +142,28 @@ public class DriverShell {
     }
 
     internal func EnqueueSessionEvent(payload JsonElement) {
-        let _ = events.Writer.TryWrite(payload)
+        let _ = events.Writer.TryWrite(("event", payload))
+    }
+
+    internal func EnqueueReplayDecision(method string, payload JsonElement?) {
+        if method == "replay.decision" && payload != nil { let _ = events.Writer.TryWrite((method, payload.Value)) }
     }
 
     private async func PumpEventsAsync() Task {
         while await events.Reader.WaitToReadAsync() {
-            while events.Reader.TryRead(out let payload) {
+            while events.Reader.TryRead(out let entry) {
+                let (kind, payload) = entry
                 await Codec.WriteAsync(writer -> {
                     writer.WriteStartObject()
-                    writer.WriteString("kind", "event")
-                    writer.WriteString("session", SuiteJson.Text(payload, "sessionId"))
-                    writer.WritePropertyName("event")
-                    payload.GetProperty("event").WriteTo(writer)
+                    writer.WriteString("kind", kind)
+                    if kind == "event" {
+                        writer.WriteString("session", SuiteJson.Text(payload, "sessionId"))
+                        writer.WritePropertyName("event")
+                        payload.GetProperty("event").WriteTo(writer)
+                    } else {
+                        writer.WriteString("sessionId", SuiteJson.Text(payload, "sessionId"))
+                        writer.WriteString("clientTurnId", SuiteJson.Text(payload, "clientTurnId"))
+                    }
                     writer.WriteEndObject()
                 }, CancellationToken.None)
             }

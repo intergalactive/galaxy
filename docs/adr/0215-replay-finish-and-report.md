@@ -81,8 +81,11 @@ later calls change no counter, list or file (#756).
 **Runner.** For a runtime-tier scenario with a `recording`, the runner
 calls `replay.finish` before the last `client.stop` or `client.forceStop`
 step, or after the last step if there is none. The injected step's ID is
-unique among the scenario's step IDs. The runner settles outstanding RPCs
-before finish so deferred model calls can consume their recorded replies.
+unique among the scenario's step IDs. For deferred model RPCs, the runner
+waits for either a private `replay.decision` notification correlated by
+session and client turn ID or an RPC outcome. Decisions are signaled after
+the replay bookkeeping, including for holds, whose RPCs may not complete
+until the client stops. Other pending RPCs are checked after the stop.
 The finish step runs before the last stop because the runtime is gone after
 it. If an earlier step fails, the runner still attempts finish without
 replacing the original failure. The runner checks the event goldens before

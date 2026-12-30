@@ -177,22 +177,31 @@ public class RunnerTests {
     }
 
     @Theory
-    @InlineData("")
-    @InlineData("client.stop")
-    @InlineData("client.forceStop")
-    public async func ReplayScenarioSettlesDeferredModelRpcBeforeFinish(stop string) Task {
+    @InlineData("", false)
+    @InlineData("", true)
+    @InlineData("client.stop", false)
+    @InlineData("client.forceStop", true)
+    public async func ReplayScenarioSettlesDeferredModelRpcBeforeFinish(stop string, signalDecision bool) Task {
         let steps = "{\"op\":\"rpc\",\"id\":\"send\",\"async\":true," +
-            "\"args\":{\"method\":\"session.sendAndWait\",\"params\":{\"prompt\":\"Hello\"}}}" +
+            "\"args\":{\"method\":\"session.sendAndWait\",\"params\":{\"sessionId\":\"fixture\",\"prompt\":\"Hello\"}}}" +
             (if stop == "" { "" } else { ",{\"op\":\"$stop\",\"id\":\"stop\"}" })
         let scenario = RuntimeScenario(steps, "\"recording\":\"turn.galaxy-replay.yaml\"")
         let driver = ScriptDriver("")
         driver.OnSend = command -> {
             let id = SuiteJson.Text(command, "id")
+            if id == "send" && signalDecision {
+                let turn = SuiteJson.Text(command.GetProperty("args").GetProperty("params"), "clientTurnId")
+                driver.Enqueue(SuiteJson.Parse("{\"kind\":\"replay.decision\",\"sessionId\":\"fixture\",\"clientTurnId\":\"$turn\"}"), 0L)
+                return
+            }
             let value = if id == "#replay.finish" {
                 let unused = if driver.Lines.Count == 0 { 0 } else { 1 }
                 "{\"misses\":[],\"unused\":$unused}"
             } else { "null" }
             driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"$id\",\"value\":$value}"), 0L)
+            if id == "#replay.finish" && signalDecision {
+                driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"send\",\"value\":null}"), 0L)
+            }
         }
         let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: RuntimeLaunchOptions("", "", ""))
             .RunAsync(scenario, driver, ".")

@@ -33,7 +33,8 @@ internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Con
                                        FreshConnection bool = false, AllowCredentialRefresh bool = false,
                                        ToolVision bool = false, ToolsExecuteInPhase bool = false,
                                        FinalizeTools Func[TurnAttemptContext, CancellationToken, Task]? = nil,
-                                       DrainImmediate Func[TurnAttemptContext, CancellationToken, Task]? = nil) {
+                                       DrainImmediate Func[TurnAttemptContext, CancellationToken, Task]? = nil,
+                                       ReplayDecision ReplayDecisionTag? = nil) {
     internal prop AllowInlineSystem bool -> HoistedInlineIndices == nil
 }
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
@@ -195,7 +196,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             return await pending.ConfigureAwait(false)
         } catch (error ModelReplayFailure) {
             CheckFailureCancellation(context, httpToken)
-            error.RecordRefusal()
+            error.RecordRefusal(context)
             return ModelAttemptResult(AttemptOutcome.NonRetryableError(ModelReplayFailure.ResultClass, error.Message,
                 transport: TransportFailure(TransportFailureKind.Configuration, error.Message, nil, false)), context.Continuation)
         } catch (error ProviderHttpConfigurationException) {

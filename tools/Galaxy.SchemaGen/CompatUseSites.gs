@@ -33,9 +33,17 @@ internal class CompatUseSites {
         Dictionary[(JsonElement, bool, bool, bool, (CompatDirection, AdditivePath)), AdditionConstraints]()
     private let eventUnions HashSet[JsonElement] = HashSet[JsonElement]()
     private let referenceEventUnions HashSet[JsonElement] = HashSet[JsonElement]()
+    private let restrictive HashSet[JsonElement] = HashSet[JsonElement]()
+    private let polarityVisits HashSet[(JsonElement, bool)] = HashSet[(JsonElement, bool)]()
 
     shared {
         private let referenceKeywords []string = []string{"$$ref", "$$recursiveRef"}
+        // Widening a subschema under these keywords can only widen the enclosing schema.
+        private let monotoneKeywords HashSet[string] = HashSet[string](StringComparer.Ordinal){
+            "properties", "patternProperties", "additionalProperties", "propertyNames", "dependentSchemas", "dependencies",
+            "items", "prefixItems", "additionalItems", "unevaluatedItems", "unevaluatedProperties", "allOf", "anyOf",
+            "then", "else"
+        }
     }
 
     internal init(index CompatSchemaIndex) {
@@ -60,6 +68,8 @@ internal class CompatUseSites {
     internal func HasReferenceInto(node JsonElement, positionalOnly bool = false) bool ->
         index.HasReferenceInto(node, positionalOnly)
     internal func HasStableUse(node JsonElement) bool -> HasStableUse(node, HashSet[JsonElement]())
+    // A use where widening this node can reject an instance the enclosing schema accepted.
+    internal func HasRestrictiveUse(node JsonElement) bool -> restrictive.Contains(node)
 
     internal func RegisterEventUnion(node JsonElement) {
         if DocumentProof.TaggedBranches(node) != nil {
@@ -108,6 +118,81 @@ internal class CompatUseSites {
 
     internal func AddRoot(node JsonElement, experimental bool, direction CompatDirection, excluded HashSet[string]? = nil) {
         Walk(node, experimental, false, false, direction, AdditivePath.Ordinary, nil, excluded)
+        WalkPolarity(node, false, excluded)
+    }
+
+    private func WalkPolarity(node JsonElement, narrowing bool, excluded HashSet[string]? = nil) {
+        if (node.ValueKind != JsonValueKind.Object && !SchemaRules.IsBoolean(node)) || !polarityVisits.Add((node, narrowing)) {
+            return
+        }
+        if narrowing { let _ = restrictive.Add(node) }
+        if node.ValueKind != JsonValueKind.Object { return }
+        for keyword in referenceKeywords {
+            if let target = index.Resolve(node, keyword) { WalkPolarity(target, narrowing) }
+        }
+        if let publicItems = index.Resolve(node, "x-public-items") { WalkPolarity(publicItems, narrowing) }
+        for field in node.EnumerateObject() {
+            if (field.Name is "definitions" or "$$defs") || excluded?.Contains(field.Name) == true { continue }
+            WalkPolarityChildren(field.Value, narrowing || !PreservesPolarity(node, field.Name))
+        }
+    }
+
+    // `not` and `if` invert or select on their result, a bounded `contains` counts matches, and
+    // overlapping `oneOf` arms reject values matching more than one. Unknown applicators stay restrictive.
+    private func PreservesPolarity(node JsonElement, keyword string) bool ->
+        monotoneKeywords.Contains(keyword) ||
+        (keyword == "contains" && Field(node, "maxContains").ValueKind == JsonValueKind.Undefined) ||
+        (keyword == "oneOf" && HasDisjointChoices(node))
+
+    private func WalkPolarityChildren(value JsonElement, narrowing bool) {
+        if index.IsSchemaSite(value) {
+            WalkPolarity(value, narrowing)
+        } else if value.ValueKind == JsonValueKind.Object {
+            for entry in value.EnumerateObject() { WalkPolarityChildren(entry.Value, narrowing) }
+        } else if value.ValueKind == JsonValueKind.Array {
+            for item in value.EnumerateArray() { WalkPolarityChildren(item, narrowing) }
+        }
+    }
+
+    // Distinct required string tags let at most one arm match, so `oneOf` behaves like `anyOf`.
+    private func HasDisjointChoices(node JsonElement) bool {
+        let arms = Field(node, "oneOf")
+        if arms.ValueKind != JsonValueKind.Array { return false }
+        if arms.GetArrayLength() <= 1 { return true }
+        let resolved = arms.EnumerateArray().Select(arm -> ResolvePlainReferences(arm)).ToArray()
+        let first = Field(resolved[0], "properties")
+        if first.ValueKind != JsonValueKind.Object { return false }
+        return first.EnumerateObject().Any(candidate -> {
+            let tags = HashSet[string](StringComparer.Ordinal)
+            return resolved.All(arm -> {
+                let tag = Field(Field(Field(arm, "properties"), candidate.Name), "const")
+                return tag.ValueKind == JsonValueKind.String && tags.Add(tag.GetString()!!) &&
+                    (Requires(node, candidate.Name) || Requires(arm, candidate.Name) ||
+                     Members(arm).Any(member -> Requires(member, candidate.Name)))
+            })
+        })
+    }
+
+    private func ResolvePlainReferences(node JsonElement) JsonElement {
+        let visited = HashSet[JsonElement]()
+        var target = node
+        while PlainReference(target) && visited.Add(target) {
+            if let resolved = index.Resolve(target, "$$ref") { target = resolved } else { break }
+        }
+        return target
+    }
+
+    private func Members(node JsonElement) IEnumerable[JsonElement] {
+        let allOf = Field(node, "allOf")
+        return if allOf.ValueKind == JsonValueKind.Array {
+            allOf.EnumerateArray().Select(member -> ResolvePlainReferences(member)).ToArray()
+        } else { Array.Empty[JsonElement]() }
+    }
+
+    private func Requires(node JsonElement, name string) bool {
+        let required = Field(node, "required")
+        return required.ValueKind == JsonValueKind.Array &&
+            required.EnumerateArray().Any(entry -> entry.ValueKind == JsonValueKind.String && entry.GetString() == name)
     }
 
     private func Walk(node JsonElement, experimental bool, referenced bool, underOpaque bool, direction CompatDirection,

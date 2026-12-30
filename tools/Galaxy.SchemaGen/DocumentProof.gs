@@ -142,9 +142,11 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        if persisted && (ProvesHistoricalObjectAlternative(before, after) ||
-                         (!UsedInDirection(before, after, CompatDirection.Response) &&
-                          ProvesOpenObjectAlternativeWidening(before, after))) { return }
+        let restrictiveUse = RestrictiveUse(before, after)
+        if persisted && !restrictiveUse &&
+           (ProvesHistoricalObjectAlternative(before, after) ||
+            (!UsedInDirection(before, after, CompatDirection.Response) &&
+             ProvesOpenObjectAlternativeWidening(before, after))) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -160,6 +162,11 @@ internal class DocumentProof {
             CompareEventChoices(before, after, Path(path, "oneOf"))
         let structural = changes.Where(key -> key != "x-stability" && !(handledChoices && key == "oneOf")).ToArray()
         if structural.Length == 0 {
+            return
+        }
+        // Inclusion proofs assume widening (or narrowing) carries through to every enclosing schema.
+        if restrictiveUse && !SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) {
+            RejectEdit("unproven-change", Path(path, structural[0]), wholeNodeExperimental, before, after)
             return
         }
         let bothDirections = (direction == CompatDirection.Request || UsedInDirection(before, after, CompatDirection.Request)) &&
@@ -365,6 +372,7 @@ internal class DocumentProof {
         if SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) { return true }
         let left = ResolveAliases(before, baseUses)
         let right = ResolveAliases(after, candUses)
+        if RestrictiveUse(before, after) || RestrictiveUse(left, right) { return false }
         if IsSimpleScalar(left) && IsSimpleScalar(right) {
             return ChangedKeys(left, right).All(key -> SchemaDiffEngine.IsAnnotation(key) ||
                 ProvesScalarInclusion(key, Field(left, key), Field(right, key)))
@@ -395,9 +403,13 @@ internal class DocumentProof {
             return oldTag.ValueKind == JsonValueKind.String && tags.Add(oldTag.GetString()!!) && Same(oldTag, newTag) &&
                 StringSet(Field(oldArm, "required"))?.Contains(tag) == true &&
                 StringSet(Field(newArm, "required"))?.Contains(tag) == true &&
+                (!RestrictiveUse(oldArm, newArm) || SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]())) &&
                 includes(oldArm, newArm, oldTag.GetString()!!)
         }).All(included -> included)
     }
+
+    private func RestrictiveUse(before JsonElement, after JsonElement) bool ->
+        baseUses.HasRestrictiveUse(before) || candUses.HasRestrictiveUse(after)
 
     private func SameEffectiveSchema(before JsonElement, after JsonElement, visited HashSet[(JsonElement, JsonElement)]) bool {
         if !visited.Add((before, after)) { return true }

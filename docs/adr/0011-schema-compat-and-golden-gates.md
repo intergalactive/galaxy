@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
-- **Updated:** 2026-12-22
+- **Updated:** 2026-12-29
 
 ## Context
 
@@ -140,3 +140,34 @@ stable and persisted findings still block.
 - [`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover
   baseline isolation, directional proofs, persisted renames, scoped
   stability and fail-closed edits.
+
+## Update (2026-12-29): Widening proofs respect use-site polarity
+
+The persisted proofs that accept a widened definition, such as an open object
+alternative that now admits an optional `null`, assume that widening a
+subschema widens every schema that uses it. That holds only at monotone use
+sites. Under `not`, a widened definition makes the enclosing schema reject
+records it used to accept (#441).
+
+The gate now records, for each revision, every schema reachable from a
+restrictive use site, through inline children and resolved references.
+A definition or subschema with a restrictive use in either revision accepts
+only effectively identical edits (annotations aside). Inclusion proofs,
+optional-property additions and dual-write relaxations are not applied.
+
+| Keyword | Polarity of its subschemas |
+| --- | --- |
+| `properties`, `patternProperties`, `additionalProperties`, `items`, `prefixItems`, `additionalItems`, `unevaluatedItems`, `unevaluatedProperties`, `allOf`, `anyOf`, `then`, `else` | Monotone: each applies its subschema as a conjunct or disjunct, so widening it can only accept more. Extra annotations from a newly passing branch only reduce the `unevaluated*` checks. |
+| `dependentSchemas`, schema-valued `dependencies` | Monotone: the condition is the presence of a property, not the subschema's outcome. |
+| `propertyNames` | Monotone: every name must match, so a wider schema admits more names. |
+| `contains` | Monotone without `maxContains`. With `maxContains`, a wider subschema matches more items and can exceed the bound, so it is restrictive. |
+| `oneOf` | Restrictive: widening one arm can make a value match two arms. It is monotone only when it has one arm or every arm (through plain references) declares a distinct string `const` for a property that the arm, an `allOf` member of the arm or the `oneOf` schema requires. Then at most one arm can match, and `oneOf` behaves as `anyOf`. |
+| `not` | Restrictive: it inverts the result. Nested negations are not treated as cancelling. |
+| `if` | Restrictive: its result selects `then` or `else`. |
+| Any other keyword that contains a schema | Restrictive until a rule proves it monotone. |
+
+Definitions are polarity roots, so an unreferenced definition that applies
+`not` to another definition still protects it. Discriminated item and
+public-item inclusion proofs apply the same rule to each arm.
+[`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover each
+restrictive keyword and the monotone sites that keep the proof.

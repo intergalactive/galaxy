@@ -264,6 +264,57 @@ public class CompatTests {
         Assert.Equal(blocking, report.HasBlocking)
     }
 
+    @Theory
+    @InlineData("direct", false)
+    @InlineData("anyOf", false)
+    @InlineData("then", false)
+    @InlineData("contains", false)
+    @InlineData("dependentSchemas", false)
+    @InlineData("propertyNames", false)
+    @InlineData("tagged oneOf", false)
+    @InlineData("not", true)
+    @InlineData("nested not", true)
+    @InlineData("definition not", true)
+    @InlineData("if", true)
+    @InlineData("overlapping oneOf", true)
+    @InlineData("bounded contains", true)
+    public func AlternativeWideningRequiresAMonotoneUseSite(site string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let openObject = "\"type\":\"object\",\"required\":[\"type\"],\"additionalProperties\":true,"
+        let tag = "\"type\":{\"type\":\"string\",\"const\":\"directory\"}"
+        let directory = "{\"$$ref\":\"#/definitions/Directory\"}"
+        // A record with a null name fails Directory before the widening and matches it afterward.
+        let use = switch site {
+            case "anyOf": "{\"anyOf\":[$directory,{\"type\":\"string\"}]}"
+            case "then": "{\"if\":{\"type\":\"object\"},\"then\":$directory}"
+            case "contains": "{\"type\":\"array\",\"contains\":$directory}"
+            case "dependentSchemas": "{\"type\":\"object\",\"dependentSchemas\":{\"entry\":{\"properties\":{\"entry\":$directory}}}}"
+            case "propertyNames": "{\"type\":\"object\",\"propertyNames\":{\"anyOf\":[{\"type\":\"string\"},$directory]}}"
+            case "tagged oneOf": "{\"oneOf\":[$directory,{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"file\"}}}]}"
+            case "not": "{\"not\":$directory}"
+            case "nested not": "{\"not\":{\"anyOf\":[$directory,{\"type\":\"string\"}]}}"
+            case "if": "{\"if\":$directory,\"then\":{\"required\":[\"flag\"]}}"
+            case "overlapping oneOf": "{\"oneOf\":[$directory,{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"null\"}}}]}"
+            case "bounded contains": "{\"type\":\"array\",\"contains\":$directory,\"maxContains\":1}"
+            default: directory
+        }
+        let negated = if site == "definition not" { ",\"Negated\":{\"not\":$directory}" } else { "" }
+        let before = "{\"definitions\":{\"Old\":{$openObject\"properties\":{$tag,\"name\":{\"type\":\"string\"}}}," +
+            "\"Next\":{$openObject\"properties\":{$tag,\"name\":{\"type\":[\"string\",\"null\"]}}}," +
+            "\"Legacy\":{\"type\":\"object\",\"required\":[\"type\",\"historical\"],\"properties\":{$tag,\"historical\":{\"type\":\"boolean\"}}}," +
+            "\"Directory\":{$openObject\"properties\":{$tag},\"anyOf\":[{\"$$ref\":\"#/definitions/Old\"},{\"$$ref\":\"#/definitions/Legacy\"}]}$negated}," +
+            "\"events\":{\"other.event\":{\"type\":\"object\",\"properties\":{\"entry\":$use}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("#/definitions/Old", "#/definitions/Next"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/definitions/Directory/anyOf", finding.Path)
+            Assert.False(finding.Waivable)
+        }
+    }
+
     @Fact
     public func PublicOverrideTargetCannotConstrainPreviouslyOpaqueFields() {
         using let pair = CompatFixturePair()

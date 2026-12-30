@@ -5,6 +5,7 @@ import Galaxy.Base.Time
 import Galaxy.Conformance
 import Galaxy.Contracts
 import Galaxy.Sdk
+import Microsoft.Extensions.AI
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
@@ -32,6 +33,14 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
         driver.Ops.Register("client.new", (args, token) -> NewAsync(driver, args, token))
         driver.Ops.Register("client.createSession", (args, token) -> CreateSessionAsync(driver, args, token))
+        driver.Ops.Register("defineTool", (args, _) -> Task.FromResult(SdkToolDeclarations.Describe(DefineTool(driver, args))))
+        driver.Ops.Register("session.setTools", async (args, token) -> {
+            let session = sessions.GetValueOrDefault(SuiteJson.Text(args, "session")) ??
+                throw InvalidOperationException("unknown session alias")
+            await session.SetToolsAsync(Tools(driver, args.GetProperty("tools")) ?? List[AIFunctionDeclaration](), token)
+                .ConfigureAwait(false)
+            return JsonElement()
+        })
         driver.Ops.Register("client.start", async (_, token) -> {
             await Client().StartAsync(token)
             return JsonElement()
@@ -133,6 +142,7 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         let alias = SuiteJson.Text(args, "as")
         let supplied = args.TryGetProperty("config", out let config) ? config : args
         let options = SessionOptions(supplied)
+        if supplied.TryGetProperty("tools", out let tools) { options.Tools = Tools(driver, tools) }
         options.OnUserInputRequest = Bind(driver, supplied, "onUserInputRequest")
         let session = await sdk.CreateSessionAsync(options, token).ConfigureAwait(false)
         sessions[alias] = session
@@ -148,11 +158,50 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         return async (args, token) -> (await interpreter.InvokeAsync(args ?? SuiteJson.Parse("{}"), token).ConfigureAwait(false)).Value
     }
 
+    private func Tools(driver DriverShell, entries JsonElement) List[AIFunctionDeclaration]? {
+        if entries.ValueKind == JsonValueKind.Null { return nil }
+        let tools = List[AIFunctionDeclaration]()
+        for entry in entries.EnumerateArray() { tools.Add(DefineTool(driver, entry)) }
+        return tools
+    }
+
+    // A tool with a handler behavior becomes an SDK-invoked AIFunction; one without is declaration-only.
+    private func DefineTool(driver DriverShell, entry JsonElement) AIFunctionDeclaration {
+        let name = SuiteJson.Text(entry, "name")
+        let description = if entry.TryGetProperty("description", out let text) && text.ValueKind == JsonValueKind.String {
+            text.GetString()
+        } else { nil }
+        let schema = if entry.TryGetProperty("parameters", out let parameters) { parameters.Clone() } else { default(JsonElement) }
+        let flags = ToolFlags(entry)
+        if !entry.TryGetProperty("handler", out let behavior) {
+            return DriverToolDeclaration(name, description ?? "",
+                if schema.ValueKind == JsonValueKind.Undefined { SuiteJson.Parse("{\"type\":\"object\"}") } else { schema }, flags)
+        }
+        let interpreter = driver.Bind(name, behavior)
+        let handler Func[ToolInvocation, CancellationToken, Task[object?]] = async (invocation, token) ->
+            (await interpreter.InvokeAsync(invocation.Arguments, token).ConfigureAwait(false)).Value as object
+        let function = GalaxyTool.DefineTool(handler, GalaxyToolOptions{Name: name, Description: description},
+            AIFunctionFactoryOptions{AdditionalProperties: flags})
+        return if schema.ValueKind == JsonValueKind.Undefined { function } else { DriverToolFunction(function, schema) }
+    }
+
+    private func ToolFlags(entry JsonElement) Dictionary[string, object?] {
+        let flags = Dictionary[string, object?](StringComparer.Ordinal)
+        for (wire, key) in [](string, string){
+            ("overridesBuiltInTool", GalaxyTool.OverrideKey), ("skipPermission", GalaxyTool.SkipPermissionKey),
+            ("isTerminal", GalaxyTool.TerminalKey), ("idempotent", GalaxyTool.IdempotentKey), ("defer", GalaxyTool.DeferKey),
+            ("metadata", GalaxyTool.MetadataKey), ("namespace", GalaxyTool.NamespaceKey), ("title", GalaxyTool.TitleKey)
+        } {
+            if entry.TryGetProperty(wire, out let value) { flags[key] = value.Clone() }
+        }
+        return flags
+    }
+
     private func SessionOptions(supplied JsonElement) SessionConfig {
         let wire = supplied.Deserialize(RpcJsonContext.Default.SessionCreateParams) ??
             throw InvalidDataException("Expected a session configuration object.")
         let result = SessionConfig{
-            Model: wire.Model, SessionId: wire.SessionId.Value, Tools: wire.Tools,
+            Model: wire.Model, SessionId: wire.SessionId.Value,
             AvailableTools: wire.AvailableTools, ExcludedTools: wire.ExcludedTools,
             WorkingDirectory: wire.WorkingDirectory, Streaming: wire.Streaming,
             Providers: wire.Providers, Models: wire.Models, EnableConfigDiscovery: wire.EnableConfigDiscovery,
@@ -213,6 +262,18 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
 @JsonSerializable(typeof(Galaxy.Sdk.ProviderConfig))
 @JsonSerializable(typeof(GalaxyTestingOptions))
 internal partial class DriverSessionJsonContext : JsonSerializerContext { }
+
+internal sealed class DriverToolFunction(inner AIFunction, schema JsonElement) : DelegatingAIFunction(inner) {
+    public override prop JsonSchema JsonElement -> schema
+}
+
+internal sealed class DriverToolDeclaration(name string, description string, schema JsonElement,
+                                            flags IReadOnlyDictionary[string, object?]) : AIFunctionDeclaration {
+    public override prop Name string -> name
+    public override prop Description string -> description
+    public override prop JsonSchema JsonElement -> schema
+    public override prop AdditionalProperties IReadOnlyDictionary[string, object?] -> flags
+}
 
 internal class TeardownProbe {
     private let client GalaxyClient

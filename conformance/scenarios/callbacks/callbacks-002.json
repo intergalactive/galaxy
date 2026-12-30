@@ -1,0 +1,297 @@
+{
+  "id": "callbacks-002",
+  "title": "SDK tool handlers are declared before create, deduplicated, aborted by completion and replaced by setTools",
+  "tier": "wire",
+  "covers": [
+    "16 §11.2",
+    "16a-U039",
+    "16b-U034",
+    "16a-U028@P03",
+    "16b-U036@P03"
+  ],
+  "client": {
+    "fixture": "stdio",
+    "experimental": true
+  },
+  "steps": [
+    {
+      "op": "client.new"
+    },
+    {
+      "id": "create",
+      "op": "client.createSession",
+      "async": true,
+      "args": {
+        "as": "tools",
+        "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1",
+        "availableTools": [
+          "custom:*"
+        ],
+        "tools": [
+          {
+            "name": "lookup",
+            "description": "Look up a key",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              }
+            },
+            "skipPermission": true,
+            "handler": {
+              "waitForCancel": true
+            }
+          },
+          {
+            "name": "empty",
+            "handler": {
+              "return": null
+            }
+          },
+          {
+            "name": "routed",
+            "description": "Runtime-routed"
+          }
+        ]
+      }
+    },
+    {
+      "op": "peer.read",
+      "expect": {
+        "result": {
+          "id": 1,
+          "method": "connect"
+        }
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"protocolVersion\":1,\"features\":[\"session.tools\"]}}"
+      }
+    },
+    {
+      "op": "peer.read",
+      "expect": {
+        "result": {
+          "id": 2,
+          "method": "session.create",
+          "params": {
+            "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1",
+            "tools": [
+              {
+                "name": "lookup",
+                "description": "Look up a key",
+                "parameters": {
+                  "type": "object"
+                },
+                "skipPermission": true,
+                "hasHandler": true
+              },
+              {
+                "name": "empty",
+                "hasHandler": true
+              },
+              {
+                "name": "routed",
+                "description": "Runtime-routed",
+                "hasHandler": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"sessionConfiguration\":{}}}"
+      }
+    },
+    {
+      "op": "await",
+      "args": {
+        "step": "create"
+      },
+      "expect": {
+        "result": {
+          "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1"
+        }
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"event\":{\"id\":\"e1\",\"type\":\"external_tool.requested\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":{\"requestId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1\",\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"toolCallId\":\"call-e1\",\"toolName\":\"lookup\",\"arguments\":{\"key\":\"k\"},\"hasHandler\":true}}}}"
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"event\":{\"id\":\"e2\",\"type\":\"external_tool.requested\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":{\"requestId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1\",\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"toolCallId\":\"call-e2\",\"toolName\":\"lookup\",\"arguments\":{\"key\":\"k\"},\"hasHandler\":true}}}}"
+      }
+    },
+    {
+      "op": "observe",
+      "args": {
+        "expect": [
+          {
+            "kind": "callback",
+            "name": "lookup",
+            "args": {
+              "key": "k"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"event\":{\"id\":\"e3\",\"type\":\"external_tool.completed\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":{\"requestId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1\"}}}}"
+      }
+    },
+    {
+      "op": "observe",
+      "args": {
+        "expect": [
+          {
+            "kind": "callback.cancelled",
+            "name": "lookup"
+          }
+        ]
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"event\":{\"id\":\"e4\",\"type\":\"external_tool.requested\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":{\"requestId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2\",\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"toolCallId\":\"call-e4\",\"toolName\":\"empty\",\"arguments\":{},\"hasHandler\":true}}}}"
+      }
+    },
+    {
+      "op": "peer.read",
+      "expect": {
+        "result": {
+          "id": 3,
+          "method": "session.tools.handlePendingToolCall",
+          "params": {
+            "$exact": true,
+            "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1",
+            "requestId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2",
+            "result": ""
+          }
+        }
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"success\":true}}"
+      }
+    },
+    {
+      "op": "observe",
+      "args": {
+        "expect": [
+          {
+            "kind": "callback",
+            "name": "empty",
+            "args": {}
+          }
+        ]
+      }
+    },
+    {
+      "id": "set",
+      "op": "session.setTools",
+      "async": true,
+      "args": {
+        "session": "tools",
+        "tools": [
+          {
+            "name": "later",
+            "handler": {
+              "return": {
+                "textResultForLlm": "done",
+                "resultType": "success"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "op": "peer.read",
+      "expect": {
+        "result": {
+          "id": 4,
+          "method": "session.tools.set",
+          "params": {
+            "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1",
+            "tools": [
+              {
+                "name": "later",
+                "hasHandler": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}"
+      }
+    },
+    {
+      "op": "await",
+      "args": {
+        "step": "set"
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"event\":{\"id\":\"e5\",\"type\":\"external_tool.requested\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":{\"requestId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3\",\"sessionId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1\",\"toolCallId\":\"call-e5\",\"toolName\":\"later\",\"arguments\":{},\"hasHandler\":true}}}}"
+      }
+    },
+    {
+      "op": "peer.read",
+      "expect": {
+        "result": {
+          "id": 5,
+          "method": "session.tools.handlePendingToolCall",
+          "params": {
+            "sessionId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1",
+            "requestId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3",
+            "result": {
+              "textResultForLlm": "done",
+              "resultType": "success"
+            }
+          }
+        }
+      }
+    },
+    {
+      "op": "peer.write",
+      "args": {
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"success\":true}}"
+      }
+    },
+    {
+      "op": "observe",
+      "args": {
+        "expect": [
+          {
+            "kind": "callback",
+            "name": "later",
+            "args": {}
+          }
+        ]
+      }
+    }
+  ]
+}

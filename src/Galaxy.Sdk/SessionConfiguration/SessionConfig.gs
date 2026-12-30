@@ -1,6 +1,7 @@
 package Galaxy.Sdk
 
 import Galaxy.Contracts
+import Microsoft.Extensions.AI
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -16,7 +17,7 @@ public sealed class SessionConfig {
         get { return WireSessionId.Value }
         set { WireSessionId = OptionalSessionCreateParamsSessionId(value) }
     }
-    public prop Tools IReadOnlyList[JsonElement]?
+    public prop Tools IReadOnlyList[AIFunctionDeclaration]?
     public prop AvailableTools IReadOnlyList[string]?
     public prop ExcludedTools IReadOnlyList[string]?
     public prop SystemMessage SystemMessageConfig?

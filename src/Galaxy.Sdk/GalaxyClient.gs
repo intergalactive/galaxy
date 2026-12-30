@@ -499,8 +499,13 @@ public partial class GalaxyClient : IAsyncDisposable {
     }
 
     internal async func CallFeatureAsync(feature string, method string, parameters JsonElement? = nil,
-                                         token CancellationToken = default(CancellationToken)) Task[JsonElement] ->
-        await TranslateOptionalCallAsync(ActiveRpc(feature).CallAsync(method, parameters, token), feature).ConfigureAwait(false)
+                                         token CancellationToken = default(CancellationToken),
+                                         timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds) Task[JsonElement] ->
+        await TranslateOptionalCallAsync(ActiveRpc(feature).CallAsync(method, parameters, token, timeoutMilliseconds), feature)
+            .ConfigureAwait(false)
+
+    private func FeatureCall() Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]] ->
+        (feature, method, parameters, timeout, token) -> CallFeatureAsync(feature, method, parameters, token, timeout)
 
     private async func TranslateOptionalCallAsync(call Task[JsonElement], feature string) Task[JsonElement] {
         let failure = await SdkClientConnection.CaptureFailureAsync(call).ConfigureAwait(false)
@@ -559,7 +564,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         lock gate {
             let rpc = ActiveRpc(nil)
             if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
-            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc)
+            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc, callFeature: FeatureCall())
             sessions.Add(id, session)
             return session
         }

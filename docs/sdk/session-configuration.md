@@ -7,8 +7,39 @@ and optional whole-session provider. Set `AvailableTools` on the session or
 Use `ToolSet` to add source-qualified patterns, or write the strings directly:
 `builtin:*`, `mcp:*`, and `custom:*` are supported, but bare `*` is not.
 `ExcludedTools` takes precedence
-over the allowlist. `Tools` contains JSON objects in the runtime's tool
-declaration format.
+over the allowlist.
+
+`Tools` takes `Microsoft.Extensions.AI` declarations. A plain
+`AIFunctionDeclaration` is declared with `hasHandler: false`, so the runtime
+routes its calls elsewhere. An `AIFunction` is declared with
+`hasHandler: true`, and the SDK runs it when the session reports
+`external_tool.requested`. Use `GalaxyTool.DefineTool(handler, options)` to
+build one from a delegate. A `ToolInvocation` parameter receives the session
+ID, request ID, tool call ID, raw arguments, trace context and a cancellation
+token, and is left out of the schema. `GalaxyToolOptions` sets the name,
+description, `title` and the declaration flags `OverridesBuiltInTool`,
+`SkipPermission`, `IsTerminal`, `Idempotent`, `Defer`, `Metadata` and
+`Namespace`. Tool names must match `^[a-zA-Z0-9_-]+$` and be unique.
+
+The SDK registers a session's handlers before it sends `session.create`. It
+runs each request ID once, ignoring redeliveries of the last 4,096 finished
+request IDs, cancels the handler's token when
+`external_tool.completed` arrives, and then sends no answer. Otherwise it
+answers with `session.tools.handlePendingToolCall`. A `null` result becomes
+`""`, a string is sent as is, a `ToolResultObject` keeps its result type, and
+`AIContent` text and data map to `textResultForLlm` and
+`binaryResultsForLlm`. Other values are serialized to JSON text. A thrown
+exception sends its message as the error (`"Error"` if the message is empty).
+`ToolResultObject.FromMcpCallToolResult` converts an MCP `CallToolResult`.
+`GalaxySession.SetToolsAsync` replaces the session's tools. It is
+experimental (`GALAXY0001`) and needs the runtime's `session.tools` feature.
+Calls run one at a time, and the local handlers change only after the
+runtime accepts the new set. Once the request is sent, cancellation is
+forwarded to the runtime, but the SDK still waits for its reply; the call
+has no client-side timeout. A request for a newly added tool that arrives
+before the reply waits for it. It runs the new handler if the set succeeds
+and is answered with an error otherwise. `BuiltInTools.Isolated`
+lists the built-ins that touch no host state outside the session.
 
 `SystemMessageConfig` appends to the default system message unless `Mode`
 is `Replace`. Set either `Content` for text or `ContentBlocks` for an

@@ -107,10 +107,13 @@ internal class NativeRouterEmitter {
         throw InvalidDataException("${references.PathOf(schema)}/$keyword: parameter admission requires a unique required string discriminator")
     }
 
+    // An arm is null-only when it admits no value except null, inline or
+    // through (possibly chained) references. Cycles and unknowns count as non-null.
     private func IsNullArm(arm JsonElement) bool {
         let type = Field(arm, "type")
         return Text(arm, "type") == "null" ||
-            (type.ValueKind == JsonValueKind.Array && NullChoices(type, true) == NullRule.Only)
+            (type.ValueKind == JsonValueKind.Array && NullChoices(type, true) == NullRule.Only) ||
+            AnalyzeNull(references, arm, nil, HashSet[(JsonElement, JsonElement?)](), throughRaw: true) == NullRule.Only
     }
 
     private func AddDistinctTags(arms []JsonElement, values []string?, key string,

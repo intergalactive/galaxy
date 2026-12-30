@@ -121,6 +121,57 @@ public class GenerationTests {
             router, StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData("{\"type\":\"null\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/NullType\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/NullConst\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/NullEnum\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/NullChain\"}")
+    public func NativeAdmissionTreatsAliasedNullOnlyArmsLikeInlineNull(nullArm string) {
+        let router = GenerateOptionalPreview(nullArm)
+        Assert.Contains("NativeParamRule(\"optionalPreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
+            router, StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("{\"$$ref\":\"#/definitions/NullableText\"}")
+    @InlineData("{\"$$ref\":\"#/definitions/NullLoop\"}")
+    public func NativeAdmissionCountsAliasesThatAdmitNonNullValuesAsArms(arm string) {
+        let errors = GenerateOptionalPreviewErrors(arm)
+        Assert.Contains("parameter admission requires a unique required string discriminator", Assert.Single(errors), StringComparison.Ordinal)
+    }
+
+    private func GenerateOptionalPreview(nullArm string) string {
+        using let schema = OptionalPreviewSchema(nullArm)
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        return File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+    }
+
+    private func GenerateOptionalPreviewErrors(arm string) IReadOnlyList[string] {
+        using let schema = OptionalPreviewSchema(arm)
+        return ContractGenerator.Generate(schema.Dir, Path.Combine(schema.Dir, "generated"))
+    }
+
+    private func OptionalPreviewSchema(otherArm string) SchemaFixture {
+        let schema = SchemaFixture()
+        // Null-only definitions and alias chains are outside the typed profile, so they are opaque here.
+        AddApiDefinitions(schema, "{\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}," +
+            "\"NullType\":{\"x-raw-json\":true,\"type\":\"null\"}," +
+            "\"NullConst\":{\"x-raw-json\":true,\"const\":null},\"NullEnum\":{\"x-raw-json\":true,\"enum\":[null]}," +
+            "\"NullChain\":{\"x-raw-json\":true,\"$$ref\":\"#/definitions/NullLink\"}," +
+            "\"NullLink\":{\"x-raw-json\":true,\"$$ref\":\"#/definitions/NullType\"}," +
+            "\"NullableText\":{\"x-raw-json\":true,\"enum\":[null,\"text\"]}," +
+            "\"NullLoop\":{\"x-raw-json\":true,\"anyOf\":[{\"type\":\"null\"},{\"$$ref\":\"#/definitions/NullLoop\"}]}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"optionalPreview\":{\"x-raw-json\":true,\"anyOf\":[{\"$$ref\":\"#/definitions/PreviewText\"},$otherArm]}}}")
+        schema.Save()
+        return schema
+    }
+
     @Fact
     public func NativeAdmissionMetadataUsesExplicitOpaqueBranchTypeDespiteOtherAssertions() {
         using let schema = SchemaFixture()

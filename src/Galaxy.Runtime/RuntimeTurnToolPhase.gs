@@ -2,6 +2,7 @@ package Galaxy.Runtime
 
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Tools
+import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import System
 import System.Collections.Generic
@@ -58,7 +59,8 @@ internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase 
                     return validate(AsDispatchCall(identities[original], request), args)
                 }
                 if original.Input is FunctionInput function {
-                    return validate(identities[original], JsonElement.Parse(function.Arguments))
+                    return validate(identities[original], JsonElement.Parse(function.Arguments,
+                        JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}))
                 }
                 return nil
             })

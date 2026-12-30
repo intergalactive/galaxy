@@ -32,6 +32,14 @@ public class PeerRunSession : IDisposable {
     private var disposed int32 = 0
     private var outcomesEnded bool = false
 
+    private let deadlineGate Object = Object()
+    private var deadlineClock TimeProvider? = nil
+    private var deadlineCutoff int64 = 0L
+    private var deadlineTimer ITimer? = nil
+    private var deadlineSwept bool = false
+    // Terminal verdicts present when the runner swept at the deadline, keyed by file; "" marks an unreadable file.
+    private var atDeadline Dictionary[string, string]? = nil
+
     shared {
         public func ScenarioRequiresPeer(scenario JsonElement) bool {
             if !scenario.TryGetProperty("tier", out let tierEl) || tierEl.ValueKind != JsonValueKind.String || tierEl.GetString() != "wire" {
@@ -137,7 +145,100 @@ public class PeerRunSession : IDisposable {
         }
     }
 
+    // Arms a runner-clock sweep at the scenario deadline. A terminal verdict that the sweep
+    // did not see was published after the deadline, however late teardown starts.
+    internal func ObserveDeadline(clock TimeProvider, cutoff int64) {
+        ArgumentNullException.ThrowIfNull(clock)
+        lock deadlineGate {
+            if deadlineClock != nil || Volatile.Read(ref disposed) != 0 {
+                return
+            }
+            deadlineClock = clock
+            deadlineCutoff = cutoff
+            let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
+            if remaining <= TimeSpan.Zero {
+                SweepAtDeadlineLocked()
+                return
+            }
+            deadlineTimer = clock.CreateTimer(_ -> OnDeadline(), nil, RoundUp(remaining), Timeout.InfiniteTimeSpan)
+        }
+    }
+
+    // Timers may truncate sub-millisecond due times; OnDeadline re-arms if one still fires early.
+    private func RoundUp(remaining TimeSpan) TimeSpan -> TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
+
+    private func OnDeadline() {
+        lock deadlineGate {
+            if deadlineSwept || Volatile.Read(ref disposed) != 0 {
+                return
+            }
+            let clock = deadlineClock!!
+            let remaining = clock.GetElapsedTime(clock.GetTimestamp(), deadlineCutoff)
+            if remaining > TimeSpan.Zero {
+                let _ = deadlineTimer?.Change(RoundUp(remaining), Timeout.InfiniteTimeSpan)
+                return
+            }
+            SweepAtDeadlineLocked()
+        }
+    }
+
+    // A deadline the timer has not yet swept is swept now, so verdicts already present stay on time.
+    private func SettleDeadline() {
+        lock deadlineGate {
+            if let clock = deadlineClock {
+                if !deadlineSwept && clock.GetTimestamp() >= deadlineCutoff {
+                    SweepAtDeadlineLocked()
+                }
+            }
+        }
+    }
+
+    private func SweepAtDeadlineLocked() {
+        deadlineSwept = true
+        var files = Array.Empty[string]()
+        try {
+            if Directory.Exists(VerdictsDirectory) {
+                files = Directory.GetFiles(VerdictsDirectory, "*.verdict.json")
+            }
+        } catch (IOException) {
+            return
+        } catch (UnauthorizedAccessException) {
+            return
+        }
+        let seen = Dictionary[string, string](StringComparer.Ordinal)
+        for file in files {
+            var line string? = nil
+            try {
+                line = ReadVerdictLine(file)
+            } catch (IOException) {
+                seen[file] = ""
+                continue
+            } catch (UnauthorizedAccessException) {
+                seen[file] = ""
+                continue
+            } catch (DecoderFallbackException) {
+                continue
+            }
+            if let record = line {
+                if let status = TerminalStatus(record) {
+                    seen[file] = status
+                }
+            }
+        }
+        atDeadline = seen
+    }
+
+    private func IsLate(file string, status string) bool {
+        lock deadlineGate {
+            if let seen = atDeadline {
+                return !seen.TryGetValue(file, out let observed) || (observed.Length > 0 && observed != status)
+            }
+            return false
+        }
+    }
+
     internal func Verify(hadDriverError bool) string? {
+        SettleDeadline()
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
         let failures = List[string]()
@@ -146,6 +247,7 @@ public class PeerRunSession : IDisposable {
     }
 
     public async func VerifyAsync(hadDriverError bool, clock TimeProvider) Task[string?] {
+        SettleDeadline()
         // Allow a brief window if a peer incarnation recorded 'started' and is finishing its exit verdict.
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
@@ -199,11 +301,9 @@ public class PeerRunSession : IDisposable {
         let files = Directory.GetFiles(VerdictsDirectory, "*.verdict.json")
         Array.Sort(files, StringComparer.Ordinal)
         for file in files {
-            var raw = ""
+            var record string? = nil
             try {
-                using let stream = FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
-                using let reader = StreamReader(stream, UTF8Encoding(false, true))
-                raw = reader.ReadToEnd()
+                record = ReadVerdictLine(file)
             } catch (IOException) {
                 continue
             } catch (UnauthorizedAccessException) {
@@ -212,15 +312,10 @@ public class PeerRunSession : IDisposable {
                 failures.Add("invalid peer verdict")
                 continue
             }
-            // Only parse complete newline-terminated verdict records.
-            let nl = raw.IndexOf('\n')
-            if nl < 0 {
+            if record == nil {
                 continue
             }
-            let line = raw.Substring(0, nl).Trim()
-            if line.Length == 0 {
-                continue
-            }
+            let line = record!!
             var entry JsonElement
             try {
                 entry = SuiteJson.Parse(line)
@@ -252,10 +347,42 @@ public class PeerRunSession : IDisposable {
             if idx >= 0 {
                 completed[idx] = true
             }
+            if IsLate(file, status!!) {
+                failures.Add(if idx >= 0 { "peer incarnation $idx published its verdict after the scenario deadline" }
+                             else { "peer startup failure was published after the scenario deadline" })
+            }
             if status == "failed" {
                 failures.Add(if idx >= 0 { "peer incarnation $idx: script failed" } else { "peer startup failed" })
             }
         }
+    }
+
+    // Returns the first complete newline-terminated verdict record, or nil while it is incomplete.
+    private func ReadVerdictLine(file string) string? {
+        using let stream = FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
+        using let reader = StreamReader(stream, UTF8Encoding(false, true))
+        let raw = reader.ReadToEnd()
+        let nl = raw.IndexOf('\n')
+        if nl < 0 {
+            return nil
+        }
+        let line = raw.Substring(0, nl).Trim()
+        return if line.Length == 0 { nil } else { line }
+    }
+
+    private func TerminalStatus(line string) string? {
+        try {
+            let entry = SuiteJson.Parse(line)
+            if entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("status", out let state) &&
+               state.ValueKind == JsonValueKind.String {
+                let status = state.GetString()
+                if status == "ok" || status == "failed" {
+                    return status
+                }
+            }
+        } catch (JsonException) {
+        }
+        return nil
     }
 
     private func AppendStateLine(bytes []uint8) {
@@ -281,6 +408,10 @@ public class PeerRunSession : IDisposable {
     public func Dispose() {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
             return
+        }
+        lock deadlineGate {
+            deadlineTimer?.Dispose()
+            deadlineTimer = nil
         }
         if let dir = ownedDirectory {
             try {

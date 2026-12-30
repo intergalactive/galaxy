@@ -663,6 +663,46 @@ public class RunnerTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PeerVerdictPublishedAfterTheScenarioDeadlineIsRejected(late bool) Task {
+        using let directory = TestTempDirectory("conformance-peer-late-verdict")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = ManualTimeProvider()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = SuiteJson.Parse("{\"id\":\"late-verdict\",\"title\":\"peer verdict timing\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}],\"peer\":[{\"exit\":{\"code\":0}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        if !late {
+            await log.WriteCompletedAsync(0, 0)
+        }
+        let start = clock.GetTimestamp()
+        // Teardown begins after the deadline in both cases; only the late peer publishes after it.
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
+            clock.Advance(Execution.Budget() + TimeSpan.FromSeconds(1))
+            return if late { log.WriteCompletedAsync(0, 0) } else { Task.CompletedTask }
+        })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            if late {
+                Assert.Equal("peer incarnation 0 published its verdict after the scenario deadline", result.Failure)
+            } else {
+                Assert.Null(result.Failure)
+            }
+        } finally {
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
     @Fact
     public async func FailedStepWaitsForLaunchedPeersBeforeReporting() Task {
         using let directory = TestTempDirectory("conformance-peer-failed-step")

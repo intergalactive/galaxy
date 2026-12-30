@@ -119,7 +119,11 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   five-minute execution budget. If the tree stalls, the runner falls back to
   bounded containment cleanup. It checks the driver's exit status again after
   the grace wait, before sending termination signals, so a failed graceful
-  shutdown cannot pass. After cleanup, the runner verifies that no
+  shutdown cannot pass. When the budget expires, the runner sweeps the verdict
+  files on its own clock. A terminal verdict that this sweep did not see was
+  published after the deadline and fails the scenario, even when teardown
+  starts later. The runner gives an unreadable file the benefit of the doubt.
+  After cleanup, the runner verifies that no
   incarnation failed or crashed and that every expected incarnation ran,
   surfacing peer failures in JUnit XML using fixed categories and never copying
   exception messages or other peer-provided text from verdict records.

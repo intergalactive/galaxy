@@ -61,7 +61,11 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     }
 
     internal func ReportFailure(failure WrapperDiagnostic, stderr TextWriter?) int32 {
-        if !reply.HasArrived { return failure.ReportTo(stderr) }
+        if !reply.HasArrived {
+            // The exit status is decided. A full stderr pipe must not hold the process past the exit budget.
+            if !failure.ReportWithin(stderr, clock, ShutdownReply.ExitBudget) { StandalonePlatform.ExitImmediately(1) }
+            return 1
+        }
         failure.ReportUntil(stderr, clock, reply.Timestamp, ShutdownReply.ExitBudget)
         StandalonePlatform.ExitImmediately(1)
         return 1

@@ -68,8 +68,8 @@ public class GalaxySession {
     internal let StopSession ISdkStopSession
     internal prop DispatchStopped Task -> dispatchStopped.Task
 
-    // Let scripted tests order a disconnect against RPC settlement or drain registration.
-    internal prop BeforeSendAndWaitRpcWait Func[Task, Task]?
+    // Let scripted tests order disconnect publication, RPC settlement, and drain registration.
+    internal prop BeforeFaultingDisconnectedWaits Action?
     internal prop SendAndWaitDrainStarted Action?
 
     public func SendAsync(prompt string, cancellationToken CancellationToken = default(CancellationToken)) Task[string] ->
@@ -151,7 +151,6 @@ public class GalaxySession {
         let tracker = deadline.Own(RegisterWait(nil, structured, correlate: false, recordDispatched: true))
         let call = connection.CallAsync(SdkSendAndWait.CompletionMethod, parameters, deadline.Token, Timeout.Infinite,
             wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _))
-        if let beforeWait = BeforeSendAndWaitRpcWait { await beforeWait.Invoke(call).ConfigureAwait(false) }
         await deadline.WaitAsync(call, tracker).ConfigureAwait(false)
         if let failure = await SdkClientConnection.CaptureFailureAsync(call).ConfigureAwait(false) {
             if let error = failure.SourceException as GalaxyRpcException {
@@ -168,11 +167,11 @@ public class GalaxySession {
             failure.Throw()
         }
         let reply = await call.ConfigureAwait(false)
-        // A settled reply without a completion event still cannot win over an already faulted tracker.
-        if tracker.IsFaulted { throw tracker.DisconnectedError() }
         if let id = SdkSendAndWait.CompletionEventId(reply) {
             await DrainCompletionEventAsync(tracker, id, deadline).ConfigureAwait(false)
         }
+        // Disconnect is published before its trackers are faulted.
+        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { throw tracker.DisconnectedError() }
         return reply
     }
 
@@ -391,6 +390,7 @@ public class GalaxySession {
             pending = List[SdkSessionWait](waits)
             waits.Clear()
         }
+        BeforeFaultingDisconnectedWaits?.Invoke()
         // Completing a wait may synchronously enter a captured context's Post.
         for wait in pending { wait.FailDisconnected() }
         SdkClientConnection.Observe(Task.Run(CancelInvocations))

@@ -80,8 +80,9 @@ Every session wait's completion is observed, even when no caller awaits it.
 Path A awaits the completion drain itself, not only its end, so a drain that
 the disconnect faults surfaces S16-015/016 instead of returning the reply. A
 drain requested after the disconnect fails at once rather than waiting for an
-event that can no longer arrive. A successful RPC reply cannot override an
-already faulted tracker, even if the reply has no completion event ID.
+event that can no longer arrive. Before accepting a successful RPC reply,
+path A checks the published session disconnect state, even if the reply has no
+completion event ID and the tracker has not faulted yet.
 
 ### Structured output
 

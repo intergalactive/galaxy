@@ -558,24 +558,33 @@ public class SdkSendAndWaitTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
-    public async func DisconnectBeforeAReplyWithoutCompletionEventIdWinsOverTheReply(structured bool) Task {
+    public async func PublishedDisconnectWinsOverReplyWithoutCompletionEventIdBeforeTrackerFaults(structured bool) Task {
         using let data = SdkPrivateDirectory()
+        using let resume = ManualResetEventSlim(false)
+        let published = Signal()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"")
+        var stop Task? = nil
         try {
             let session = client.RegisterSession("known")
-            // Hold the SDK at the RPC task so the tracker and the late result are both settled when it resumes.
-            session.BeforeSendAndWaitRpcWait = call -> call
+            session.BeforeFaultingDisconnectedWaits = () -> {
+                let _ = published.TrySetResult(true)
+                resume.Wait()
+            }
             let send Task = if structured { session.SendAndWaitAsync[StructuredAnswer]("hello") } else { session.SendAndWaitAsync("hello") }
             let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
             Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
-            // Disconnect the session while leaving the wire open for the late reply.
-            session.MarkDisconnected()
+            stop = Task.Run(() -> client.ForceStopAsync())
+            let _ = await published.Task.WaitAsync(timeout)
+            Assert.False(send.IsCompleted)
             await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"response\":" +
                 AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}") + "}")
             let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
             Assert.Equal(InterfaceStrings.Format(if structured { StringKeys.S16_016 } else { StringKeys.S16_015 }), failure.Message)
-        } finally { await client.ForceStopAsync() }
+        } finally {
+            resume.Set()
+            await (stop ?? client.ForceStopAsync()).WaitAsync(timeout)
+        }
     }
 
     // The runtime has replied with a completion event id whose event never arrives, so path A is draining.

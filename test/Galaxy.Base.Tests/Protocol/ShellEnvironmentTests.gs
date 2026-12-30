@@ -10,8 +10,10 @@ import System
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
+import System.Linq
 import System.Text
 import System.Text.Json
+import System.Text.RegularExpressions
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -67,6 +69,8 @@ public class ShellEnvironmentTests {
     @InlineData("FALSE", "/usr/bin", "/usr/bin")
     @InlineData("", "/opt/rg:/usr/bin", "/opt/rg:/usr/bin")
     @InlineData("", "", "/opt/rg")
+    @InlineData("", "/usr/bin:/opt/rg/", "/usr/bin:/opt/rg/")
+    @InlineData("", "/usr/bin:/OPT/rg", "/usr/bin:/OPT/rg:/opt/rg")
     public func BundledRipgrepIsAppendedUnlessDisabled(knob string, path string, expected string) {
         let source = if path.Length == 0 { Pairs([](string, string){}) } else { Pairs([](string, string){("PATH", path)}) }
         let result = ShellEnvironment.Build(source, Request(ShellKind.Bash, false, "/opt/rg",
@@ -75,10 +79,46 @@ public class ShellEnvironmentTests {
     }
 
     @Theory
+    @InlineData("C:\\Tools;\"c:\\RG\\\"", "C:\\Tools;\"c:\\RG\\\"")
+    @InlineData("C:\\Tools", "C:\\Tools;C:\\rg")
+    public func WindowsRipgrepDirectoryIsComparedAsWindowsDoes(path string, expected string) {
+        let result = ShellEnvironment.Build(Pairs([](string, string){("PATH", path)}),
+            Request(ShellKind.PowerShell, true, "C:\\rg", nil, "UNUSED"))
+        Assert.Equal(expected, Index(result.Variables)["PATH"])
+    }
+
+    @Theory
+    @InlineData("/var/tmp/inherited", false, "/var/tmp/inherited")
+    @InlineData("C:\\Temp\\inherited", true, "C:\\Temp\\inherited")
+    @InlineData("\\\\server\\share\\tmp", true, "\\\\server\\share\\tmp")
+    public func UsableInheritedTemporaryDirectoryIsKept(value string, windows bool, expected string) {
+        let result = ShellEnvironment.Build(Pairs([](string, string){("TMPDIR", value)}),
+            Request(if windows { ShellKind.PowerShell } else { ShellKind.Bash }, windows, nil, nil, "UNUSED"))
+        Assert.Equal(expected, Index(result.Variables)["TMPDIR"])
+    }
+
+    @Fact
+    public func BlockedTemporaryDirectoryIsNeverReintroduced() {
+        let result = ShellEnvironment.Build(Pairs([](string, string){("TMPDIR", "/var/tmp/secret")}),
+            Request(ShellKind.Bash, false, nil, nil, "tmpdir"))
+        Assert.False(Index(result.Variables).ContainsKey("TMPDIR"))
+        Assert.Contains("/var/tmp/secret", result.Secrets)
+        let absent = ShellEnvironment.Build(Pairs([](string, string){}), Request(ShellKind.Bash, false, nil, nil, "TMPDIR"))
+        Assert.False(Index(absent.Variables).ContainsKey("TMPDIR"))
+    }
+
+    @Theory
     @InlineData("seven", 0)
     @InlineData("-1", 0)
     @InlineData("2000000", 0)
     @InlineData("2", 2)
+    @InlineData("1000000", 1000000)
+    @InlineData("1000001", 0)
+    @InlineData("", 0)
+    @InlineData("+2", 0)
+    @InlineData(" 2", 0)
+    @InlineData("\u0662", 0)
+    @InlineData("99999999999", 0)
     public func GitHardeningStartsAfterAValidExistingCount(count string, first int32) {
         let result = ShellEnvironment.Build(Pairs([](string, string){("GIT_CONFIG_COUNT", count)}),
             Request(ShellKind.Bash, false, nil, nil, "UNUSED"))
@@ -127,7 +167,8 @@ public class ShellEnvironmentTests {
             await first.Done.Task.WaitAsync(token)
             live.Add(KeyValuePair[string, string]("LATER", "set-after-start"))
             live.Add(KeyValuePair[string, string]("OPENAI_API_KEY", "late-secret"))
-            let second = await manager.StartAsync("true", cwd, ShellManagerTests.Empty(), token)
+            // A subagent shares the root session's manager and its session ID.
+            let second = await manager.StartAsync("true", cwd, ShellManagerTests.Empty(), token, agentId: "subagent-1")
             await second.Done.Task.WaitAsync(token)
             let again = await manager.StartAsync("true", cwd, ShellManagerTests.Empty(), token, id: first.ShellId)
             await again.Done.Task.WaitAsync(token)
@@ -140,9 +181,14 @@ public class ShellEnvironmentTests {
             Assert.Equal("session-9", early["GALAXY_AGENT_SESSION_ID"])
             Assert.False(early.ContainsKey("LATER"))
             Assert.Equal("set-after-start", late["LATER"])
+            Assert.Equal("session-9", late["GALAXY_AGENT_SESSION_ID"])
             Assert.False(late.ContainsKey("OPENAI_API_KEY"))
             Assert.Equal(recording.Requests[0].Environment, recording.Requests[2].Environment)
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+        } finally {
+            // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
     }
 
     @Fact
@@ -172,6 +218,55 @@ public class ShellEnvironmentTests {
         let data = chunks[2].ToEvent("call-1").BuildData()
         Assert.Equal("stderr", data.Stream)
         Assert.Equal(int64(2), data.Sequence)
+    }
+
+    @Fact
+    public func NullLoggingAndSecretNamesMeanOmitted() {
+        let nulls = ShellOptions.Read(JsonElement.Parse("{\"logInteractiveShells\":null,\"secretEnvVarNames\":null}"),
+            ShellKind.Bash)
+        Assert.Equal(ShellOptions.Read(JsonElement.Parse("{}"), ShellKind.Bash), nulls)
+        let earlier = ShellOptions(SecretNames: ImmutableArray.Create("MY_SECRET"), LogShells: true)
+        let kept = earlier.Overlay(nulls)
+        Assert.Equal(true, kept.LogShells)
+        Assert.Equal([]string{"MY_SECRET"}, Enumerable.ToArray(kept.SecretNames ?? ImmutableArray[string].Empty))
+    }
+
+    @Fact
+    public func ForcedCommitsCountUtf8BytesAndNeverSplitAScalar() {
+        let chunks = List[ShellOutputChunk]()
+        let capture = ShellOutputCapture("1", 1, nil, (chunk ShellOutputChunk) -> chunks.Add(chunk), nil)
+        // 40,000 two-byte characters, then one ASCII byte and 20,000 four-byte scalars.
+        let wide = Encoding.UTF8.GetBytes("".PadLeft(40000, '\u00E9') + "\n")
+        capture.Write(ShellStream.Stdout, wide, wide.Length)
+        let emoji = StringBuilder("x")
+        while emoji.Length < 40001 { let _ = emoji.Append("\uD83D\uDE00") }
+        let astral = Encoding.UTF8.GetBytes(emoji.ToString() + "\n")
+        // Split inside a four-byte sequence.
+        capture.Write(ShellStream.Stdout, astral.AsSpan(0, 65535).ToArray(), 65535)
+        capture.Write(ShellStream.Stdout, astral.AsSpan(65535).ToArray(), astral.Length - 65535)
+        capture.Close()
+        Assert.Equal(4, chunks.Count)
+        Assert.Equal("".PadLeft(32768, '\u00E9'), chunks[0].Text)
+        Assert.Equal("".PadLeft(40000 - 32768, '\u00E9') + "\n", chunks[1].Text)
+        // 1 + 16,383 × 4 = 65,533 bytes; the next scalar would pass 65,536.
+        Assert.Equal(65533, Encoding.UTF8.GetByteCount(chunks[2].Text))
+        Assert.StartsWith("x\uD83D\uDE00", chunks[2].Text, StringComparison.Ordinal)
+        Assert.EndsWith("\uD83D\uDE00", chunks[2].Text, StringComparison.Ordinal)
+        Assert.Equal((20000 - 16383) * 2 + 1, chunks[3].Text.Length)
+        Assert.EndsWith("\uD83D\uDE00\n", chunks[3].Text, StringComparison.Ordinal)
+        for chunk in chunks { Assert.True(Encoding.UTF8.GetByteCount(chunk.Text) <= ShellOutputCapture.MaxLine) }
+    }
+
+    @Fact
+    public func CarriageReturnLineFeedSplitAcrossReadsCountsOnce() {
+        let chunks = List[ShellOutputChunk]()
+        let capture = ShellOutputCapture("1", 1, nil, (chunk ShellOutputChunk) -> chunks.Add(chunk), nil)
+        for part in []string{"one\r", "\ntwo\r", "three\r", "", "\n", "\nfour"} {
+            let bytes = Encoding.UTF8.GetBytes(part)
+            capture.Write(ShellStream.Stdout, bytes, bytes.Length)
+        }
+        capture.Close()
+        Assert.Equal([]string{"one\n", "two\n", "three\n", "\n", "four"}, Texts(chunks))
     }
 
     @OsFact(TestOs.Unix, "Uses the native Bash executable.")
@@ -207,7 +302,11 @@ public class ShellEnvironmentTests {
             Assert.Contains("red\n", log, StringComparison.Ordinal)
             Assert.Contains("out ", log, StringComparison.Ordinal)
             Assert.DoesNotContain(canary, log, StringComparison.Ordinal)
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+        } finally {
+            // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
     }
 
     @Fact
@@ -282,7 +381,11 @@ public class ShellEnvironmentTests {
             let logs = Directory.GetFiles(Path.Combine(state.Path, "shell-logs"))
             Assert.Equal(2, logs.Length)
             for log in logs { Assert.DoesNotContain(canary, File.ReadAllText(log), StringComparison.Ordinal) }
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+        } finally {
+            // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
     }
 
     @Fact
@@ -301,11 +404,169 @@ public class ShellEnvironmentTests {
         Assert.Contains("closed", Assert.Single(warnings), StringComparison.Ordinal)
     }
 
+    @Fact
+    public func MultiLineSecretIsHeldAcrossLineCommitsAndReads() {
+        let id = Guid.NewGuid().ToString("N")
+        let first = "line1-$id"
+        let second = "line2-$id"
+        let filter = RedactionFilter(TimeProvider.System)
+        using let lease = filter.Register(first + "\n" + second)
+        let chunks = List[ShellOutputChunk]()
+        using let log = StringWriter()
+        let capture = ShellOutputCapture("1", 1, filter, (chunk ShellOutputChunk) -> chunks.Add(chunk), nil)
+        capture.AttachLog(log)
+        let head = Encoding.UTF8.GetBytes("before\n" + first + "\n")
+        capture.Write(ShellStream.Stdout, head, head.Length)
+        // The first line could begin the secret, so it is held back rather than committed.
+        Assert.Equal([]string{"before\n"}, Texts(chunks))
+        // The rest arrives one byte per read.
+        for b in Encoding.UTF8.GetBytes(second + "\nafter\n") { capture.Write(ShellStream.Stdout, []uint8{b}, 1) }
+        let stderr = Encoding.UTF8.GetBytes(first + "\nnot the secret\n")
+        capture.Write(ShellStream.Stderr, stderr, stderr.Length)
+        capture.Close()
+        let expected = "before\n" + RedactionFilter.Marker + "\nafter\n"
+        let stdout = StringBuilder()
+        for i in 0 ... chunks.Count {
+            Assert.Equal(int64(i), chunks[i].Sequence)
+            Assert.DoesNotContain(second, chunks[i].Text, StringComparison.Ordinal)
+            if chunks[i].Stream == ShellStream.Stdout {
+                Assert.DoesNotContain(first, chunks[i].Text, StringComparison.Ordinal)
+                let _ = stdout.Append(chunks[i].Text)
+            }
+        }
+        Assert.Equal(expected, stdout.ToString())
+        // A prefix that never completes the secret is released unchanged.
+        Assert.EndsWith(first + "\nnot the secret\n", capture.Output, StringComparison.Ordinal)
+        Assert.DoesNotContain(second, capture.Output, StringComparison.Ordinal)
+        Assert.DoesNotContain(second, log.ToString(), StringComparison.Ordinal)
+        Assert.DoesNotContain(first + "\n" + second, capture.Tail, StringComparison.Ordinal)
+        Assert.Contains(RedactionFilter.Marker, capture.Recent)
+    }
+
+    @Fact
+    public func CarriageReturnSecretMatchesBeforeLineEndsAreNormalized() {
+        let id = Guid.NewGuid().ToString("N")
+        let secret = "crlf1-$id\r\ncrlf2-$id"
+        let filter = RedactionFilter(TimeProvider.System)
+        using let lease = filter.Register(secret)
+        let chunks = List[ShellOutputChunk]()
+        let capture = ShellOutputCapture("1", 1, filter, (chunk ShellOutputChunk) -> chunks.Add(chunk), nil)
+        let bytes = Encoding.UTF8.GetBytes("key: " + secret + "\r\ndone\r\n")
+        // Split between the CR and the LF inside the secret.
+        let split = bytes.AsSpan().IndexOf(uint8(10))
+        capture.Write(ShellStream.Stdout, bytes.AsSpan(0, split).ToArray(), split)
+        capture.Write(ShellStream.Stdout, bytes.AsSpan(split).ToArray(), bytes.Length - split)
+        capture.Close()
+        Assert.Equal("key: " + RedactionFilter.Marker + "\ndone\n", capture.Output)
+        Assert.Equal([]string{"key: " + RedactionFilter.Marker + "\n", "done\n"}, Texts(chunks))
+    }
+
+    @Fact
+    public func CarriageReturnSecretsAlsoRegisterTheirLineFeedForm() {
+        let result = ShellEnvironment.Build(Pairs([](string, string){("PEM_KEY", "a-key\r\nb-key\rc-key")}),
+            Request(ShellKind.Bash, false, nil, nil, "PEM_KEY"))
+        Assert.Contains("a-key\r\nb-key\rc-key", result.Secrets)
+        Assert.Contains("a-key\nb-key\nc-key", result.Secrets)
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable.")
+    public async func MultiLineEnvironmentSecretsNeverReachEventsBufferOrLog() Task {
+        using let state = TestTempDirectory("shell-pem")
+        let id = Guid.NewGuid().ToString("N")
+        let lines = []string{"pem1-$id", "pem2-$id", "pem3-$id"}
+        let crlf = []string{"crl1-$id", "crl2-$id", "crl3-$id"}
+        let filter = RedactionFilter(TimeProvider.System)
+        let events = List[EventEmission]()
+        let source = List[KeyValuePair[string, string]](ShellEnvironment.ReadProcess())
+        source.Add(KeyValuePair[string, string]("PEM_LF", string.Join("\n", lines)))
+        source.Add(KeyValuePair[string, string]("PEM_CRLF", string.Join("\r\n", crlf)))
+        let manager = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process,
+            TimeProvider.System, ShellKind.Bash, ShellSessionContext("session-pem", filter, state.Path,
+                Source: () -> source,
+                Publish: (emission EventEmission) -> {
+                    lock events { events.Add(emission) }
+                    return Task.CompletedTask
+                }))
+        manager.Configure(ShellOptions.Read(JsonElement.Parse(
+            "{\"logInteractiveShells\":true,\"secretEnvVarNames\":[\"PEM_LF\",\"PEM_CRLF\"]}"), ShellKind.Bash))
+        // The variables are removed from the shell, so the command prints the same values itself: the LF
+        // secret, the CRLF secret as written (on stderr), and the CRLF secret with bare LF line ends.
+        let command = "printf 'a\\n%s\\nb\\n' '" + string.Join("\n", lines) + "'; " +
+            "printf 'c\\r\\n%s\\r\\nd\\r\\n' \"$$(printf '" + string.Join("\\r\\n", crlf) + "')\" >&2; " +
+            "printf 'e\\n%s\\nf\\n' '" + string.Join("\n", crlf) + "'"
+        try {
+            using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+            let execution = await manager.StartAsync(command, state.Path, ShellManagerTests.Empty(), watchdog.Token,
+                toolCallId: "call-pem")
+            await execution.Done.Task.WaitAsync(watchdog.Token)
+            Assert.Equal(0, execution.State.ExitCode)
+            let texts = List[string]{execution.Output.Output, execution.Output.Tail,
+                File.ReadAllText(Assert.Single(Directory.GetFiles(Path.Combine(state.Path, "shell-logs"))))}
+            texts.AddRange(execution.Output.Recent)
+            for emission in events { texts.Add(emission.Data.GetRawText()) }
+            Assert.NotEmpty(events)
+            for text in texts {
+                Assert.DoesNotContain("pem2-$id", text, StringComparison.Ordinal)
+                Assert.DoesNotContain("crl2-$id", text, StringComparison.Ordinal)
+            }
+            Assert.Equal(3, Regex.Count(execution.Output.Output, Regex.Escape(RedactionFilter.Marker)))
+            let stdout = StringBuilder()
+            let stderr = StringBuilder()
+            for emission in events {
+                let data = emission.Data
+                let _ = (if data.GetProperty("stream").GetString() == "stderr" { stderr } else { stdout })
+                    .Append(data.GetProperty("text").GetString())
+            }
+            let marker = RedactionFilter.Marker
+            Assert.Equal("a\n$marker\nb\ne\n$marker\nf\n", stdout.ToString())
+            Assert.Equal("c\n$marker\nd\n", stderr.ToString())
+        } finally {
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Checks Unix file modes and symbolic links.")
+    public async func ShellLogIsPrivateAndRefusesLinks() Task {
+        using let state = TestTempDirectory("shell-log-private")
+        using let elsewhere = TestTempDirectory("shell-log-target")
+        let warnings = List[string]()
+        let clock = ShellTimerClock()
+        let stamp = clock.GetUtcNow().ToUnixTimeMilliseconds()
+        let logs = Path.Combine(state.Path, "shell-logs")
+        let victim = elsewhere.ChildPath("victim.txt")
+        File.WriteAllText(victim, "keep")
+        using let linked = TestTempDirectory("shell-log-linked")
+        let manager = Logging(state.Path, clock, warnings)
+        let redirected = Logging(linked.Path, clock, warnings)
+        try {
+            Assert.Contains("plain", await LoggedRunAsync(manager, "plain"))
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(logs))
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(Path.Combine(logs, "shell-plain-$stamp.log")))
+            Assert.Empty(warnings)
+
+            // A planted link at the log's name is refused, not followed.
+            let _ = File.CreateSymbolicLink(Path.Combine(logs, "shell-linked-$stamp.log"), victim)
+            Assert.Contains("linked", await LoggedRunAsync(manager, "linked"))
+            Assert.Equal("keep", File.ReadAllText(victim))
+            Assert.Contains("Could not open the shell log", Assert.Single(warnings), StringComparison.Ordinal)
+
+            // So is a linked log directory.
+            let _ = Directory.CreateSymbolicLink(Path.Combine(linked.Path, "shell-logs"), elsewhere.Path)
+            Assert.Contains("redirected", await LoggedRunAsync(redirected, "redirected"))
+            Assert.Equal([]string{victim}, Directory.GetFiles(elsewhere.Path))
+            Assert.Equal(2, warnings.Count)
+        } finally {
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await Task.WhenAll(manager.CloseAsync(), redirected.CloseAsync()).WaitAsync(closing.Token)
+        }
+    }
+
     // Linux and macOS use `sleep 100 &`; Windows starts a long `ping` that inherits the console handles.
     @Fact
     public async func BackgroundChildHoldingThePipeDoesNotBlockCompletion() Task {
-        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
-        let token = watchdog.Token
         let windows = OperatingSystem.IsWindows()
         let kind = if windows { ShellKind.PowerShell } else { ShellKind.Bash }
         let clock = ShellTimerClock()
@@ -315,7 +576,12 @@ public class ShellEnvironmentTests {
             "Start-Process -NoNewWindow ping -ArgumentList '-n','100','127.0.0.1'; Write-Output started"
         } else { "sleep 100 & echo started" }
         try {
-            let execution = await manager.StartAsync(command, AppContext.BaseDirectory, ShellManagerTests.Empty(), token)
+            // On Windows the launch verifies pwsh and then starts it, so launch and run have separate watchdogs.
+            using let launching = CancellationTokenSource(TestWatchdog.Timeout)
+            let execution = await manager.StartAsync(command, AppContext.BaseDirectory, ShellManagerTests.Empty(),
+                launching.Token)
+            using let running = CancellationTokenSource(TestWatchdog.Timeout)
+            let token = running.Token
             // Containment may already have closed the inherited pipe; otherwise the ceiling ends the drain.
             let first = await Task.WhenAny(execution.Done.Task, clock.Grace.Task).WaitAsync(token)
             if first != execution.Done.Task { clock.Advance(ShellManager.DrainCeiling) }
@@ -323,7 +589,11 @@ public class ShellEnvironmentTests {
             Assert.Equal(ShellStatus.Completed, execution.State.Status)
             Assert.Equal(0, execution.State.ExitCode)
             Assert.Contains("started", execution.Output.Recent)
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+        } finally {
+            // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
     }
 
     @OsFact(TestOs.Unix, "Uses the native Bash resolver.")
@@ -336,8 +606,10 @@ public class ShellEnvironmentTests {
             stream.Close()
             return Task.CompletedTask
         })
-        let manager = ShellManagerTests.Manager(
-            ShellManagerTests.Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> process)), clock)
+        let warnings = List[string]()
+        let target = ShellManagerTests.Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> process))
+        let manager = ShellManager(_ -> target, ShellResolver(), EnvironmentKnobRegistry.Process, clock, ShellKind.Bash,
+            ShellSessionContext("session-drain", Warn: (warning string) -> { lock warnings { warnings.Add(warning) } }))
         using let ticks = SemaphoreSlim(0)
         let execution = await manager.StartAsync("pending", AppContext.BaseDirectory, ShellManagerTests.Empty(), token,
             output: (_ ShellOutputChunk) -> { let _ = ticks.Release() })
@@ -355,15 +627,18 @@ public class ShellEnvironmentTests {
             Assert.Equal(0, execution.State.ExitCode)
             Assert.Equal("tick 24", execution.Output.Recent[^1])
             Assert.Equal(ShellShutdownKind.Completed, Assert.Single(manager.Shutdowns()).Reason)
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+            lock warnings { Assert.Contains("may be incomplete", Assert.Single(warnings), StringComparison.Ordinal) }
+        } finally {
+            // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
     }
 
     // Required on Windows CI; the folding and matching rules are covered on every OS above.
     @SkippableFact
     public async func WindowsShellReceivesFoldedAndFilteredEnvironment() Task {
         Skip.If(!OperatingSystem.IsWindows(), "Windows environment names are case-insensitive.")
-        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
-        let token = watchdog.Token
         let inherited = List[KeyValuePair[string, string]]()
         var realPath = "C:\\Windows"
         for entry in ShellEnvironment.ReadProcess() {
@@ -383,8 +658,12 @@ public class ShellEnvironmentTests {
         manager.Configure(ShellOptions.Read(JsonElement.Parse("{\"secretEnvVarNames\":[\"MOT_É\"]}"), ShellKind.PowerShell))
         let command = "Write-Output \"[$$env:PATH]\"; Write-Output \"[$$env:OPENAI_API_KEY][$${env:MOT_É}]\""
         try {
-            let execution = await manager.StartAsync(command, AppContext.BaseDirectory, ShellManagerTests.Empty(), token)
-            await execution.Done.Task.WaitAsync(token)
+            // The launch verifies pwsh and then starts it: two cold starts, each phase with its own watchdog.
+            using let launching = CancellationTokenSource(TestWatchdog.Timeout)
+            let execution = await manager.StartAsync(command, AppContext.BaseDirectory, ShellManagerTests.Empty(),
+                launching.Token)
+            using let running = CancellationTokenSource(TestWatchdog.Timeout)
+            await execution.Done.Task.WaitAsync(running.Token)
             Assert.Equal(0, execution.State.ExitCode)
             let lines = execution.Output.Recent.RemoveAll(line -> line.Length == 0)
             // pwsh may prepend its own directory to PATH at startup.
@@ -395,10 +674,37 @@ public class ShellEnvironmentTests {
             let warning = Assert.Single(warnings)
             Assert.Contains("PATH", warning, StringComparison.Ordinal)
             Assert.DoesNotContain("Path", warning, StringComparison.Ordinal)
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+        } finally {
+            // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
+            using let closing = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(closing.Token)
+        }
     }
 
     shared {
+        private func Texts(chunks List[ShellOutputChunk]) []string {
+            let texts = List[string]()
+            for chunk in chunks { texts.Add(chunk.Text) }
+            return texts.ToArray()
+        }
+
+        private func Logging(state string, clock TimeProvider, warnings List[string]) ShellManager {
+            let manager = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process,
+                clock, ShellKind.Bash, ShellSessionContext("session-log", nil, state,
+                    Warn: (warning string) -> { lock warnings { warnings.Add(warning) } }))
+            manager.Configure(ShellOptions.Read(JsonElement.Parse("{\"logInteractiveShells\":true}"), ShellKind.Bash))
+            return manager
+        }
+
+        private async func LoggedRunAsync(manager ShellManager, word string) Task[ImmutableArray[string]] {
+            using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+            let execution = await manager.StartAsync("echo $word", AppContext.BaseDirectory, ShellManagerTests.Empty(),
+                watchdog.Token, id: word)
+            await execution.Done.Task.WaitAsync(watchdog.Token)
+            Assert.Equal(0, execution.State.ExitCode)
+            return execution.Output.Recent
+        }
+
         private func Request(kind ShellKind, windows bool, rg string?, useBuiltin string?, secret string)
             ShellEnvironmentRequest ->
             ShellEnvironmentRequest("session-1", kind, windows, ImmutableArray.Create(secret), false, rg, useBuiltin)
@@ -419,10 +725,9 @@ public class ShellEnvironmentTests {
 
 @Collection("Process environment")
 public class ShellProcessEnvironmentTests {
+    // Each shell is a cold start (pwsh on Windows), so each phase has its own watchdog.
     @Fact
     public async func VariableSetAfterStartReachesALaterShellAndIsFiltered() Task {
-        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
-        let token = watchdog.Token
         let id = Guid.NewGuid().ToString("N").ToUpperInvariant()
         let visible = "GALAXY_SHELL_LATE_$id"
         let secret = "GALAXY_SHELL_SECRET_$id"
@@ -432,25 +737,34 @@ public class ShellProcessEnvironmentTests {
         let manager = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process,
             TimeProvider.System, kind, ShellSessionContext("session-env"))
         manager.Configure(ShellOptions.Read(JsonElement.Parse("{\"secretEnvVarNames\":[\"$secret\"]}"), kind))
+        var text = ""
+        for name in []string{visible, secret, otel, "GALAXY_AGENT_SESSION_ID"} {
+            text += "[$${" + (if windows { "env:" } else { "" }) + name + "}]"
+        }
+        let command = (if windows { "Write-Output" } else { "echo" }) + " \"" + text + "\""
         try {
+            // A shell launched first must not freeze the environment that later shells see.
+            Assert.Equal("[][][][session-env]", await RunAsync(manager, command))
             Environment.SetEnvironmentVariable(visible, "late-value")
             Environment.SetEnvironmentVariable(secret, "secret-value")
             Environment.SetEnvironmentVariable(otel, "otel-value")
-            var text = ""
-            for name in []string{visible, secret, otel, "GALAXY_AGENT_SESSION_ID"} {
-                text += "[$${" + (if windows { "env:" } else { "" }) + name + "}]"
-            }
-            let command = (if windows { "Write-Output" } else { "echo" }) + " \"" + text + "\""
-            let execution = await manager.StartAsync(command, AppContext.BaseDirectory, ShellManagerTests.Empty(), token)
-            await execution.Done.Task.WaitAsync(token)
-            Assert.Equal(0, execution.State.ExitCode)
-            Assert.Equal("[late-value][][][session-env]", Assert.Single(execution.Output.Recent.RemoveAll(line -> line.Length == 0)))
+            Assert.Equal("[late-value][][][session-env]", await RunAsync(manager, command))
         } finally {
             Environment.SetEnvironmentVariable(visible, nil)
             Environment.SetEnvironmentVariable(secret, nil)
             Environment.SetEnvironmentVariable(otel, nil)
-            await manager.CloseAsync().WaitAsync(token)
+            using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(watchdog.Token)
         }
+    }
+
+    private async func RunAsync(manager ShellManager, command string) Task[string] {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let execution = await manager.StartAsync(command, AppContext.BaseDirectory, ShellManagerTests.Empty(),
+            watchdog.Token)
+        await execution.Done.Task.WaitAsync(watchdog.Token)
+        Assert.Equal(0, execution.State.ExitCode)
+        return Assert.Single(execution.Output.Recent.RemoveAll(line -> line.Length == 0))
     }
 }
 

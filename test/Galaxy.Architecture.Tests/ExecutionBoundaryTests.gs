@@ -205,8 +205,8 @@ public class ExecutionBoundaryTests {
                 return call.DeclaringType == "System.IO.Directory" && call.MethodName == "Exists"
             }
             if owner == "Galaxy.Runtime.Core.ShellManager" && method == "OpenLog" {
-                return (call.DeclaringType == "System.IO.Directory" && call.MethodName == "CreateDirectory") ||
-                    (call.DeclaringType == "System.IO.StreamWriter" && call.MethodName == ".ctor")
+                return (call.DeclaringType == "System.IO.FileStream" || call.DeclaringType == "System.IO.StreamWriter") &&
+                    call.MethodName == ".ctor"
             }
             return (owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && call.DeclaringType.StartsWith("System.IO.")) ||
                 (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" && method == "SpawnAsync" &&

@@ -44,8 +44,12 @@ internal shared class ShellEnvironment {
         ("safe.bareRepository", "explicit"), ("credential.interactive", "never"), ("core.fsmonitor", "")}
 
     // The live process environment, read through the sanctioned seam; never a startup snapshot.
+    private var mutationSnapshot List[KeyValuePair[string, string]]? = nil
+
     internal func ReadProcess() IReadOnlyList[KeyValuePair[string, string]] {
+        if let cached = mutationSnapshot { return cached }
         let result = List[KeyValuePair[string, string]]()
+        mutationSnapshot = result
         let entries = OperationalKnobEnvironment.ReadChildEnvironment().GetEnumerator()
         while entries.MoveNext() {
             if entries.Key is string name && entries.Value is string value {

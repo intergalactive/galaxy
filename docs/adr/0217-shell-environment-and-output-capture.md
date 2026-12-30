@@ -36,11 +36,14 @@ never a startup snapshot and never the `env_json` knob overrides.
   `GALAXY_ASKPASS_ENDPOINT`, and the `GALAXY_PROVIDER_`, `OTEL_` and
   `GALAXY_OTEL_` prefixes. Register the values of the canonical secrets, the
   four `GALAXY_PROVIDER_` credentials and the `secretEnvVarNames` entries for
-  redaction. GitHub tokens pass through and are registered. The manager holds
-  the redaction leases and releases them when it closes.
+  redaction. GitHub tokens pass through and are registered. A value that
+  contains `\r` is also registered in its LF form, with `\r\n` and lone `\r`
+  replaced by `\n`. The manager holds the redaction leases and releases them
+  when it closes.
 - **Steps 4–7.** Set `GALAXY_AGENT=1` and `GALAXY_AGENT_SESSION_ID` to the
-  owning session's ID, which subagents share. Set `TMPDIR` only when it is
-  absent. Append the git hardening entries after any valid inherited
+  owning root session's ID, which subagents that share the manager also get.
+  Keep a usable inherited `TMPDIR`, else set the runtime's temporary
+  directory. Append the git hardening entries after any accepted inherited
   `GIT_CONFIG_COUNT`, and set the prompt and askpass variables. Remove
   `BASH_ENV` for Bash unless the `non-interactive` profile is selected. Set
   `POWERSHELL_UPDATECHECK=Off` for PowerShell. Append the bundled `rg`
@@ -49,23 +52,28 @@ never a startup snapshot and never the `env_json` knob overrides.
 - **Capture.** Two readers feed raw bytes into one capture per execution. Each
   stream has a streaming UTF-8 decoder that carries incomplete sequences
   across reads, and an ANSI state machine that strips CSI, OSC, DCS, PM and
-  APC sequences. `\n`, `\r` and `\r\n` each commit one line ending in `\n`. A
-  line commits early at 65,536 characters without splitting a surrogate
-  pair. Each committed chunk is redacted, then appended to the in-memory
-  buffer, the log file and the recent-line ring, and passed to the chunk
-  sink. A forced commit is redacted as a stream that the line's end
-  completes: the suffix that could start a registered secret is held back
-  until the secret can be masked whole. A forced chunk can therefore be
-  shorter than 65,536 characters, and the held text joins the chunk that
-  ends the line. A chunk that redacts to nothing is not emitted. The
+  APC sequences. The stripped text, with its raw `\r` and `\n`, then passes
+  through one streaming redactor per stream that lives for the whole
+  execution. It masks registered secrets and holds back any suffix that could
+  start one, across reads and line ends, until the secret can be masked whole
+  or ruled out; the end of the stream flushes it. Only then are `\n`, `\r`
+  and `\r\n` each committed as one line ending in `\n`, so a secret that
+  spans lines, or contains `\r\n`, is matched before normalization. A line
+  commits early before it would pass 65,536 UTF-8 bytes, so a forced commit
+  never splits a scalar.
+  Each committed chunk is also scanned for the token patterns, then appended
+  to the in-memory buffer, the log file and the recent-line ring, and passed
+  to the chunk sink. A chunk that redacts to nothing is not emitted. The
   sequence number is assigned under the capture lock, so it is
   monotonic across stdout and stderr. The status tail is the last 1,024
   characters of the buffer.
 - **Drain.** After exit and tree termination, the readers get a 500 ms
   inactivity grace period that each read resets, bounded by a 10 s ceiling.
   Both timers use the injected clock. At either deadline, the readers are
-  cancelled and late faults observed. The execution then completes with its
-  exit code. This supersedes the five-second drain and its failed status in
+  cancelled, late faults are observed, and one warning says the output may be
+  incomplete. The execution then completes with its known exit code; the
+  cutoff alone is not a failure, while supervision and cleanup failures still
+  surface. This supersedes the five-second drain and its failed status in
   ADR-0193.
 - **Events.** An execution started with a tool call ID publishes each chunk
   as an ephemeral `tool.shell_output` event with that `toolCallId`, the chunk
@@ -77,35 +85,69 @@ never a startup snapshot and never the `env_json` knob overrides.
   drops the remaining chunks of that execution.
 - **Log.** With `logInteractiveShells`, the capture appends redacted output to
   `<session state>/shell-logs/shell-<id>-<start ms>.log`. The shell ID is
-  reduced to `[A-Za-z0-9_-]`. A log that cannot be opened or written logs a
-  warning and capture continues.
-- **Interim choices,** pending a fuller specification:
-  - Case-insensitive name matching applies on every OS, so it can only remove
-    more variables.
-  - On Unix, a name or value containing U+FFFD counts as non-UTF-8, because
-    .NET substitutes it for malformed native bytes.
-  - A GitHub token named in `secretEnvVarNames` is removed, not passed.
-  - Other `GALAXY_PROVIDER_*` settings are removed but not registered, so
-    values such as provider names are not redacted.
-  - A non-numeric `GIT_CONFIG_COUNT`, or one above 1,000,000, counts as 0.
-  - `core.fsmonitor` is set to an empty value.
-  - `TMPDIR` keeps an inherited value, else uses the runtime's temporary
-    directory without its trailing separator.
-  - The bundled `rg` directory is
-    `<runtime>/ripgrep/bin/<platform>-<arch>`, appended only when it exists
-    and not when `PATH` already lists it. `USE_BUILTIN_RIPGREP` is read from
-    the process knobs.
-  - CRLF and lone `\r` are normalized on every OS.
-  - The 64 KiB line limit counts UTF-16 code units.
-  - A chunk that redacts to nothing is not emitted, so a forced commit can
-    be shorter than 64 KiB.
-  - A null `logInteractiveShells` or `secretEnvVarNames` counts as omitted.
+  reduced to `[A-Za-z0-9_-]`. The directory is created private (0700 on Unix)
+  and refused when it is a link; the file is opened without following links,
+  created 0600 on Unix, through the same helpers as the process logs. A log
+  that cannot be opened or written logs a warning and capture continues.
+- **Owner decisions (#771).** The first draft made these interim choices;
+  they are now decided:
+  1. Blocked names match case-insensitively on every OS, including Unicode
+     simple upper-casing, so matching can only remove more. A surviving Unix
+     entry keeps its own spelling.
+  2. On Unix, an entry whose decoded name or value contains U+FFFD is dropped
+     whole, even when the character was literal, because .NET substitutes it
+     for malformed native bytes.
+  3. A GitHub token named in `secretEnvVarNames` is removed, not passed. Its
+     value is registered for redaction either way.
+  4. Every `GALAXY_PROVIDER_*` entry is removed. Only the provider secrets of
+     09 §18.1 (`GALAXY_PROVIDER_API_KEY`, `GALAXY_PROVIDER_API_KEY_COMMAND`,
+     `GALAXY_PROVIDER_BEARER_TOKEN`, `GALAXY_PROVIDER_HEADERS`) are
+     registered; settings such as provider names are not.
+  5. An inherited `GIT_CONFIG_COUNT` is accepted only when it is ASCII decimal
+     digits with a value from 0 to 1,000,000; otherwise the hardening entries
+     start at 0.
+  6. `core.fsmonitor` is set to the empty value with the other hardening
+     entries.
+  7. A usable inherited `TMPDIR` is a non-blank absolute path in the target's
+     syntax (`/…` on Unix; `X:\…` or `\\…` on Windows). Any other value is
+     replaced by the runtime's temporary directory with trailing separators
+     trimmed, never shortening a root such as `/` or `C:\`. A `TMPDIR` that
+     `secretEnvVarNames` removed is never set again.
+  8. The `rg` directory is `ripgrep/bin/<platform>-<arch>` under the bundle
+     root. No `--bundled-binary-root` can be selected yet, so the root is the
+     directory of the runtime library (01 §11.2); a library without a file
+     location has none. The directory is appended only when it exists, when
+     `USE_BUILTIN_RIPGREP` (a process knob) is not `false`, and when `PATH`
+     does not already list it. Entries compare as the target's lookup does:
+     case-insensitively and unquoted on Windows, exactly on Unix, ignoring
+     trailing separators. A `PATH`-only install adds no entry.
+  9. `GALAXY_AGENT_SESSION_ID` is the root session's ID, for subagents too.
+  10. CRLF and lone `\r` become `\n` on every OS, after redaction. A CRLF
+      split across reads counts once.
+  11. The 64 KiB limit is 65,536 UTF-8 bytes of normalized text per stream.
+      Partial UTF-8 sequences wait for the next read.
+  12. Possible secret prefixes are held across reads, lines and forced
+      commits. A forced commit can be shorter than 64 KiB, and an empty chunk
+      is never emitted.
+  13. A null `logInteractiveShells` or `secretEnvVarNames` means the same as
+      omitting it.
+  14. The drain keeps the 500 ms grace and the 10 s ceiling above.
+  15. An execution without a tool call ID publishes no events.
+  16. Events carry the starting agent's ID, not the manager owner's, with one
+      sequence across both streams of each execution.
+  17. After a failed publication, the execution drops its remaining events
+      and warns once, but still buffers and logs its output. Other executions
+      are not affected.
+- **Remaining interim choices,** pending a fuller specification:
+  - Token patterns are scanned per committed chunk, so a token split by a
+    forced 64 KiB commit can escape the pattern scan. Registered secrets are
+    held across every split.
+  - A value that contains `\r` also registers its LF form, but only for
+    secrets the manager registers.
+  - The log uses the process-log privacy pattern: on Windows it inherits the
+    state directory's ACL. A missing session state directory is not created;
+    the log logs a warning instead.
   - The chunk sink runs under the capture lock and must not block.
-  - An execution without a tool call ID publishes no events.
-  - Events carry the agent ID that started the execution, since subagents
-    share the session's shell manager.
-  - After a failed publication, the execution drops its remaining events but
-    still buffers and logs its output.
 
 ## Alternatives Considered
 
@@ -115,8 +157,9 @@ never a startup snapshot and never the `env_json` knob overrides.
   configure the runtime, not child processes.
 - **Keep failing the execution when the drain times out.** Rejected: a
   background child that holds the pipe is normal, and the exit code is known.
-- **Redact each chunk independently.** Rejected: a secret split by a forced
-  64 KiB commit would escape redaction.
+- **Redact each line or chunk independently.** Rejected: a secret split by a
+  forced 64 KiB commit, or one that contains a line end, would escape
+  redaction.
 - **Publish events from the chunk sink directly.** Rejected: the sink runs
   under the capture lock, and publication is asynchronous.
 

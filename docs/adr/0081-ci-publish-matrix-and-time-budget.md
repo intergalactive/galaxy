@@ -570,3 +570,43 @@ they fail under load.
 Overlap stays off until hosted CI meets the same acceptance bar: three green
 full workflow attempts on one head, each with a `win-x64` log that shows two
 MSBuild test workers.
+
+## Update (2026-12-30): Remaining short test bounds
+
+This change sweeps the tests for the remaining real-time bounds of 10 seconds
+or less, including those the 2026-12-29 update left. Each bound is either a
+backstop on real work or an assertion of a product deadline. Backstops now use
+the shared 30-second watchdog. Assertions stay as they are. Overlap stays off.
+
+| Site | Old bound | Now |
+| --- | --- | --- |
+| `ServerShutdownTests` shared bound | 3 s | Watchdog |
+| `ProviderDispatchTests`, `FramedJsonRpcConnectionTests` waits and gates | 10 s | Watchdog |
+| `ExecutionTests`, `OutboundFrameWriterTests`, `HostEventTests`, `ProcessLoggingTests` | 5 s | Watchdog |
+| `EventEmissionTests`, `ExternalizerTests`, `SendQueueTests`, `TurnLoopDriverTests` | 10 s | Watchdog |
+| `EmbeddedHostStartTests` mock-host readiness | 8 s | Watchdog |
+| `ChildProcessRunnerTests` root and orphan exit polling | 10–15 s | Watchdog |
+| Darwin `chmod` helper waits | 10 s | Watchdog |
+| SDK session-event, create-session, custom-tool, lifecycle and TCP waits | 5–10 s | Watchdog |
+| `DotnetDriverTests` child-process timeouts and driver waits | 5–10 s | Watchdog |
+| `RequestPipelineTests` teardown barriers and timer expectations | 5–10 s | Watchdog |
+| `FetchTests` loopback connect timeout and stream backstops | 10 s | Watchdog |
+| `BenchmarkTests` helper-stop wait | 5 s | Watchdog |
+| Unix SDK pipe probes | 8–10 s | Outer watchdog; each probe names its stage |
+| Containment fixture self-test output drain | 3 s | 30 s fixture constant |
+| Generated-contracts collection wait | 5 s | 30 s, matching the watchdog |
+
+These bounds stay:
+
+- Budgets passed to product code that runs on a manual clock. Examples are
+  the outbound gate, bounded teardown, task-scope shutdown, lock acquisition,
+  runtime-scope disposal, queue drain and session idle budgets. The test
+  advances the clock, so wall-clock load cannot expire them.
+- The `PeerEntryTests` and `RunnerTests` deadline checks, and the
+  `FetchTests` idle timeout, which assert product behaviour.
+- Cleanup waits whose result is ignored or only adds diagnostics to an
+  existing failure, such as the SDK probe cleanup drain and the benchmark
+  helper reaping.
+
+Bounds above 10 seconds, such as the 15-second hang limits and per-class
+watchdogs, are left as they are.

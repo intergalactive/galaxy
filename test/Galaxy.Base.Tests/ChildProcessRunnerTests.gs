@@ -153,7 +153,7 @@ public class ChildProcessRunnerTests {
             orphanPid = await diagnostics.WaitAsync("orphan PID stdout readiness", orphanReady.Task, TimeSpan.FromSeconds(30))
 
             let rootExit = Stopwatch.StartNew()
-            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running)
             Assert.True(rootExited, diagnostics.Describe("root child $rootPid exit after spawning orphan", rootExit.Elapsed))
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding pipes.")
             Assert.False(running.IsCompleted, "Runner should still wait for inherited stdout/stderr pipes to close.")
@@ -166,7 +166,7 @@ public class ChildProcessRunnerTests {
             Assert.True(result.TimedOut)
 
             let orphanExit = Stopwatch.StartNew()
-            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            let orphanDead = await WaitForProcessExitAsync(orphanPid)
             Assert.True(orphanDead, diagnostics.Describe("orphan descendant $orphanPid exit after timeout kill", orphanExit.Elapsed))
         } finally {
             if orphanPid > 0 {
@@ -223,7 +223,7 @@ public class ChildProcessRunnerTests {
             orphanPid = await diagnostics.WaitAsync("orphan PID stdout readiness", orphanReady.Task, TimeSpan.FromSeconds(30))
 
             let rootExit = Stopwatch.StartNew()
-            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running)
             Assert.True(rootExited, diagnostics.Describe("root child $rootPid exit after spawning orphan", rootExit.Elapsed))
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan descendant $orphanPid to remain running holding stdin/pipes.")
 
@@ -234,7 +234,7 @@ public class ChildProcessRunnerTests {
             Assert.True(result.TimedOut)
 
             let orphanExit = Stopwatch.StartNew()
-            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            let orphanDead = await WaitForProcessExitAsync(orphanPid)
             Assert.True(orphanDead, diagnostics.Describe("orphan descendant $orphanPid exit after timeout kill", orphanExit.Elapsed))
         } finally {
             if orphanPid > 0 {
@@ -270,7 +270,7 @@ public class ChildProcessRunnerTests {
         ).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal("callback failed on first line", ex.Message)
 
-        let childDead = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(10))
+        let childDead = await WaitForRootExitAsync(running)
         Assert.True(childDead, "Expected child process $childPid to be terminated after drain callback failure.")
     }
 
@@ -351,7 +351,7 @@ public class ChildProcessRunnerTests {
             orphanPid = await diagnostics.WaitAsync("orphan PID stdout readiness", orphanReady.Task, TimeSpan.FromSeconds(30))
 
             let rootExit = Stopwatch.StartNew()
-            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running)
             Assert.True(rootExited, diagnostics.Describe("root child $rootPid exit before orphan stderr", rootExit.Elapsed))
             Assert.True(IsProcessRunning(orphanPid), "Expected orphan $orphanPid to remain alive holding stdout/stderr.")
 
@@ -363,7 +363,7 @@ public class ChildProcessRunnerTests {
             Assert.Equal("post-exit orphan stderr callback failure", ex.Message)
 
             let orphanExit = Stopwatch.StartNew()
-            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            let orphanDead = await WaitForProcessExitAsync(orphanPid)
             Assert.True(orphanDead, diagnostics.Describe("orphan descendant $orphanPid exit after callback fault", orphanExit.Elapsed))
         } finally {
             if orphanPid > 0 {
@@ -553,7 +553,7 @@ public class ChildProcessRunnerTests {
         Assert.True(int32.TryParse(pidText, NumberStyles.Integer, CultureInfo.InvariantCulture, out let detachedPid), "Expected detached PID, got '$pidText'.")
 
         try {
-            let detachedDead = await WaitForProcessExitAsync(detachedPid, TimeSpan.FromSeconds(10))
+            let detachedDead = await WaitForProcessExitAsync(detachedPid)
             Assert.True(detachedDead, "Expected detached descendant $detachedPid to be killed when RunAsync disposed the runner.")
         } finally {
             try {
@@ -594,7 +594,7 @@ public class ChildProcessRunnerTests {
             orphanPid = await diagnostics.WaitAsync("orphan PID stdout readiness", orphanReady.Task, TestLiveness.Watchdog)
 
             let rootExit = Stopwatch.StartNew()
-            let rootExited = await WaitForRootExitAsync(running, TimeSpan.FromSeconds(15))
+            let rootExited = await WaitForRootExitAsync(running)
             Assert.True(rootExited, diagnostics.Describe("root /bin/sh process $rootPid exit", rootExit.Elapsed))
             Assert.True(IsProcessRunning(orphanPid), "Expected cleared-env orphan $orphanPid to remain alive holding pipes.")
 
@@ -605,7 +605,7 @@ public class ChildProcessRunnerTests {
             Assert.True(result.TimedOut)
 
             let orphanExit = Stopwatch.StartNew()
-            let orphanDead = await WaitForProcessExitAsync(orphanPid, TimeSpan.FromSeconds(10))
+            let orphanDead = await WaitForProcessExitAsync(orphanPid)
             Assert.True(orphanDead, diagnostics.Describe("cleared-env orphan $orphanPid exit after process-group SIGKILL", orphanExit.Elapsed))
         } finally {
             if orphanPid > 0 {
@@ -659,7 +659,7 @@ public class ChildProcessRunnerTests {
         Assert.True(result.TimedOut)
 
         let grandchildExit = Stopwatch.StartNew()
-        let grandchildDead = await WaitForProcessExitAsync(grandchildPid, TimeSpan.FromSeconds(10))
+        let grandchildDead = await WaitForProcessExitAsync(grandchildPid)
         Assert.True(grandchildDead, diagnostics.Describe("grandchild $grandchildPid exit after tree kill", grandchildExit.Elapsed))
     }
 
@@ -759,9 +759,9 @@ public class ChildProcessRunnerTests {
         }
     }
 
-    private async func WaitForRootExitAsync(running RunningChildProcess, maxWait TimeSpan) Task[bool] {
+    private async func WaitForRootExitAsync(running RunningChildProcess) Task[bool] {
         let deadline = Stopwatch.StartNew()
-        while deadline.Elapsed < maxWait {
+        while deadline.Elapsed < TestLiveness.Watchdog {
             if running.HasRootExited {
                 return true
             }
@@ -770,9 +770,9 @@ public class ChildProcessRunnerTests {
         return running.HasRootExited
     }
 
-    private async func WaitForProcessExitAsync(pid int32, maxWait TimeSpan) Task[bool] {
+    private async func WaitForProcessExitAsync(pid int32) Task[bool] {
         let deadline = Stopwatch.StartNew()
-        while deadline.Elapsed < maxWait {
+        while deadline.Elapsed < TestLiveness.Watchdog {
             if !IsProcessRunning(pid) {
                 return true
             }

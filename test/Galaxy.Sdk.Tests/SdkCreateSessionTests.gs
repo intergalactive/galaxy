@@ -12,7 +12,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class SdkCreateSessionTests {
-    private let timeout TimeSpan = TimeSpan.FromSeconds(10)
+    private let timeout TimeSpan = TestWatchdog.Timeout
 
     @Fact
     public async func InvalidConfigurationDoesNotStartOrSend() Task {

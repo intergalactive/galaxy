@@ -365,7 +365,9 @@ static async Task<int> ProbeLowStdioFdAsync()
     input.WriteByte(42);
     input.Dispose();
     using var reader = new StreamReader(output);
-    var received = await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(8));
+    // The test's watchdog bounds this probe, then kills its tree and reports the stage below.
+    Console.Error.WriteLine("low-stdio-fd: reading child output");
+    var received = await reader.ReadToEndAsync();
     return UnixProbe.Reap(pid, mac) && received == "*" ? 0 : 1;
 }
 
@@ -431,12 +433,14 @@ static async Task<int> ProbeSpawnClosesHighDescriptorAsync()
         inherited.Dispose();
         input.DisposeLocalCopyOfClientHandle();
         output.DisposeLocalCopyOfClientHandle();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        // The test's watchdog bounds this probe, then kills its tree and reports the stage below.
         var buffer = new byte[1];
-        if (await unrelated.ReadAsync(buffer, 0, 1, deadline.Token).WaitAsync(deadline.Token) != 0)
+        Console.Error.WriteLine("closes-high-fd: waiting for unrelated pipe EOF");
+        if (await unrelated.ReadAsync(buffer, 0, 1) != 0)
             throw new InvalidOperationException("The unrelated pipe did not reach EOF.");
         input.WriteByte(42);
-        if (await output.ReadAsync(buffer, 0, 1, deadline.Token).WaitAsync(deadline.Token) != 1 || buffer[0] != 42)
+        Console.Error.WriteLine("closes-high-fd: waiting for child echo");
+        if (await output.ReadAsync(buffer, 0, 1) != 1 || buffer[0] != 42)
             throw new InvalidOperationException("The child did not echo stdin after the unrelated pipe reached EOF.");
     }
     finally
@@ -567,15 +571,17 @@ static async Task<int> ProbeSpawnWithKeyDescriptorAsync()
     using var child = client.SpawnStdio();
     lowerWriter.Dispose();
     upperWriter.Dispose();
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    // The test's watchdog bounds this probe, then kills its tree and reports the stage below.
     using var reader = new StreamReader(child.Output);
     var buffer = new byte[1];
-    if (await reader.ReadLineAsync(timeout.Token) != "42" ||
-        await lowerPipe.ReadAsync(buffer, timeout.Token).AsTask().WaitAsync(timeout.Token) != 0 ||
-        await upperPipe.ReadAsync(buffer, timeout.Token).AsTask().WaitAsync(timeout.Token) != 0)
+    Console.Error.WriteLine("key-fd: reading the key and unrelated pipe EOFs");
+    if (await reader.ReadLineAsync() != "42" ||
+        await lowerPipe.ReadAsync(buffer) != 0 ||
+        await upperPipe.ReadAsync(buffer) != 0)
         throw new InvalidOperationException("The child failed to inherit only its stdio and key descriptor.");
-    await child.Input.WriteAsync("alive\n"u8.ToArray(), timeout.Token);
-    if (await reader.ReadLineAsync(timeout.Token) != "alive")
+    Console.Error.WriteLine("key-fd: checking the child is alive");
+    await child.Input.WriteAsync("alive\n"u8.ToArray());
+    if (await reader.ReadLineAsync() != "alive")
         throw new InvalidOperationException("The child did not remain alive while the unrelated pipes reached EOF.");
     return 0;
 }

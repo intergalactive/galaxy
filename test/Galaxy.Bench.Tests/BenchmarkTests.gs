@@ -415,7 +415,7 @@ public class BenchmarkTests {
         }
         try {
             let _ = BenchmarkRunner.Run(target, options with { Warmup = 0, N = 1 }, nil)
-            Assert.True(SpinWait.SpinUntil(() -> HasStopped(helper!!), 5000), "The cold target's helper survived trial cleanup.")
+            Assert.True(SpinWait.SpinUntil(() -> HasStopped(helper!!), TestWatchdog.Timeout), "The cold target's helper survived trial cleanup.")
         } finally {
             if let remaining = helper {
                 using let cleanup = remaining

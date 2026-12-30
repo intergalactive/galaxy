@@ -232,11 +232,12 @@ func CheckLateTransportFaultIsObserved() {
     TaskScheduler.UnobservedTaskException += handler
     try {
         let taskReference = FaultTransportAfterCallerCancels(fault)
+        // Bound collection by the 30 s TestWatchdog.Timeout, which this fixture cannot reference.
         let collected = SpinWait.SpinUntil(() -> {
             GC.Collect()
             GC.WaitForPendingFinalizers()
             return !taskReference.IsAlive
-        }, TimeSpan.FromSeconds(5))
+        }, TimeSpan.FromSeconds(30))
         GC.Collect()
         GC.WaitForPendingFinalizers()
         Check(collected && !unobserved, "a late transport fault must be observed after caller cancellation")

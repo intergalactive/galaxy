@@ -302,6 +302,11 @@ func Main(args[]string) int32 {
         return 2
     }
 
+    if let emptyOption = FindEmptyPathOption(repoRoot, runnersFile, spikesDir, resultFiles, workflowFiles) {
+        Console.Error.WriteLine("Empty value for '$emptyOption'.")
+        return 2
+    }
+
     if p00Exit && (runnersFile != nil || spikesDir != nil || requireCompleteSpikeId != nil ||
         osScope != nil || resultFiles.Count > 0 || workflowFiles.Count > 0) {
         Console.Error.WriteLine("'--p00-exit' may only be combined with '--repo-root'.")
@@ -314,7 +319,7 @@ func Main(args[]string) int32 {
 
     let effectiveRoot = repoRoot ?? Directory.GetCurrentDirectory()
     let verdictRoot = if repoRoot == nil && runnersFile != nil && spikesDir != nil {
-        InferVerdictRoot(runnersFile, spikesDir)
+        InferVerdictRoot(runnersFile, spikesDir) ?? WorkingDirectoryVerdictRoot(effectiveRoot, spikesDir)
     } else {
         effectiveRoot
     }
@@ -352,6 +357,31 @@ func Main(args[]string) int32 {
     return 1
 }
 
+func FindEmptyPathOption(
+    repoRoot string?,
+    runnersFile string?,
+    spikesDir string?,
+    resultFiles List[string],
+    workflowFiles List[string]
+) string? {
+    if repoRoot == "" {
+        return "--repo-root"
+    }
+    if runnersFile == "" {
+        return "--runners-file"
+    }
+    if spikesDir == "" {
+        return "--spikes-dir"
+    }
+    if resultFiles.Contains("") {
+        return "--check-result"
+    }
+    if workflowFiles.Contains("") {
+        return "--check-workflow"
+    }
+    return nil
+}
+
 func InferVerdictRoot(runnersFile string, spikesDir string) string? {
     let runnersPath = Path.GetFullPath(runnersFile)
     let ciDir = Path.GetDirectoryName(runnersPath) ?? ""
@@ -359,8 +389,17 @@ func InferVerdictRoot(runnersFile string, spikesDir string) string? {
     if root == nil || Path.GetFileName(ciDir) != "ci" || Path.GetFileName(runnersPath) != "runners.md" {
         return nil
     }
+    return if IsUnderSpikes(root, spikesDir) { root } else { nil }
+}
+
+func WorkingDirectoryVerdictRoot(workingDirectory string, spikesDir string) string? {
+    let root = Path.GetFullPath(workingDirectory)
+    return if IsUnderSpikes(root, spikesDir) { root } else { nil }
+}
+
+func IsUnderSpikes(root string, spikesDir string) bool {
     let relativeSpikes = Path.GetRelativePath(root, Path.GetFullPath(spikesDir)).Replace(Path.DirectorySeparatorChar, '/')
-    return if relativeSpikes == "spikes" || relativeSpikes.StartsWith("spikes/", StringComparison.Ordinal) { root } else { nil }
+    return relativeSpikes == "spikes" || relativeSpikes.StartsWith("spikes/", StringComparison.Ordinal)
 }
 
 func PrintUsage() {

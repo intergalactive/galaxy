@@ -592,26 +592,29 @@ public class ShellManagerTests {
     }
 
     // Required on Windows CI (win-x64 and win-arm64); elsewhere it runs when pwsh 7 is on PATH.
+    // Each phase starts a cold pwsh (several seconds on a loaded runner), so each phase has its own
+    // watchdog rather than sharing one for the whole test (intergalactive/galaxy#762).
     @SkippableFact
     public async func NativePowerShell7RunsCommandsThroughTheShellManager() Task {
-        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         using let temp = TestTempDirectory("native-pwsh")
-        let token = watchdog.Token
         let probe = ShellResolver.ProbeEnvironment(EnvironmentKnobRegistry.Process)
         let path = ShellResolver.FindPowerShell(probe)
+        // The manager reuses this verification instead of probing pwsh a second time.
+        let resolver = ShellResolver()
         if !OperatingSystem.IsWindows() {
+            using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
             var available = path != nil
             if available {
                 try {
-                    let _ = await ShellResolver().PowerShellAsync(Local(), path, AppContext.BaseDirectory, probe,
-                        TimeProvider.System, token)
+                    let _ = await resolver.PowerShellAsync(Local(), path, AppContext.BaseDirectory, probe,
+                        TimeProvider.System, watchdog.Token)
                 } catch (PowerShellUnavailableException) { available = false }
             }
             Skip.If(!available, "PowerShell 7 (pwsh) is not on PATH.")
         }
         Assert.NotNull(path)
         File.WriteAllText(temp.ChildPath("listed.txt"), "")
-        let manager = ShellManager(_ -> Local(), ShellResolver(), EnvironmentKnobRegistry.Process, TimeProvider.System,
+        let manager = ShellManager(_ -> Local(), resolver, EnvironmentKnobRegistry.Process, TimeProvider.System,
             ShellKind.PowerShell)
         let env = NativeEnvironment()
         let cases = [](string, int32, []string){
@@ -621,8 +624,9 @@ public class ShellManagerTests {
             ("Write-Output 'before throw'; throw 'wrapper café'", 1, []string{"before throw"})}
         try {
             for (command, code, output) in cases {
-                let execution = await manager.StartAsync(command, temp.Path, env, token, id: "native")
-                await execution.Done.Task.WaitAsync(token)
+                using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+                let execution = await manager.StartAsync(command, temp.Path, env, watchdog.Token, id: "native")
+                await execution.Done.Task.WaitAsync(watchdog.Token)
                 let (_, state, lines) = manager.Inspect("native")
                 Assert.Equal(code, state!!.ExitCode)
                 // Output interleaves stdout and stderr; the thrown message is the only stderr line.
@@ -630,7 +634,11 @@ public class ShellManagerTests {
                 Assert.Equal(if command.Contains("throw", StringComparison.Ordinal) { 1 } else { 0 }, error.Length)
                 Assert.Equal(output, lines.RemoveAll(line -> line == "wrapper café" || line.Length == 0))
             }
-        } finally { await manager.CloseAsync().WaitAsync(token) }
+        } finally {
+            // A fresh bound: an expired case watchdog must not mask that case's failure, and close stays bounded.
+            using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+            await manager.CloseAsync().WaitAsync(watchdog.Token)
+        }
     }
 
     @OsFact(TestOs.Windows, "Uses Windows Job Object containment.")

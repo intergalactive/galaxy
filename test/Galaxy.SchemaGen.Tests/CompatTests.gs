@@ -1300,6 +1300,69 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData(false, true)
+    @InlineData(false, false)
+    @InlineData(true, true)
+    @InlineData(true, false)
+    public func EphemeralArmsReachedThroughDurableDataArePersisted(referencedArms bool, durableUse bool) {
+        using let pair = CompatFixturePair()
+        let envelope = if referencedArms { "\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}]," } else { "" }
+        let preview = "{\"type\":\"object\",\"stability\":\"experimental\",$envelope\"required\":[\"type\",\"ephemeral\",\"data\"]," +
+            "\"properties\":{\"type\":{\"const\":\"preview\"},\"ephemeral\":{\"const\":true}," +
+            "\"data\":{\"x-stability\":\"experimental\",\"$$ref\":\"api.schema.json#/definitions/EventPayload\"}}}"
+        let batchData = if durableUse { "{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/SessionEvent\"}}" } else {
+            "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+        }
+        let batch = "{\"type\":\"object\",\"stability\":\"experimental\",$envelope\"required\":[\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"const\":\"batch\"},\"data\":$batchData}}"
+        let events = if referencedArms {
+            "{\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
+                "\"properties\":{\"type\":{\"type\":\"string\"},\"ephemeral\":{\"type\":\"boolean\"},\"data\":{}}}," +
+                "\"Batch\":$batch,\"Preview\":$preview,\"SessionEvent\":{\"type\":\"object\"," +
+                "\"oneOf\":[{\"$$ref\":\"#/definitions/Batch\"},{\"$$ref\":\"#/definitions/Preview\"}]}}}"
+        } else {
+            "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"type\"],\"oneOf\":[$batch,$preview]}}}"
+        }
+        pair.Change("session-events.schema.json", events, events)
+        let api = "{\"definitions\":{\"EventPayload\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}}"
+        pair.Change("api.schema.json", api, api.Replace("\"string\"", "\"integer\""))
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let payload = report.BlockingFindings.Concat(report.WaivedFindings).Single(f -> f.File == "api.schema.json")
+        Assert.Equal(durableUse, !payload.Waivable)
+        Assert.Equal(durableUse, report.BlockingFindings.Contains(payload))
+        Assert.Equal(!durableUse, report.WaivedFindings.Contains(payload))
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func ReferencedEphemeralRecordsReachedThroughPersistedPayloadArraysArePersisted(durableUse bool) {
+        using let pair = CompatFixturePair()
+        let preview = "{\"type\":\"object\",\"stability\":\"experimental\"," +
+            "\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}],\"required\":[\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"preview\"},\"ephemeral\":{\"const\":true}," +
+            "\"data\":{\"x-stability\":\"experimental\",\"$$ref\":\"api.schema.json#/definitions/EventPayload\"}}}"
+        let items = if durableUse { "{\"$$ref\":\"#/definitions/SessionEvent\"}" } else { "{\"type\":\"string\"}" }
+        let events = "{\"events\":{\"batch\":{\"x-stability\":\"experimental\",\"type\":\"object\"," +
+            "\"properties\":{\"events\":{\"type\":\"array\",\"items\":$items}}}}," +
+            "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"ephemeral\":{\"type\":\"boolean\"},\"data\":{}}}," +
+            "\"Preview\":$preview,\"SessionEvent\":{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/Preview\"}]}}}"
+        pair.Change("session-events.schema.json", events, events)
+        let api = "{\"definitions\":{\"EventPayload\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}}"
+        pair.Change("api.schema.json", api, api.Replace("\"string\"", "\"integer\""))
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let payload = report.BlockingFindings.Concat(report.WaivedFindings).Single(f -> f.File == "api.schema.json")
+        Assert.Equal(durableUse, !payload.Waivable)
+        Assert.Equal(durableUse, report.BlockingFindings.Contains(payload))
+        Assert.Equal(!durableUse, report.WaivedFindings.Contains(payload))
+    }
+
+    @Theory
     @InlineData("api.schema.json", "\"stability\":\"experimental\"")
     @InlineData("api.schema.json", "\"visibility\":\"internal\"")
     @InlineData("session-events.schema.json", "\"stability\":\"experimental\"")

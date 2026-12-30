@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tools
@@ -258,7 +259,7 @@ internal class SessionEventCore : IDisposable {
                             let raw = next.Input
                             let input ToolInput = if next.Custom { CustomInput(call.Input.Name, core.redaction?.Redact(raw) ?? raw) }
                                 else {
-                                    let args = JsonElement.Parse(raw)
+                                    let args = JsonElement.Parse(raw, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
                                     let safe = core.redaction?.RedactJsonValues(args) ?? args
                                     FunctionInput(call.Input.Name, safe.GetRawText())
                                 }

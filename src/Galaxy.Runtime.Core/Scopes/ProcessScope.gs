@@ -34,6 +34,7 @@ public class ProcessScope {
     internal let Logging ProcessLogging
     internal let Registries ScopeSlots = ScopeSlots()
     internal let HostEvents HostEventBus = HostEventBus()
+    internal let ShellResolution ShellResolver = ShellResolver()
     internal let SessionHost SessionHost
     internal prop Catalog ModelCatalog -> catalog ?? ModelCatalog.BuiltIn
     private let catalog ModelCatalog?

@@ -36,20 +36,33 @@ internal sealed class LocalExecutionTarget : IExecutionTarget {
         let environment = List[KeyValuePair[string, string?]](request.Environment.Length)
         for entry in request.Environment { environment.Add(KeyValuePair[string, string?](entry.Key, entry.Value)) }
         let arguments = request.Argv.RemoveAt(0)
-        let cwd = LocalWorkspaceFiles.Instance.ResolveWorkingDirectory(request.Cwd, token)
-        let driver = ContainmentLaunch(request.Argv[0], arguments, cwd, environment)
+        var cwd string
+        try {
+            cwd = LocalWorkspaceFiles.Instance.ResolveWorkingDirectory(request.Cwd, token)
+        } catch (IOException) {
+            if request.Shell && !Directory.Exists(request.Cwd) { throw MissingShellDirectory(request.Cwd) }
+            rethrow
+        }
+        if request.Shell && !Directory.Exists(cwd) { throw MissingShellDirectory(request.Cwd) }
+        let driver = ContainmentLaunch(request.Argv[0], arguments, cwd, environment, request.Shell)
         let process = await ProcessContainment.StartAsync(driver, supervisor, token, launchers.UnixPipeDirectory).ConfigureAwait(false)
-        return ContainedExecutionProcess(process)
+        return ContainedExecutionProcess(process, nullInput: request.Shell)
     }
+
+    private func MissingShellDirectory(path string) DirectoryNotFoundException ->
+        DirectoryNotFoundException("Shell working directory does not exist: $path")
 }
 
-internal sealed class ContainedExecutionProcess(process ProcessContainment, clock TimeProvider? = nil) : IExecutionProcess {
+internal sealed class ContainedExecutionProcess(process ProcessContainment, clock TimeProvider? = nil,
+                                                 nullInput bool = false) : IExecutionProcess {
     private let gate SemaphoreSlim = SemaphoreSlim(1)
     private let observations CancellationTokenSource = CancellationTokenSource()
     private var exitCode int32?
     private var closed bool
+    private var disposal Task?
 
-    public prop StandardInput Stream -> process.StandardInput
+    public prop ProcessId int32? -> process.RootPid
+    public prop StandardInput Stream -> if nullInput { Stream.Null } else { process.StandardInput }
     public prop StandardOutput Stream -> process.StandardOutput
     public prop StandardError Stream -> process.StandardError
 
@@ -91,9 +104,12 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment, cloc
         observations.Cancel()
         await gate.WaitAsync().ConfigureAwait(false)
         try {
-            if closed { return }
-            closed = true
-            await process.DisposeAsync(TimeSpan.Zero).ConfigureAwait(false)
+            if !closed {
+                closed = true
+                // ProcessContainment disposal is one-shot. Reobserve its result on subsequent calls.
+                disposal = process.DisposeAsync(TimeSpan.Zero).AsTask()
+            }
+            await disposal!!.ConfigureAwait(false)
         } finally { let _ = gate.Release() }
     }
 }

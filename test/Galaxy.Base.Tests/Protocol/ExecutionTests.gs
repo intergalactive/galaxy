@@ -431,7 +431,7 @@ public class ExecutionTests {
 
         private func Fixture() string -> Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
         private func EmptyEnvironment() []KeyValuePair[string, string] -> Array.Empty[KeyValuePair[string, string]]()
-        private func LocalLaunchers() ExecutionLaunchers ->
+        internal func LocalLaunchers() ExecutionLaunchers ->
             ExecutionLaunchers(ContainmentLaunch(Dotnet(), []string{Path.Combine(AppContext.BaseDirectory, "galaxy-runtime.dll")}),
                                unixPipeDirectory: Path.GetFullPath(Path.GetTempPath()))
 
@@ -458,7 +458,9 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     openRead Func[string, CancellationToken, ValueTask[Stream]]? = nil,
     openWrite Func[string, bool, CancellationToken, ValueTask[Stream]]? = nil,
     resolve Func[string, string]? = nil,
-    readNoFollow Func[string, Stream?]? = nil) : IExecutionTarget, IWorkspaceFiles, IWorkspaceNoFollowReads {
+    readNoFollow Func[string, Stream?]? = nil,
+    spawn Func[ExecutionSpawn, IExecutionProcess]? = nil,
+    spawnAsync Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil) : IExecutionTarget, IWorkspaceFiles, IWorkspaceNoFollowReads {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
@@ -474,7 +476,8 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
         Descriptors.Add(descriptor)
         Requests.Add(request)
         Calls.Add("spawn")
-        return Task.FromResult[IExecutionProcess](RecordingExecutionProcess(Calls))
+        if let launch = spawnAsync { return launch(request, token) }
+        return Task.FromResult[IExecutionProcess](spawn?.Invoke(request) ?? RecordingExecutionProcess(Calls))
     }
     public func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?] {
         Calls.Add("stat:$path")

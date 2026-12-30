@@ -112,7 +112,7 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.Processes.UnixSpawnNative": name is "Spawn" or "MacSpawn" or "LinuxSpawn"
             case "Galaxy.Base.Processes.LinuxProcfs": true
             case "Galaxy.Base.Processes.WindowsContainment": name is "StartHost" or "SuperviseAsync" or "StartProbe"
-            case "Galaxy.Base.Processes.WindowsNative": name is "CreateProcess" or "OpenFile"
+            case "Galaxy.Base.Processes.WindowsNative": name is "CreateProcess" or "OpenFile" or "ResumeThread"
             case "Galaxy.Base.Processes.ContainmentProbe": name is "Run" or "RunOwnerAsync"
             case "Galaxy.Base.Processes.ExecutableImage": name is "Open" or "OpenHelper" or "OpenVerified"
             case "Galaxy.Runtime.Core.ContainmentHelper": name == "Resolve"
@@ -128,10 +128,14 @@ public class ExecutionBoundaryTests {
         entry is "posix_spawn" or "posix_spawnp" or "fork" or "execve" or "execvp" or
             "system" or "popen" or "_system" or "_wsystem" or "_popen" or "_wpopen" or "CreateProcessW" or
             "CreateProcessA" or "CreateFileW" or "CreateFileA" or "NtCreateFile" or "open" or "openat" or
-            "fopen" or "opendir" or "realpath" or "readlink" or "renameat2" or "renameatx_np" or
+            "fopen" or "opendir" or "realpath" or "readlink" or "faccessat" or "renameat2" or "renameatx_np" or
             "SystemNative_Open" or "SystemNative_OpenAt" or "SystemNative_OpenDir"
 
     private func AllowedNative(assembly string, owner string, entry string) bool {
+        if entry == "faccessat" {
+            return (assembly == "Galaxy.Runtime.Core" && owner == "Galaxy.Runtime.Core.ShellResolver") ||
+                (assembly == "Galaxy.Sdk" && owner == "Galaxy.Sdk.SdkWorkingDirectory")
+        }
         if assembly != "Galaxy.Base" { return false }
         return switch owner {
             case "Galaxy.Base.Processes.UnixSpawnNative": entry == "posix_spawnp"
@@ -190,9 +194,13 @@ public class ExecutionBoundaryTests {
                     ((call.DeclaringType == "Galaxy.Base.Processes.ExecutableImage" && call.MethodName == "OpenHelper") ||
                      (call.DeclaringType == "Galaxy.Base.Processes.ContainmentProbe" && call.MethodName == "Run"))
             }
+            if owner == "Galaxy.Runtime.Core.ShellResolver" && method == "IsExecutable" {
+                return call.DeclaringType == "System.IO.File" && call.MethodName == "Exists"
+            }
             return (owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && call.DeclaringType.StartsWith("System.IO.")) ||
                 (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" && method == "SpawnAsync" &&
-                    call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" && call.MethodName == "StartAsync") ||
+                    ((call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" && call.MethodName == "StartAsync") ||
+                     (call.DeclaringType == "System.IO.Directory" && call.MethodName == "Exists"))) ||
                 (call.DeclaringType == "Galaxy.Runtime.Core.IExecutionTarget" &&
                     ((owner == "Galaxy.Runtime.Core.ExecutionRouter" && method == "SpawnAsync" && call.MethodName == "SpawnAsync") ||
                      (owner == "Galaxy.Runtime.Core.BoundExecutionTarget" && method == "Files" && call.MethodName == "Files")))
@@ -255,7 +263,8 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.Processes.WindowsNative":
                 owner == "Galaxy.Base.Processes.WindowsContainment" &&
                 ((method == "Create" && call.MethodName == "CreateProcess") ||
-                 (method == "OpenChildPipe" && call.MethodName == "OpenFile"))
+                 (method == "OpenInheritedFile" && call.MethodName == "OpenFile") ||
+                 (method == "RunSupervisor" && call.MethodName == "ResumeThread"))
             default: false
         }
         if call.DeclaringType is "Galaxy.Base.Processes.ContainmentSupervisor" or "Galaxy.Base.Processes.SupervisorHost" or
@@ -270,6 +279,10 @@ public class ExecutionBoundaryTests {
         }
         if owner == "Galaxy.Base.Processes.ExecutableImage" {
             return method == "OpenHandle" && call.DeclaringType == "System.IO.File" && call.MethodName == "OpenHandle"
+        }
+        if owner == "Galaxy.Base.Processes.ContainmentSupervisor" && method == "StartTree" {
+            // Only the null device and the supervisor's own Linux OOM setting.
+            return call.DeclaringType == "System.IO.File" && (call.MethodName is "OpenHandle" or "ReadAllText" or "WriteAllText")
         }
         if owner == "Galaxy.Base.Processes.SupervisorHost" {
             return method == "Start" && call.DeclaringType == "System.Diagnostics.Process"

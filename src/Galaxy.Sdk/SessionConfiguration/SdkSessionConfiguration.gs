@@ -43,7 +43,10 @@ internal sealed class SdkSessionConfiguration {
             Providers: if providers != nil { List[NamedProvider](providers) } else { nil },
             Models: if models != nil { List[ProviderModel](models) } else { nil },
             EnableConfigDiscovery: config.EnableConfigDiscovery,
-            EnableEnvironmentContext: config.EnableEnvironmentContext
+            EnableEnvironmentContext: config.EnableEnvironmentContext,
+            ShellInitProfile: if let profile = config.ShellInitProfile { SessionCreateParamsShellInitProfile(ShellProfile(profile)) } else { nil },
+            ShellProcessFlags: ShellFlags(config.ShellProcessFlags),
+            ShellToolProcessFlags: ShellFlags(config.ShellToolProcessFlags)
         }
         supplied = JsonSerializer.SerializeToElement(wire, RpcJsonContext.Default.SessionCreateParams)
         ApplyDefaults(wire, defaults)
@@ -103,6 +106,21 @@ internal sealed class SdkSessionConfiguration {
         JsonSerializer.Deserialize(supplied, RpcJsonContext.Default.SessionCreateParams)!!
 
     shared {
+        internal func ShellProfile(profile ShellInitProfile) string -> switch profile {
+            case ShellInitProfile.None: "none"
+            case ShellInitProfile.NonInteractive: "non-interactive"
+            default: throw ArgumentOutOfRangeException(nameof(profile))
+        }
+
+        internal func ShellFlags(flags IReadOnlyList[string]?) JsonElement {
+            if flags == nil { return default(JsonElement) }
+            let values = JsonArray()
+            let nodes IList[JsonNode?] = values
+            for flag in flags { nodes.Add(JsonValue.Create(flag)) }
+            // A flat array of strings needs only one level of nesting.
+            return JsonElement.Parse(values.ToJsonString(), JsonDocumentOptions{MaxDepth: 1})
+        }
+
         private func ContainsPath(value JsonElement, path string, index int32) bool {
             if value.ValueKind == JsonValueKind.Array {
                 for item in value.EnumerateArray() {

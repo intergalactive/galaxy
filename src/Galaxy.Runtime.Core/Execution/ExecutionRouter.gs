@@ -104,6 +104,7 @@ internal sealed class OwnedExecutionProcess(process IExecutionProcess, release A
     private let gate object = Object()
     private var closing Task?
 
+    public prop ProcessId int32? -> process.ProcessId
     public prop StandardInput Stream -> process.StandardInput
     public prop StandardOutput Stream -> process.StandardOutput
     public prop StandardError Stream -> process.StandardError
@@ -114,6 +115,7 @@ internal sealed class OwnedExecutionProcess(process IExecutionProcess, release A
         let publication = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
         let result = publication.Task.Unwrap()
         lock gate {
+            // A second DisposeAsync may be a no-op, not confirmation of cleanup.
             if let prior = closing { return ValueTask(prior) }
             closing = result
         }

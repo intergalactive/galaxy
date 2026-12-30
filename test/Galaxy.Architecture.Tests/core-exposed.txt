@@ -10,6 +10,7 @@ field Public, InitOnly Galaxy.Runtime.Core.ExecutionSpawn::Argv:[System.Collecti
 field Public, InitOnly Galaxy.Runtime.Core.ExecutionSpawn::Cwd:String
 field Public, InitOnly Galaxy.Runtime.Core.ExecutionSpawn::Detached:Boolean
 field Public, InitOnly Galaxy.Runtime.Core.ExecutionSpawn::Environment:[System.Collections.Immutable]System.Collections.Immutable.ImmutableArray`1<[System.Runtime]System.Collections.Generic.KeyValuePair`2<String, String>>
+field Public, InitOnly Galaxy.Runtime.Core.ExecutionSpawn::Shell:Boolean
 field Public, InitOnly Galaxy.Runtime.Core.ExecutionSpawn::Terminal:Galaxy.Runtime.Core.ExecutionTerminal
 field Public, InitOnly Galaxy.Runtime.Core.ExecutionTargetDescriptor::Container:String
 field Public, InitOnly Galaxy.Runtime.Core.ExecutionTargetDescriptor::Engine:String
@@ -128,6 +129,7 @@ method Public Galaxy.Runtime.Core.ExecutionTerminal::.ctor(Int32, Int32):Void
 method Public Galaxy.Runtime.Core.IDiscoveryManagedSettingsProvider::ReadSettings():[System.Runtime]System.ValueTuple`2<[System.Runtime]System.Nullable`1<[System.Text.Json]System.Text.Json.JsonElement>, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<[Galaxy.Contracts]Galaxy.Contracts.ManagedPolicySource>>
 method Public Galaxy.Runtime.Core.IExecutionProcess::KillTreeAsync():[System.Runtime]System.Threading.Tasks.Task
 method Public Galaxy.Runtime.Core.IExecutionProcess::WaitForExitAsync([System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.Task`1<Int32>
+method Public Galaxy.Runtime.Core.IExecutionProcess::get_ProcessId():[System.Runtime]System.Nullable`1<Int32>
 method Public Galaxy.Runtime.Core.IExecutionProcess::get_StandardError():[System.Runtime]System.IO.Stream
 method Public Galaxy.Runtime.Core.IExecutionProcess::get_StandardInput():[System.Runtime]System.IO.Stream
 method Public Galaxy.Runtime.Core.IExecutionProcess::get_StandardOutput():[System.Runtime]System.IO.Stream
@@ -213,6 +215,7 @@ method Public static Galaxy.Runtime.Core.WindowsWorkspacePath::Comparable(String
 method Public static Galaxy.Runtime.Core.WindowsWorkspacePath::IsNetworkOrDevice(String):Boolean
 property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 property Galaxy.Runtime.Core.Events.EventEnvelopeReader::IdsUnique():Boolean
+property Galaxy.Runtime.Core.IExecutionProcess::ProcessId():[System.Runtime]System.Nullable`1<Int32>
 property Galaxy.Runtime.Core.IExecutionProcess::StandardError():[System.Runtime]System.IO.Stream
 property Galaxy.Runtime.Core.IExecutionProcess::StandardInput():[System.Runtime]System.IO.Stream
 property Galaxy.Runtime.Core.IExecutionProcess::StandardOutput():[System.Runtime]System.IO.Stream

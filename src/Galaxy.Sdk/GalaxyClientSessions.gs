@@ -10,6 +10,21 @@ import System.Threading.Tasks
 public partial class GalaxyClient {
     private let sessionInitialization SdkSessionInitialization = SdkSessionInitialization()
 
+    public func ResumeSessionAsync(sessionId string, options SessionResumeOptions? = nil,
+                                  cancellationToken CancellationToken = default(CancellationToken)) Task[SessionResumeResult] {
+        let parameters = SessionResumeParams{
+            SessionId: sessionId,
+            ShellInitProfile: if let profile = options?.ShellInitProfile {
+                SessionResumeParamsShellInitProfile(SdkSessionConfiguration.ShellProfile(profile))
+            } else { nil },
+            ShellProcessFlags: SdkSessionConfiguration.ShellFlags(options?.ShellProcessFlags),
+            ShellToolProcessFlags: SdkSessionConfiguration.ShellFlags(options?.ShellToolProcessFlags)
+        }
+        return CallServerQueryAsync("session.resume",
+            JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionResumeParams),
+            RpcJsonContext.Default.SessionResumeResult, cancellationToken)
+    }
+
     public async func CreateSessionAsync(config SessionConfig,
                                         cancellationToken CancellationToken = default(CancellationToken)) Task[GalaxySession] {
         let supplied = SdkSessionConfiguration(config, configuration.Options)

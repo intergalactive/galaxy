@@ -135,3 +135,17 @@ worker failed the test in 31 seconds:
 `Capacity phase 'pong' did not complete for connection indexes 69, 70, …, 79
 after 30003 ms of its 30 s budget; 64 of 128 connections were admitted
 before it`. The listener is unchanged.
+
+## Amendment — 2026-12-29: bounded final fatal diagnostic
+
+Per [#189](https://github.com/intergalactive/galaxy/issues/189), when no
+shutdown reply was flushed, the final fatal diagnostic (a startup, listener or
+shutdown failure) no longer blocks the entry thread on stderr. A dedicated
+writer gets the five-second exit budget on the runtime clock, measured from
+the start of the handoff. If the line is written first, the executable returns
+exit status 1 through its normal cleanup. If stderr is still blocked at the
+cutoff, it uses native process exit with status 1, as at the reply deadline;
+delivery is then best-effort and startup-directory cleanup is skipped. The
+exit status never depends on stderr. A flushed reply keeps its existing single
+five-second deadline. The test build fills a real, undrained stderr pipe
+before a fatal accept error and checks the exact cutoff on the manual clock.

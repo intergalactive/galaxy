@@ -272,6 +272,11 @@ internal shared class WrapperProbe {
     }
 
     internal func TcpCheckpoint(stage string) {
+        if stage == "tcp-accept" && Fails("tcp-accept-full-stderr") {
+            FillStderrPipe()
+            Stage("tcp-stderr-full")
+            throw IOException("injected tcp-accept failure")
+        }
         if Fails(stage) || (stage == "tcp-accept" && Fails("hung-host-after-tcp-accept")) {
             throw IOException("injected " + stage + " failure")
         }

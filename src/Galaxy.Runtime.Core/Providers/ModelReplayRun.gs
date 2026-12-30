@@ -1,0 +1,105 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Base.Configuration
+import Galaxy.Contracts
+import Galaxy.Runtime.Core
+import System
+import System.Collections.Generic
+import System.Text.Json
+import System.Threading
+
+// The report state of one `--replay` engine (16 §12.5.2). `replay.finish` freezes it.
+internal sealed class ModelReplayRun {
+    private let gate object = Object()
+    private let mode string
+    private let file string
+    private let positions int32
+    private let used HashSet[(int32, int32)] = HashSet[(int32, int32)]()
+    private let misses List[ReplayMiss] = List[ReplayMiss]()
+    private var matched int64
+    private var refused int64
+    private var report JsonElement? = nil
+    private var finished bool
+
+    internal init(launch LaunchConfiguration) {
+        mode = launch.ReplayMode.ToString().ToLowerInvariant()
+        file = launch.ReplayRecordingPath ?? ""
+        positions = CountPositions(launch)
+    }
+
+    internal prop Finished bool -> Volatile.Read(in finished)
+
+    // Counts each selected answer for `matched`, but marks its position only once for `unused`.
+    internal func RecordAnswer(conversation int32, position int32) bool {
+        lock gate {
+            if finished { return false }
+            matched++
+            if conversation >= 0 { let _ = used.Add((conversation, position)) }
+            return true
+        }
+    }
+
+    internal func RecordMiss(request ModelReplayRequest, reply ModelReplayReply?) {
+        let miss = ReplayMiss{
+            SessionId: request.SessionId,
+            AgentId: request.AgentId,
+            InteractionType: if string.IsNullOrEmpty(request.InteractionType) { nil } else { request.InteractionType },
+            Wire: request.Wire,
+            Messages: int64(reply?.MissMessages ?? 0),
+            Closest: if let closest = reply?.MissClosest {
+                ReplayClosest{
+                    Conversation: int64(closest.Conversation),
+                    Position: int64(closest.Position),
+                    Expected: closest.Expected ?? JsonElement.Parse("null"),
+                    Actual: closest.Actual ?? JsonElement.Parse("null")
+                }
+            } else { nil }
+        }
+        lock gate {
+            if !finished { misses.Add(miss) }
+        }
+    }
+
+    internal func RecordRefused() {
+        lock gate {
+            if !finished { refused++ }
+        }
+    }
+
+    internal func Finish() JsonElement {
+        lock gate {
+            if let frozen = report { return frozen }
+            let result = ReplayFinishResult{
+                Mode: mode,
+                File: file,
+                Matched: matched,
+                Scripted: 0,
+                Captured: 0,
+                Refused: refused,
+                Misses: List[ReplayMiss](misses),
+                Stale: List[ReplayStale](),
+                Unused: int64(positions - used.Count),
+                Written: false
+            }
+            let frozen = JsonSerializer.SerializeToElement(result, RpcJsonContext.Default.ReplayFinishResult)
+            report = frozen
+            Volatile.Write(ref finished, true)
+            return frozen
+        }
+    }
+
+    shared {
+        // Each recorded assistant reply is one position; a terminal error or hold adds one more.
+        private func CountPositions(launch LaunchConfiguration) int32 {
+            guard let index = launch.ReplayIndex else { return 0 }
+            var count = 0
+            for conversation in index.Recording.Conversations {
+                for message in conversation.Messages {
+                    if message.Role == Galaxy.Base.Replay.RecordedRole.Assistant { count++ }
+                }
+                if conversation.Error != nil || conversation.Hold { count++ }
+            }
+            return count
+        }
+    }
+}

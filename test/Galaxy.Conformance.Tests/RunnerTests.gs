@@ -12,6 +12,7 @@ import System.ComponentModel
 import System.Diagnostics
 import System.Globalization
 import System.IO
+import System.Linq
 import System.Security.AccessControl
 import System.Security.Principal
 import System.Text.Json
@@ -139,6 +140,40 @@ public class RunnerTests {
         let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: runtime).RunAsync(scenario, driver, ".")
         if misroute { Assert.Contains("expected event for session 'created', got 'other'", result.Failure!!, StringComparison.Ordinal) }
         else { Assert.Null(result.Failure) }
+    }
+
+    @Theory
+    @InlineData("client.stop", "[]", 0, "")
+    @InlineData("client.forceStop", "[]", 0, "")
+    @InlineData("", "[]", 0, "")
+    @InlineData("client.stop", "[]", 2, "0 missed model calls and 2 unused recorded replies")
+    @InlineData("client.stop", "[{\"wire\":\"anthropic\",\"messages\":1}]", 0, "1 missed model calls and 0 unused recorded replies")
+    public async func ReplayScenarioCallsFinishBeforeTheLastStopAndFailsOnMissOrUnused(stop string, misses string, unused int32,
+                                                                                       failure string) Task {
+        using let dir = TestTempDirectory("runtime-replay")
+        let steps = "{\"op\":\"rpc\",\"id\":\"#replay.finish\"}" + (if stop == "" { ",{\"op\":\"rpc\",\"id\":\"late\"}" }
+            else { ",{\"op\":\"client.stop\"},{\"op\":\"rpc\",\"id\":\"late\"},{\"op\":\"$stop\",\"id\":\"last\"}" })
+        let scenario = RuntimeScenario(steps, "\"recording\":\"turn.galaxy-replay.yaml\"")
+        let driver = ScriptDriver("")
+        driver.OnSend = command -> {
+            let id = SuiteJson.Text(command, "id")
+            let value = if id == "##replay.finish" {
+                "{\"mode\":\"replay\",\"file\":\"f\",\"matched\":1,\"scripted\":0,\"captured\":0,\"refused\":0," +
+                "\"misses\":$misses,\"stale\":[],\"unused\":$unused,\"written\":false}"
+            } else { "null" }
+            driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"$id\",\"value\":$value}"), 0L)
+        }
+        let runtime = RuntimeLaunchOptions("", "", dir.Path)
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: runtime).RunAsync(scenario, driver, ".")
+        let order = driver.Sent.Select(item -> SuiteJson.Text(item, "id")).ToArray()
+        let expected = if stop == "" { []string{"#replay.finish", "late", "##replay.finish"} }
+            else { []string{"#replay.finish", "#2", "late", "##replay.finish", "last"} }
+        Assert.Equal(expected, order)
+        let finish = driver.Sent[expected.Length - (if stop == "" { 1 } else { 2 })]
+        Assert.Equal("replay.finish", finish.GetProperty("args").GetProperty("method").GetString())
+        Assert.Equal(JsonValueKind.Object, finish.GetProperty("args").GetProperty("params").ValueKind)
+        if failure == "" { Assert.Null(result.Failure) }
+        else { Assert.Equal("##replay.finish (replay report): replay.finish reported $failure", result.Failure) }
     }
 
     @Theory

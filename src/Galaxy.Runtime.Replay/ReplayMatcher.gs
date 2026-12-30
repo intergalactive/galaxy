@@ -45,7 +45,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
     private let answered ConcurrentDictionary[int32, bool] = ConcurrentDictionary[int32, bool]()
 
     internal func Match(body JsonObject, options ReplayNormalizationOptions, shellToolName string,
-                        relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil) ReplayMatch {
+                        relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil,
+                        missOnly bool = false) ReplayMatch {
         let redacted = ReplayRequestInput.Parse(Redact(body)).Body
         let live = ReplayRequestNormalizer.Normalize(ReplayRequestInput(redacted, nil, relocatedImages), options)
         let liveNodes = live.Messages
@@ -63,7 +64,8 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
             let position = EqualPrefix(expected, messages)
             let exactFormat = recorded.HasResponseFormat == live.HasResponseFormat &&
                 ReplayRequestComparer.ValuesEqual(ReplayRequestComparer.NormalizeRecordingFormat(recorded.ResponseFormat), actualFormat)
-            if position == messages.Count && (exactFormat || !recorded.HasResponseFormat) {
+            // A miss-only comparison counts and finds the closest candidate without answering or consuming one.
+            if !missOnly && position == messages.Count && (exactFormat || !recorded.HasResponseFormat) {
                 let candidate = FindReply(conversation, i, position, expected, mappings)
                 if candidate != nil {
                     if exactFormat {

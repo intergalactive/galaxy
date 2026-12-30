@@ -130,6 +130,14 @@ owned TCP connection token from those diagnostics before capture or echo.
 Owned runtime stderr is echoed with a `[galaxy-runtime]` prefix. Once connected,
 use `PingAsync()` or `CallAsync()` to send requests.
 
+On a runtime launched with `--replay`, `FinishReplayAsync()` calls
+`replay.finish` and returns the replay report. The report has the
+`matched` count, the integer request-message count and closest candidate of
+each miss, and the number of recorded reply positions that no call used.
+After it returns, every model call fails. A second call returns the same
+report. Without the `replay` feature, the method throws
+`FeatureUnavailableException` without sending a request.
+
 `StopAsync()` returns a read-only list of errors; an empty list means a clean
 stop. It asks only an owned runtime to shut down, with a ten-second reply
 deadline. It closes stdio stdin or half-closes TCP, waiting up to ten seconds

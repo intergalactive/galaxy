@@ -387,6 +387,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
 
     private async func OpenResponseAsync(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                                          token CancellationToken) Task[ProviderHttpResponse?] {
+        // After replay.finish, every model call fails with S16-001 in every replay mode.
+        if turn.ReplayRun?.Finished == true { throw ModelReplayFailure.Miss() }
         try {
             let pending = if let dispatch = hooks?.Dispatch {
                 // Starting the hook ends preparation, but does not establish a provider write.

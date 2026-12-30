@@ -26,14 +26,20 @@ internal sealed class ModelReplayFailure(message string) : Exception(message) {
     }
 }
 
-internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelReplayReply?]?) {
+internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelReplayReply?]?, run ModelReplayRun? = nil) {
     internal func DispatchAsync(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                                 token CancellationToken) Task[ProviderHttpResponse] {
         token.ThrowIfCancellationRequested()
-        let reply = dispatch?.Invoke(ModelReplayRequest(attempt, turn, context))
+        if run?.Finished == true { throw ModelReplayFailure.Miss() }
+        let request = ModelReplayRequest(attempt, turn, context)
+        let reply = dispatch?.Invoke(request)
         token.ThrowIfCancellationRequested()
-        if reply == nil { throw ModelReplayFailure.Miss() }
-        if Object.ReferenceEquals(reply, ModelReplayReply.Hold) { return HoldAsync(token) }
+        if reply == nil || reply.IsMiss {
+            run?.RecordMiss(request, reply)
+            throw ModelReplayFailure.Miss()
+        }
+        if run?.RecordAnswer(reply.Conversation, reply.Position) == false { throw ModelReplayFailure.Miss() }
+        if reply.IsHold { return HoldAsync(token) }
         let headers = List[FetchHeader]()
         for field in reply.Headers {
             for value in field.Value { headers.Add(FetchHeader(field.Key, value)) }

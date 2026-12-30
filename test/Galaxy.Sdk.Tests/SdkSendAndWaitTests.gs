@@ -555,6 +555,29 @@ public class SdkSendAndWaitTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DisconnectBeforeAReplyWithoutCompletionEventIdWinsOverTheReply(structured bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"")
+        try {
+            let session = client.RegisterSession("known")
+            // Hold the SDK at the RPC task so the tracker and the late result are both settled when it resumes.
+            session.BeforeSendAndWaitRpcWait = call -> call
+            let send Task = if structured { session.SendAndWaitAsync[StructuredAnswer]("hello") } else { session.SendAndWaitAsync("hello") }
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
+            // Disconnect the session while leaving the wire open for the late reply.
+            session.MarkDisconnected()
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"response\":" +
+                AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}") + "}")
+            let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(if structured { StringKeys.S16_016 } else { StringKeys.S16_015 }), failure.Message)
+        } finally { await client.ForceStopAsync() }
+    }
+
     // The runtime has replied with a completion event id whose event never arrives, so path A is draining.
     private async func DisconnectWhileDrainingAsync(features string, start Func[GalaxySession, Task],
                                                     disconnect Func[GalaxyClient, LifecyclePeer, Task],
@@ -565,6 +588,8 @@ public class SdkSendAndWaitTests {
         var send Task? = nil
         try {
             let session = client.RegisterSession("known")
+            let draining = Signal()
+            session.SendAndWaitDrainStarted = () -> { let _ = draining.TrySetResult(true) }
             send = start.Invoke(session)
             let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
             Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
@@ -574,7 +599,7 @@ public class SdkSendAndWaitTests {
                 await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"completionEventId\":\"idle-1\",\"response\":" +
                     AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}") + "}")
             }
-            await RoundTripAsync(client, peer)
+            let _ = await draining.Task.WaitAsync(timeout)
             Assert.False(send.IsCompleted)
             await disconnect.Invoke(client, peer)
             let failure = await Assert.ThrowsAnyAsync[Exception](() -> send!!.WaitAsync(timeout))

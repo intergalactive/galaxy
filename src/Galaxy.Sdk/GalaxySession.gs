@@ -68,6 +68,10 @@ public class GalaxySession {
     internal let StopSession ISdkStopSession
     internal prop DispatchStopped Task -> dispatchStopped.Task
 
+    // Let scripted tests order a disconnect against RPC settlement or drain registration.
+    internal prop BeforeSendAndWaitRpcWait Func[Task, Task]?
+    internal prop SendAndWaitDrainStarted Action?
+
     public func SendAsync(prompt string, cancellationToken CancellationToken = default(CancellationToken)) Task[string] ->
         SendAsync(MessageOptions(prompt), cancellationToken)
 
@@ -147,6 +151,7 @@ public class GalaxySession {
         let tracker = deadline.Own(RegisterWait(nil, structured, correlate: false, recordDispatched: true))
         let call = connection.CallAsync(SdkSendAndWait.CompletionMethod, parameters, deadline.Token, Timeout.Infinite,
             wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _))
+        if let beforeWait = BeforeSendAndWaitRpcWait { await beforeWait.Invoke(call).ConfigureAwait(false) }
         await deadline.WaitAsync(call, tracker).ConfigureAwait(false)
         if let failure = await SdkClientConnection.CaptureFailureAsync(call).ConfigureAwait(false) {
             if let error = failure.SourceException as GalaxyRpcException {
@@ -155,9 +160,7 @@ public class GalaxySession {
                     return nil
                 }
                 if let id = SdkSendAndWait.CompletionEventId(error.Data) {
-                    let drain = tracker.DispatchedAsync(id)
-                    await deadline.WaitAsync(drain, tracker).ConfigureAwait(false)
-                    let _ = await drain.ConfigureAwait(false)
+                    await DrainCompletionEventAsync(tracker, id, deadline).ConfigureAwait(false)
                 }
             } else if LostWhileWaiting(connection, tracker, failure.SourceException) {
                 throw tracker.DisconnectedError()
@@ -165,13 +168,19 @@ public class GalaxySession {
             failure.Throw()
         }
         let reply = await call.ConfigureAwait(false)
+        // A settled reply without a completion event still cannot win over an already faulted tracker.
+        if tracker.IsFaulted { throw tracker.DisconnectedError() }
         if let id = SdkSendAndWait.CompletionEventId(reply) {
-            // A disconnect faults the drain with S16-015/016; awaiting it surfaces that instead of a success.
-            let drain = tracker.DispatchedAsync(id)
-            await deadline.WaitAsync(drain, tracker).ConfigureAwait(false)
-            let _ = await drain.ConfigureAwait(false)
+            await DrainCompletionEventAsync(tracker, id, deadline).ConfigureAwait(false)
         }
         return reply
+    }
+
+    private async func DrainCompletionEventAsync(tracker SdkSessionWait, id string, deadline SdkSendAndWaitDeadline) Task {
+        let drain = tracker.DispatchedAsync(id)
+        if !drain.IsCompleted { SendAndWaitDrainStarted?.Invoke() }
+        await deadline.WaitAsync(drain, tracker).ConfigureAwait(false)
+        let _ = await drain.ConfigureAwait(false)
     }
 
     // Path B: the observer exists before the send, so no event of this request can be missed.

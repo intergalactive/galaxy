@@ -77,6 +77,12 @@ public class SdkStructuredOutputTests {
     }
 
     @Fact
+    public func AnEscapedLoneSurrogateIsStructuredOutput() {
+        let failure = Fail("{\"title\":\"\\uD800\",\"level\":\"High\",\"detail\":{\"score\":3,\"tags\":[]},\"count\":1}")
+        Assert.IsType[InvalidOperationException](failure.InnerException)
+    }
+
+    @Fact
     public func NoQualifyingMessageUsesTheExactFirstProblem() {
         let failure = Assert.Throws[StructuredOutputException](() -> {
             let _ = SdkSendAndWait.ReadResult[StrictReport](nil, Schema[StrictReport](), options)

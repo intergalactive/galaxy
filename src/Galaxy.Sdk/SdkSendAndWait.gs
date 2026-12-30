@@ -156,8 +156,7 @@ internal shared class SdkSendAndWait {
             MaxDepth: options.MaxDepth
         }
         using let parsed = ParseContent(text, parsing)
-        let problems = SdkJsonSchemaValidator.Validate(schema, parsed.RootElement)
-        if problems.Count != 0 { throw StructuredOutputException(text, problems.ToArray()) }
+        ValidateContent(text, schema, parsed.RootElement)
         var value TResult = default(TResult)
         try {
             guard let info = options.GetTypeInfo(typeof(TResult)) as JsonTypeInfo[TResult] else {
@@ -173,6 +172,16 @@ internal shared class SdkSendAndWait {
         }
         if Object.ReferenceEquals(value, nil) { throw StructuredOutputException(text, "the response is null") }
         return value
+    }
+
+    private func ValidateContent(text string, schema JsonElement, value JsonElement) {
+        try {
+            let problems = SdkJsonSchemaValidator.Validate(schema, value)
+            if problems.Count != 0 { throw StructuredOutputException(text, problems.ToArray()) }
+        } catch (error InvalidOperationException) {
+            // JsonDocument defers decoding escapes such as unpaired surrogates until a string is read.
+            throw StructuredOutputException(text, error.Message, error)
+        }
     }
 
     private func ParseContent(text string, options JsonDocumentOptions) JsonDocument {

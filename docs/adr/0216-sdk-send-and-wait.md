@@ -80,7 +80,8 @@ Every session wait's completion is observed, even when no caller awaits it.
 Path A awaits the completion drain itself, not only its end, so a drain that
 the disconnect faults surfaces S16-015/016 instead of returning the reply. A
 drain requested after the disconnect fails at once rather than waiting for an
-event that can no longer arrive.
+event that can no longer arrive. A successful RPC reply cannot override an
+already faulted tracker, even if the reply has no completion event ID.
 
 ### Structured output
 
@@ -124,7 +125,8 @@ The .NET driver gains the op `session.sendAndWait` and the error kinds
 
 The handler's second step throws, so a second invocation fails the scenario.
 The scenario's event golden `p03-sdk-tool.events.golden.json` is shared with
-the in-process Base test, which also checks both provider requests against
+the in-process Base test, which answers the tool only after its request
+arrives on the RPC peer. It also checks both provider requests against
 `external-tool.requests.golden.json` and asserts zero outbound connections and
 zero DNS lookups. The recording is kept byte-identical under `recordings/p03/`
 and `conformance/recordings/`.

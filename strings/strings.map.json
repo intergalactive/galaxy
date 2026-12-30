@@ -803,6 +803,12 @@
     "testType": "Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests",
     "testMethod": "StaleGenerationRefusesAdmissionWithoutPendingEntryOrEvents"
   },
+  "S08-180": {
+    "sliceId": "P03.107",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "MissingOrLegacyOnlyPowerShellFailsBeforeSpawn"
+  },
   "S09-003": {
     "sliceId": "P03.75",
     "testAssembly": "Galaxy.Base.Tests",

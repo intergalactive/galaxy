@@ -135,6 +135,7 @@ internal shared class WindowsContainment {
             launched = true
             using let thread = SafeFileHandle(child.Thread, true)
             using let process = SafeFileHandle(child.Process, true)
+            if launch.Shell && WindowsNative.ResumeThread(thread) == UInt32.MaxValue { Check(0) }
             writer.WriteLine(child.Pid.ToString(CultureInfo.InvariantCulture))
             Serve(job, process, int32(child.Pid), reader, writer)
             owned = nil
@@ -212,6 +213,7 @@ internal shared class WindowsContainment {
         var attributes nint = 0
         var attributesReady = false
         try {
+            using let nullInput = if info.Shell && pipes != nil { OpenInheritedFile("NUL", true, share: 3) } else { nil }
             var startup = default(WindowsStartupInfoEx)
             startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]() - IntPtr.Size)
             var flags uint32 = 0x08000400 // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
@@ -232,7 +234,7 @@ internal shared class WindowsContainment {
                 let handles = Allocate(IntPtr.Size * 3, allocations)
                 startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]())
                 startup.Flags = 0x100
-                startup.Input = pipes.Input.DangerousGetHandle()
+                startup.Input = (nullInput ?? pipes.Input).DangerousGetHandle()
                 startup.Output = pipes.Output.DangerousGetHandle()
                 startup.Error = pipes.Error.DangerousGetHandle()
                 startup.Attributes = attributes
@@ -241,6 +243,7 @@ internal shared class WindowsContainment {
                 Marshal.WriteIntPtr(handles, IntPtr.Size * 2, startup.Error)
                 Check(WindowsNative.SetAttribute(attributes, 0, 0x00020002, handles, nuint(IntPtr.Size * 3), 0, 0))
                 flags |= 0x00080000 // EXTENDED_STARTUPINFO_PRESENT
+                if info.Shell { flags |= 0x00000004 } // CREATE_SUSPENDED
                 inherit = 1
             }
 
@@ -281,14 +284,16 @@ internal shared class WindowsContainment {
         }
     }
 
-    private func OpenChildPipe(name string, childReads bool) SafeFileHandle {
+    private func OpenChildPipe(name string, childReads bool) SafeFileHandle -> OpenInheritedFile("\\\\.\\pipe\\$name", childReads)
+
+    private func OpenInheritedFile(file string, childReads bool, share uint32 = 0) SafeFileHandle {
         var security = default(WindowsSecurityAttributes)
         security.Size = uint32(Marshal.SizeOf[WindowsSecurityAttributes]())
         security.Inherit = 1 // Only the dedicated, single-launch supervisor opens these.
-        let path = Marshal.StringToHGlobalUni("\\\\.\\pipe\\$name")
+        let path = Marshal.StringToHGlobalUni(file)
         try {
             let handle = WindowsNative.OpenFile(path, if childReads { 0x80000000U } else { 0x40000000U },
-                                                0, ref security, 3, 0, 0)
+                                                share, ref security, 3, 0, 0)
             if handle.IsInvalid {
                 Check(0)
             }
@@ -483,6 +488,8 @@ internal shared class WindowsNative {
     internal func CreateProcess(file nint, command nint, processSecurity nint, threadSecurity nint, inherit int32,
                                 flags uint32, environment nint, cwd nint, ref startup WindowsStartupInfoEx,
                                 out process WindowsProcessInfo) int32;
+    @DllImport("kernel32.dll", EntryPoint: "ResumeThread", SetLastError: true)
+    internal func ResumeThread(thread SafeFileHandle) uint32;
     @DllImport("kernel32.dll", EntryPoint: "WaitForSingleObject", SetLastError: true)
     internal func WaitForSingleObject(process SafeFileHandle, milliseconds uint32) uint32;
     @DllImport("kernel32.dll", EntryPoint: "GetExitCodeProcess", SetLastError: true)

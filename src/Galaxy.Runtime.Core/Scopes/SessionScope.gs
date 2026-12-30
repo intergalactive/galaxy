@@ -630,7 +630,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func DrainExecutionsAsync(notifyWaiters Func[Task]) Task[ExceptionDispatchInfo?] {
         let notified = await CaptureCloseFailureAsync(notifyWaiters()).ConfigureAwait(false)
         let _ = WorkerJoinReachedForTest?.TrySetResult()
-        let drained = await CaptureCloseFailureAsync(Tasks.RequestDisposal()).ConfigureAwait(false)
+        let drained = await CaptureCloseFailureAsync(Task.WhenAll(Tasks.RequestDisposal(),
+            Route?.Services.CloseShellsAsync() ?? Task.CompletedTask)).ConfigureAwait(false)
         return notified ?? drained
     }
 

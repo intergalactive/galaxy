@@ -379,6 +379,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
                     fields.Add(value)
                 }
             }
+            if driver.Shell { fields.Add("shell") }
             let encoded = List[string]()
             for field in fields {
                 encoded.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(field)))
@@ -464,7 +465,15 @@ internal class ContainmentSupervisor : ContainmentBackend {
             for entry in launch.EnvironmentForSpawn() {
                 env.Add("${entry.Key}=${entry.Value}")
             }
-            return UnixTree.Start(argv, env, launch.WorkingDirectory, int32(input.SafePipeHandle.DangerousGetHandle()),
+            using let nullInput = if launch.Shell { File.OpenHandle("/dev/null") } else { nil }
+            if launch.Shell && OperatingSystem.IsLinux() {
+                // This one-launch supervisor passes an already-raised score to the child.
+                let path = "/proc/self/oom_score_adj"
+                let current = Int32.Parse(File.ReadAllText(path), CultureInfo.InvariantCulture)
+                File.WriteAllText(path, Math.Min(1000, Math.Max(500, current + 1)).ToString(CultureInfo.InvariantCulture))
+            }
+            let stdin = nullInput?.DangerousGetHandle() ?? input.SafePipeHandle.DangerousGetHandle()
+            return UnixTree.Start(argv, env, launch.WorkingDirectory, int32(stdin),
                                   int32(output.SafePipeHandle.DangerousGetHandle()), int32(error.SafePipeHandle.DangerousGetHandle()))
         }
 
@@ -481,11 +490,12 @@ internal class ContainmentSupervisor : ContainmentBackend {
                 args.Add(fields[i])
             }
             var i = end
-            for i < fields.Length {
+            for i + 1 < fields.Length {
                 env.Add(KeyValuePair[string, string?](fields[i], fields[i + 1]))
                 i += 2
             }
-            return ContainmentLaunch(fields[0], args, fields[1], env)
+            if i < fields.Length && fields[i] != "shell" { throw InvalidDataException() }
+            return ContainmentLaunch(fields[0], args, fields[1], env, i < fields.Length)
         }
 
         private func Serve(tree UnixTree, reader StreamReader, writer StreamWriter) {

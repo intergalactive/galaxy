@@ -34,6 +34,17 @@ public sealed class SessionConfig {
     public prop Models IReadOnlyList[ProviderModel]?
     public prop EnableConfigDiscovery bool?
     public prop EnableEnvironmentContext bool?
+    public prop ShellInitProfile ShellInitProfile?
+    public prop ShellProcessFlags IReadOnlyList[string]?
+    public prop ShellToolProcessFlags IReadOnlyList[string]?
+}
+
+public enum ShellInitProfile { None, NonInteractive }
+
+public sealed class SessionResumeOptions {
+    public prop ShellInitProfile ShellInitProfile?
+    public prop ShellProcessFlags IReadOnlyList[string]?
+    public prop ShellToolProcessFlags IReadOnlyList[string]?
 }
 
 public sealed class ToolSet : List[string] {

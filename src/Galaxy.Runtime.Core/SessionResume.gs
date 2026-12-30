@@ -143,6 +143,7 @@ internal shared class SessionResume {
                     dispatch!!.ResumeReplyAccepted = true
                 }
                 route.Tools.Configuration = tools
+                route.Services.ConfigureShells(plan.Shells)
                 if plan.External.Wire.ValueKind != JsonValueKind.Undefined {
                     connection.TrackDirectExternalToolsLocked(session, !plan.External.Tools.IsEmpty)
                 }
@@ -220,6 +221,7 @@ internal shared class SessionResume {
 }
 
 internal sealed class WarmResumeOptions(options JsonElement) {
+    internal let Shells ShellOptions = ShellOptions.Read(options, ShellOptions.PlatformShell)
     internal let Options JsonElement = options
     internal let Available ImmutableArray[string] = SessionCreate.Names(options, "availableTools")
     internal let Excluded ImmutableArray[string] = SessionCreate.Names(options, "excludedTools")

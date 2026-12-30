@@ -381,6 +381,81 @@ public class SessionKernelTests {
                 "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session.resume\",\"params\":$parameters}")))), output).Completion
 
     @Fact
+    public async func InvalidShellOptionsDoNotPublishCreateOrMutateWarmResume() Task {
+        using let directory = TestTempDirectory("shell-options")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let peer = engine.OpenConnection(authenticated: true)
+        owner.RecordClient(nil, false, true)
+        peer.RecordClient(nil, false, true)
+        let ownerFrames = Channel.CreateUnbounded[JsonElement]()
+        let ownerWriter = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(ownerFrames), UnexpectedWriterFailure)
+        let invalid = "\"shellProcessFlags\":[\"-Command\"],\"shellToolProcessFlags\":[]"
+        let create = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":" +
+            "{\"sessionId\":\"shell-atomic\",\"availableTools\":[\"glob\"],$invalid}}"
+        await engine.Requests.Start(owner, Assert.IsType[Request](JsonRpcClassifier.Classify(
+            ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(create)))), ownerWriter).Completion.WaitAsync(watchdog)
+        let createError = (await ReadFlagReplyAsync(ownerFrames.Reader)).GetProperty("error")
+        Assert.Equal(-32602, createError.GetProperty("code").GetInt32())
+        Assert.Contains("shellProcessFlags", createError.GetProperty("message").GetString())
+        Assert.Null(engine.FindSession("shell-atomic"))
+
+        let _ = await CreateAsync(owner, "{\"sessionId\":\"shell-atomic\",\"availableTools\":[\"glob\"]}")
+        let session = engine.FindSession("shell-atomic")!!
+        let route = session.Route!!
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        let before = route.Events.DurableEventCount()
+        let peerFrames = Channel.CreateUnbounded[JsonElement]()
+        let peerWriter = peer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(peerFrames), UnexpectedWriterFailure)
+        let pending = StartResume(engine, peer, peerWriter, 2,
+            "{\"sessionId\":\"shell-atomic\",\"availableTools\":[],\"streaming\":true,$invalid}")
+        let resumeError = (await ReadFlagReplyAsync(peerFrames.Reader)).GetProperty("error")
+        await pending.WaitAsync(watchdog)
+        Assert.Equal(-32602, resumeError.GetProperty("code").GetInt32())
+        Assert.Contains("shellProcessFlags", resumeError.GetProperty("message").GetString())
+        Assert.False(peer.HasOwningAttachment(session))
+        Assert.False(session.TurnLoop.Streaming)
+        Assert.Contains("glob", route.Tools.Policy.Available)
+        Assert.Equal(before, route.Events.DurableEventCount())
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable.")
+    public async func ShellOptionsApplyToNewRecordsAndChildDoesNotOwnTheManager() Task {
+        using let directory = TestTempDirectory("shell-lifecycle")
+        using let deadline = CancellationTokenSource(watchdog)
+        let token = deadline.Token
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: ExecutionTests.LocalLaunchers())
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"shell-owner\",\"availableTools\":[]," +
+            "\"workingDirectory\":\"$cwd\",\"shellToolProcessFlags\":[\"-f\"]}")
+        let parent = engine.FindSession("shell-owner")!!
+        let manager = parent.Route!!.Services.Shells
+        let _ = await SessionCreate.CreateAsync(connection, JsonElement.Parse(
+            "{\"sessionId\":\"shell-child\",\"shellToolProcessFlags\":[]}"), token, creator: parent)
+        let child = engine.FindSession("shell-child")!!
+        Assert.Same(manager, child.Route!!.Services.Shells)
+        await child.DisposeAsync()
+
+        let variables = ImmutableArray[KeyValuePair[string, string]].Empty
+        let command = "case $$- in *f*) exit 7;; *) exit 0;; esac"
+        let first = await manager.StartAsync(command, directory.Path, variables, token)
+        await first.Done.Task.WaitAsync(token)
+        Assert.Equal(7, first.State.ExitCode)
+        let _ = await SessionResume.ResumeAsync(connection, JsonElement.Parse(
+            "{\"sessionId\":\"shell-owner\",\"disableResume\":true,\"shellToolProcessFlags\":[]}"), token)
+        let existing = await manager.StartAsync(command, directory.Path, variables, token, id: first.ShellId)
+        let newShell = await manager.StartAsync(command, directory.Path, variables, token)
+        await Task.WhenAll(existing.Done.Task, newShell.Done.Task).WaitAsync(token)
+        Assert.Equal(7, existing.State.ExitCode)
+        Assert.Equal(0, newShell.State.ExitCode)
+        await parent.DisposeAsync()
+        let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> manager.StartAsync(command, directory.Path, variables, token))
+    }
+
+    @Fact
     public async func McpConjunctionSurvivesLateDiscoveryRepeatedResumeAndChildCreate() Task {
         let tools = DiscoverableMcpTools()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(

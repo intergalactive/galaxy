@@ -294,6 +294,8 @@ public class EnvironmentKnobRegistry {
 
     public func ReadTmpDir() string? -> ReadExact(tmpDir.Name, "ReadTmpDir")
 
+    internal func ReadBashPath() string? -> ReadExact("GALAXY_BASH_PATH", "ReadBashPath")
+
     internal func ReadTestClock() string? -> ReadExact(testClock.Name, "ReadTestClock")
 
     internal func ReadExact(name string) string? -> ReadExact(name, "ReadExact")

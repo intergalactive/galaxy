@@ -327,7 +327,16 @@ internal sealed class SessionPendingRequestState(store PendingRequestStore) {
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
-internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks OwnedTaskScope) {
+internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks OwnedTaskScope, ownedShells ShellManager) {
+    private var inheritedShells ShellManager?
+    internal prop Shells ShellManager -> inheritedShells ?? ownedShells
+
+    internal func ConfigureShells(options ShellOptions, parent ShellManager? = nil) {
+        if parent != nil { inheritedShells = parent }
+        if inheritedShells == nil { ownedShells.Configure(options) }
+    }
+
+    internal func CloseShellsAsync() Task -> ownedShells.CloseAsync()
     internal let HostEvents SessionHostEvents = hostEvents
     internal let Tasks OwnedTaskScope = tasks
     internal let Slots ScopeSlots = ScopeSlots()
@@ -476,7 +485,12 @@ internal sealed class LiveSession : IDisposable {
         session.PendingRequests.Activity = activity
         session.PendingRequests.AbortInProgress = () -> drainer.HasUserAbort
         PendingRequests = SessionPendingRequestState(session.PendingRequests)
-        Services = SessionServicesState(session.HostEvents, session.Tasks)
+        let shells = ShellManager((path string) -> {
+            let target = if WorkingDirectory.Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
+            return engine.Execution.Bind(ExecutionPlacement.Workspace, target)
+        }, engine.Process.ShellResolution, engine.Knobs,
+            engine.Clock, ShellOptions.PlatformShell)
+        Services = SessionServicesState(session.HostEvents, session.Tasks, shells)
         LifecycleFlags = SessionLifecycleState(session)
     }
 

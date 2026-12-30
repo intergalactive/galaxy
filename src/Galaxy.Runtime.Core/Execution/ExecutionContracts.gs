@@ -47,9 +47,15 @@ public sealed class ExecutionSpawn {
     public let Environment ImmutableArray[KeyValuePair[string, string]]
     public let Terminal ExecutionTerminal?
     public let Detached bool
+    public let Shell bool
 
-    public init(argv IEnumerable[string], cwd string, environment IEnumerable[KeyValuePair[string, string]],
-                terminal ExecutionTerminal? = nil, detached bool = false) {
+    public convenience init(argv IEnumerable[string], cwd string, environment IEnumerable[KeyValuePair[string, string]],
+                            terminal ExecutionTerminal? = nil, detached bool = false) {
+        init(argv, cwd, environment, terminal, detached, false)
+    }
+
+    private init(argv IEnumerable[string], cwd string, environment IEnumerable[KeyValuePair[string, string]],
+                 terminal ExecutionTerminal?, detached bool, shell bool) {
         Argv = ImmutableArray.CreateRange(argv)
         ArgumentException.ThrowIfNullOrEmpty(cwd)
         if Argv.IsEmpty { throw ArgumentException("Process argv must include an executable.", nameof(argv)) }
@@ -71,6 +77,13 @@ public sealed class ExecutionSpawn {
         }
         Terminal = terminal
         Detached = detached
+        Shell = shell
+    }
+
+    shared {
+        internal func ForShell(argv IEnumerable[string], cwd string,
+                               environment IEnumerable[KeyValuePair[string, string]]) ExecutionSpawn ->
+            ExecutionSpawn(argv, cwd, environment, nil, false, true)
     }
 }
 
@@ -87,6 +100,7 @@ public sealed class ExecutionTerminal {
 }
 
 public interface IExecutionProcess : IAsyncDisposable {
+    prop ProcessId int32? { get -> nil }
     // Terminal launchers may merge stdout and stderr. Disposal confirms tree cleanup.
     prop StandardInput Stream { get; }
     prop StandardOutput Stream { get; }

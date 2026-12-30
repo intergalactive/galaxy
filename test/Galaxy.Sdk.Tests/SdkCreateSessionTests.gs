@@ -4,6 +4,7 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import System
 import System.Text.Json
 import System.Threading
@@ -300,6 +301,37 @@ public class SdkCreateSessionTests {
     }
 
     @Fact
+    public async func ShellOptionsDistinguishAbsentAndExplicitEmptyOnCreateAndResume() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let sdk = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path, Connection: RuntimeConnection.ForStdio(),
+            Experimental: true}, TimeProvider.System, spawn: () -> peer)
+        let watchdog = TestWatchdog.Timeout
+        try {
+            let create = sdk.CreateSessionAsync(SessionConfig{SessionId: "shell-options", AvailableTools: []string{},
+                ShellInitProfile: ShellInitProfile.None, ShellProcessFlags: []string{}})
+            await HandshakeAsync(peer, watchdog)
+            let creation = await ReadAsync(peer, "session.create", watchdog)
+            let createParams = creation.GetProperty("params")
+            Assert.Equal("none", createParams.GetProperty("shellInitProfile").GetString())
+            Assert.Empty(createParams.GetProperty("shellProcessFlags").EnumerateArray())
+            Assert.False(createParams.TryGetProperty("shellToolProcessFlags", out _))
+            await ReplyAsync(peer, creation, "{\"sessionId\":\"shell-options\"}")
+            let _ = await create.WaitAsync(watchdog)
+
+            let resume = sdk.ResumeSessionAsync("shell-options", SessionResumeOptions{
+                ShellInitProfile: ShellInitProfile.NonInteractive, ShellToolProcessFlags: []string{}})
+            let resuming = await ReadAsync(peer, "session.resume", watchdog)
+            let resumeParams = resuming.GetProperty("params")
+            Assert.Equal("non-interactive", resumeParams.GetProperty("shellInitProfile").GetString())
+            Assert.False(resumeParams.TryGetProperty("shellProcessFlags", out _))
+            Assert.Empty(resumeParams.GetProperty("shellToolProcessFlags").EnumerateArray())
+            await ReplyAsync(peer, resuming, "{\"sessionId\":\"shell-options\"}")
+            Assert.Equal("shell-options", (await resume.WaitAsync(watchdog)).SessionId)
+        } finally { await sdk.ForceStopAsync() }
+    }
+
+    @Fact
     public async func RawResumeAndDeleteShareManagedCreationOrdering() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
@@ -436,13 +468,13 @@ public class SdkCreateSessionTests {
 
     private func Config(id string) SessionConfig -> SessionConfig{SessionId: id, AvailableTools: []string{}}
 
-    private async func HandshakeAsync(peer LifecyclePeer) Task {
-        let request = await ReadAsync(peer, "connect")
+    private async func HandshakeAsync(peer LifecyclePeer, wait TimeSpan? = nil) Task {
+        let request = await ReadAsync(peer, "connect", wait)
         await ReplyAsync(peer, request, "{\"ok\":true,\"protocolVersion\":1,\"version\":\"test\"}")
     }
 
-    private async func ReadAsync(peer LifecyclePeer, method string) Task[JsonElement] {
-        let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+    private async func ReadAsync(peer LifecyclePeer, method string, wait TimeSpan? = nil) Task[JsonElement] {
+        let request = (await peer.ReadAsync().AsTask().WaitAsync(wait ?? timeout))!!
         Assert.Equal(method, request.GetProperty("method").GetString())
         return request
     }

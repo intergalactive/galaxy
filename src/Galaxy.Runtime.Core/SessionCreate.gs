@@ -24,7 +24,7 @@ internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
     readToolInputs Func[SessionToolInputs], external ExternalToolDefinitions,
     permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
-    dispatch RequestDispatch?) {
+    dispatch RequestDispatch?, shellOptions ShellOptions, inheritedShells ShellManager?) {
     internal let Id string = internalId
     internal let Options JsonElement = options
     internal let Cwd string? = cwd
@@ -58,6 +58,7 @@ internal sealed class SessionCreatePlan(
     internal func Apply(session SessionScope, owner ConnectionScope?) {
         if session.NativeId != Id { throw InvalidOperationException("The native session ID differs from the requested ID.") }
         let route = session.Route!!
+        route.Services.ConfigureShells(shellOptions, inheritedShells)
         route.Mode.Current = Mode
         route.Permissions.Initial = permission
         route.WorkingDirectory.Trusted = Trust
@@ -229,10 +230,11 @@ internal shared class SessionCreate {
             inherited.Narrow(available, excluded)
         }
         ValidateOptions(options)
+        let shellOptions = ShellOptions.Read(options, ShellOptions.PlatformShell)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let readInputs = PlanToolInputs(engine, id, options, policy, external.Wire)
         let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, external, permission,
-            engine.RuntimeInstanceId, emitStart, dispatch)
+            engine.RuntimeInstanceId, emitStart, dispatch, shellOptions, creator?.Route?.Services.Shells)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
         return ConstructAndReportAsync(connection, creator, trust, policy, settings, requestKey, token)

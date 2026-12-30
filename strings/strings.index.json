@@ -5651,6 +5651,15 @@
       ]
     },
     {
+      "id": "S08-180",
+      "slots": {},
+      "parts": [
+        {
+          "text": "PowerShell 7.x is required. Install PowerShell 7.x and make pwsh available on PATH."
+        }
+      ]
+    },
+    {
       "id": "S09-001",
       "slots": {
         "rules": "rules"

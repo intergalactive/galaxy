@@ -11,18 +11,25 @@ public class ContainmentLaunch {
     public let FileName string
     public let WorkingDirectory string
     public let Arguments IReadOnlyList[string]
+    internal let Shell bool
     private let childEnvironment IReadOnlyDictionary[string, string?]?
     private let environmentChanges IReadOnlyDictionary[string, string?]?
     private prop imageIdentity ExecutableIdentity?
 
     public convenience init(fileName string, arguments IEnumerable[string]? = nil, workingDirectory string? = nil,
                             environment IEnumerable[KeyValuePair[string, string?]]? = nil) {
-        init(fileName, arguments, workingDirectory, environment, nil, false)
+        init(fileName, arguments, workingDirectory, environment, nil, false, false)
+    }
+
+    internal convenience init(fileName string, arguments IEnumerable[string]?, workingDirectory string?,
+                              environment IEnumerable[KeyValuePair[string, string?]]?, shell bool) {
+        init(fileName, arguments, workingDirectory, environment, nil, false, shell)
     }
 
     private init(fileName string, arguments IEnumerable[string]?, workingDirectory string?,
                  environment IEnumerable[KeyValuePair[string, string?]]?,
-                 changes IReadOnlyDictionary[string, string?]?, deferInheritance bool) {
+                 changes IReadOnlyDictionary[string, string?]?, deferInheritance bool, shell bool) {
+        Shell = shell
         ArgumentNullException.ThrowIfNull(fileName)
         if !Path.IsPathFullyQualified(fileName) {
             throw ArgumentException("Containment requires an absolute executable path.", nameof(fileName))
@@ -58,7 +65,7 @@ public class ContainmentLaunch {
     }
 
     internal func WithArguments(arguments IEnumerable[string]) ContainmentLaunch {
-        let launch = ContainmentLaunch(FileName, arguments, WorkingDirectory, childEnvironment, environmentChanges, false)
+        let launch = ContainmentLaunch(FileName, arguments, WorkingDirectory, childEnvironment, environmentChanges, false, Shell)
         launch.imageIdentity = imageIdentity
         return launch
     }
@@ -75,7 +82,7 @@ public class ContainmentLaunch {
     shared {
         internal func ForStandaloneSupervisor(fileName string, arguments IEnumerable[string],
                                               changes IReadOnlyDictionary[string, string?]) ContainmentLaunch ->
-            ContainmentLaunch(fileName, arguments, nil, nil, changes, true)
+            ContainmentLaunch(fileName, arguments, nil, nil, changes, true, false)
 
         private func WithoutNul(value string) string {
             ArgumentNullException.ThrowIfNull(value)

@@ -3,6 +3,7 @@ package Galaxy.Base.Tests.Protocol
 import Galaxy.Base.IO
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import Galaxy.Base.Tools
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Tools
@@ -86,8 +87,9 @@ public class FileEffectDriverTests {
             return ValueTask[Stream](finish.Task)
         })
         let root = Root()
+        let capture = RecordingCapture()
         let result = Driver(fake, root, clock: clock).WriteAsync(Call("edit"), Path.Join(root, "file"),
-            "edit", _ -> throw InvalidOperationException(), CancellationToken.None)
+            "edit", _ -> throw InvalidOperationException(), CancellationToken.None, rewind: capture.Seam)
         try {
             await reading.Task.WaitAsync(TestWatchdog.Timeout)
             clock.Advance(TimeSpan.FromSeconds(29))
@@ -98,11 +100,15 @@ public class FileEffectDriverTests {
             Assert.Equal(ToolResultType.Timeout, timedOut.ToolResult.ResultType)
             Assert.Equal(InterfaceStrings.Format(StringKeys.S08_173), timedOut.ToolResult.Error)
             Assert.Equal(2, fake.Calls.Count)
+            // A pre-open timeout neither mutates the file nor stages a capture.
+            Assert.DoesNotContain(fake.Calls, call -> call.StartsWith("write:"))
+            Assert.Empty(capture.Events)
         } finally { let _ = finish.TrySetResult(Stream.Null) }
     }
 
     @Fact
     public async func NonUtf8EditRetainsUntouchedBytesAndUsesExecutionTarget() Task {
+        let capture = RecordingCapture()
         let input = []uint8{0x93, 0x0a, 0x61, 0x0a, 0x96, 0x0a}
         using let output = MemoryStream()
         let path = Path.Join(Root(), "file")
@@ -137,12 +143,14 @@ public class FileEffectDriverTests {
                 Assert.Equal(path, fact.After!!.Path)
                 observed.Add("record")
             },
-            rewindPostimage: _ -> observed.Add("rewind"), canOfferSessionApproval: true).WaitAsync(TestWatchdog.Timeout)
+            rewind: capture.Seam, canOfferSessionApproval: true).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
         Assert.Same(call, result.OriginalCall)
         Assert.Contains("-a\n+b\n", result.ToolResult.SessionLog)
         Assert.Single(result.CommittedFileEdits!!)
-        Assert.Equal([]string{"plan", "permission", "write", "record", "rewind"}, observed)
+        Assert.Equal([]string{"plan", "permission", "write", "record"}, observed)
+        await capture.WaitForSettlementsAsync(1)
+        Assert.Equal([]string{"stage:$path", "verified:[93 0A 62 0A 96 0A]"}, capture.Events)
         Assert.Equal([]string{"realpath:$path", "read:$path", "write:$path:True"}, fake.Calls)
         Assert.Single(fake.Descriptors)
         Assert.Equal([]uint8{0x93, 0x0a, 0x62, 0x0a, 0x96, 0x0a}, output.ToArray())
@@ -389,12 +397,14 @@ public class FileEffectDriverTests {
             cancellation.Cancel()
             return ToolPermissionDecision.Approve()
         })
+        let capture = RecordingCapture()
         let result = Driver(fake, root, gate).WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 0, "new"),
-            cancellation.Token, recordEdit: _ -> throw InvalidOperationException())
+            cancellation.Token, recordEdit: _ -> throw InvalidOperationException(), rewind: capture.Seam)
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
             let _ = await result.WaitAsync(TestWatchdog.Timeout)
         })
         Assert.Equal([]string{"realpath:$path", "read:$path"}, fake.Calls)
+        Assert.Equal([]string{"stage:$path", "release"}, capture.Events)
     }
 
     @Theory
@@ -456,7 +466,7 @@ public class FileEffectDriverTests {
         using let secondOutput = MemoryStream()
         var writeCount = 0
         var records = 0
-        var postimages = 0
+        let capture = RecordingCapture()
         let fake = RecordingExecutionTarget(resolve: Identity,
             read: (_ string) -> MemoryStream(firstOutput.ToArray()),
             openWrite: (_ string, _ bool, token CancellationToken) -> {
@@ -467,7 +477,7 @@ public class FileEffectDriverTests {
         let first = Driver(fake, root, clock: clock, onWriteWaitInterrupted: () -> interrupted.SetResult())
             .WriteAsync(Call("edit"), path, "first", _ -> Plan(0, 0, "first"),
                 caller.Token, recordEdit: _ -> { let _ = Interlocked.Increment(ref records) },
-                rewindPostimage: _ -> { let _ = Interlocked.Increment(ref postimages) })
+                rewind: capture.Seam)
         try {
             await writing.Task.WaitAsync(TestWatchdog.Timeout)
             if cancelCaller {
@@ -484,30 +494,163 @@ public class FileEffectDriverTests {
             Assert.Equal(InterfaceStrings.Format(StringKeys.S08_176), timeout.ToolResult.Error)
             Assert.Null(timeout.CommittedFileEdits)
             Assert.False(releaseWrite.Task.IsCompleted)
+            // No speculative postimage while the write is unsettled.
+            Assert.Equal([]string{"stage:$path"}, capture.Events)
 
             let second = Driver(fake, root, clock: clock, onLockContended: () -> contended.SetResult())
                 .WriteAsync(Call("edit"), path, "second", text -> Plan(text!!.Text.Length, 0, " second"),
-                    CancellationToken.None)
+                    CancellationToken.None, rewind: capture.Seam)
             await contended.Task.WaitAsync(TestWatchdog.Timeout)
             Assert.Equal([]string{"realpath:$path", "read:$path", "write:$path:True", "realpath:$path"}, fake.Calls)
             releaseWrite.SetResult()
             Assert.Equal(ToolResultType.Success, (await second.WaitAsync(TestWatchdog.Timeout)).ToolResult.ResultType)
             Assert.Equal("first second", Encoding.UTF8.GetString(secondOutput.ToArray()))
+            await capture.WaitForSettlementsAsync(2)
+            // The late write settles once, before the second writer can stage; it never records an edit.
+            Assert.Equal([]string{"stage:$path", "verified:first", "stage:$path", "verified:first second"}, capture.Events)
             Assert.Equal(0, records)
-            Assert.Equal(0, postimages)
         } finally { let _ = releaseWrite.TrySetResult() }
     }
 
     @Fact
+    public async func LateWriteSettlesAVerifiedPostimageOnceAgainstItsOriginalTurn() Task {
+        let clock = ManualTimeProvider()
+        let files = MemoryFiles()
+        files.Put("/work/a", "before")
+        files.Alias("/link", "/work")
+        let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let contended = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        files.WriteGate = () -> {
+            writing.TrySetResult()
+            return release.Task
+        }
+        let manager = RewindCaptureManager(MemoryBackups(), clock)
+        manager.BeginTurn("turn-1", "first")
+        var records = 0
+        let first = CreateDriver(MemoryPaths(files), ApprovingInvoker(), clock).WriteAsync(Call("edit"), "/work/a",
+            "first", _ -> Plan(0, 6, "first"), CancellationToken.None,
+            recordEdit: _ -> { let _ = Interlocked.Increment(ref records) }, rewind: manager)
+        try {
+            await writing.Task.WaitAsync(TestWatchdog.Timeout)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            let timeout = await first.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(ToolResultType.Timeout, timeout.ToolResult.ResultType)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S08_176), timeout.ToolResult.Error)
+            Assert.Null(timeout.CommittedFileEdits)
+            Assert.Equal(1, manager.InFlight)
+
+            manager.BeginTurn("turn-2", "second")
+            let second = CreateDriver(MemoryPaths(files), ApprovingInvoker(), clock, () -> contended.SetResult())
+                .WriteAsync(Call("edit"), "/link/a", "second", text -> Plan(text!!.Text.Length, 0, " second"),
+                    CancellationToken.None, recordEdit: _ -> { let _ = Interlocked.Increment(ref records) }, rewind: manager)
+            await contended.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.DoesNotContain("stat:/link/a", files.Calls)
+            release.SetResult()
+            Assert.Equal(ToolResultType.Success, (await second.WaitAsync(TestWatchdog.Timeout)).ToolResult.ResultType)
+        } finally { let _ = release.TrySetResult() }
+
+        let snapshots = await manager.ReadSnapshotsAsync(CancellationToken.None)
+        Assert.Equal(1, records)
+        Assert.Equal(0, manager.InFlight)
+        Assert.Equal([]string{"turn-1", "turn-2"}, snapshots.Select(snapshot -> snapshot.EventId).ToArray())
+        let late = Assert.Single(snapshots[0].Files)
+        Assert.Equal(RewindCaptureManager.Hash(Encoding.UTF8.GetBytes("before")), late.Preimage.ContentHash)
+        Assert.Equal(RewindCaptureManager.Hash(Encoding.UTF8.GetBytes("first")), late.Postimage!!.ContentHash)
+        let alias = Assert.Single(snapshots[1].Files)
+        Assert.Equal("/work/a", alias.Preimage.ResolvedPath)
+        Assert.Equal(RewindCaptureManager.Hash(Encoding.UTF8.GetBytes("first")), alias.Preimage.ContentHash)
+        // The late capture finished before the alias writer could stage.
+        let calls = files.Calls.ToList()
+        Assert.True(calls.LastIndexOf("stat:/work/a") < calls.IndexOf("stat:/link/a"))
+
+        Assert.Equal(FileRestoreStatus.Restored, Assert.Single(await manager.RestoreAsync("turn-2", CancellationToken.None)).Status)
+        Assert.Equal("first", files.Text("/work/a"))
+        let restored = await manager.RestoreAsync("turn-1", CancellationToken.None)
+        Assert.Equal(FileRestoreStatus.Restored, restored[0].Status)
+        Assert.Equal("before", files.Text("/work/a"))
+    }
+
+    @Fact
+    public async func TimerAndSettlementRacesReleaseThePathAndCaptureOnce() Task {
+        let files = MemoryFiles()
+        let manager = RewindCaptureManager(MemoryBackups(), ManualTimeProvider())
+        var records = 0
+        var timeouts = 0
+        var contentions = 0
+        for i in 0 ... 20 {
+            let clock = ManualTimeProvider()
+            let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            files.WriteGate = () -> {
+                writing.TrySetResult()
+                return release.Task
+            }
+            manager.BeginTurn("turn-$i", "race")
+            // A timed-out writer releases the transferred path lock just after settlement, so the next writer may wait.
+            let write = CreateDriver(MemoryPaths(files), ApprovingInvoker(), clock,
+                () -> { let _ = Interlocked.Increment(ref contentions) }).WriteAsync(Call("edit"), "/work/a",
+                "edit", text -> Plan(0, text?.Text.Length ?? 0, "v$i"), CancellationToken.None,
+                recordEdit: _ -> { let _ = Interlocked.Increment(ref records) }, rewind: manager)
+            await writing.Task.WaitAsync(TestWatchdog.Timeout)
+            let racers = []Task{
+                Task.Run(() -> { let _ = release.TrySetResult() }),
+                Task.Run(() -> clock.Advance(TimeSpan.FromSeconds(30)))
+            }
+            await Task.WhenAll(racers).WaitAsync(TestWatchdog.Timeout)
+            let result = await write.WaitAsync(TestWatchdog.Timeout)
+            if result.ToolResult.ResultType == ToolResultType.Timeout { timeouts++ }
+            else { Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType) }
+            let snapshot = (await manager.ReadSnapshotsAsync(CancellationToken.None)).Last()
+            Assert.Equal("turn-$i", snapshot.EventId)
+            Assert.Equal(RewindCaptureManager.Hash(Encoding.UTF8.GetBytes("v$i")), Assert.Single(snapshot.Files).Postimage!!.ContentHash)
+            Assert.Equal(0, manager.InFlight)
+        }
+        Assert.Equal(20, records + timeouts)
+        Assert.True(contentions <= timeouts)
+
+        files.WriteGate = nil
+        let final = await CreateDriver(MemoryPaths(files), ApprovingInvoker(), ManualTimeProvider())
+            .WriteAsync(Call("edit"), "/work/a", "edit", text -> Plan(0, text?.Text.Length ?? 0, "done"),
+                CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
+        Assert.Equal(ToolResultType.Success, final.ToolResult.ResultType)
+        Assert.Equal("done", files.Text("/work/a"))
+    }
+
+    @Fact
+    public async func CancellationBeforeWriteOpenReleasesTheCaptureWithoutMutation() Task {
+        let files = MemoryFiles()
+        files.Put("/work/a", "before")
+        using let cancellation = CancellationTokenSource()
+        let manager = RewindCaptureManager(MemoryBackups(), ManualTimeProvider())
+        manager.BeginTurn("turn-1", "edit")
+        let gate = FileGate((_ ToolPermissionRequest) -> {
+            cancellation.Cancel()
+            return ToolPermissionDecision.Approve()
+        })
+        let result = CreateDriver(MemoryPaths(files), SessionToolInvoker(gate), ManualTimeProvider())
+            .WriteAsync(Call("edit"), "/work/a", "edit", _ -> Plan(0, 6, "after"), cancellation.Token, rewind: manager)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+            let _ = await result.WaitAsync(TestWatchdog.Timeout)
+        })
+        Assert.Equal("before", files.Text("/work/a"))
+        Assert.DoesNotContain(files.Calls, call -> call.StartsWith("write:"))
+        Assert.Empty(await manager.ReadSnapshotsAsync(CancellationToken.None))
+        Assert.Equal(0, manager.InFlight)
+    }
+
+    @Fact
     public async func DenialDoesNotWriteRecordOrRewind() Task {
+        let capture = RecordingCapture()
         let fake = RecordingExecutionTarget(resolve: Identity)
         let root = Root()
         let result = await Driver(fake, root, FileGate((_ ToolPermissionRequest) -> ToolPermissionDecision.Deny("denied")))
             .WriteAsync(Call("edit"), Path.Join(root, "file"), "edit", _ -> Plan(0, 0, "new"), CancellationToken.None,
-                recordEdit: _ -> throw InvalidOperationException(), rewindPostimage: _ -> throw InvalidOperationException())
+                recordEdit: _ -> throw InvalidOperationException(), rewind: capture.Seam)
             .WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(ToolResultType.Denied, result.ToolResult.ResultType)
         Assert.Null(result.CommittedFileEdits)
+        Assert.Empty(capture.Events)
         Assert.Equal(2, fake.Calls.Count)
     }
 
@@ -535,11 +678,44 @@ public class FileEffectDriverTests {
         let fake = RecordingExecutionTarget(resolve: Identity,
             openWrite: (_ string, _ bool, _ CancellationToken) -> throw IOException())
         let root = Root()
+        let capture = RecordingCapture()
         let result = await Driver(fake, root).WriteAsync(Call("edit"), Path.Join(root, "file"), "edit",
             _ -> Plan(0, 0, "new"), CancellationToken.None, recordEdit: _ -> throw InvalidOperationException(),
-            rewindPostimage: _ -> throw InvalidOperationException()).WaitAsync(TestWatchdog.Timeout)
+            rewind: capture.Seam).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S08_174), result.ToolResult.Error)
         Assert.Null(result.CommittedFileEdits)
+        await capture.WaitForSettlementsAsync(1)
+        Assert.Equal([]string{"stage:${Path.Join(root, "file")}", "skip:writeFailed"}, capture.Events)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func CaptureFaultsLeaveTheResultAndPathLockUnchanged(stageFault bool) Task {
+        let root = Root()
+        let path = Path.Join(root, "file")
+        let outputs = List[MemoryStream]()
+        let fake = RecordingExecutionTarget(resolve: Identity, openWrite: (_ string, _ bool, _ CancellationToken) -> {
+            let output = MemoryStream()
+            outputs.Add(output)
+            return ValueTask.FromResult[Stream](output)
+        })
+        let capture = RecordingCapture(stageFault: stageFault, settleFault: !stageFault)
+        for text in []string{"one", "two"} {
+            let result = await Driver(fake, root).WriteAsync(Call("edit"), path, "edit", _ -> Plan(0, 0, text),
+                CancellationToken.None, rewind: capture.Seam).WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
+            Assert.Single(result.CommittedFileEdits!!)
+        }
+        Assert.Equal(2, outputs.Count)
+        if !stageFault {
+            await capture.WaitForSettlementsAsync(2)
+            // A faulted verification falls back to a skipped capture once.
+            Assert.Equal([]string{"stage:$path", "verified:one", "skip:captureFailed", "stage:$path", "verified:two",
+                "skip:captureFailed"}, capture.Events)
+        } else {
+            Assert.Equal([]string{"stage:$path", "stage:$path"}, capture.Events)
+        }
     }
 
     private func Driver(target RecordingExecutionTarget, root string, gate IToolPermissionGate? = nil,
@@ -626,6 +802,12 @@ public class FileEffectDriverTests {
         }
     }
 
+    private class MemoryPaths(files MemoryFiles) : IFileEffectPaths {
+        public func ResolveAsync(toolName string?, path string, io FileEffectIo, token CancellationToken) Task[ResolvedFileEffectPath] ->
+            Task.FromResult(ResolvedFileEffectPath(path, files.Canonical(path), FileEffectTarget(files, "memory"), path, false,
+                false, Array.Empty[FileAttributeSource]()))
+    }
+
     private class FileTimerObservation : TimeProvider {
         private let inner ManualTimeProvider = ManualTimeProvider()
         internal var Firings int32
@@ -647,6 +829,55 @@ public class FileEffectDriverTests {
             Write(buffer.Span)
             writing.SetResult()
             return ValueTask(released.Task)
+        }
+    }
+
+    private sealed class RecordingCapture(stageFault bool = false, settleFault bool = false)
+        : IFileChangeCapture[IWorkspaceFiles] {
+        private let events List[string] = List[string]()
+        private let settlements SemaphoreSlim = SemaphoreSlim(0)
+
+        internal prop Seam IFileChangeCapture[IWorkspaceFiles] { get -> this }
+
+        internal prop Events []string { get { lock events { return events.ToArray() } } }
+
+        internal func Add(value string) { lock events { events.Add(value) } }
+
+        internal func Settled() { let _ = settlements.Release() }
+
+        internal async func WaitForSettlementsAsync(count int32) Task {
+            for _ in 0 ... count { await settlements.WaitAsync(TestWatchdog.Timeout).ConfigureAwait(false) }
+        }
+
+        public func StageAsync(path string, files IWorkspaceFiles, token CancellationToken) Task[IFileCaptureLease?] {
+            Add("stage:$path")
+            if stageFault { throw InvalidOperationException() }
+            return Task.FromResult[IFileCaptureLease?](RecordingLease(this, settleFault))
+        }
+    }
+
+    private sealed class RecordingLease(owner RecordingCapture, fault bool) : IFileCaptureLease {
+        private var settled int32
+
+        public func ReleaseUnchanged() { Settle("release") }
+
+        public func Skip(reason string) { Settle("skip:$reason") }
+
+        public func RecordVerifiedAsync(expected []uint8) Task {
+            let text = if expected.All(value -> value < 0x80) { Encoding.ASCII.GetString(expected) }
+                else { "[${BitConverter.ToString(expected).Replace("-", " ")}]" }
+            if fault {
+                owner.Add("verified:$text")
+                throw InvalidOperationException()
+            }
+            Settle("verified:$text")
+            return Task.CompletedTask
+        }
+
+        private func Settle(value string) {
+            if Interlocked.Exchange(ref settled, 1) != 0 { return }
+            owner.Add(value)
+            owner.Settled()
         }
     }
 

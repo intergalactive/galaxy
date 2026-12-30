@@ -349,6 +349,36 @@ internal sealed class SessionLifecycleState(session SessionScope) {
 }
 
 internal sealed class SessionUsageState { internal let Slots ScopeSlots = ScopeSlots() }
+
+// Root sessions that opt in before the first turn capture tool-path file changes (04 §14.1).
+internal sealed class SessionRewindState {
+    private var manager RewindCaptureManager? = nil
+    private var subscription IDisposable? = nil
+
+    internal prop Manager RewindCaptureManager? -> Volatile.Read(in manager)
+
+    internal func Enable(conversation SessionEventCore, sessionDirectory string, clock TimeProvider) {
+        if Manager != nil { return }
+        let created = RewindCaptureManager(RewindBackupStore(sessionDirectory), clock)
+        subscription = conversation.Listen(record -> Observe(created, record))
+        Volatile.Write(ref manager, created)
+    }
+
+    internal func Dispose() {
+        Interlocked.Exchange(ref subscription, nil)?.Dispose()
+        Manager?.Fence()
+    }
+
+    shared {
+        // A root, non-steering user message starts a turn; its event ID is the truncation boundary.
+        internal func Observe(manager RewindCaptureManager, record RecordedSessionEvent) {
+            if record.AgentId != nil || record.Ephemeral || record.Type != "user.message" { return }
+            let data = record.Snapshot().Data
+            if EventEmissionFields.Text(data, "delivery") == "steering" { return }
+            manager.BeginTurn(record.Id, EventEmissionFields.Text(data, "content") ?? "")
+        }
+    }
+}
 internal sealed class SessionRecordSnapshotState { internal let Slots ScopeSlots = ScopeSlots() }
 
 internal sealed class LiveSession : IDisposable {
@@ -382,6 +412,8 @@ internal sealed class LiveSession : IDisposable {
     internal let Usage SessionUsageState = SessionUsageState()
     @SessionStateGroup("Session-record store", SessionDurability.RecordMirror)
     internal let SessionRecord SessionRecordSnapshotState = SessionRecordSnapshotState()
+    @SessionStateGroup("Rewind manager", SessionDurability.MemoryOnly)
+    internal let Rewind SessionRewindState = SessionRewindState()
 
     internal let Scope SessionScope
     internal let Lifetime AdmissionGate = AdmissionGate()
@@ -532,6 +564,7 @@ internal sealed class LiveSession : IDisposable {
 
     public func Dispose() {
         Model.Replay.Close()
+        Rewind.Dispose()
         try { Events.Dispose() }
         finally { lifecycle.Dispose() }
     }

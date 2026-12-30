@@ -24,7 +24,7 @@ internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
     readToolInputs Func[SessionToolInputs], external ExternalToolDefinitions,
     permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
-    dispatch RequestDispatch?, shellOptions ShellOptions, inheritedShells ShellManager?) {
+    dispatch RequestDispatch?, shellOptions ShellOptions, inheritedShells ShellManager?, subagent bool = false) {
     internal let Id string = internalId
     internal let Options JsonElement = options
     internal let Cwd string? = cwd
@@ -41,6 +41,8 @@ internal sealed class SessionCreatePlan(
     internal let Verbosity string? = SessionCreate.OptionalEnum(options, "verbosity", []string{"low", "medium", "high"})
     internal let Tier JsonElement = SessionCreate.ContextTier(options)
     internal let EnableDiscovery bool = SessionCreate.Flag(options, "enableConfigDiscovery")
+    // Subagents never track, even when their options carry the flag.
+    internal let TrackFileChanges bool = SessionCreate.Flag(options, "enableFileChangeTracking") && !subagent
     internal let SkipInstructions bool = SessionCreate.Flag(options, "skipCustomInstructions", true)
     internal let SkipEmbeddings bool = SessionCreate.Flag(options, "skipEmbeddingRetrieval", true)
     internal let InfiniteSessions bool = SessionCreate.InfiniteSessions(options)
@@ -97,6 +99,10 @@ internal sealed class SessionCreatePlan(
         Descriptor = Describe(route, features.Ambient, features.Capabilities, CallbackFlags.Contains("requestElicitation"))
         if !route.TryReplaceMetadata(SessionRouteMetadata(Descriptor: Descriptor)) {
             throw InvalidOperationException("Session state is busy.")
+        }
+        // Interim: without a local session directory there is nowhere private to stage backups.
+        if TrackFileChanges && root && route.Settings.SessionDirectory != nil {
+            route.Rewind.Enable(route.Conversation, route.Settings.SessionDirectory.StatePath, session.Engine.Clock)
         }
     }
 
@@ -261,7 +267,7 @@ internal shared class SessionCreate {
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let readInputs = PlanToolInputs(engine, id, options, policy, external.Wire)
         let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, external, permission,
-            engine.RuntimeInstanceId, emitStart, dispatch, shellOptions, creator?.Route?.Services.Shells)
+            engine.RuntimeInstanceId, emitStart, dispatch, shellOptions, creator?.Route?.Services.Shells, creator != nil)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
         return ConstructAndReportAsync(connection, creator, trust, policy, settings, requestKey, token)

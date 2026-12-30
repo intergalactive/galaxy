@@ -223,6 +223,7 @@
           "enableHostGitOperations": { "type": "boolean", "default": false, "x-stability": "experimental" },
           "mcpOAuthTokenStorage": { "type": "string", "enum": ["in-memory", "persistent"], "default": "in-memory", "x-stability": "experimental" },
           "enableOnDeviceMcpRegistry": { "type": "boolean", "default": false, "x-stability": "experimental" },
+          "enableFileChangeTracking": { "type": "boolean", "default": false, "x-stability": "experimental" },
           "requestPermission": { "type": "boolean" },
           "requestUserInput": { "type": "boolean" },
           "requestElicitation": { "type": "boolean" },

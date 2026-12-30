@@ -100,7 +100,8 @@ internal shared class SessionResume {
                 plan.Effort ?? prior?.ReasoningEffort, plan.Summary ?? prior?.ReasoningSummary, plan.Verbosity ?? prior?.Verbosity,
                 if plan.Tier.ValueKind == JsonValueKind.Undefined { prior?.ContextTier ?? plan.Tier } else { plan.Tier })
             let prompt = route.PromptInputs.PrepareResume(plan.Options)
-            let (descriptor, result) = ResumeDescriptor(route, plan, tools, selection, prompt.Features, narrowed.DroppedAvailableTools, applied)
+            let (descriptor, result) = ResumeDescriptor(route, plan, tools, selection, prompt.Features, narrowed.DroppedAvailableTools,
+                applied, bound, session.TurnLoop with { SamplingSeed = plan.SamplingSeed ?? session.TurnLoop.SamplingSeed })
             let emission = if plan.Disable { nil } else {
                 let builder = SessionResumeEventBuilder(SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()), eventCount)
                 let _ = builder.WithRuntimeInstanceId(engine.RuntimeInstanceId.ToString("D"))
@@ -164,9 +165,9 @@ internal shared class SessionResume {
                 let streaming = if !generationOverride { current.Streaming } else {
                     EventEmissionFields.BooleanOption(plan.Options, "streaming", current.Streaming)
                 }
-                if plan.RetryCodes != nil || generationOverride {
+                if plan.RetryCodes != nil || generationOverride || plan.SamplingSeed != nil {
                     session.TurnLoop = current with { ErrorCodesToRetry = plan.RetryCodes ?? current.ErrorCodesToRetry,
-                        Streaming = streaming }
+                        Streaming = streaming, SamplingSeed = plan.SamplingSeed ?? current.SamplingSeed }
                     if generationOverride { route.Events.SetStreaming(streaming) }
                 }
                 route.PromptInputs.CommitResume(prompt)
@@ -199,11 +200,11 @@ internal shared class SessionResume {
 
     private func ResumeDescriptor(route LiveSession, plan WarmResumeOptions, tools SessionToolConfiguration,
                                   selection EventModelSelection, ambient SessionCreateFeatures, dropped ImmutableArray[string],
-                                  applied bool?) (JsonElement, JsonElement) {
+                                  applied bool?, identity ModelIdentity?, loop TurnLoopConfig) (JsonElement, JsonElement) {
         let contract = SessionCreatePlan.DescribeConfiguration(route, ambient.Ambient, ambient.Capabilities,
-            ambient.Callbacks.Contains("requestElicitation"), tools, selection)
+            ambient.Callbacks.Contains("requestElicitation"), tools, selection, identity, loop)
         if dropped.IsEmpty && applied == nil { return (contract, contract) }
-        let result = JsonNode.Parse(contract.GetRawText())!!.AsObject()
+        let result = JsonNode.Parse(contract.GetRawText(), nil, SessionCreatePlan.DescriptorDocument)!!.AsObject()
         if !dropped.IsEmpty {
             let names = JsonArray()
             let items IList[JsonNode?] = names
@@ -216,7 +217,7 @@ internal shared class SessionResume {
             permission["mode"] = JsonValue.Create(SessionCreate.PermissionName(if succeeded { plan.Permission } else { InitialPermissionMode.Manual }))
             result["permissionModeResult"] = permission
         }
-        return (contract, JsonElement.Parse(result.ToJsonString()))
+        return (contract, JsonElement.Parse(result.ToJsonString(), SessionCreatePlan.DescriptorDocument))
     }
 }
 
@@ -235,6 +236,7 @@ internal sealed class WarmResumeOptions(options JsonElement) {
     internal let Verbosity string? = SessionCreate.OptionalEnum(options, "verbosity", []string{"low", "medium", "high"})
     internal let Tier JsonElement = SessionCreate.ContextTier(options)
     internal let RetryCodes ImmutableArray[RetryStatusRange]? = TurnLoopConfig.ReadRetryCodes(options)
+    internal let SamplingSeed int64? = TurnLoopConfig.ReadSamplingSeed(options)
     private let directoryOptions (string?, bool) = Validate(options)
     internal prop RequestedCwd string? -> directoryOptions.Item1
     internal prop Trust bool -> directoryOptions.Item2

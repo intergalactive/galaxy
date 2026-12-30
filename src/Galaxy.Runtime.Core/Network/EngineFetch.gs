@@ -80,6 +80,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let activeSends HashSet[ActiveSend] = HashSet[ActiveSend]()
     private let activeResponses HashSet[FetchStream] = HashSet[FetchStream]()
     private let closing TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let ThinkingControls ChatThinkingControlSupport = ChatThinkingControlSupport()
 
     private sealed class ActiveSend {
         internal let Cancellation CancellationTokenSource = CancellationTokenSource()
@@ -251,7 +252,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
             config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
             anthropicBudget, providers.RejectedThinkingBindings, redaction, entry?.Name ?? row?.Name,
-            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), replayProxy)
+            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), replayProxy, ThinkingControls)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

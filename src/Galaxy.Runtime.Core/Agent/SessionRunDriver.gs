@@ -9,7 +9,7 @@ internal sealed class SessionRunDriver(session LiveSession) : IRunDriver {
     shared {
         private let empty JsonElement = JsonElement.Parse("{}")
 
-        private func Converter(client string) IProviderConverter? ->
+        internal func Converter(client string) IProviderConverter? ->
             if client == ClientKind.Anthropic {
                 AnthropicConverter((_ JsonElement) ->
                     throw ProviderHttpConfigurationException("Expected an Anthropic streaming reply."))

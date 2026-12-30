@@ -1861,7 +1861,7 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData("openai", "ollama", "think")
+    @InlineData("openai", "ollama", "reasoning_effort")
     @InlineData("openai", "llama-server", "chat_template_kwargs")
     @InlineData("openai", nil, nil)
     @InlineData("anthropic", nil, "thinking")
@@ -1887,7 +1887,8 @@ public class ProviderDispatchTests {
             "{\"reasoning_effort\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":true,\"other\":true}}"
         } else { "{\"reasoning_effort\":\"none\"}" }
         let body = JsonElement.Parse(turn.SerializeRequest(JsonElement.Parse(input), nil, false, effort: CatalogEffort.None))
-        Assert.False(body.TryGetProperty("reasoning_effort", out _))
+        Assert.Equal(field == "reasoning_effort", body.TryGetProperty("reasoning_effort", out let sent))
+        Assert.False(body.TryGetProperty("think", out _))
         switch field {
             case "thinking": {
                 Assert.Equal("{\"type\":\"disabled\"}", body.GetProperty("thinking").GetRawText())
@@ -1895,7 +1896,7 @@ public class ProviderDispatchTests {
                 Assert.False(output.TryGetProperty("effort", out _))
                 Assert.Equal("object", output.GetProperty("format").GetProperty("schema").GetProperty("type").GetString())
             }
-            case "think": Assert.False(body.GetProperty("think").GetBoolean())
+            case "reasoning_effort": Assert.Equal("none", sent.GetString())
             case "chat_template_kwargs": {
                 let kwargs = body.GetProperty("chat_template_kwargs")
                 Assert.False(kwargs.GetProperty("enable_thinking").GetBoolean())

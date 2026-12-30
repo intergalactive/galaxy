@@ -321,12 +321,18 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let rejectedBinding = response.ResponseOrigin == nil && turn.Route.ClientKind == ClientKind.Anthropic &&
                 attempt.SentThinkingBinding && AnthropicRequest.RejectsThinkingBinding(error)
             if rejectedBinding { turn.RecordThinkingBindingRejection() }
+            // A local server that rejects its thinking-off control is retried once with the next control,
+            // through the same request-shape recovery as a rejected Anthropic thinking binding.
+            let rejectedControl = response.ResponseOrigin == nil && turn.Route.ClientKind == ClientKind.Chat &&
+                attempt.SentThinkingControl != ChatThinkingControl.None &&
+                ChatThinkingControlSupport.Rejects(response.Status, error, attempt.SentThinkingControl)
+            if rejectedControl { turn.RecordThinkingControlRejection(attempt.SentThinkingControl) }
             // A repeated rejection can still refer to the indexes of the original inline request.
             let indices = context.HoistedInlineIndices ?? attempt.InlineSystemIndices
             let placement = if turn.Route.ClientKind == ClientKind.Anthropic && AnthropicRequest.RejectsInlineSystem(error, indices) {
                 indices
             } else { nil }
-            let recovery = if response.ResponseOrigin == nil && !rejectedBinding && placement == nil &&
+            let recovery = if response.ResponseOrigin == nil && !rejectedBinding && !rejectedControl && placement == nil &&
                 RequestSizeRecovery.Supports(turn.Route.ClientKind) {
                 if RequestSizeRecovery.IsCorruptImage(response.Status, error) {
                     RequestSizeRecovery.CorruptImages(SizeState(context), attempt.ImageParts, probe)
@@ -351,7 +357,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
                 }
             }
             return ModelAttemptResult(BuildApiFailure(error, turn, attempt, response, failure, placement, recovery,
-                if upload { UploadRecovery(attempt, context, probe) } else { nil }, refreshed, rejectedBinding), context.Continuation)
+                if upload { UploadRecovery(attempt, context, probe) } else { nil }, refreshed,
+                rejectedBinding || rejectedControl), context.Continuation)
         }
         hooks?.Observe?.Invoke(ModelRequestStep.ReduceAndNormalize)
         var result ModelAttemptResult

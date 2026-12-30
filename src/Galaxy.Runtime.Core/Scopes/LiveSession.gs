@@ -475,6 +475,7 @@ internal sealed class LiveSession : IDisposable {
                 readMode: () -> Mode.Current.ToString().ToLowerInvariant(),
                 clearPending: () -> queue.ClearForStopAsync(int64.MaxValue, CancellationToken.None),
                 readModel: () -> session.ModelSelection.Identity, finalHistory: PromptInputs.FinalHistory,
+                readEffort: () -> Model.InitialSelection?.ReasoningEffort,
                 capturePromptAsync: PromptInputs.CaptureAsync,
                 toolPhase: toolPhase,
                 invokeTool: (context TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter,

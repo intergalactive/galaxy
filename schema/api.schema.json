@@ -171,6 +171,7 @@
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },
+          "samplingSeed": { "type": "integer", "minimum": 0, "maximum": 2147483647, "x-stability": "experimental" },
           "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"], "x-stability": "experimental" },
           "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
           "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
@@ -251,7 +252,9 @@
               "activeTools": { "type": "array", "items": { "type": "string" } },
               "ambientFeatures": { "$ref": "#/definitions/SessionAmbientFeatures" },
               "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
-              "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
+              "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" },
+              "samplingSeed": { "type": "integer", "minimum": 0, "maximum": 2147483647, "x-stability": "experimental" },
+              "effectiveSampling": { "$ref": "#/definitions/SessionEffectiveSampling", "x-stability": "experimental" }
             }
           }
         }
@@ -302,6 +305,7 @@
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },
+          "samplingSeed": { "type": "integer", "minimum": 0, "maximum": 2147483647, "x-stability": "experimental" },
           "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"], "x-stability": "experimental" },
           "verbosity": { "type": "string", "enum": ["low", "medium", "high"], "x-stability": "experimental" },
           "contextTier": { "type": "string", "enum": ["default", "long_context"], "x-stability": "experimental" },
@@ -382,7 +386,9 @@
               "activeTools": { "type": "array", "items": { "type": "string" } },
               "ambientFeatures": { "$ref": "#/definitions/SessionAmbientFeatures" },
               "sessionCapabilities": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
-              "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" }
+              "offline": { "$ref": "#/definitions/SessionOfflineConfiguration", "x-stability": "experimental" },
+              "samplingSeed": { "type": "integer", "minimum": 0, "maximum": 2147483647, "x-stability": "experimental" },
+              "effectiveSampling": { "$ref": "#/definitions/SessionEffectiveSampling", "x-stability": "experimental" }
             }
           }
         }
@@ -1561,6 +1567,15 @@
         "removedTools": { "type": "array", "items": { "type": "string" } },
         "unreachableProviders": { "type": "array", "items": { "type": "string" } },
         "unreachableMcpServers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "SessionEffectiveSampling": {
+      "type": "object",
+      "description": "The sampling the root model's next request would send; an absent member is not sent.",
+      "properties": {
+        "temperature": { "type": "number" },
+        "effort": { "type": "string" },
+        "think": { "type": "boolean" }
       }
     },
     "SessionId": { "type": "string", "minLength": 1 },

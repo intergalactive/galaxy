@@ -64,6 +64,124 @@ public class JsonRedactionTests {
         Assert.Equal(prefix + "https://******@proxy.example", filter.RedactLogText(input))
     }
 
+    // With no '@' after the '&', masking already ends before later parameters.
+    @Theory
+    @InlineData("https://outer.example/?https_proxy=http://user:canary@proxy.example&q=keep",
+        "https://outer.example/?https_proxy=http://******@proxy.example&q=keep")
+    @InlineData("https://outer.example/?a=1&HTTP_PROXY=http://u:canary@proxy.example:3128&next=1&z=2",
+        "https://outer.example/?a=1&HTTP_PROXY=http://******@proxy.example:3128&next=1&z=2")
+    @InlineData("https://outer.example/?https_proxy=http://u%40corp:canary@proxy.example&q=keep",
+        "https://outer.example/?https_proxy=http://******@proxy.example&q=keep")
+    @InlineData("https://outer.example/?https_proxy=http://u:canary@[::1]:3128&q=keep",
+        "https://outer.example/?https_proxy=http://******@[::1]:3128&q=keep")
+    @InlineData("https://outer.example/?https_proxy=u:canary@proxy.example&q=keep",
+        "https://outer.example/?https_proxy=******@proxy.example&q=keep")
+    @InlineData("https://outer.example/?Https_Proxy=http://u:p@ss-canary@proxy.example&q=keep",
+        "https://outer.example/?Https_Proxy=http://******@proxy.example&q=keep")
+    public func QueryProxyAssignmentsKeepLaterParametersWithoutAnAt(input string, expected string) {
+        let output = filter.RedactLogText(input)
+        Assert.DoesNotContain("canary", output)
+        Assert.Equal(expected, output)
+    }
+
+    // Any '@' after the '&' could end userinfo, so the whole value stays masked.
+    @Theory
+    @InlineData("https_proxy=http://proxy.example&q=keep@example.org",
+        "https_proxy=http://******@example.org", "proxy.example")
+    @InlineData("HTTPS_PROXY=http://amp&user,name:secret@proxy.example&q=keep@example.org",
+        "HTTPS_PROXY=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "proxy.example")
+    @InlineData("https://outer.example/?https_proxy=http://[::1]:3128&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "[::1]")
+    @InlineData("https://outer.example/?https_proxy=http://user:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?a=1&HTTP_PROXY=http://u:secret@proxy.example:3128&next=neighbor@keep.example&z=2",
+        "https://outer.example/?a=1&HTTP_PROXY=http://******@keep.example&z=2", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u%40corp:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u%40corp:secret%40proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:secret@[::1]:3128&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=u:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=******@example.org", "secret")
+    @InlineData("https://outer.example/?Https_Proxy=http://u:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?Https_Proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?HTTPS_PROXY=http://u:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?HTTPS_PROXY=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@ss&w=x@host",
+        "https://outer.example/?https_proxy=http://******@host", "p@ss&w=x")
+    @InlineData("https://outer.example/?https_proxy=u:p@ss&w=x@host",
+        "https://outer.example/?https_proxy=******@host", "p@ss&w=x")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@ss-secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@ss.example&w=secret@host.example",
+        "https://outer.example/?https_proxy=http://******@host.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@ss:8080&w=secret@host",
+        "https://outer.example/?https_proxy=http://******@host", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@ss@proxy.example&w=secret@host",
+        "https://outer.example/?https_proxy=http://******@host", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@[::1]&w=secret@host",
+        "https://outer.example/?https_proxy=http://******@host", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p@ss.example/path&w=secret@host",
+        "https://outer.example/?https_proxy=http://******@host", "secret")
+    @InlineData("https://outer.example/?https_proxy=u:secret&q=x@proxy.example",
+        "https://outer.example/?https_proxy=******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p&ss-secret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u:p&w=secret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://dom&ain=x:S3cret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "S3cret")
+    @InlineData("https://outer.example/?https_proxy=http://alice:&k=Zq9secret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://alice:42&k=secret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?HTTPS_PROXY=http://u&a=b&c=d:secret@proxy.example",
+        "https://outer.example/?HTTPS_PROXY=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?ALL_PROXY=socks5://u&w=x:secret@proxy.example&q=1",
+        "https://outer.example/?ALL_PROXY=socks5://******@proxy.example&q=1", "secret")
+    @InlineData("https://outer.example/?https_proxy=u&w=x:secret@proxy.example",
+        "https://outer.example/?https_proxy=******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=x:secret@proxy.example/path",
+        "https://outer.example/?https_proxy=http://******@proxy.example/path", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=x:secret@[::1]",
+        "https://outer.example/?https_proxy=http://******@[::1]", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=x:secret@proxy.example,more",
+        "https://outer.example/?https_proxy=http://******@proxy.example,more", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=x:secret@proxy.example;q",
+        "https://outer.example/?https_proxy=http://******@proxy.example;q", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=x:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=x%3Asecret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://u&w=:secret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://proxy.example:&w=x:secret@p.example",
+        "https://outer.example/?https_proxy=http://******@p.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://user.name&pw=secret@proxy.example",
+        "https://outer.example/?https_proxy=http://******@proxy.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://user&w=x@host",
+        "https://outer.example/?https_proxy=http://******@host", "user")
+    @InlineData("https://outer.example/?http_proxy=http://proxy.example&https_proxy=http://u:secret@proxy.example&q=keep@example.org",
+        "https://outer.example/?http_proxy=http://******@example.org", "secret")
+    @InlineData("https://outer.example/?a=1&https_proxy=http://proxy.example&http_proxy=http://u&w=x:secret@p.example",
+        "https://outer.example/?a=1&https_proxy=http://******@p.example", "secret")
+    @InlineData("https://outer.example/?https_proxy=http://a:secret@p1.example&http_proxy=http://c:secret@p2.example&q=keep@example.org",
+        "https://outer.example/?https_proxy=http://******@example.org", "secret")
+    @InlineData("'https://outer.example/?https_proxy=http://u&w=x:secret@proxy.example'",
+        "'https://outer.example/?https_proxy=http://******@proxy.example'", "secret")
+    @InlineData("GET /?https_proxy=http://u&w=x:secret@proxy.example HTTP/1.1",
+        "GET ******@proxy.example HTTP/1.1", "secret")
+    @InlineData("GET https://outer.example/?https_proxy=http://u&w=x:secret@proxy.example HTTP/1.1",
+        "GET https://outer.example/?https_proxy=http://******@proxy.example HTTP/1.1", "secret")
+    public func QueryProxyAssignmentsMaskThroughTheLastAt(input string, expected string, secret string) {
+        let output = filter.RedactLogText(input)
+        Assert.DoesNotContain(secret, output)
+        Assert.Equal(expected, output)
+    }
+
     @Fact
     public func RegisteredDocumentsAreNotMistakenForUnrelatedJsonLeaves() {
         let credential = "{\"field\":\"opaque-credential\"}"

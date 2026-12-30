@@ -16,6 +16,7 @@ import System.Threading
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
+    FixtureLifetime.Arm()
     if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
         let modePath = Path.Combine(AppContext.BaseDirectory, "probe-mode")
         let mode = if File.Exists(modePath) { File.ReadAllText(modePath) } else { "" }
@@ -350,6 +351,30 @@ func RecordHelperEnvironment(name string) {
 // Matches TestWatchdog.Timeout, which this trimmed fixture cannot reference.
 internal shared class FixtureWatchdog {
     internal let Timeout TimeSpan = TimeSpan.FromSeconds(30)
+}
+
+// Several modes detach from their parent and wait indefinitely for the product or the test to end
+// them. Bound every mode by its own deadline, so a containment regression or failed test cleanup
+// cannot leak a fixture. Parent death cannot bound them: the orphan modes must outlive their parent.
+internal shared class FixtureLifetime {
+    internal let Variable string = "GALAXY_CONTAINMENT_FIXTURE_LIFETIME_MS"
+    internal let ExitCode int32 = 124
+    // Outlives the hang mode, the product's probe deadlines and the test watchdogs under load.
+    private let Default TimeSpan = TimeSpan.FromMinutes(3)
+
+    internal func Arm() {
+        let configured = Environment.GetEnvironmentVariable(Variable)
+        let lifetime = if Int32.TryParse(configured, out let milliseconds) && milliseconds > 0 {
+            TimeSpan.FromMilliseconds(milliseconds)
+        } else { Default }
+        let thread = Thread(() -> {
+            Thread.Sleep(lifetime)
+            Environment.Exit(ExitCode)
+        })
+        thread.IsBackground = true
+        thread.Name = "containment-fixture-lifetime"
+        thread.Start()
+    }
 }
 
 internal shared class FixtureNative {

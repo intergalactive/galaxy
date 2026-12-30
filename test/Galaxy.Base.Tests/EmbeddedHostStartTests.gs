@@ -681,6 +681,28 @@ public class EmbeddedHostStartTests {
         }
     }
 
+    @Fact
+    public async func DetachedFixtureExitsByItselfWhenItsLifetimeEnds() Task {
+        // Process.Start keeps the fixture out of a runner-owned process group, so it can start its own session.
+        let start = ProcessStartInfo(ExecutionTests.Dotnet())
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+        start.ArgumentList.Add(if OperatingSystem.IsWindows() { "child" } else { "detached-child" })
+        start.Environment["GALAXY_CONTAINMENT_FIXTURE_LIFETIME_MS"] = "3000"
+        start.RedirectStandardOutput = true
+        using let fixture = Process.Start(start) ?? throw InvalidOperationException()
+        try {
+            using let deadline = CancellationTokenSource(limit)
+            Assert.Equal(fixture.Id.ToString(), await fixture.StandardOutput.ReadLineAsync(deadline.Token))
+            await fixture.WaitForExitAsync(deadline.Token)
+            Assert.Equal(124, fixture.ExitCode)
+        } finally {
+            if !fixture.HasExited {
+                fixture.Kill()
+                await fixture.WaitForExitAsync()
+            }
+        }
+    }
+
     private func LinuxProbeMemberExists(pid int32, startTime string) bool {
         let fields = LinuxStatFields(pid)
         return fields != nil && fields[19] == startTime

@@ -20,13 +20,15 @@ internal sealed class RuntimeTurnToolPhaseFactory : ITurnToolPhaseFactory {
 
 // The interim execute_tool span of 13 §7.2; the full span and its exporter wiring arrive with the telemetry phase.
 internal shared class ToolTelemetry {
-    internal let SourceName string = "galaxy"
     internal let SpillSourceCallIdAttribute string = "galaxy.tool.spill_source_call_id"
-    private let Source ActivitySource = ActivitySource(SourceName)
+    private let Sources ConcurrentDictionary[string, ActivitySource] =
+        ConcurrentDictionary[string, ActivitySource](StringComparer.Ordinal)
 
-    internal func Start(callId string, toolName string?) Activity? {
+    // sourceName is the runtime ActivitySource name, GALAXY_OTEL_SOURCE_NAME or "galaxy".
+    internal func Start(sourceName string, callId string, toolName string?) Activity? {
         let name = toolName ?? ""
-        let span = Source.StartActivity("execute_tool " + name, ActivityKind.Internal)
+        let source = Sources.GetOrAdd(sourceName, key -> ActivitySource(key))
+        let span = source.StartActivity("execute_tool " + name, ActivityKind.Internal)
         if let started = span {
             let _ = started.SetTag("gen_ai.operation.name", "execute_tool")
             let _ = started.SetTag("gen_ai.tool.name", name)
@@ -46,7 +48,7 @@ internal sealed class TurnOutputProcessor(inner ITurnToolOutputProcessor) : IToo
     private let spans ConcurrentDictionary[string, Activity] = ConcurrentDictionary[string, Activity]()
 
     public func StartCall(callId string, toolName string?) IDisposable? {
-        guard let span = ToolTelemetry.Start(callId, toolName) else { return nil }
+        guard let span = ToolTelemetry.Start(inner.TelemetrySourceName, callId, toolName) else { return nil }
         spans[callId] = span
         return CallSpan(this, callId, span)
     }

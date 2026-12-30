@@ -461,7 +461,8 @@ internal sealed class LiveSession : IDisposable {
         }
         let policy = LargeOutputPolicy.Resolve(LargeOutput.Session, LargeOutputConfig.FromSettings(session.Settings),
             session.Engine.Knobs.ReadExact(LargeOutputPolicy.ThresholdKnob), profile, promptLimit, grep)
-        return LargeOutputProcessor(LargeOutput, policy)
+        return LargeOutputProcessor(LargeOutput, policy,
+            LargeOutputProcessor.SourceName(session.Engine.Knobs.ReadExact(LargeOutputProcessor.SourceNameKnob)))
     }
 
     // Routing counters are protected by the registry map lock, not the state lock.

@@ -487,6 +487,21 @@ public class ExternalToolRoundTripTests {
     }
 
     @Fact
+    public async func DisposingTheRootSessionWithoutACloseReasonDeletesSpillFiles() Task {
+        using let directory = TestTempDirectory("large-output-dispose")
+        await using let rig = Rig.Open(options: ",\"largeOutput\":{\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}")
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"${String('z', 30000)}\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        let file = Assert.Single(Directory.GetFiles(directory.Path))
+        await rig.Session.DisposeAsync()
+        Assert.False(File.Exists(file))
+        Assert.Equal(0, rig.Route.LargeOutput.Count())
+    }
+
+    @Fact
     public async func DisabledLargeOutputNeverSpills() Task {
         using let directory = TestTempDirectory("large-output-disabled")
         await using let rig = Rig.Open(

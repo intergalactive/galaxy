@@ -42,10 +42,15 @@ internal data class LargeOutputConfig(Enabled bool? = nil, MaxSizeBytes int64? =
             if options.ValueKind == JsonValueKind.Object && options.TryGetProperty("largeOutput", out let value) &&
                 value.ValueKind != JsonValueKind.Null { value } else { nil }
 
+        // Warm resume: an omitted option keeps the current overrides; a supplied object replaces them, so {} restores
+        // the inherited defaults.
+        internal func Resumed(current LargeOutputConfig, options JsonElement) LargeOutputConfig ->
+            if let supplied = Option(options) { Read(supplied) } else { current }
+
         internal func FromSettings(settings SettingsSnapshot) LargeOutputConfig {
             guard let tools = settings.Get("tools") else { return Unset }
             if tools.ValueKind != JsonValueKind.Object || !tools.TryGetProperty("largeOutput", out let config) { return Unset }
-            return Read(config)
+            return Read(config) with { PathSeparator = nil }
         }
     }
 }
@@ -59,19 +64,20 @@ internal data class LargeOutputPolicy(Enabled bool, ThresholdBytes int64, Output
         internal const ThresholdKnob string = "GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES"
         internal const KeepFilesKnob string = "GALAXY_KEEP_TEMP_FILES"
 
-        // Session option, then settings, then the process-wide knob; lean applies only without any of them.
+        // The process-wide knob, then the session option, then settings; lean applies only without any of them.
+        // pathSeparator is a session option only; it changes the path shown to the model, never the file itself.
         internal func Resolve(session LargeOutputConfig, settings LargeOutputConfig, knob string?, contextProfile string?,
                               promptLimit int64, grepToolName string = "grep", tempDir string? = nil) LargeOutputPolicy {
             let profile = contextProfile ?? "full"
             let knobBytes int64? = if let raw = knob {
                 if int64.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out let value) && value > 0L { value } else { nil }
             } else { nil }
-            let threshold = session.MaxSizeBytes ?? settings.MaxSizeBytes ?? knobBytes ??
+            let threshold = knobBytes ?? session.MaxSizeBytes ?? settings.MaxSizeBytes ??
                 (if profile == "lean" { Math.Clamp(promptLimit * 32L / 100L, LeanMinimumBytes, DefaultThresholdBytes) }
                  else { DefaultThresholdBytes })
             return LargeOutputPolicy(session.Enabled ?? settings.Enabled ?? true, threshold,
                 session.OutputDir ?? settings.OutputDir ?? tempDir ?? Path.GetTempPath(),
-                session.PathSeparator ?? settings.PathSeparator, profile, grepToolName)
+                session.PathSeparator, profile, grepToolName)
         }
     }
 }
@@ -140,7 +146,7 @@ internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock Tim
     private let order List[LargeOutputSpillEntry] = List[LargeOutputSpillEntry]()
     internal let Tokens SessionTokenCounts = SessionTokenCounts()
 
-    // The session's largeOutput option; resume replaces it only when the option is present.
+    // The session's largeOutput option layer; see LargeOutputConfig.Resumed for warm resume.
     internal var Session LargeOutputConfig = LargeOutputConfig.Unset
 
     internal func SpillSource(path string) string? {
@@ -237,10 +243,22 @@ internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock Tim
 }
 
 // Result-shaping step 4 for one tool batch of the session.
-internal sealed class LargeOutputProcessor(registry LargeOutputRegistry, policy LargeOutputPolicy) : ITurnToolOutputProcessor {
+internal sealed class LargeOutputProcessor(registry LargeOutputRegistry, policy LargeOutputPolicy,
+                                           sourceName string = LargeOutputProcessor.DefaultSourceName) : ITurnToolOutputProcessor {
+    shared {
+        internal const DefaultSourceName string = "galaxy"
+        internal const SourceNameKnob string = "GALAXY_OTEL_SOURCE_NAME"
+
+        internal func SourceName(knob string?) string ->
+            if let name = knob { if string.IsNullOrWhiteSpace(name) { DefaultSourceName } else { name.Trim() } }
+            else { DefaultSourceName }
+    }
+
     private const TokenSampleUnits int32 = 4096
 
     internal prop Policy LargeOutputPolicy -> policy
+
+    public prop TelemetrySourceName string -> sourceName
 
     public func SpillSource(path string) string? -> registry.SpillSource(path)
 
@@ -258,8 +276,7 @@ internal sealed class LargeOutputProcessor(registry LargeOutputRegistry, policy 
             Fact(facts, "galaxy.tool.large_output_written_to_file", textFile != nil)
             Fact(facts, "galaxy.tool.large_output_original_size_bytes", textBytes)
             Fact(facts, "galaxy.tool.large_output_json_formatted", textFile?.JsonFormatted ?? false)
-            Fact(facts, "galaxy.tool.large_output_estimated_tokens",
-                int64(decimal.Ceiling(registry.Tokens.Count(output.Text, TokenSampleUnits).Tokens)))
+            Fact(facts, "galaxy.tool.large_output_estimated_tokens", EstimateTokens(output.Text))
         }
 
         let log = output.SessionLog ?? output.Text
@@ -278,6 +295,14 @@ internal sealed class LargeOutputProcessor(registry LargeOutputRegistry, policy 
         }
         let unchanged = output.SessionLog == nil && display == log && text == output.Text
         return TurnToolShapedOutput(text, if unchanged { nil } else { display }, facts)
+    }
+
+    // Counts a scalar-safe head of at most TokenSampleUnits units and scales it by the full length.
+    internal func EstimateTokens(text string) int64 {
+        let sample = SessionLogDisplay.Head(text, TokenSampleUnits)
+        if sample.Length == 0 { return 0L }
+        let tokens = registry.Tokens.Count(sample).Tokens
+        return int64(decimal.Ceiling(tokens * decimal(text.Length) / decimal(sample.Length)))
     }
 
     private func Fact(facts List[KeyValuePair[string, object]], key string, value object) {

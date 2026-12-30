@@ -15,12 +15,12 @@ The model then sees the S18-027 message from the shared builder: `Output`, or
 scalar boundary: it drops a trailing high surrogate rather than split a pair. JSON up to 5 MiB is pretty-printed in the file.
 Its size is the size of the original text.
 
-The threshold is 20,480 bytes by default. The session's `largeOutput` option
-wins, then `tools.largeOutput` from the settings sources, then the
-`GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES` knob. Under the `lean` profile, when
-none of these sets a threshold, it is
-`clamp(floor(0.32 × promptLimit), 2,048, 20,480)`. `enabled: false` turns
-spilling off. `outputDir` defaults to the OS temp directory for local sessions.
+The threshold is the first valid positive byte count from the
+`GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES` knob, the session's `largeOutput.maxSizeBytes`,
+the merged `tools.largeOutput.maxSizeBytes` setting, and, under the `lean`
+profile, `clamp(floor(0.32 × promptLimit), 2,048, 20,480)`. Otherwise it is
+20,480 bytes. `enabled: false` turns spilling off. `outputDir` defaults to the
+OS temp directory for local sessions.
 
 ## Session-log display
 
@@ -63,35 +63,47 @@ attributes. These attributes go only on the span that `StartCall` opened for
 that call. When no span was opened, nothing is tagged, so an ambient span
 never receives them.
 
-## Interim choices
+## Decisions
 
-These points are not settled by the spec. Each is the conservative interim
-choice and may change:
+The owner settled the open points in
+[#757](https://github.com/intergalactive/galaxy/issues/757) and
+[#684](https://github.com/intergalactive/galaxy/issues/684):
 
-- Threshold precedence is session option, then settings, then the knob, then
-  the `lean` formula, then 20,480. The knob counts as an explicit threshold.
-- An invalid value is ignored: a threshold that is not a positive integer, an
-  `outputDir` that is not fully qualified, or a `pathSeparator` other than `/`
-  or `\`.
-- `pathSeparator` only changes the rendered path. The registry matches both
-  the native and the rendered path.
-- `session.resume` replaces the session's `largeOutput` only when the option is
-  present.
-- The `execute_tool` span is a minimal span from the `galaxy` activity source.
-  The full span and the exporter come later.
-- No host passes a byte cap to the runtime yet, so the cap logic is used only
-  by hosts that call it.
-- Cleanup runs on a session close that has a reason (server shutdown, last
-  owner detached, destroy).
-- When there is no separate session log, the log display reuses the model
-  text's spill file. When that write fails, the log is kept unchanged and the
-  write is not retried, so the failure is logged once.
-- The 08 §7.7.1 attributes are recorded only when a spill is attempted.
-  `estimated_tokens` comes from the session's o200k token counter on a
-  4,096-unit sample.
-- MCP inline blocks are not built, so `contents` is left unchanged.
-- No built-in reading tool exists yet. `RecordRead` is the lookup that `view`,
-  `grep`, shell and later readers must call; tests use a fixture reader.
+- **Threshold.** The process knob wins, then the session option, then the
+  merged setting, then the `lean` formula, then 20,480. An invalid candidate
+  (not a positive integer) is skipped during resolution; wire validation is
+  unchanged. An `outputDir` that is not fully qualified is ignored.
+- **`pathSeparator`.** It is a session option only; the settings layer ignores
+  it. It changes only the path shown to the model. The file, its cleanup entry
+  and any future grant use the native path. The registry matches both paths
+  for attribution.
+- **Warm resume.** An omitted `largeOutput` keeps the current overrides. A
+  supplied object replaces the override layer, so `{}` restores the inherited
+  defaults.
+- **Spans.** The turn tool phase opens `execute_tool` spans on the runtime
+  activity source, named by `GALAXY_OTEL_SOURCE_NAME` (default `galaxy`). A
+  standalone shaper opens no span. The 08 §7.7.1 attributes are recorded only
+  for an attempted spill, with `written_to_file: false` when the write fails.
+  `estimated_tokens` counts at most the first 4,096 UTF-16 units of the
+  original model text, cut on a scalar boundary, and scales the count by the
+  full length over the sample length. The sample is never exported.
+- **Cleanup.** It runs after every final teardown of the root session, with or
+  without a close reason. A client detaching while the root stays alive does
+  not trigger it. Failed deletions stay registered for a retry, and a missing
+  file counts as deleted. Grant revocation joins it when read grants land.
+- **No separate session log.** The log reuses the model text's spill outcome
+  and file, registered and cleaned up once. A failed write is logged once and
+  not retried. A separate log never points at the model text's file.
+- **Explicit session log.** Its spill is attempted independently, even when
+  the model-text write failed. A failed write keeps the original text.
+- **MCP blocks.** MCP inline `contents` stay verbatim. Only the ordinary text
+  takes part in spilling.
+- **Read attribution.** `RecordRead` is the shared hook. `view`, `grep`/`rg`,
+  shell and later readers call it as they land, and only for an actual read of
+  a registered spill file, never for a mention of its path. Tests use a fixture
+  reader.
+- **Host byte caps.** No host passes a byte cap yet, so the cap logic is used
+  only by hosts that call it.
 
 Later slices move the spill directory to the session filesystem, add the read
 grant, attribute subagent reads of a parent's spill, and add the shell spill

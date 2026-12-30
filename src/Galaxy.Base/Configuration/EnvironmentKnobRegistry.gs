@@ -184,6 +184,7 @@ public class EnvironmentKnobRegistry {
             EnvironmentKnobDefinition("USE_BUILTIN_RIPGREP", "true", "Append the bundled ripgrep directory to shell PATH."),
             EnvironmentKnobDefinition("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", "20480", "Default tool output spill threshold in bytes."),
             EnvironmentKnobDefinition("GALAXY_KEEP_TEMP_FILES", "off", "Keep temporary tool output after session close."),
+            EnvironmentKnobDefinition("GALAXY_OTEL_SOURCE_NAME", "galaxy", "Instrumentation scope name."),
             EnvironmentKnobDefinition("PATH", "unset", "Executable search path for prepared prompt context."),
             EnvironmentKnobDefinition("HOME", "unset", "Unix home directory for prepared prompt context."),
             EnvironmentKnobDefinition("USERPROFILE", "unset", "Windows home directory for prepared prompt context."),

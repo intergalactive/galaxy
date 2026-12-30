@@ -257,8 +257,12 @@ public class LargeOutputSpillTests {
         Assert.Equal(4096L, LargeOutputPolicy.Resolve(unset, LargeOutputConfig(MaxSizeBytes: 4096L), nil, "lean", 32768L).ThresholdBytes)
         Assert.Equal(3000L, LargeOutputPolicy.Resolve(unset, unset, "3000", "lean", 32768L).ThresholdBytes)
         Assert.Equal(10485L, LargeOutputPolicy.Resolve(unset, unset, "-1", "lean", 32768L).ThresholdBytes)
-        Assert.Equal(5000L, LargeOutputPolicy.Resolve(LargeOutputConfig(MaxSizeBytes: 5000L),
+        Assert.Equal(3000L, LargeOutputPolicy.Resolve(LargeOutputConfig(MaxSizeBytes: 5000L),
             LargeOutputConfig(MaxSizeBytes: 4096L), "3000", "full", 32768L).ThresholdBytes)
+        Assert.Equal(5000L, LargeOutputPolicy.Resolve(LargeOutputConfig(MaxSizeBytes: 5000L),
+            LargeOutputConfig(MaxSizeBytes: 4096L), "abc", "full", 32768L).ThresholdBytes)
+        Assert.Equal(4096L, LargeOutputPolicy.Resolve(unset, LargeOutputConfig(MaxSizeBytes: 4096L), "0", "full", 32768L).ThresholdBytes)
+        Assert.Equal(LargeOutputConfig.Unset, LargeOutputConfig.Read(JsonElement.Parse("{\"maxSizeBytes\":0}")))
         Assert.False(LargeOutputPolicy.Resolve(unset, LargeOutputConfig(Enabled: false), nil, "full", 1L).Enabled)
         Assert.True(LargeOutputPolicy.Resolve(LargeOutputConfig(Enabled: true), LargeOutputConfig(Enabled: false), nil, "full", 1L).Enabled)
 
@@ -298,13 +302,15 @@ public class LargeOutputSpillTests {
         let prefix = Guid.NewGuid().ToString("N")
         let spans = ConcurrentQueue[Activity]()
         using let listener = ActivityListener()
-        listener.ShouldListenTo = source -> source.Name == Galaxy.Runtime.ToolTelemetry.SourceName
+        let sourceName = "galaxy-test-$prefix"
+        listener.ShouldListenTo = source -> source.Name == sourceName
         listener.Sample = (ref _ ActivityCreationOptions[ActivityContext]) -> ActivitySamplingResult.AllDataAndRecorded
         listener.ActivityStopped = span -> {
             if (span.GetTagItem("gen_ai.tool.call.id") as string)?.StartsWith(prefix) == true { spans.Enqueue(span) }
         }
         ActivitySource.AddActivityListener(listener)
-        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
+        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(
+            LargeOutputProcessor(Registry(), Policy(directory.Path), sourceName))!!
         let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
         let backend = ReadingBackend(output)
 
@@ -322,6 +328,73 @@ public class LargeOutputSpillTests {
         Assert.Null(byId["$prefix-writer"].GetTagItem(Galaxy.Runtime.ToolTelemetry.SpillSourceCallIdAttribute))
         Assert.Equal(true, byId["$prefix-writer"].GetTagItem("galaxy.tool.large_output_written_to_file"))
         Assert.Equal(30000L, byId["$prefix-writer"].GetTagItem("galaxy.tool.large_output_original_size_bytes"))
+    }
+
+    @Fact
+    public async func McpInlineBlocksStayVerbatimWhileTheTextSpills() Task {
+        using let directory = TestTempDirectory("large-output-mcp")
+        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
+        let blocks = "[{\"type\":\"text\",\"text\":\"${String('m', 30000)}\"}]"
+        let result = await Dispatch(SessionToolInvoker(AllowAllFixtureGate(), output), ReadingBackend(output), "mcp",
+            "{\"emit\":30000,\"contents\":$blocks}")
+        Assert.StartsWith("Output too large to read at once", result.ToolResult.TextResultForLlm)
+        Assert.Equal(blocks, result.ToolResult.Contents!!.GetRawText())
+        Assert.Single(Directory.GetFiles(directory.Path))
+    }
+
+    @Fact
+    public func RuntimeSourceNameDefaultsToGalaxy() {
+        Assert.Equal("galaxy", LargeOutputProcessor.SourceName(nil))
+        Assert.Equal("galaxy", LargeOutputProcessor.SourceName(" "))
+        Assert.Equal("custom", LargeOutputProcessor.SourceName("custom"))
+        Assert.Equal("galaxy", Processor(Policy("/")).TelemetrySourceName)
+    }
+
+    @Fact
+    public async func TokenEstimateExtrapolatesAScalarSafeHeadOfTheModelText() Task {
+        using let directory = TestTempDirectory("large-output-tokens")
+        let processor = Processor(Policy(directory.Path))
+        let head = String('a', 4095)
+        let text = head + "🙂" + String('b', 30000)
+        let expected = int64(decimal.Ceiling(decimal(Galaxy.Base.Tokens.O200kTokenizer.Count(head)) * decimal(text.Length) / 4095m))
+        Assert.Equal(expected, processor.EstimateTokens(text))
+        let shaped = await processor.ProcessAsync(TurnToolOutput("tokens", "lookup", text, nil), CancellationToken.None)
+        Assert.Equal(expected, Facts(shaped)["galaxy.tool.large_output_estimated_tokens"])
+        let small = "hello world"
+        Assert.Equal(int64(Galaxy.Base.Tokens.O200kTokenizer.Count(small)), processor.EstimateTokens(small))
+    }
+
+    @Fact
+    public async func PathSeparatorChangesOnlyThePathShownToTheModel() Task {
+        using let directory = TestTempDirectory("large-output-separator")
+        let separator = if Path.DirectorySeparatorChar == '/' { "\\" } else { "/" }
+        let registry = Registry()
+        let policy = LargeOutputPolicy.Resolve(LargeOutputConfig(OutputDir: directory.Path, PathSeparator: separator),
+            LargeOutputConfig.Unset, nil, nil, 128000L)
+        Assert.Null(LargeOutputPolicy.Resolve(LargeOutputConfig.Unset, LargeOutputConfig(PathSeparator: separator), nil, nil, 128000L)
+            .PathSeparator)
+        let shaped = await LargeOutputProcessor(registry, policy).ProcessAsync(
+            TurnToolOutput("sep", "lookup", String('s', 30000), nil), CancellationToken.None)
+        let native = Assert.Single(Directory.GetFiles(directory.Path))
+        let rendered = registry.Render(native, separator)
+        Assert.NotEqual(native, rendered)
+        Assert.Contains("Saved to: $rendered\n", shaped.Text)
+        Assert.DoesNotContain(native, shaped.Text)
+        Assert.Equal("sep", registry.SpillSource(native))
+        Assert.Equal("sep", registry.SpillSource(rendered))
+        await registry.CleanupAsync()
+        Assert.False(File.Exists(native))
+        Assert.Equal(0, registry.Count())
+    }
+
+    @Fact
+    public func WarmResumeKeepsOmittedOverridesAndEmptyObjectRestoresDefaults() {
+        let current = LargeOutputConfig(Enabled: false, MaxSizeBytes: 4096L)
+        Assert.Equal(current, LargeOutputConfig.Resumed(current, JsonElement.Parse("{}")))
+        Assert.Equal(current, LargeOutputConfig.Resumed(current, JsonElement.Parse("{\"largeOutput\":null}")))
+        Assert.Equal(LargeOutputConfig.Unset, LargeOutputConfig.Resumed(current, JsonElement.Parse("{\"largeOutput\":{}}")))
+        Assert.Equal(LargeOutputConfig(MaxSizeBytes: 9000L),
+            LargeOutputConfig.Resumed(current, JsonElement.Parse("{\"largeOutput\":{\"maxSizeBytes\":9000}}")))
     }
 
     @Fact
@@ -370,7 +443,8 @@ public class LargeOutputSpillTests {
                 return Task.FromResult(ToolBackendResult(0L, ToolResult("read", ToolResultType.Success)))
             }
             let text = String('r', arguments.GetProperty("emit").GetInt32())
-            return Task.FromResult(ToolBackendResult(0L, ToolResult(text, ToolResultType.Success,
+            let contents JsonElement? = if arguments.TryGetProperty("contents", out let blocks) { blocks.Clone() } else { nil }
+            return Task.FromResult(ToolBackendResult(0L, ToolResult(text, ToolResultType.Success, Contents: contents,
                 SkipLargeOutputProcessing: skip)))
         }
     }

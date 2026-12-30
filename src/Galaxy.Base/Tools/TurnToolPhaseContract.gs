@@ -37,6 +37,8 @@ public data class TurnToolShapedOutput(Text string, SessionLog string?,
                                       Facts IReadOnlyList[KeyValuePair[string, object]])
 
 public interface ITurnToolOutputProcessor {
+    // The runtime instrumentation scope that owns each call's execute_tool span.
+    prop TelemetrySourceName string { get; }
     func ProcessAsync(output TurnToolOutput, token CancellationToken) Task[TurnToolShapedOutput];
     // Returns the id of the call that spilled the file at path, or nil when the path is not a spill file.
     func SpillSource(path string) string?;

@@ -65,6 +65,7 @@ public class EnvironmentKnobRegistryTests {
             ("USE_BUILTIN_RIPGREP", EnvironmentKnobQualifier.None, "true", nil),
             ("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", EnvironmentKnobQualifier.None, "20480", nil),
             ("GALAXY_KEEP_TEMP_FILES", EnvironmentKnobQualifier.None, "off", nil),
+            ("GALAXY_OTEL_SOURCE_NAME", EnvironmentKnobQualifier.None, "galaxy", nil),
             ("PATH", EnvironmentKnobQualifier.None, "unset", nil),
             ("HOME", EnvironmentKnobQualifier.None, "unset", nil),
             ("USERPROFILE", EnvironmentKnobQualifier.None, "unset", nil),

@@ -32,8 +32,8 @@ Owner decision intergalactive/galaxy#685 settles the timed-out write case:
 - The in-flight count and the mutex are released exactly once on every
   outcome.
 - There is no late `fileEdits`, changed result or replacement event.
-- Disposal keeps its 5 s bound and fences late callbacks. A timeout before
-  write-open makes no mutation.
+- Disposal fences late callbacks. The 5 s disposal drain arrives with P04;
+  see **Disposal** below. A timeout before write-open makes no mutation.
 
 ## Decision
 
@@ -101,9 +101,14 @@ Owner decision intergalactive/galaxy#685 settles the timed-out write case:
   - Otherwise it reports `userModified`. A skipped capture reports
     `skippedCapture`.
   - Restore is a minimal internal seam for later rewind work.
-- **Disposal.** Session disposal waits up to 5 s on the injected clock for
-  in-flight captures, then fences them. Fenced captures still release their
+- **Disposal.** Session disposal fences the manager immediately. It does
+  not wait for in-flight captures. Fenced captures still release their
   count but publish nothing.
+  - `RewindCaptureManager.DisposeAsync` waits up to 5 s on the injected
+    clock for in-flight captures and then fences. Session disposal does
+    not call it yet: `LiveSession.Dispose` is synchronous, and blocking
+    it on the drain would be sync-over-async on the disposal path. The
+    drain is wired in with P04.
 - **Backup files.**
   - On Linux and macOS, the backup directories are opened component by
     component with `O_NOFOLLOW | O_DIRECTORY`, so a symlink fails instead
@@ -156,5 +161,5 @@ until the specification says otherwise.
 - A writer on a path with a hung timed-out write waits longer, until the
   capture completes. This is bounded by the verification deadline.
 - Snapshot persistence (`index.json`, `tracking.json`, blobs on disk for
-  resume), S04-018 and the disposal drain come later. Shell write sets come
-  later.
+  resume), S04-018 and the 5 s disposal drain (P04) come later. Shell
+  write sets come later.

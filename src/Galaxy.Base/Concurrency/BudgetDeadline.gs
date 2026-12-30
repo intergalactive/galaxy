@@ -12,8 +12,9 @@ public class BudgetDeadline(
     }
 
     private let arming object = Object()
+    private let completed object = Object()
     private let disposed object = Object()
-    private var timerState object? = nil // nil: new; arming/disposed markers; otherwise the installed timer
+    private var timerState object? = nil // nil: new; arming/completed/disposed markers; otherwise the installed timer
     private let minimumRetry TimeSpan = TimeSpan.FromMilliseconds(1)
     private let maximumDue TimeSpan = TimeSpan.FromMilliseconds(4294967294L)
     private let activeDelivery Delivery = Delivery(nil)
@@ -31,6 +32,9 @@ public class BudgetDeadline(
         if inclusiveBoundary && remaining < maximumDue {
             remaining + TimeSpan.FromTicks(1)
         } else { remaining }
+
+    private func IsExpired(remaining TimeSpan) bool ->
+        remaining < TimeSpan.Zero || (!inclusiveBoundary && remaining == TimeSpan.Zero)
 
     public func Arm(allowBoundary bool = false) {
         let prior = Interlocked.CompareExchange(ref timerState, arming, nil)
@@ -56,8 +60,10 @@ public class BudgetDeadline(
                 }
                 return
             }
+            Expire(active)
+        } else {
+            Expire(arming)
         }
-        if !Object.ReferenceEquals(Volatile.Read(in timerState), disposed) { expire() }
     }
 
     private func OnTimer() {
@@ -99,7 +105,7 @@ public class BudgetDeadline(
         try {
             if Volatile.Read(in timerState) is ITimer active {
                 let remaining = Remaining()
-                if remaining > TimeSpan.Zero || (inclusiveBoundary && remaining == TimeSpan.Zero) {
+                if !IsExpired(remaining) {
                     let waitThreshold = if lastDue < minimumRetry { lastDue } else { minimumRetry }
                     let waited = !queuedDuringArm && lastRemaining - remaining >= waitThreshold
                     if waited || backoff == TimeSpan.Zero {
@@ -119,8 +125,8 @@ public class BudgetDeadline(
                         backoff
                     } else { limit }
                     Change(active, due, remaining)
-                } else if Object.ReferenceEquals(Volatile.Read(in timerState), active) {
-                    expire()
+                } else {
+                    Expire(active)
                 }
             }
         } catch (error Exception) {
@@ -135,16 +141,46 @@ public class BudgetDeadline(
     }
 
     private func Change(active ITimer, due TimeSpan, remaining TimeSpan) {
-        lastRemaining = remaining
-        let cappedDue = if due > maximumDue { maximumDue } else { due }
-        lastDue = cappedDue
-        try {
-            let _ = active.Change(cappedDue, Timeout.InfiniteTimeSpan)
-        } catch (ex ObjectDisposedException) {
-            if Object.ReferenceEquals(Volatile.Read(in timerState), active) {
-                throw ex
+        var nextDue = due
+        var sampled = remaining
+        var lead = TimeSpan.Zero
+        var correcting = false
+        while Object.ReferenceEquals(Volatile.Read(in timerState), active) {
+            lastRemaining = sampled
+            lastDue = if nextDue > maximumDue { maximumDue } else { nextDue }
+            try {
+                if !active.Change(lastDue, Timeout.InfiniteTimeSpan) { return }
+            } catch (ex ObjectDisposedException) {
+                if Object.ReferenceEquals(Volatile.Read(in timerState), active) { throw ex }
+                return
             }
+            // A queued callback must resample in its own clock context.
+            if !Object.ReferenceEquals(Volatile.Read(in deliveryState), activeDelivery) { return }
+            sampled = Remaining()
+            if !Object.ReferenceEquals(Volatile.Read(in deliveryState), activeDelivery) { return }
+            if IsExpired(sampled) {
+                Expire(active)
+                return
+            }
+            let latestDue = BudgetDue(sampled)
+            // A rounding retry can intentionally exceed the remainder to get a real wakeup.
+            if lastDue <= latestDue || lastDue > BudgetDue(lastRemaining) { return }
+            // First correct to the current remainder. If scheduling keeps slipping, aim early
+            // to make progress; the callback still checks the absolute deadline before expiring.
+            if correcting {
+                let drift = lastDue - latestDue
+                let doubled = lead + lead
+                lead = if drift > doubled { drift } else { doubled }
+            }
+            nextDue = if lead < latestDue { latestDue - lead } else { TimeSpan.Zero }
+            correcting = true
         }
+    }
+
+    private func Expire(expected object) {
+        if !Object.ReferenceEquals(Interlocked.CompareExchange(ref timerState, completed, expected), expected) { return }
+        if expected is ITimer active { active.Dispose() }
+        expire()
     }
 
     public func Dispose() {

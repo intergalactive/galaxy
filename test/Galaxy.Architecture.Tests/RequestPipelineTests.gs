@@ -1918,12 +1918,15 @@ public class RequestPipelineTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func FatalDrainTimerRegistrationConsumesTheFlushBudget(entireBudget bool) Task {
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func FatalDrainTimerArmingConsumesTheFlushBudget(entireBudget bool, delayInChange bool) Task {
         let budget = Limits.FatalLimitFlushTimeout
-        let registrationTime = entireBudget ? budget : TimeSpan.FromTicks(budget.Ticks / 2L)
-        let clock = FatalDeadlineClock(advanceOnRegistration: registrationTime)
+        let armingTime = entireBudget ? budget : TimeSpan.FromSeconds(2)
+        let clock = FatalDeadlineClock(advanceOnRegistration: delayInChange ? TimeSpan.Zero : armingTime,
+            advanceOnChange: delayInChange ? armingTime : TimeSpan.Zero)
         let flushStarted = Signal()
         let releaseFlush = Signal()
         await using let engine = Open([]NativeContractRoute{}, _ -> {})
@@ -1940,7 +1943,7 @@ public class RequestPipelineTests {
                 await flushStarted.Task.WaitAsync(HangLimit)
                 Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
                     "{\"limit\":\"id\",\"max\":4096}")
-                clock.Advance(budget - registrationTime - TimeSpan.FromTicks(1))
+                clock.Advance(budget - armingTime - TimeSpan.FromTicks(1))
                 Assert.True(connection.IsOpen())
                 clock.Advance(TimeSpan.FromTicks(1))
             }
@@ -2432,7 +2435,8 @@ public class RequestPipelineTests {
         Assert.Equal(message, error.Error.Message)
     }
 
-    private class FatalDeadlineClock(onRegistration Action? = nil, advanceOnRegistration TimeSpan = default(TimeSpan)) : TimeProvider {
+    private class FatalDeadlineClock(onRegistration Action? = nil, advanceOnRegistration TimeSpan = default(TimeSpan),
+                                     advanceOnChange TimeSpan = default(TimeSpan)) : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
         private var deadlineRegistered int32
         internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -2448,7 +2452,11 @@ public class RequestPipelineTests {
                 if advanceOnRegistration != TimeSpan.Zero { clock.Advance(advanceOnRegistration) }
                 let timer = clock.CreateTimer(callback, state, dueTime, period)
                 onRegistration?.Invoke()
-                if dueTime == Timeout.InfiniteTimeSpan { return FatalDeadlineTimer(timer, Armed) }
+                if dueTime == Timeout.InfiniteTimeSpan {
+                    return FatalDeadlineTimer(timer, Armed, () -> {
+                        if advanceOnChange != TimeSpan.Zero { clock.Advance(advanceOnChange) }
+                    })
+                }
                 let _ = Armed.TrySetResult()
                 return timer
             }
@@ -2456,8 +2464,11 @@ public class RequestPipelineTests {
         }
     }
 
-    private class FatalDeadlineTimer(inner ITimer, armed TaskCompletionSource) : ITimer {
+    private class FatalDeadlineTimer(inner ITimer, armed TaskCompletionSource, onFirstChange Action) : ITimer {
+        private var changedOnce int32
+
         public func Change(dueTime TimeSpan, period TimeSpan) bool {
+            if Interlocked.Exchange(ref changedOnce, 1) == 0 { onFirstChange() }
             let changed = inner.Change(dueTime, period)
             let _ = armed.TrySetResult()
             return changed

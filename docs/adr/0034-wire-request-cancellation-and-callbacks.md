@@ -44,7 +44,7 @@ arrive as soon as the writer hands off a frame.
   (`no live connection <n>`); pending calls settle immediately with `-32096`
   (`connection closed`). Previously decoded requests still use the normal
   writer.
-  The five-second budget starts at the fault and includes timer registration,
+  The five-second budget starts at the fault and includes timer arming,
   their reply enqueue, and the final error frame's flush. A successful response
   enqueue settles its dispatch's slot,
   even when multiple dispatches share an ID. Public handlers use

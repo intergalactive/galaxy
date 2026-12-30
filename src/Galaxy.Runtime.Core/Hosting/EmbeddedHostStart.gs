@@ -175,8 +175,9 @@ internal shared class EmbeddedHostStart {
                     proxyMode: launch.ProxyMode, logLevel: effective.Level,
                     logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                     replayRecordingPath: launch.ReplayRecordingPath, replayMode: launch.ReplayMode,
-                    fileLoggingEnabled: effective.FileLogging)
+                    sessionIdleTimeout: launch.SessionIdleTimeout, fileLoggingEnabled: effective.FileLogging)
                 effectiveLaunch.ReplayIndex = launch.ReplayIndex
+                effectiveLaunch.IgnoredSessionIdleTimeout = launch.IgnoredSessionIdleTimeout
                 effectiveLaunch.ModelFamily = launch.ModelFamily
                 return effectiveLaunch
             })

@@ -430,6 +430,9 @@ internal class ConnectionScope : IDisposable {
                     let _ = Registry.PendingCallbackOwnership.Remove(id)
                     waiter.SetResult(CallbackClosed())
                     closeWriter = RefuseCallbackWriterLocked()
+                } else {
+                    // A dispatched session callback counts as session activity for the idle sweep.
+                    target?.Session.TouchActivityLocked()
                 }
             }
         }
@@ -1160,6 +1163,7 @@ internal class ConnectionScope : IDisposable {
         let orphaned = List[SessionScope]()
         let candidates = List[KeyValuePair[SessionScope, OrphanRetirementClaim]]()
         let toolSessions = List[SessionScope]()
+        let detached = List[SessionAttachment]()
         lock Engine.SessionGate {
             SignalLifetimeLocked()
             for tracked in directToolSessions {
@@ -1171,6 +1175,7 @@ internal class ConnectionScope : IDisposable {
             directToolSessions.Clear()
             let former = List[SessionAttachment](attachments.Values)
             for entry in former { toolSessions.Add(entry.Session) }
+            detached.AddRange(former)
             attachments.Clear()
             pendingHostEvents.Clear()
             for entry in former {
@@ -1207,6 +1212,7 @@ internal class ConnectionScope : IDisposable {
         using let independent = LockOwnerScope.ResetForIndependentWork()
         // Owned tool calls are rejected before an orphaned session can retire with a different reason.
         orphanRetirement = Task.WhenAll(toolSessions.Select(session -> RejectOwnedToolRequestsAsync(session))
+            .Concat(detached.Select(entry -> ResolveDetachedPromptsAsync(entry)))
             .Concat(candidates.Select(claim -> claim.Key.RetireOrphanAsync(claim.Value))))
         for session in orphaned { NotifyOrphaned(session) }
     }
@@ -1215,6 +1221,15 @@ internal class ConnectionScope : IDisposable {
     private func RejectOwnedToolRequestsAsync(session SessionScope) Task ->
         session.PendingRequests.CancelResponderAsync(PendingRequestResponder(ConnectionId, ExternalToolOwnerId),
             ExternalToolPendingRequest.OwnerGoneReason)
+
+    // Prompts this connection was answering are re-resolved to the remaining attachments.
+    private func ResolveDetachedPromptsAsync(entry SessionAttachment) Task {
+        try {
+            return Engine.InvokeWorkAsync(() -> Engine.Process.SessionHost.ResolveDetachedPromptsAsync(entry))
+        } catch (error Exception) {
+            return Task.FromException(error)
+        }
+    }
 
     private func ReleaseOwnerLocked(session SessionScope) bool {
         if !session.Attachments.ReleaseReference(this) { return false }

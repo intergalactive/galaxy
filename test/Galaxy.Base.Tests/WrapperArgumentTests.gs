@@ -516,6 +516,36 @@ public class WrapperArgumentTests {
         Assert.Equal(FramingKind.ContentLength, overridden!!.Framing)
     }
 
+    @Theory
+    @InlineData("--session-idle-timeout=90", 90, nil)
+    @InlineData("--session-idle-timeout=0", 0, nil)
+    @InlineData("--session-idle-timeout=garbage", 0, "garbage")
+    @InlineData("--session-idle-timeout=-5", 0, "-5")
+    @InlineData("--session-idle-timeout=1.5", 0, "1.5")
+    @InlineData("--session-idle-timeout=99999999999", 0, "99999999999")
+    public func SessionIdleTimeoutTakesWholeSecondsAndIgnoresOtherValues(argument string, seconds int32, ignored string?) {
+        using let temp = TestTempDirectory("wrapper-idle")
+        let data = PrivateDataDirectory(temp)
+        let (_, failed, configuration) = WrapperArguments.ParseWithConfiguration([]string{"--stdio", "--data-dir", data, argument})
+        Assert.Null(failed)
+        let config = configuration!!
+        Assert.Equal(if seconds == 0 { default(TimeSpan?) } else { TimeSpan.FromSeconds(double(seconds)) }, config.SessionIdleTimeout)
+        Assert.Equal(ignored, config.IgnoredSessionIdleTimeout)
+    }
+
+    @Fact
+    public func SessionIdleTimeoutAcceptsASeparateValueAndKeepsTheLastValidOne() {
+        using let temp = TestTempDirectory("wrapper-idle")
+        let data = PrivateDataDirectory(temp)
+        let (_, failed, configuration) = WrapperArguments.ParseWithConfiguration([]string{"--stdio",
+            "--session-idle-timeout", "45", "--data-dir", data, "--session-idle-timeout=nope"})
+        Assert.Null(failed)
+        Assert.Equal[TimeSpan?](TimeSpan.FromSeconds(45.0), configuration!!.SessionIdleTimeout)
+        Assert.Equal("nope", configuration!!.IgnoredSessionIdleTimeout)
+        let (_, missing, _) = WrapperArguments.ParseWithConfiguration([]string{"--stdio", "--data-dir", data, "--session-idle-timeout"})
+        Assert.Equal("S01-003", missing!!.Id)
+    }
+
     @Fact
     public func ValueSpellingsPreserveOrderedLaunchConfiguration() {
         using let temp = TestTempDirectory("wrapper-argv")

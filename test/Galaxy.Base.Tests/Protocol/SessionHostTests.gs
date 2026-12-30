@@ -223,6 +223,30 @@ public class SessionHostTests {
     }
 
     @Fact
+    public async func DispatchedCallbackRefreshesSessionActivity() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(
+            registrar: CallbackRegistration([]string{"userInput.request"})))
+        await using let engine = process.OpenEngine(LaunchConfiguration(sessionIdleTimeout: TimeSpan.FromSeconds(30.0)),
+            contract: []NativeContractRoute{EngineRoute("userInput.request", stability: "experimental")}, clock: clock)
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: connection, publicId: "bound")
+        let attachment = connection.FindOwningAttachment(session)!!
+        await using let peer = CallbackPeer(connection)
+        connection.RecordClient(nil, false, true)
+        clock.Advance(TimeSpan.FromSeconds(29.0))
+        let pending = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInput,
+            JsonElement.Parse("{}"), CancellationToken.None)
+        let frame = await peer.ReadAsync(watchdog)
+        Assert.Equal(TimeSpan.Zero, clock.GetElapsedTime(session.LastActivity))
+        clock.Advance(TimeSpan.FromSeconds(1.0))
+        await engine.IdleSweep!!.LastSweep.WaitAsync(watchdog)
+        Assert.False(session.IsClosing)
+        await peer.ReplyAsync(frame, watchdog)
+        let _ = await pending.WaitAsync(watchdog)
+    }
+
+    @Fact
     public async func SealedWriterRejectsPromptBeforeCleanupSettlesQueuedCallbacks() Task {
         let method = "userInput.request"
         let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: CallbackRegistration([]string{method})))

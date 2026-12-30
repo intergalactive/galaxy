@@ -1,0 +1,18 @@
+{
+  "01-U026@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.SweepPeriodIsTheTimeoutCappedAtFiveMinutes",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.ZeroOrAbsentTimeoutDisablesTheSweep",
+    "xunit:Galaxy.Base.Tests.WrapperArgumentTests.SessionIdleTimeoutAcceptsASeparateValueAndKeepsTheLastValidOne",
+    "xunit:Galaxy.Base.Tests.WrapperArgumentTests.SessionIdleTimeoutTakesWholeSecondsAndIgnoresOtherValues"
+  ],
+  "02-U032": [
+    "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.KillingTheClientTransportRejectsItsPendingCallAndReapsTheSession",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionHostTests.DispatchedCallbackRefreshesSessionActivity",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.ClosingAnExtensionOrSupervisedHostConnectionNeverReaps",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.IdleTimeoutClosesAnIdleSessionButTouchesABusyOne",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.OwnerlessAndRetainedSessionsAreExcluded",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.RunningWorkIsTouchedAndSkipped",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.SessionRequestRefreshesActivity",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionIdleTimeoutTests.StaleSweepNeverClosesASameIdReplacement"
+  ]
+}

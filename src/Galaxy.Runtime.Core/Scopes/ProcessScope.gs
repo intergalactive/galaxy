@@ -165,6 +165,11 @@ public class ProcessScope {
             Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.EngineFetch",
                 "Could not load a TLS trust bundle configured by $key.", clock: engineClock)
         }
+        if let ignored = engine.LaunchConfiguration.IgnoredSessionIdleTimeout {
+            Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.SessionIdleSweep",
+                "Ignoring --session-idle-timeout value '$ignored'; expected whole seconds.", clock: engineClock)
+        }
+        engine.StartIdleSweep()
         return engine
     }
 

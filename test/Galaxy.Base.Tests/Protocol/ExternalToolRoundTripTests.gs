@@ -101,6 +101,42 @@ public class ExternalToolRoundTripTests {
     }
 
     @Fact
+    public async func KillingTheClientTransportRejectsItsPendingCallAndReapsTheSession() Task {
+        await using let rig = Rig.Open(registerAtCreate: false)
+        let registrar = rig.Engine.OpenConnection(authenticated: true)
+        let registrarInput = Pipe()
+        let registrarServing = Serve(registrar, registrarInput)
+        let _ = registrar.AttachSession(rig.Session)
+        let set = await Rpc(registrar, rig.Session, ExternalToolRpc.SetMethod, "{\"tools\":$Tools}")
+        Assert.Equal("{}", set.GetRawText())
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let _ = await rig.NextRequestAsync()
+        // Killing the registrar's transport rejects the call it owns; the other owner keeps the session.
+        registrarInput.Writer.Complete()
+        await registrarServing.WaitAsync(watchdog)
+        Assert.Equal[ConnectionCloseReason?](ConnectionCloseReason.PeerEof, registrar.CloseReason)
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal[string]([]string{InterfaceStrings.Format("S08-009")}, rig.Client.ToolMessages)
+        Assert.Empty(rig.Route.PendingRequests.Store.ListPending(ExternalToolPendingRequest.Kind.Name))
+        Assert.Same(rig.Session, rig.Engine.FindSession(SessionId))
+        Assert.False(rig.Session.IsClosing)
+        // Killing the last owner's transport reaps the session.
+        let ownerInput = Pipe()
+        let ownerServing = Serve(rig.Owner, ownerInput)
+        ownerInput.Writer.Complete()
+        await ownerServing.WaitAsync(watchdog)
+        Assert.Equal[ConnectionCloseReason?](ConnectionCloseReason.PeerEof, rig.Owner.CloseReason)
+        await rig.Session.CloseCompletion.WaitAsync(watchdog)
+        let shutdown = Assert.Single(rig.Route.Events.Read(nil, 100).Where(record -> record.Type == "session.shutdown"))
+        Assert.Equal("routine", shutdown.Snapshot().Data.GetProperty("shutdownType").GetString())
+        Assert.Null(rig.Engine.FindSession(SessionId))
+    }
+
+    private func Serve(connection ConnectionScope, input Pipe) Task ->
+        connection.RunFramedAsync(input.Reader, FramingKind.Ndjson, InProcessFrameSink(_ -> {}), connection.Engine.Clock,
+            () -> {}, CancellationToken.None)
+
+    @Fact
     public async func DirectOwnerRequestIsBroadcastToEverySubscriber() Task {
         await using let rig = Rig.Open()
         let store = rig.Route.PendingRequests.Store

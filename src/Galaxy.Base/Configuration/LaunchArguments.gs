@@ -59,7 +59,7 @@ public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
         flag is "--data-dir" or "--config-source" or "--secret-store" or "--secret-store-key" or "--secret-store-new-key" or "--proxy-mode" or
             "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay" or
-            "--replay-mode"
+            "--replay-mode" or "--session-idle-timeout"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
         var value string
@@ -89,6 +89,8 @@ public shared class LaunchArguments {
         var containmentHelper string? = nil
         var replayFile string? = nil
         var replayMode string? = nil
+        var idleTimeout TimeSpan? = nil
+        var ignoredIdleTimeout string? = nil
         var offline = false
 
         for var i = 0; i < args.Count; i++ {
@@ -102,6 +104,15 @@ public shared class LaunchArguments {
             if !TakesValue(flag) { continue }
             guard let value = ReadValue(args, ref i, equalsAt, flag) else {
                 return (nil, LaunchDiagnostic("S01-003", "flag", flag), nil)
+            }
+            if flag == "--session-idle-timeout" {
+                // An unusable value is ignored, so the last valid value wins.
+                if let seconds = ParseIdleTimeoutSeconds(value) {
+                    idleTimeout = TimeSpan.FromSeconds(double(seconds))
+                } else {
+                    ignoredIdleTimeout = value
+                }
+                continue
             }
             switch flag {
                 case "--data-dir": {
@@ -189,12 +200,22 @@ public shared class LaunchArguments {
             return (nil, LaunchDiagnostic("S01-002", "argument", "--replay-mode=" + replayMode!!), nil)
         }
         let launch = LaunchConfiguration(absoluteData, configs, secretStore: store.Value, replayRecordingPath: replayFile,
-            replayMode: mode, logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
+            replayMode: mode, logLevel: level, logDirectory: logDir, sessionIdleTimeout: idleTimeout, offline: offline,
+            offlineAllowedHosts: allowedHosts)
         launch.ReplayIndex = index
+        launch.IgnoredSessionIdleTimeout = ignoredIdleTimeout
         launch.ModelFamily = modelFamily
         launch.ContainmentHelperPath = containmentHelper
         launch.Parsed = true
         return (launch, nil, level)
+    }
+
+    // Whole seconds only; 0 disables the sweep.
+    internal func ParseIdleTimeoutSeconds(value string) int32? {
+        if !int32.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out let seconds) {
+            return nil
+        }
+        return seconds
     }
 
     private func ValidateReplay(path string?, value string?, offline bool) (ReplayMode, RecordingIndex?, LaunchDiagnostic?) {

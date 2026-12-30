@@ -424,6 +424,16 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(1, len(data["non_green_attempts"]))
         self.assertEqual([], data["comparable_cohorts"])
 
+    def test_retry_executed_rids_exclude_inherited_jobs(self):
+        seen = set()
+        linux = self.job("Build and test linux-x64 / linux-x64 (native)")
+        red = self.job("Build and test win-x64 / win-x64 (native)", "failure")
+        first = observe(self.run_info, 1, [linux, red, self.job("gate", "failure")], {}, seen)
+        self.assertEqual(["linux-x64", "win-x64"], first["executed_rids"])
+        retried = self.job(red["name"], end="2026-12-24T05:25:00Z")
+        replay = observe(self.run_info, 2, [linux, retried, self.job("gate")], {}, seen)
+        self.assertEqual(["win-x64"], replay["executed_rids"])
+
     def product_job(self, rid, plan, end="2026-12-24T05:21:00Z"):
         job = self.job(f"Build and test {rid} / {rid} (native)", end=end)
         job["steps"] += [

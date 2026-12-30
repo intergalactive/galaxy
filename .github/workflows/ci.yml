@@ -413,6 +413,7 @@ jobs:
           python3 -m unittest discover -s ci -p test_publish_forms.py
           python3 -m unittest discover -s ci -p test_test_tiers.py
           python3 -m unittest discover -s ci -p test_report_main_failure.py
+          python3 -m unittest discover -s ci -p test_ci_metrics.py
 
   spike-compile:
     name: Spike compile
